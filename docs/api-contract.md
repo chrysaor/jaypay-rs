@@ -1339,7 +1339,7 @@ Response body: `object`
 
 ### GET `/ledger/entries-not-posted`
 
-`GET /ledger/entries-not-posted` lists for staff the entries the code built that could not be posted and that no staff member closed, the one met last first. Each is a defect of the service: its request answered 500 `ENTRY_NOT_POSTABLE`, or its step of the recharge failed with that code in its error, and nothing was recorded. `reason` is one of `WITHOUT_A_KEY`, `FEWER_THAN_TWO_LINES`, `A_LINE_OF_ZERO`, `A_LINE_OUT_OF_RANGE`, `AN_ACCOUNT_THAT_IS_NOT_ONE` and `NOT_BALANCED`. `metAt` is the method and the path of the request, or `recharge saga:` and the effect of the step. `times` counts how often the same entry was met at the same place. `entries` carries at most 200, and `more` is true when there are more.
+`GET /ledger/entries-not-posted` lists for staff the entries the code built that could not be posted and that no staff member closed, the one met last first. Each is a defect of the service: its request answered 500 `ENTRY_NOT_POSTABLE`, or its step of the recharge failed with that code in its error, and nothing was recorded. `reason` is one of `WITHOUT_A_KEY`, `FEWER_THAN_TWO_LINES`, `A_LINE_OF_ZERO`, `A_LINE_OUT_OF_RANGE`, `AN_ACCOUNT_THAT_IS_NOT_ONE`, `NOT_BALANCED` and `KEY_OF_ANOTHER_ENTRY`, an entry whose key another entry of other lines holds. `metAt` is the method and the path of the request, or `recharge saga:` and the effect of the step. `times` counts how often the same entry was met at the same place. `entries` carries at most 200, and `more` is true when there are more.
 
 Response body: `object`
 

@@ -8,4 +8,5 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
+| [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [approval-by-amount.md](approval-by-amount.md) | An action on money needs a second person |

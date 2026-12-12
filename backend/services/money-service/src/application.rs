@@ -825,7 +825,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         let applied = valid && books.apply(&pending.membership_id, event).await?;
         if applied {
-            books.record(posting(entry)?).await?;
+            post(books, entry).await??;
         }
         let settled = books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
@@ -993,7 +993,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             );
             return Err(ChangeFailed::MoneyHeld);
         }
-        books.record(posting(&entry)?).await?;
+        post(books, &entry).await??;
         let refund = books
             .settle_refund(request_id, &refunded.request_id)
             .await?;
@@ -1305,7 +1305,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(PaidTwiceFailed::NotTheAmount);
         }
         let again = Entry::paid_twice(&paid.payment_id, &paid.debit_request_id, paid.amount);
-        books.record(posting(&again)?).await?;
+        post(books, &again).await??;
         books
             .record_command(&command, ClaimStatus::Recoverable.name(), &[again.key()])
             .await?;
@@ -1351,7 +1351,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             status => return Err(ClaimFailed::AnsweredOtherwise(status)),
         }
         let recovered = Entry::recovered(debit_request_id, claim.amount);
-        books.record(posting(&recovered)?).await?;
+        post(books, &recovered).await??;
         books
             .record_command(
                 &Command::bank_claim_recovery(Some(&staff_named(&reason.staff)), debit_request_id),
@@ -1409,7 +1409,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             Some(Entry::not_paid_by_the_bank(debit_request_id, claim.amount))
         };
         if let Some(entry) = &entry {
-            books.record(posting(entry)?).await?;
+            post(books, entry).await??;
         }
         let entries: Vec<&str> = entry.iter().map(|entry| entry.key()).collect();
         books
@@ -1891,7 +1891,6 @@ pub async fn carry_top_up<B: Books>(
             return Ok(TopUpAnswer::Unknown);
         }
         None => {
-            books.open_wallet(&command.membership_id).await?;
             let pending = command.pending();
             match books.claim(&pending).await? {
                 None => pending,
@@ -1909,7 +1908,12 @@ pub async fn carry_top_up<B: Books>(
     let released_before = matches!(
         change.status,
         ChangeStatus::Failed | ChangeStatus::Succeeded
-    ) && books.find_entry(released.key()).await?.is_some();
+    ) && (stored_as(books, &released).await?
+        || stored_as(
+            books,
+            &Entry::recharge_released_under_the_prefix(request_id, change.amount),
+        )
+        .await?);
     let step = match top_up_rule(command.step, change.status, released_before) {
         TopUpRule::Before => return Ok(TopUpAnswer::Before(change)),
         TopUpRule::Refused => return Ok(TopUpAnswer::Refused(change)),
@@ -1919,9 +1923,10 @@ pub async fn carry_top_up<B: Books>(
         TopUpMove::Credit { from_suspense } => {
             let mut entry_keys = Vec::new();
             if from_suspense {
-                books.record(posting(&released)?).await?;
+                post(books, &released).await??;
                 entry_keys.push(released.key().to_owned());
             }
+            books.open_wallet(&change.membership_id).await?;
             books
                 .apply(
                     &change.membership_id,
@@ -1931,24 +1936,22 @@ pub async fn carry_top_up<B: Books>(
                     },
                 )
                 .await?;
-            books
-                .record(posting(&Entry::bank_to_wallet(
-                    request_id,
-                    &change.membership_id,
-                    change.amount,
-                ))?)
-                .await?;
+            post(
+                books,
+                &Entry::bank_to_wallet(request_id, &change.membership_id, change.amount),
+            )
+            .await??;
             entry_keys.push(request_id.to_owned());
             (ChangeStatus::Succeeded, entry_keys)
         }
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
             let held = Entry::recharge_held(request_id, change.amount);
-            books.record(posting(&held)?).await?;
+            post(books, &held).await??;
             (status, vec![held.key().to_owned()])
         }
         TopUpMove::Release => {
-            books.record(posting(&released)?).await?;
+            post(books, &released).await??;
             (ChangeStatus::Failed, vec![released.key().to_owned()])
         }
     };
@@ -1956,6 +1959,42 @@ pub async fn carry_top_up<B: Books>(
     let keys: Vec<&str> = entry_keys.iter().map(String::as_str).collect();
     top_up_recorded(books, &settled, &keys).await?;
     Ok(TopUpAnswer::Now(settled))
+}
+
+async fn post<B: Books>(
+    books: &mut B,
+    entry: &Entry,
+) -> Result<Result<(), NotPosted>, StoreFailed> {
+    let posting = match posting(entry) {
+        Ok(posting) => posting,
+        Err(defect) => return Ok(Err(defect)),
+    };
+    if books.record(posting).await? {
+        return Ok(Ok(()));
+    }
+    Ok(match books.find_entry(entry.key()).await? {
+        Some(stored) if stored.same_as(entry) => Ok(()),
+        stored => Err(held_by_another(entry, stored)),
+    })
+}
+
+async fn stored_as<B: Books>(books: &mut B, entry: &Entry) -> Result<bool, StoreFailed> {
+    Ok(books
+        .find_entry(entry.key())
+        .await?
+        .is_some_and(|stored| stored.same_as(entry)))
+}
+
+fn held_by_another(entry: &Entry, stored: Option<Entry>) -> NotPosted {
+    error!(
+        entry_key = entry.key(),
+        ?stored,
+        "Another entry holds the key of this one, so it was not recorded"
+    );
+    NotPosted {
+        entry_key: entry.key().to_owned(),
+        reason: crate::domain::NotPostable::KeyOfAnotherEntry,
+    }
 }
 
 pub async fn need_review<B: Books>(
