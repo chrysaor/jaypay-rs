@@ -93,11 +93,13 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
+| money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/transfers/confirm` |
+| money-service | POST | `/ledger/wallets/reserved/recount` |
 | money-service | POST | `/money/approvals/{approvalId}/approve` |
 | money-service | POST | `/money/approvals/{approvalId}/approve-as-admin` |
 | money-service | POST | `/money/approvals/{approvalId}/cancel` |
@@ -1802,6 +1804,43 @@ Response body: `object`
 | `endedReason` | string | no |
 | `entryKey` | string | no |
 
+### POST `/ledger/open-holds/{holdKey}/release`
+
+`POST /ledger/open-holds/{holdKey}/release` lets a staff member end an open hold that its service will not end, with `reasonCode`, `reason` and the staff member from `X-JayPay-Staff`. The hold becomes `RELEASED` with `released` equal to what remained, `staff:` and the staff member as `endedBy` and `RELEASED_BY_STAFF` as `endedReason`, and what it set aside is available again. The row of the hold keeps the reason code, the reason and the reference. A hold that is not open, one a staff member released before too, answers 409 `HOLD_NOT_OPEN`, and an unknown key 404 `HOLD_NOT_FOUND`. No ledger entry is written and no money moves.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `authorized` | integer | yes |
+| `captured` | integer | yes |
+| `released` | integer | yes |
+| `remaining` | integer | yes |
+| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
+| `counterLines` | list of object | yes |
+| `counterLines[].accountType` | string | yes |
+| `counterLines[].accountOwner` | string | yes |
+| `counterLines[].amount` | integer | yes |
+| `expiresAt` | instant | yes |
+| `openedAt` | instant | yes |
+| `openedBy` | string | yes |
+| `endedAt` | instant | no |
+| `endedBy` | string | no |
+| `endedReason` | string | no |
+| `entryKey` | string | no |
+
 ### POST `/ledger/payouts`
 
 `POST /ledger/payouts` records a payout in the ledger. Only payment-service calls it.
@@ -1913,6 +1952,28 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `requestId` | `string` |
+
+### POST `/ledger/wallets/reserved/recount`
+
+`POST /ledger/wallets/reserved/recount` sets what the wallet of `membershipId` reserves to what its open holds still set aside, with `reasonCode`, `reason` and the staff member from `X-JayPay-Staff`. It takes the row of the wallet before it reads the holds, so it waits for a hold that is being opened or ended and counts it. No ledger entry is written, no money moves and no hold changes. A row of `wallet_reserved_recount` keeps the amount before and after, the staff member, the reason and the reference. A wallet that reserves what its holds set aside answers 409 `RESERVED_NOT_DIFFERENT` and writes nothing, a `membershipId` that is not a number 400 `INVALID_WALLET_TO_RECOUNT`, and a member without a wallet 404 `WALLET_NOT_FOUND`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `membershipId` | string | yes |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `recountId` | integer | yes |
+| `membershipId` | string | yes |
+| `reservedBefore` | integer | yes |
+| `reservedAfter` | integer | yes |
 
 ### POST `/money/approvals/{approvalId}/approve`
 

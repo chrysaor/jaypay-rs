@@ -949,6 +949,14 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/money/ledger/open-holds/[^/]+/release
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/wallets/reserved/recount
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/money/ledger/account-balances/recount
         - method: POST
           path:

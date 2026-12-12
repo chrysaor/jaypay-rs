@@ -974,6 +974,8 @@ struct ActingSent {
     account_owner: Sent<String>,
     #[serde(default)]
     currency: Sent<String>,
+    #[serde(default, rename = "membershipId")]
+    membership_id: Sent<String>,
 }
 
 #[derive(Deserialize)]
@@ -1348,6 +1350,11 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/open-items", get(open_items))
         .route("/ledger/open-holds", get(open_holds))
         .route(
+            "/ledger/open-holds/{holdKey}/release",
+            post(release_hold_by_staff),
+        )
+        .route("/ledger/wallets/reserved/recount", post(recount_reserved))
+        .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
         )
@@ -1479,6 +1486,80 @@ async fn open_holds(
             holds::open_holds(&mut connection, owner).await
         };
         listed.await.map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn release_hold_by_staff(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let by = staff_reason_of(&acting.reason);
+        let released = async {
+            let mut transaction = pool.begin().await?;
+            let released = holds::release_by_staff(&mut transaction, &hold_key, &by).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(released)
+        };
+        match released.await.map_err(store_failed)? {
+            holds::Released::Released(hold) => Ok(hold),
+            holds::Released::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not released.", hold.status),
+            ))),
+            holds::Released::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recount_reserved(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let member = acting
+            .sent
+            .membership_id
+            .read()
+            .ok()
+            .flatten()
+            .filter(|member| crate::domain::well_formed_number(member))
+            .and_then(|member| member.parse::<i64>().ok())
+            .ok_or_else(|| {
+                Refused::Rejected(Rejection::new(
+                    "INVALID_WALLET_TO_RECOUNT",
+                    "Send the membershipId of the wallet, as a number.",
+                ))
+            })?;
+        let by = staff_reason_of(&acting.reason);
+        let recounted = async {
+            let mut transaction = pool.begin().await?;
+            let recounted = holds::recount_reserved(&mut transaction, member, &by).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(recounted)
+        };
+        match recounted.await.map_err(store_failed)? {
+            holds::Recount::Recounted(recounted) => Ok(recounted),
+            holds::Recount::NotDifferent => Err(Refused::Conflict(Rejection::new(
+                "RESERVED_NOT_DIFFERENT",
+                "The wallet reserves what its open holds set aside. Nothing was changed.",
+            ))),
+            holds::Recount::NoWallet => Err(Refused::NotFound(Rejection::new(
+                "WALLET_NOT_FOUND",
+                "No wallet belongs to that member.",
+            ))),
+        }
     };
     answered(uri.path(), answer.await)
 }

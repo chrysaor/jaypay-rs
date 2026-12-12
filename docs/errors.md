@@ -104,6 +104,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_SENDER` | 400 | remittance-service | The sending member does not exist or is not valid. | Change the request. The same request gets the same answer. |
 | `INVALID_STATE` | 400 | banking-service, money-service | Send state as unresolved, the default, or all. | Change the request. The same request gets the same answer. |
 | `INVALID_STATUS` | 400 | event-flow-service | Ask for the status IN_PROGRESS, SUCCEEDED or FAILED, or for none. | Change the request. The same request gets the same answer. |
+| `INVALID_WALLET_TO_RECOUNT` | 400 | money-service | Send the membershipId of the wallet, as a number. | Change the request. The same request gets the same answer. |
 | `INVALID_WEBHOOK_URL` | 400 | payment-service | Send url as an https URL of at most 2048 characters without a user name or password. | Change the request. The same request gets the same answer. |
 | `LEDGER_NOT_CONFIRMED` | 503 | remittance-service | The ledger did not confirm the transfer, so the remittance is not closed as paid. Close it again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `LEDGER_NOT_READ` | 503 | payment-service | The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -185,6 +186,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REMITTANCE_ARRIVED` | 409 | remittance-service | The money already arrived at the receiver, so the sender is not refunded. The remittance is completed now. | Read the record again before another attempt. Nothing changed. |
 | `REMITTANCE_NOT_CONFIRMED` | 503 | remittance-service | The wallet did not confirm the remittance. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `REQUEST_ID_REUSED` | 409 | banking-service, money-service, payment-service, remittance-service | This requestId was already used for a different transfer. | Read the record again before another attempt. Nothing changed. |
+| `RESERVED_NOT_DIFFERENT` | 409 | money-service | The wallet reserves what its open holds set aside. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
 | `REVIEW_OUTCOME_UNKNOWN` | 400 | money-service | Send the outcome REFUNDED, when the bank refunded the charge or never made it, or CHARGED, when the bank kept it. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_CODE_UNKNOWN` | 400 | every service | Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_REQUIRED` | 400 | every service | Send the reason for this action, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
@@ -222,7 +224,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `VIEW_NOT_OPEN` | 403 | payment-service | Your settlement role or your groups do not open this view of the settlement site. | Do not send it again as the same caller. |
 | `VIEW_NOT_REGISTERED` | 403 | payment-service | No view of the settlement site holds this route, so nobody may call it. | Do not send it again as the same caller. |
 | `VOID_NOT_CONFIRMED` | 503 | payment-service, remittance-service | money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
-| `WALLET_NOT_FOUND` | 404 | money-service | The member of the accountOwner has no wallet. | Check the id. |
+| `WALLET_NOT_FOUND` | 404 | money-service | The member of the accountOwner has no wallet. No wallet belongs to that member. | Check the id. |
 | `WEBHOOK_DELIVERY_NOT_FOUND` | 404 | payment-service | No webhook delivery of the merchant has this id. | Check the id. |
 | `WEBHOOK_DELIVERY_PENDING` | 409 | payment-service | The delivery is still tried. Resend it after it succeeds or fails. | Read the record again before another attempt. Nothing changed. |
 | `WEBHOOK_ENDPOINT_DISABLED` | 409 | payment-service | The webhook endpoint is disabled. Add a new endpoint instead. | Read the record again before another attempt. Nothing changed. |
