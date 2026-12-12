@@ -19,13 +19,14 @@ flowchart LR
 現在の姿です。すべての呼び出し、トピック、ストアをコードから描いた図は[システムリファレンス](../../system-reference.md)にあります。
 
 - **入口**: ゲートウェイ(Envoy Gateway)一つが六つのサイトをそれぞれ別のポートで公開し、`/api/<service>/...` をサービスへ渡します。渡す前にトークンとロールを確認します。顧客、スタッフ、パートナーのログインは Keycloak が受け持ちます。
-- **サービス**: Rust のサービスが八つ。何も保存しない money-aggregation-service を除き、それぞれ自分の PostgreSQL データベースを使います。
+- **サービス**: Rust のサービスが九つ。何も保存しない money-aggregation-service を除き、それぞれ自分の PostgreSQL データベースを使います。
 
 | サービス | 受け持つもの |
 | --- | --- |
 | membership-service | 会員と Keycloak の会員アカウント |
 | banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
 | money-service | ウォレット、チャージの saga、複式簿記の元帳 |
+| wallet-service | まだなし。自分のデータベースと outlast のテーブルだけを持つ骨組みで、money-service から入金の saga を引き継ぎます。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 会員または銀行口座への送金 |
 | payment-service | 決済、加盟店、返金、精算と支払い |
 | money-aggregation-service | 一つの住所にあるウォレットの合計。リクエスト時に計算します |

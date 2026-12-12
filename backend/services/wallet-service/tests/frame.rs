@@ -115,6 +115,9 @@ const SCHEMA: &str = "SELECT string_agg(line, E'\\n' ORDER BY line) FROM ( \
      FROM information_schema.columns WHERE table_schema = 'public' AND table_name LIKE 'outlast_%' \
      UNION ALL \
      SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename LIKE 'outlast_%' \
+     UNION ALL \
+     SELECT format('%s %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) FROM pg_constraint \
+     WHERE connamespace = 'public'::regnamespace AND conrelid::regclass::text LIKE 'outlast_%' \
      ) AS schema";
 
 async fn schema_of(url: &str) -> String {
@@ -141,7 +144,13 @@ async fn the_migrations_create_the_outbox_inbox_deadline_and_saga_tables_as_the_
     let mut release = PgConnection::connect(&postgres.url("outlast_release"))
         .await
         .unwrap();
-    for migration in outlast::migrations() {
+    let modules = [
+        outlast::outbox::MIGRATIONS,
+        outlast::inbox::MIGRATIONS,
+        outlast::deadline::MIGRATIONS,
+        outlast::saga::MIGRATIONS,
+    ];
+    for migration in modules.concat() {
         sqlx::raw_sql(migration)
             .execute(&mut release)
             .await
