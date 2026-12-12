@@ -1310,6 +1310,24 @@ impl Books for PgConnection {
         Ok(())
     }
 
+    async fn find(&mut self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        change_by_id(
+            self,
+            "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
+    async fn run_by_the_saga(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE kind = $1 AND id = $2)")
+            .bind(Recharge::KIND)
+            .bind(request_id)
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
     async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \

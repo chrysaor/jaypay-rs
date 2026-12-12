@@ -46,7 +46,7 @@ use crate::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
         LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
         PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed,
+        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -104,11 +104,6 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
-        .route("/ledger/top-ups/{requestId}", get(top_up_of))
-        .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
-        .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
-        .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
-        .route("/ledger/top-ups/{requestId}/release", post(release_top_up))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
@@ -2590,17 +2585,36 @@ fn top_up_conflict(error: &'static str, message: &'static str, change: &WalletCh
     ))
 }
 
+pub struct TopUps {
+    pub money: Arc<Money>,
+    pub open: bool,
+}
+
+pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
+    Router::new()
+        .route("/ledger/top-ups/{requestId}", get(top_up_of))
+        .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
+        .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
+        .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
+        .route("/ledger/top-ups/{requestId}/release", post(release_top_up))
+        .with_state(top_ups)
+}
+
 async fn carried(
-    money: &Money,
+    top_ups: &TopUps,
     to: TopUpRoute,
     request_id: String,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<LedgerTopUp, Refused> {
     top_up_caller(headers, to.route())?;
-    if !well_formed_request_id(&request_id) {
-        return Err(top_up_not_found());
+    if !top_ups.open {
+        return Err(Refused::Conflict(Rejection::new(
+            "TOP_UPS_NOT_OPEN",
+            "This service does not take the steps of a top-up from another service yet. Its own saga runs every top-up until the saga moves to wallet-service.",
+        )));
     }
+    let request_id = self::request_id(Some(request_id))?;
     let sent: TopUpSent = body::read(headers, body)?;
     let membership_id = member_number(sent.membership_id.read()?, "membershipId")?;
     let amount = amount(sent.amount.read()?)?;
@@ -2608,7 +2622,28 @@ async fn carried(
         .step(held_named(sent.held.read()?)?)
         .ok_or_else(invalid_top_up_step)?;
     let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
-    match money.carry_top_up_asked(&command).await? {
+    let answer = match top_ups.money.carry_top_up_asked(&command).await? {
+        WalletStep::Answered(answer) => answer,
+        WalletStep::MemberNotValid => {
+            return Err(Refused::Conflict(Rejection::new(
+                "MEMBERSHIP_NOT_VALID",
+                "The member is not valid, so no top-up was opened and the ledger is unchanged.",
+            )));
+        }
+        WalletStep::MemberNotConfirmed => {
+            return Err(Refused::Unavailable(Rejection::new(
+                "MEMBERSHIP_NOT_CONFIRMED",
+                "The member could not be checked, so nothing changed. Send the same request again.",
+            )));
+        }
+        WalletStep::RunByTheSaga => {
+            return Err(Refused::Conflict(Rejection::new(
+                "TOP_UP_RUN_BY_MONEY_SERVICE",
+                "The saga of money-service runs this top-up, so only that saga moves it, and the ledger is unchanged.",
+            )));
+        }
+    };
+    match answer {
         TopUpAnswer::Now(change) => Ok(LedgerTopUp::of(&change, Some("NOW"))),
         TopUpAnswer::Before(change) => Ok(LedgerTopUp::of(&change, Some("BEFORE"))),
         TopUpAnswer::Refused(change) => Err(top_up_conflict(
@@ -2626,51 +2661,51 @@ async fn carried(
 }
 
 async fn credit_top_up(
-    State(money): Service,
+    State(top_ups): State<Arc<TopUps>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&money, TopUpRoute::Credit, request_id, &headers, &body).await;
+    let answer = carried(&top_ups, TopUpRoute::Credit, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn void_top_up(
-    State(money): Service,
+    State(top_ups): State<Arc<TopUps>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&money, TopUpRoute::Void, request_id, &headers, &body).await;
+    let answer = carried(&top_ups, TopUpRoute::Void, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn hold_top_up(
-    State(money): Service,
+    State(top_ups): State<Arc<TopUps>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&money, TopUpRoute::Hold, request_id, &headers, &body).await;
+    let answer = carried(&top_ups, TopUpRoute::Hold, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn release_top_up(
-    State(money): Service,
+    State(top_ups): State<Arc<TopUps>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&money, TopUpRoute::Release, request_id, &headers, &body).await;
+    let answer = carried(&top_ups, TopUpRoute::Release, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn top_up_of(
-    State(money): Service,
+    State(top_ups): State<Arc<TopUps>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -2680,7 +2715,8 @@ async fn top_up_of(
         if !well_formed_request_id(&request_id) {
             return Err(top_up_not_found());
         }
-        let change = money
+        let change = top_ups
+            .money
             .top_up(&request_id)
             .await?
             .ok_or_else(top_up_not_found)?;

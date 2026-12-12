@@ -123,6 +123,7 @@ pub struct Settings {
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
     pub holds_open: bool,
+    pub top_ups_open: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -141,6 +142,7 @@ impl Settings {
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
+            top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -403,6 +405,10 @@ pub fn router(
     let defects = money.store().pool().clone();
     let tiers = settings.tiers;
     web::routes(money.clone())
+        .merge(web::top_up_routes(Arc::new(web::TopUps {
+            money: money.clone(),
+            open: settings.top_ups_open,
+        })))
         .merge(web::hold_routes(Arc::new(web::Holds {
             pool: money.store().pool().clone(),
             open: settings.holds_open,

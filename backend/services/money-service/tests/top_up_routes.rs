@@ -2,7 +2,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, new_member, new_request_id};
+use support::{Money, banking::Banking, change_body, new_member, new_request_id};
 
 const CALLER: &str = "wallet-service";
 
@@ -203,6 +203,113 @@ async fn a_step_sent_without_the_hold_it_needs_or_with_one_it_does_not_take_is_r
         let (status, refused) = step(&money, &request_id, name, &body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name} {body} {refused}");
     }
+    let (status, found) = asked(&money, CALLER, &request_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
+}
+
+#[tokio::test]
+async fn the_steps_answer_that_they_are_not_open_until_the_switch_opens_them() {
+    let money = Money::start_with_top_ups_closed().await;
+    let (member, request_id) = (new_member(), new_request_id());
+
+    let (status, closed) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
+    assert_eq!(closed["error"], "TOP_UPS_NOT_OPEN");
+    assert_eq!(money.balance_of(&member).await, 0);
+    let (status, found) = asked(&money, CALLER, &request_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
+}
+
+#[tokio::test]
+async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
+    let banking = Banking::default();
+    let money = Money::start_recharging(&banking, support::TEST_TIMEOUT).await;
+    let member = money.member_with_balance(0).await;
+    let request_id = new_request_id();
+    let (status, started) = money
+        .post_json(
+            "/money/increase-eda",
+            &change_body(&request_id, &member, "700"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+
+    let (status, voided) = step(&money, &request_id, "void", &top_up(&member, 700)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{voided}");
+    assert_eq!(voided["error"], "TOP_UP_RUN_BY_MONEY_SERVICE");
+    let (status, found) = asked(&money, CALLER, &request_id).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["status"], "PENDING");
+}
+
+#[tokio::test]
+async fn a_request_id_that_is_not_well_formed_is_refused_as_such() {
+    let money = Money::start().await;
+
+    let (status, refused) =
+        step(&money, "not.an.id!", "credit", &top_up(&new_member(), 3000)).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_REQUEST_ID");
+}
+
+#[tokio::test]
+async fn a_refused_charge_held_through_the_route_waits_for_a_person_like_one_the_saga_held() {
+    let money = Money::start().await;
+    let (member, request_id) = (new_member(), new_request_id());
+
+    let (status, hold) = step(
+        &money,
+        &request_id,
+        "hold",
+        &held(&member, 3000, "REFUSED_CHARGE"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hold}");
+
+    let review_needed: bool = sqlx::query_scalar(
+        "SELECT review_needed_at IS NOT NULL FROM wallet_change WHERE request_id = $1",
+    )
+    .bind(&request_id)
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap();
+    assert!(review_needed, "the held charge is not marked for review");
+}
+
+#[tokio::test]
+async fn a_top_up_for_a_member_who_is_not_valid_opens_no_wallet() {
+    let money = Money::start().await;
+    let (member, request_id) = (new_member(), new_request_id());
+    money.members.invalid(&member);
+
+    let (status, refused) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "MEMBERSHIP_NOT_VALID");
+    let (status, found) = asked(&money, CALLER, &request_id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
+    let wallets: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM wallet WHERE membership_id::text = $1")
+            .bind(&member)
+            .fetch_one(money.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(wallets, 0);
+}
+
+#[tokio::test]
+async fn a_top_up_whose_member_could_not_be_checked_writes_nothing_and_may_be_sent_again() {
+    let money = Money::start().await;
+    let (member, request_id) = (new_member(), new_request_id());
+    money.members.unanswered(&member);
+
+    let (status, refused) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["error"], "MEMBERSHIP_NOT_CONFIRMED");
     let (status, found) = asked(&money, CALLER, &request_id).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
 }

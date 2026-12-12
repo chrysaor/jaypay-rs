@@ -427,6 +427,16 @@ pub trait Books: Send {
         request_id: &str,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
+    fn find(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
+
+    fn run_by_the_saga(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn command(
         &mut self,
         scope: Scope,
@@ -1783,21 +1793,50 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     pub async fn carry_top_up_asked(
         &self,
         command: &TopUpCommand,
-    ) -> Result<TopUpAnswer, Unrecorded> {
+    ) -> Result<WalletStep, Unrecorded> {
+        if command.step.may_open_the_top_up() && self.top_up(&command.request_id).await?.is_none() {
+            match self.members.is_valid(&command.membership_id).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(WalletStep::MemberNotValid),
+                Err(MembershipNotConfirmed) => return Ok(WalletStep::MemberNotConfirmed),
+            }
+        }
         let mut work = self.store.begin().await?;
-        let answer = carry_top_up(work.books(), command).await?;
+        let answer = match command.step {
+            TopUpStep::Hold(Held::RefusedCharge) => {
+                need_review(
+                    work.books(),
+                    command,
+                    0,
+                    crate::domain::CHARGE_REFUSED_BUT_MOVED,
+                )
+                .await?
+            }
+            _ => carry_top_up(work.books(), command).await?,
+        };
+        if work.books().run_by_the_saga(&command.request_id).await? {
+            return Ok(WalletStep::RunByTheSaga);
+        }
         work.commit().await?;
-        Ok(answer)
+        Ok(WalletStep::Answered(answer))
     }
 
     pub async fn top_up(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
         let mut work = self.store.begin().await?;
         Ok(work
             .books()
-            .find_for_update(request_id)
+            .find(request_id)
             .await?
             .filter(|change| change.change_type == ChangeType::Increase))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WalletStep {
+    Answered(TopUpAnswer),
+    RunByTheSaga,
+    MemberNotValid,
+    MemberNotConfirmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1807,6 +1846,15 @@ pub enum TopUpStep {
     Hold(Held),
     CreditHeld(Held),
     Release(Held),
+}
+
+impl TopUpStep {
+    fn may_open_the_top_up(self) -> bool {
+        matches!(
+            self,
+            Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
