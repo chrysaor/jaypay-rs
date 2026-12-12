@@ -441,6 +441,37 @@ async fn counts_the_records_it_handled_and_the_records_it_is_behind_for_each_par
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn counts_the_partitions_each_member_reads_as_the_group_shares_them() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 2).await;
+    let first_metrics = Metrics::default();
+    let second_metrics = Metrics::default();
+    let reads = |metrics: &Metrics, partitions: i64| {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} {partitions}\n"
+        ))
+    };
+
+    let first = counted(&broker, &database, &first_metrics, &Collected::default());
+    eventually("the only member reads both partitions", || {
+        reads(&first_metrics, 2)
+    })
+    .await;
+    let second = counted(&broker, &database, &second_metrics, &Collected::default());
+    eventually("each member reads one partition", || {
+        reads(&first_metrics, 1) && reads(&second_metrics, 1)
+    })
+    .await;
+    second.stop();
+    eventually("the member left reads both partitions again", || {
+        reads(&first_metrics, 2)
+    })
+    .await;
+    first.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn parks_at_once_a_record_its_handler_never_takes_and_goes_on_to_the_next() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;

@@ -229,6 +229,7 @@ impl<H: Handler> Reading<H> {
         if let Some(read) = held(&self.partitions.read).remove(&partition) {
             read.abort();
         }
+        self.count_partitions_read();
         held(&self.partitions.at).remove(&partition);
         held(&self.partitions.ends).remove(&partition);
         self.metrics.behind(self.group, self.topic, partition, 0);
@@ -260,6 +261,13 @@ impl<H: Handler> Reading<H> {
         if let Some(before) = held(&self.partitions.read).insert(partition, read.abort_handle()) {
             before.abort();
         }
+        self.count_partitions_read();
+    }
+
+    fn count_partitions_read(&self) {
+        let partitions = held(&self.partitions.read).len();
+        self.metrics
+            .partitions_read(self.group, self.topic, partitions);
     }
 
     fn count_behind(&self, partition: i32) {
