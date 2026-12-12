@@ -27,7 +27,8 @@ Option 3, with the check of option 4 on every posting. The reasons given in the 
 
 - A top-up counts as released when the entry under `{requestId}-released` or under `released:{requestId}` has the lines of its release.
 - The comparison of the bank balance counts an entry as held when it has a line of `RECHARGE_SUSPENSE`, in place of reading the end of its key.
-- Every posting of a change, a refund, a top-up or a claim compares the entry under its key with its own when the key is taken, and leaves a row in `entry_not_posted` with the reason `KEY_OF_ANOTHER_ENTRY` when they differ, in place of skipping it.
+- Every posting of a balance change, of its refund, of a top-up and of a claim compares the entry under its key with its own when the key is taken, in any order of the lines, and leaves a row in `entry_not_posted` with the reason `KEY_OF_ANOTHER_ENTRY` when they differ, in place of skipping it. The confirmations of payouts and transfers and the refunds of payments keep their own checks, since their keys start with a prefix that no request id can hold.
+- The comparison leaves the adjustments of staff out of what is held.
 - Holds and releases are still posted under `{requestId}-held` and `{requestId}-released`.
 
 The release after 0.19.0, [#569](https://github.com/chrysaor/jaypay-rs/issues/569): new holds and releases are posted under `held:{requestId}` and `released:{requestId}`.

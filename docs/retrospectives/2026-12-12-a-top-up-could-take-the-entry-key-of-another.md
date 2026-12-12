@@ -29,4 +29,4 @@ The tests of the rule used ids that `new_request_id` generates, which never end 
 
 ## What an operator does with a cluster that ran the code
 
-Look for a change named like the hold or the release of a top-up: `SELECT request_id FROM wallet_change WHERE request_id LIKE '%-held' OR request_id LIKE '%-released'`. For each row, read the lines under the key with `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1` and check that the entries of the top-up it names are its own. A top-up whose hold or release key another entry holds is settled with the bank by hand. A release posted without its hold is reported as a defect, because nothing corrects the ledger yet ([#34](https://github.com/chrysaor/jaypay-rs/issues/34)). An empty answer means nothing to do.
+What [runbooks/entry-not-posted.md](../runbooks/entry-not-posted.md) says for `KEY_OF_ANOTHER_ENTRY`, with its query for the top-ups met before 0.19.0.

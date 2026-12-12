@@ -1973,13 +1973,16 @@ async fn post<B: Books>(
         return Ok(Ok(()));
     }
     Ok(match books.find_entry(entry.key()).await? {
-        Some(stored) if &stored == entry => Ok(()),
+        Some(stored) if stored.same_as(entry) => Ok(()),
         stored => Err(held_by_another(entry, stored)),
     })
 }
 
 async fn stored_as<B: Books>(books: &mut B, entry: &Entry) -> Result<bool, StoreFailed> {
-    Ok(books.find_entry(entry.key()).await?.as_ref() == Some(entry))
+    Ok(books
+        .find_entry(entry.key())
+        .await?
+        .is_some_and(|stored| stored.same_as(entry)))
 }
 
 fn held_by_another(entry: &Entry, stored: Option<Entry>) -> NotPosted {

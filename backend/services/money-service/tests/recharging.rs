@@ -665,7 +665,7 @@ async fn a_top_up_released_under_the_key_of_the_next_release_counts_as_released(
         .unwrap();
     sqlx::query(
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
-         VALUES ($1, 'RECHARGE_SUSPENSE', $2, 700), ($1, 'BANK', '', -700)",
+         VALUES ($1, 'BANK', '', -700), ($1, 'RECHARGE_SUSPENSE', $2, 700)",
     )
     .bind(&key)
     .bind(&failed)

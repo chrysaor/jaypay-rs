@@ -575,6 +575,26 @@ impl Entry {
         &self.key
     }
 
+    pub fn same_as(&self, other: &Entry) -> bool {
+        self.key == other.key && self.sorted_lines() == other.sorted_lines()
+    }
+
+    fn sorted_lines(&self) -> Vec<(&'static str, &str, i64)> {
+        let mut lines: Vec<_> = self
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.account.kind.name(),
+                    line.account.owner.as_str(),
+                    line.amount,
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
     pub fn lines(&self) -> &[Line] {
         &self.lines
     }

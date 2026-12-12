@@ -650,9 +650,16 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
     let books = Books::start().await;
     books
         .banking
-        .answer("", reconciled("2026-01-10", 500, [0, 0, 500], [0, 0]));
+        .answer("", reconciled("2026-01-10", 700, [0, 0, 700], [0, 0]));
     books
         .booked_into_the_bank("order-1-held", "2026-01-05T10:00:00Z", 500)
+        .await;
+    books
+        .entry(
+            "adjustment:0f8b",
+            "2026-01-05T11:00:00Z",
+            &[("BANK", "", 200), ("RECHARGE_SUSPENSE", "recharge-1", -200)],
+        )
         .await;
     books
         .entry(
@@ -666,7 +673,7 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 
     let compared = books.comparisons().await;
     assert_eq!(compared[0]["outcome"], "EXPLAINED", "{compared:?}");
-    assert_eq!(compared[0]["ledgerBalance"], 800);
+    assert_eq!(compared[0]["ledgerBalance"], 1000);
     let held: Vec<i64> = sqlx::query_scalar(
         "SELECT recharges_held_summed FROM bank_balance_comparison WHERE summed_until IS NOT NULL",
     )
