@@ -4,7 +4,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use opentelemetry::{global, propagation::Extractor};
@@ -20,7 +20,7 @@ use rdkafka::{
 };
 use tokio::{
     runtime::Handle,
-    task::{AbortHandle, JoinHandle, spawn_blocking},
+    task::{AbortHandle, JoinHandle, spawn_blocking, yield_now},
     time::{sleep, timeout},
 };
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -37,6 +37,7 @@ pub const MEMBER_MISSED_AFTER_MS: &str = "10000";
 pub const QUEUE_ASKED_EVERY: Duration = Duration::from_secs(1);
 pub const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 pub const FIRST_RETRY: Duration = Duration::from_millis(500);
+const ERRORS_TOLD_EVERY: Duration = Duration::from_secs(10);
 pub const LAST_RETRY: Duration = Duration::from_secs(30);
 pub const TRIES_BEFORE_PARKING: u32 = 8;
 
@@ -82,6 +83,9 @@ impl Subscription {
 pub struct Consumer {
     reading: AbortHandle,
     partitions: Arc<Partitions>,
+    group: &'static str,
+    topic: &'static str,
+    metrics: Metrics,
 }
 
 impl Consumer {
@@ -92,6 +96,7 @@ impl Consumer {
         handler: H,
     ) -> Self {
         let partitions = Arc::new(Partitions::default());
+        let (group, topic) = (subscription.group, subscription.topic);
         let reading = tokio::spawn(read_the_topic(
             subscription,
             database,
@@ -102,6 +107,9 @@ impl Consumer {
         Self {
             reading: reading.abort_handle(),
             partitions,
+            group,
+            topic,
+            metrics: metrics.clone(),
         }
     }
 
@@ -110,6 +118,9 @@ impl Consumer {
         self.reading.abort();
         for (_, read) in held(&self.partitions.read).drain() {
             read.abort();
+        }
+        if self.partitions.counted.load(Ordering::SeqCst) {
+            self.metrics.partitions_read(self.group, self.topic, 0);
         }
     }
 }
@@ -120,6 +131,7 @@ struct Partitions {
     at: Mutex<HashMap<i32, i64>>,
     ends: Mutex<HashMap<i32, i64>>,
     stopped: AtomicBool,
+    counted: AtomicBool,
 }
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -212,6 +224,7 @@ impl<H: Handler> ConsumerContext for Reading<H> {
             for partition in self.of_the_topic(given) {
                 self.start_reading(partition);
             }
+            self.count_partitions_read();
         }
     }
 }
@@ -229,6 +242,7 @@ impl<H: Handler> Reading<H> {
         if let Some(read) = held(&self.partitions.read).remove(&partition) {
             read.abort();
         }
+        self.count_partitions_read();
         held(&self.partitions.at).remove(&partition);
         held(&self.partitions.ends).remove(&partition);
         self.metrics.behind(self.group, self.topic, partition, 0);
@@ -260,6 +274,14 @@ impl<H: Handler> Reading<H> {
         if let Some(before) = held(&self.partitions.read).insert(partition, read.abort_handle()) {
             before.abort();
         }
+        self.count_partitions_read();
+    }
+
+    fn count_partitions_read(&self) {
+        let partitions = held(&self.partitions.read).len();
+        self.partitions.counted.store(true, Ordering::SeqCst);
+        self.metrics
+            .partitions_read(self.group, self.topic, partitions);
     }
 
     fn count_behind(&self, partition: i32) {
@@ -506,12 +528,17 @@ async fn read_the_topic<H: Handler>(
         warn!(topic, error = %failure, "Could not ask the group for the partitions of a topic");
         sleep(FIRST_RETRY).await;
     }
+    let mut errors = Errors::default();
     loop {
-        let outside = match reader.recv().await {
-            Ok(record) => (record.partition(), record.offset()),
-            Err(failure) => {
-                warn!(topic, error = %failure, "Kafka answered the reader of a topic with an error");
-                sleep(FIRST_RETRY).await;
+        let outside = match timeout(ERRORS_TOLD_EVERY, reader.recv()).await {
+            Err(_) => {
+                errors.settled(topic);
+                continue;
+            }
+            Ok(Ok(record)) => (record.partition(), record.offset()),
+            Ok(Err(failure)) => {
+                errors.tell(topic, &failure);
+                yield_now().await;
                 continue;
             }
         };
@@ -534,6 +561,56 @@ async fn read_the_topic<H: Handler>(
             offset,
             "A record came outside the queue of its partition, and the partition is read again from that record"
         );
+    }
+}
+
+#[derive(Default)]
+struct Errors {
+    kinds: HashMap<String, Told>,
+}
+
+struct Told {
+    at: Instant,
+    untold: u64,
+}
+
+impl Errors {
+    fn tell(&mut self, topic: &str, failure: &KafkaError) {
+        let kind = failure.rdkafka_error_code().map_or_else(
+            || {
+                let named = format!("{failure:?}");
+                named.split('(').next().unwrap_or_default().to_owned()
+            },
+            |code| format!("{code:?}"),
+        );
+        if let Some(told) = self.kinds.get_mut(&kind)
+            && told.at.elapsed() < ERRORS_TOLD_EVERY
+        {
+            told.untold += 1;
+            return;
+        }
+        let untold = self.kinds.get(&kind).map_or(0, |told| told.untold);
+        warn!(topic, error = %failure, untold, "Kafka answered the reader of a topic with an error");
+        self.kinds.insert(
+            kind,
+            Told {
+                at: Instant::now(),
+                untold: 0,
+            },
+        );
+    }
+
+    fn settled(&mut self, topic: &str) {
+        for (kind, told) in self.kinds.drain() {
+            if told.untold > 0 {
+                warn!(
+                    topic,
+                    kind,
+                    untold = told.untold,
+                    "Kafka answered the reader of a topic with more errors of this kind, and has answered none for 10 seconds"
+                );
+            }
+        }
     }
 }
 

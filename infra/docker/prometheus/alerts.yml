@@ -322,6 +322,13 @@ groups:
         expr: max by (namespace, service) (jaypay_kafka_parked_records) > 0
         annotations:
           summary: '{{ $value }} Kafka records of {{ $labels.service }} are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console'
+      - alert: KafkaGroupReadsNoPartition
+        labels:
+          severity: critical
+        expr: sum by (namespace, service, group, topic) (kafka_consumer_partitions_read{job="jaypay"}) == 0
+        for: 10m
+        annotations:
+          summary: 'No member of the Kafka group {{ $labels.group }} of {{ $labels.service }} reads a partition of {{ $labels.topic }}, so its records wait unread. Restart the service and check the warnings of its Kafka reader'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning

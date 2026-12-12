@@ -919,6 +919,30 @@ tests:
         alertname: KafkaRecordParked
         exp_alerts: []
 
+  - name: a Kafka group whose members read no partition raises the alert
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '2x5 0x20'
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '1x10 0x15'
+      - series: 'kafka_consumer_partitions_read{instance="money-query-service:9080", job="jaypay", service="money-query-service", group="money-query", topic="wallet.events"}'
+        values: '3x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaGroupReadsNoPartition
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: KafkaGroupReadsNoPartition
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: event-flow-service
+              group: event-flow
+              topic: wallet.events
+            exp_annotations:
+              summary: No member of the Kafka group event-flow of event-flow-service reads a partition of wallet.events, so its records wait unread. Restart the service and check the warnings of its Kafka reader
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:
