@@ -370,6 +370,10 @@ impl From<PayoutFailed> for Refused {
                 "OFFSET_OVER_THE_RECEIVABLE",
                 "The merchant owes less than the offset, so the payout was not recorded.",
             )),
+            PayoutFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -391,6 +395,10 @@ impl From<RefundFailed> for Refused {
             RefundFailed::PayoutRecorded => conflict(
                 "PAYOUT_RECORDED",
                 "The payout of this payment is recorded, so the refund was not recorded.",
+            ),
+            RefundFailed::MoneyHeld => conflict(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             ),
             RefundFailed::RefundedWhole => conflict(
                 "PAYMENT_REFUNDED_OTHERWISE",
@@ -1255,6 +1263,8 @@ fn a_key_a_hold_can_have(key: &str) -> Result<(), Refused> {
     }
 }
 
+const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
+
 async fn open_hold(
     State(holds): State<Arc<Holds>>,
     uri: Uri,
@@ -1268,7 +1278,7 @@ async fn open_hold(
             Refused::from(Rejection::new(
                 "INVALID_HOLD",
                 format!(
-                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number or MERCHANT_PAYABLES with the merchant number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and for a WALLET counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. A hold on MERCHANT_PAYABLES has no counterLines."
                 ),
             ))
         })?;
@@ -1295,7 +1305,7 @@ async fn open_hold(
             )),
             holds::NotOpened::NotEnough => Refused::Conflict(Rejection::new(
                 "NOT_ENOUGH_AVAILABLE",
-                "The wallet has less available than the amount: its balance less what its open holds set aside.",
+                "The account has less available than the amount: its balance less what its open holds set aside.",
             )),
             holds::NotOpened::Store(failed) => store_failed(failed),
         })
@@ -1356,6 +1366,13 @@ async fn capture_hold(
                 format!(
                     "The hold expired at {} and is not captured. Hold the money again.",
                     hold.expires_at
+                ),
+            ))),
+            holds::Captured::NotCapturable(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_CAPTURABLE",
+                format!(
+                    "A hold on {} is released or expires and is not captured.",
+                    hold.account_type
                 ),
             ))),
             holds::Captured::NotFound => Err(hold_not_found()),
@@ -1750,7 +1767,7 @@ async fn recount_balance_row(
         written.await.map_err(store_failed)?.ok_or_else(|| {
             Refused::Conflict(Rejection::new(
                 "ACCOUNT_BALANCE_NOT_DIFFERENT",
-                "The balance row of that account is equal to the sum of its lines. Nothing was changed.",
+                "The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed.",
             ))
         })
     };
@@ -2477,6 +2494,8 @@ struct AccountBalanceDetail {
     currency: String,
     booked: i64,
     ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<AccountBalanceMismatch> for AccountBalanceDetail {
@@ -2487,6 +2506,8 @@ impl From<AccountBalanceMismatch> for AccountBalanceDetail {
             currency: mismatch.currency,
             booked: mismatch.booked,
             ledger_balance: mismatch.ledger_balance,
+            reserved: mismatch.reserved,
+            open_holds: mismatch.open_holds,
         }
     }
 }

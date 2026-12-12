@@ -400,7 +400,8 @@ pub struct NewHold {
 }
 
 impl NewHold {
-    pub const HELD: [AccountType; 1] = [AccountType::Wallet];
+    pub const HELD: [AccountType; 2] = [AccountType::Wallet, AccountType::MerchantPayables];
+    pub const CAPTURED: [AccountType; 1] = [AccountType::Wallet];
     pub const COUNTER_OF_A_WALLET: [AccountType; 2] =
         [AccountType::MerchantPayables, AccountType::FeeRevenue];
 
@@ -436,17 +437,23 @@ impl NewHold {
             && amount > 0
             && (1..=LONGEST_HOLD_SECONDS).contains(&expires_in_seconds)
             && each_account_once
-            && hold.counter_lines.iter().all(|line| {
-                line.amount > 0
-                    && Self::COUNTER_OF_A_WALLET.contains(&line.account.kind)
-                    && if line.account.kind.owned() {
-                        well_formed_number(&line.account.owner)
-                    } else {
-                        line.account.owner.is_empty()
-                    }
-            })
-            && hold.capture().is_some())
+            && hold.credits_what_its_account_allows())
         .then_some(hold)
+    }
+
+    fn credits_what_its_account_allows(&self) -> bool {
+        if !Self::CAPTURED.contains(&self.account.kind) {
+            return self.counter_lines.is_empty();
+        }
+        self.counter_lines.iter().all(|line| {
+            line.amount > 0
+                && Self::COUNTER_OF_A_WALLET.contains(&line.account.kind)
+                && if line.account.kind.owned() {
+                    well_formed_number(&line.account.owner)
+                } else {
+                    line.account.owner.is_empty()
+                }
+        }) && self.capture().is_some()
     }
 
     pub fn capture(&self) -> Option<Entry> {
@@ -597,6 +604,14 @@ impl Entry {
             return Err(NotPostable::NotBalanced);
         }
         Ok(())
+    }
+
+    pub fn taken_from_the_balance_rows(&self) -> Vec<(Account, i64)> {
+        self.changes_of_the_balance_rows()
+            .into_iter()
+            .filter(|(_, change)| *change < 0)
+            .map(|(account, change)| (account, -change))
+            .collect()
     }
 
     pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
@@ -1017,6 +1032,8 @@ pub struct AccountBalanceMismatch {
     pub currency: String,
     pub booked: i64,
     pub ledger_balance: i64,
+    pub reserved: i64,
+    pub open_holds: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

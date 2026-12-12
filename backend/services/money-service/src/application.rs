@@ -123,6 +123,7 @@ pub enum PayoutFailed {
     RecordedOtherwise,
     DebitMismatch(DebitMismatch),
     OffsetOverTheReceivable,
+    MoneyHeld,
     NotRecorded,
     StoreFailed,
     NotPosted(NotPosted),
@@ -145,6 +146,7 @@ pub enum RefundFailed {
     RefundedWhole,
     Mismatch(RefundMismatch),
     NoWalletToReceive,
+    MoneyHeld,
     MembershipNotConfirmed,
     StoreFailed,
     NotPosted(NotPosted),
@@ -551,6 +553,24 @@ pub trait Books: Send {
         &mut self,
         merchant_id: &str,
     ) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn held_back(
+        &mut self,
+        account: &crate::domain::Account,
+        amount: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+}
+
+async fn takes_what_a_hold_set_aside(
+    books: &mut impl Books,
+    entry: &Entry,
+) -> Result<bool, StoreFailed> {
+    for (account, amount) in entry.taken_from_the_balance_rows() {
+        if books.held_back(&account, amount).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub struct MoneyService<S, M, A, F> {
@@ -1064,6 +1084,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             );
             return Err(PayoutFailed::OffsetOverTheReceivable);
         }
+        if takes_what_a_hold_set_aside(books, &payout).await? {
+            info!(
+                payment_id = asked.payment_id,
+                merchant_id = asked.merchant_id,
+                "The payout of payment {} is refused, because it takes what an open hold set aside of what merchant {} is owed",
+                asked.payment_id,
+                asked.merchant_id
+            );
+            return Err(PayoutFailed::MoneyHeld);
+        }
         if !books.record(posting(&payout)?).await? {
             match books.find_entry(payout.key()).await? {
                 Some(recorded) => self.recorded_payout(recorded == payout)?,
@@ -1133,6 +1163,17 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         if !payer_valid? {
             return refused(RefundFailed::NoWalletToReceive);
+        }
+        if takes_what_a_hold_set_aside(books, &refund).await? {
+            info!(
+                payment_id = asked.payment_id,
+                refund_id = asked.refund_id,
+                merchant_id = asked.merchant_id,
+                "A refund of payment {} is refused, because it takes what an open hold set aside of what merchant {} is owed",
+                asked.payment_id,
+                asked.merchant_id
+            );
+            return Err(RefundFailed::MoneyHeld);
         }
         let event = WalletEvent::Refunded {
             request_id: refund.key().to_owned(),

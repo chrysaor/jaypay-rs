@@ -180,6 +180,8 @@ struct AccountBalanceRow {
     currency: String,
     booked: i64,
     ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
     mismatched: i64,
 }
 
@@ -685,17 +687,34 @@ impl Store for PgMoney {
             "WITH ledger AS ( \
                  SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
                  WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
+             ), held AS ( \
+                 SELECT account_type, account_owner, \
+                        sum(authorized - captured - released) AS open_holds \
+                 FROM ledger_hold WHERE status = 'OPEN' AND account_type = ANY($2) \
+                 GROUP BY account_type, account_owner \
+             ), rows AS ( \
+                 SELECT coalesce(b.account_type, l.account_type) AS account_type, \
+                        coalesce(b.account_owner, l.account_owner) AS account_owner, \
+                        coalesce(b.currency, l.currency) AS currency, \
+                        coalesce(b.booked, 0)::bigint AS booked, \
+                        coalesce(l.balance, 0)::bigint AS ledger_balance, \
+                        coalesce(b.reserved, 0)::bigint AS reserved \
+                 FROM account_balance b FULL JOIN ledger l \
+                   ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
+                  AND l.currency = b.currency \
              ) \
-             SELECT coalesce(b.account_type, l.account_type) AS account_type, \
-                    coalesce(b.account_owner, l.account_owner) AS account_owner, \
-                    coalesce(b.currency, l.currency) AS currency, \
-                    coalesce(b.booked, 0)::bigint AS booked, \
-                    coalesce(l.balance, 0)::bigint AS ledger_balance, \
+             SELECT coalesce(r.account_type, h.account_type) AS account_type, \
+                    coalesce(r.account_owner, h.account_owner) AS account_owner, \
+                    coalesce(r.currency, 'KRW') AS currency, \
+                    coalesce(r.booked, 0)::bigint AS booked, \
+                    coalesce(r.ledger_balance, 0)::bigint AS ledger_balance, \
+                    coalesce(r.reserved, 0)::bigint AS reserved, \
+                    coalesce(h.open_holds, 0)::bigint AS open_holds, \
                     count(*) OVER () AS mismatched \
-             FROM account_balance b FULL JOIN ledger l \
-               ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
-              AND l.currency = b.currency \
-             WHERE coalesce(b.booked, 0) <> coalesce(l.balance, 0) \
+             FROM rows r FULL JOIN held h \
+               ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
+             WHERE coalesce(r.booked, 0) <> coalesce(r.ledger_balance, 0) \
+                OR coalesce(r.reserved, 0) <> coalesce(h.open_holds, 0) \
              ORDER BY 1, 2, 3 \
              LIMIT $1",
         )
@@ -745,6 +764,8 @@ impl Store for PgMoney {
                     currency: row.currency,
                     booked: row.booked,
                     ledger_balance: row.ledger_balance,
+                    reserved: row.reserved,
+                    open_holds: row.open_holds,
                 })
             })
             .collect::<Result<Vec<_>, StoreFailed>>()?;
@@ -1402,17 +1423,32 @@ impl Books for PgConnection {
             return Ok(false);
         }
         for (account, booked) in entry.changes_of_the_balance_rows() {
-            sqlx::query(
+            let written = sqlx::query(
                 "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
                  ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
-                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now()",
+                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now() \
+                 WHERE EXCLUDED.booked >= 0 OR account_balance.reserved = 0 \
+                    OR account_balance.booked + EXCLUDED.booked >= account_balance.reserved",
             )
             .bind(account.kind.name())
             .bind(&account.owner)
             .bind(booked)
             .execute(&mut *self)
             .await
-            .map_err(failed)?;
+            .map_err(failed)?
+            .rows_affected();
+            if written == 0 {
+                error!(
+                    entry_key = entry.key(),
+                    account_type = account.kind.name(),
+                    account_owner = account.owner,
+                    "The entry {} is not recorded, because it takes what an open hold set aside of the account {} of {}",
+                    entry.key(),
+                    account.kind.name(),
+                    account.owner
+                );
+                return Err(StoreFailed);
+            }
         }
         for line in entry.lines() {
             sqlx::query(
@@ -1622,6 +1658,20 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {
+        let held: Option<bool> = sqlx::query_scalar(
+            "SELECT reserved > 0 AND booked - $3 < reserved FROM account_balance \
+             WHERE account_type = $1 AND account_owner = $2 FOR UPDATE",
+        )
+        .bind(account.kind.name())
+        .bind(&account.owner)
+        .bind(amount)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(held == Some(true))
     }
 
     async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {
