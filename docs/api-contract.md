@@ -73,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
+| money-service | GET | `/ledger/commands/{scope}/{businessId}` |
 | money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
@@ -1255,6 +1256,26 @@ Response body: `list of object`
 | `[].membershipId` | `string, null` |
 | `[].openedAt` | `string` |
 | `[].requestId` | `string` |
+
+### GET `/ledger/commands/{scope}/{businessId}`
+
+`GET /ledger/commands/{scope}/{businessId}` answers what the ledger recorded for one command, so that a caller that lost the answer, because a process or the network died after the commit, learns the result without sending the command again. The gateway does not route it. Only the services that `backend/libs/common/callers.json` names for it may ask. Any other caller gets 403: `CALLER_NOT_ALLOWED` where identities are proven, `SERVICE_NOT_NAMED` or `COMMANDS_NOT_FOR_THIS_SERVICE` where they are declared. A service asks only for its own commands: a command recorded with another caller, a service or a member of staff, is refused with 403 `COMMAND_OF_ANOTHER_CALLER`. `scope` is the name of a scope of `ledger_command`: `CHANGE` for a change of a wallet under its request id, and `REVERSAL`, `PAYOUT`, `PAYOUT_CONFIRMATION`, `TRANSFER_CONFIRMATION`, `PAYMENT_REFUND`, `BANK_CLAIM_ANSWER`, `BANK_CLAIM_PAID_TWICE`, `BANK_CLAIM_RECOVERY`, `ADJUSTMENT`, `DIRECT_TOP_UP_SETTLEMENT`, `HOLD` and `HOLD_END`. Another scope, or a business id that is not 1 to 200 letters, digits, `-`, `_` or `:`, is refused with 400 `INVALID_COMMAND_IDENTITY`. A command the ledger holds no record of is answered 200 with `known` false and no other field. `known` false says only that no record is committed when the question is read. It is not a final answer: the command may still be on its way or inside a transaction that has not committed, and a command committed before release 0.18.0 has no record, because `ledger_command` began then. A caller never takes `known` false for a failure. It sends the same command again under the same identity, which answers the first result when the command was applied, applies it once when it was not, and moves nothing twice. A record is kept for good, see decision 0118. The answer of a scope is only that scope: a payment voided later still answers `SUCCEEDED` under `CHANGE`, and the void is the record under `REVERSAL` with the same business id.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `scope` | string | yes |
+| `businessId` | string | yes |
+| `known` | boolean | yes |
+| `operation` | string | no |
+| `caller` | string | no |
+| `result` | string | no |
+| `entryKeys` | list of string | no |
+| `recordedAt` | instant | no |
+| `resultAt` | instant | no |
 
 ### GET `/ledger/holds/{holdKey}`
 

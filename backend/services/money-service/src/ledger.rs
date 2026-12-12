@@ -34,40 +34,44 @@ pub enum Operation {
     HoldExpire,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    Change,
-    Reversal,
-    Payout,
-    PayoutConfirmation,
-    TransferConfirmation,
-    PaymentRefund,
-    BankClaimAnswer,
-    BankClaimPaidTwice,
-    BankClaimRecovery,
-    Adjustment,
-    DirectTopUpSettlement,
-    Hold,
-    HoldEnd,
+macro_rules! scopes {
+    ($($scope:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Scope {
+            $($scope),+
+        }
+
+        impl Scope {
+            pub const ALL: &'static [Self] = &[$(Self::$scope),+];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$scope => $name),+
+                }
+            }
+        }
+    };
+}
+
+scopes! {
+    Change => "CHANGE",
+    Reversal => "REVERSAL",
+    Payout => "PAYOUT",
+    PayoutConfirmation => "PAYOUT_CONFIRMATION",
+    TransferConfirmation => "TRANSFER_CONFIRMATION",
+    PaymentRefund => "PAYMENT_REFUND",
+    BankClaimAnswer => "BANK_CLAIM_ANSWER",
+    BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+    BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+    Adjustment => "ADJUSTMENT",
+    DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+    Hold => "HOLD",
+    HoldEnd => "HOLD_END",
 }
 
 impl Scope {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Change => "CHANGE",
-            Self::Reversal => "REVERSAL",
-            Self::Payout => "PAYOUT",
-            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
-            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
-            Self::PaymentRefund => "PAYMENT_REFUND",
-            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
-            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
-            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
-            Self::Adjustment => "ADJUSTMENT",
-            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
-            Self::Hold => "HOLD",
-            Self::HoldEnd => "HOLD_END",
-        }
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|scope| scope.name() == name)
     }
 }
 
@@ -374,6 +378,15 @@ pub struct Recorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_scope_is_found_by_its_name_and_no_other_name_finds_one() {
+        for scope in Scope::ALL {
+            assert_eq!(Scope::named(scope.name()), Some(*scope));
+        }
+        assert_eq!(Scope::named("WALLET"), None);
+        assert_eq!(Scope::named("change"), None);
+    }
 
     fn payee(merchant_id: &str, fee: i64) -> Payee {
         Payee {

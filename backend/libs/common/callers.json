@@ -23,6 +23,7 @@
     "POST /ledger/payouts": ["payment-service"],
     "POST /ledger/payouts/confirm": ["payment-service"],
     "GET /ledger/reconciliation": ["payment-service"],
+    "GET /ledger/commands/{scope}/{businessId}": ["payment-service", "remittance-service"],
     "GET /ledger/merchants": ["payment-service"],
     "POST /ledger/transfers/confirm": ["remittance-service"],
     "POST /ledger/refunds": ["payment-service"],

@@ -106,6 +106,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/commands/{scope}/{businessId}", get(command_of))
         .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
@@ -2790,6 +2791,63 @@ async fn merchant_ledgers(
         let page = merchant_ledger_page(&asked)?;
         let ledgers = money.merchant_ledgers(&page).await?;
         Ok(MerchantLedgersDetail::from(ledgers))
+    };
+    answered(uri.path(), answer.await)
+}
+
+const COMMANDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "COMMANDS_NOT_FOR_THIS_SERVICE",
+    message: "Only a service that sends commands to the ledger asks for their results.",
+};
+
+const COMMAND_OF_ANOTHER_CALLER: Refusal = Refusal {
+    error: "COMMAND_OF_ANOTHER_CALLER",
+    message: "Another caller sent this command. A service asks only for the results of its own commands.",
+};
+
+async fn command_of(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path((scope, business_id)): Path<(String, String)>,
+) -> Response {
+    use crate::adapter::commands;
+
+    let answer = async {
+        let Some(caller) = service_named(&headers) else {
+            return Err(Refused::Answered(Box::new(
+                SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+            )));
+        };
+        if !may_call(
+            crate::NAME,
+            "GET /ledger/commands/{scope}/{businessId}",
+            caller,
+        ) {
+            return Err(Refused::Answered(Box::new(
+                COMMANDS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+            )));
+        }
+        let scope = crate::ledger::Scope::named(&scope)
+            .filter(|_| commands::a_business_id_the_ledger_can_hold(&business_id))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_COMMAND_IDENTITY",
+                    format!(
+                        "Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to {} letters, digits, '-', '_' or ':'.",
+                        commands::LONGEST_BUSINESS_ID
+                    ),
+                ))
+            })?;
+        let answer = commands::of(money.store().pool(), scope, &business_id)
+            .await
+            .map_err(store_failed)?;
+        if answer.sent_by_another(caller) {
+            return Err(Refused::Answered(Box::new(
+                COMMAND_OF_ANOTHER_CALLER.answer(StatusCode::FORBIDDEN),
+            )));
+        }
+        Ok(answer)
     };
     answered(uri.path(), answer.await)
 }

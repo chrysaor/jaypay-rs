@@ -37,6 +37,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CANCEL_BY_ANOTHER` | 403 | every service | Only the staff member who made the request cancels it. Refuse it instead. | Do not send it again as the same caller. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
 | `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
+| `COMMANDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that sends commands to the ledger asks for their results. | Do not send it again as the same caller. |
+| `COMMAND_OF_ANOTHER_CALLER` | 403 | money-service | Another caller sent this command. A service asks only for the results of its own commands. | Do not send it again as the same caller. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -75,6 +77,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_APPROVAL_STATUS` | 400 | every service, payment-service | Send the status WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED or OVERTAKEN, or none for the open requests. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ACCOUNT` | 400 | banking-service, remittance-service | Send the bank name and account number of the … account. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ANSWER` | 400 | money-service | Send bankPaid true when the bank paid the transfer, false when it did not. | Change the request. The same request gets the same answer. |
+| `INVALID_COMMAND_IDENTITY` | 400 | money-service | Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to … letters, digits, '-', '_' or ':'. | Change the request. The same request gets the same answer. |
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
 | `INVALID_EXPECTED_REFUNDABLE_AMOUNT` | 400 | payment-service | Send the expectedRefundableAmount as a whole number from 0 to …. | Change the request. The same request gets the same answer. |
