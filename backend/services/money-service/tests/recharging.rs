@@ -1,11 +1,20 @@
 mod support;
 
+use std::time::Duration;
+
 use money_service::{
-    application::{TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up, need_review},
+    application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up, need_review},
     domain::ChangeStatus,
 };
 use serde_json::Value;
 use support::{Money, new_member, new_request_id};
+
+const HOLD_REFUSED_CHARGE: TopUpStep = TopUpStep::Hold(Held::RefusedCharge);
+const HOLD_REFUND_UNCONFIRMED: TopUpStep = TopUpStep::Hold(Held::RefundUnconfirmed);
+const CREDIT_REFUSED_CHARGE: TopUpStep = TopUpStep::CreditHeld(Held::RefusedCharge);
+const CREDIT_REFUND_UNCONFIRMED: TopUpStep = TopUpStep::CreditHeld(Held::RefundUnconfirmed);
+const RELEASE_REFUSED_CHARGE: TopUpStep = TopUpStep::Release(Held::RefusedCharge);
+const RELEASE_REFUND_UNCONFIRMED: TopUpStep = TopUpStep::Release(Held::RefundUnconfirmed);
 
 async fn requested(money: &Money, member: &str, amount: i64) -> String {
     let request_id = format!("recharge-{}", new_request_id());
@@ -22,10 +31,10 @@ async fn requested(money: &Money, member: &str, amount: i64) -> String {
     request_id
 }
 
-async fn status_of(money: &Money, request_id: &str) -> String {
+async fn status_of(money: &Money, request_id: &str) -> Option<String> {
     sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
         .bind(request_id)
-        .fetch_one(money.database.pool())
+        .fetch_optional(money.database.pool())
         .await
         .unwrap()
 }
@@ -48,14 +57,18 @@ async fn carry(
     answer
 }
 
-fn status(answer: &TopUpAnswer) -> (&'static str, ChangeStatus) {
+fn status(answer: &TopUpAnswer) -> (&'static str, Option<ChangeStatus>) {
     match answer {
-        TopUpAnswer::Now(change) => ("now", change.status),
-        TopUpAnswer::Before(change) => ("before", change.status),
-        TopUpAnswer::Refused(change) => ("refused", change.status),
-        TopUpAnswer::OtherContent(change) => ("other content", change.status),
-        TopUpAnswer::Unknown => panic!("{answer:?}"),
+        TopUpAnswer::Now(change) => ("now", Some(change.status)),
+        TopUpAnswer::Before(change) => ("before", Some(change.status)),
+        TopUpAnswer::Refused(change) => ("refused", Some(change.status)),
+        TopUpAnswer::OtherContent(change) => ("other content", Some(change.status)),
+        TopUpAnswer::Unknown => ("unknown", None),
     }
+}
+
+fn statuses(answers: &[TopUpAnswer]) -> Vec<(&'static str, Option<ChangeStatus>)> {
+    answers.iter().map(status).collect()
 }
 
 async fn suspense(money: &Money) -> Value {
@@ -81,7 +94,7 @@ async fn a_top_up_the_bank_confirmed_moves_money_from_the_bank_into_the_wallet_o
     assert_eq!(change.membership_id, member);
     assert_eq!(change.amount, 700);
     assert_eq!(change.status, ChangeStatus::Succeeded);
-    assert_eq!(status(&second), ("before", ChangeStatus::Succeeded));
+    assert_eq!(status(&second), ("before", Some(ChangeStatus::Succeeded)));
     assert_eq!(money.balance_of(&member).await, 700);
     let after = money.reconciliation().await;
     for (account, moved) in [
@@ -96,48 +109,105 @@ async fn a_top_up_the_bank_confirmed_moves_money_from_the_bank_into_the_wallet_o
             "{account}"
         );
     }
-    assert_eq!(status_of(&money, &request_id).await, "SUCCEEDED");
+    assert_eq!(
+        status_of(&money, &request_id).await.as_deref(),
+        Some("SUCCEEDED")
+    );
 }
 
 #[tokio::test]
-async fn the_ledger_takes_a_top_up_it_never_saw_from_its_command_and_releases_nothing_it_never_held()
- {
+async fn the_ledger_takes_a_top_up_it_never_saw_only_from_a_command_that_fits_a_new_top_up() {
     let money = Money::start().await;
     let credited_member = new_member();
-    let credited = format!("recharge-{}", new_request_id());
-    let voided = format!("recharge-{}", new_request_id());
-    let held = format!("recharge-{}", new_request_id());
-    let released = format!("recharge-{}", new_request_id());
+    let taken: Vec<String> = (0..3)
+        .map(|_| format!("recharge-{}", new_request_id()))
+        .collect();
+    let not_taken: Vec<String> = (0..3)
+        .map(|_| format!("recharge-{}", new_request_id()))
+        .collect();
 
     let answers = [
-        carry(&money, TopUpStep::Credit, &credited, &credited_member, 700).await,
-        carry(&money, TopUpStep::Void, &voided, &new_member(), 700).await,
-        carry(&money, TopUpStep::Hold, &held, &new_member(), 700).await,
+        carry(&money, TopUpStep::Credit, &taken[0], &credited_member, 700).await,
+        carry(&money, TopUpStep::Void, &taken[1], &new_member(), 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &taken[2], &new_member(), 700).await,
+        carry(
+            &money,
+            HOLD_REFUND_UNCONFIRMED,
+            &not_taken[0],
+            &new_member(),
+            700,
+        )
+        .await,
+        carry(
+            &money,
+            CREDIT_REFUSED_CHARGE,
+            &not_taken[1],
+            &new_member(),
+            700,
+        )
+        .await,
+        carry(
+            &money,
+            RELEASE_REFUND_UNCONFIRMED,
+            &not_taken[2],
+            &new_member(),
+            700,
+        )
+        .await,
     ];
-    let unknown = carry(&money, TopUpStep::Release, &released, &new_member(), 700).await;
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::Succeeded),
-            ("now", ChangeStatus::Failed),
-            ("now", ChangeStatus::ChargeRefusedButMoved),
+            ("now", Some(ChangeStatus::Succeeded)),
+            ("now", Some(ChangeStatus::Failed)),
+            ("now", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("unknown", None),
+            ("unknown", None),
+            ("unknown", None),
         ]
     );
-    assert_eq!(unknown, TopUpAnswer::Unknown);
     assert_eq!(money.balance_of(&credited_member).await, 700);
     assert_eq!(suspense(&money).await["balance"], 700);
-    let found: Option<String> =
-        sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
-            .bind(&released)
-            .fetch_optional(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(found, None);
+    for request_id in &not_taken {
+        assert_eq!(status_of(&money, request_id).await, None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_commands_for_a_top_up_the_ledger_never_saw_wait_for_each_other_and_agree() {
+    let money = Money::start().await;
+    let member = new_member();
+    let request_id = format!("recharge-{}", new_request_id());
+    let command = TopUpCommand::new(TopUpStep::Credit, &request_id, &member, 700);
+
+    let mut first = money.database.pool().begin().await.unwrap();
+    let answered_first = carry_top_up(&mut *first, &command).await.unwrap();
+    let pool = money.database.pool().clone();
+    let second = tokio::spawn(async move {
+        let mut transaction = pool.begin().await.unwrap();
+        let answer = carry_top_up(&mut *transaction, &command).await.unwrap();
+        transaction.commit().await.unwrap();
+        answer
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let waited = !second.is_finished();
+    first.commit().await.unwrap();
+    let answered_second = second.await.unwrap();
+
+    assert!(waited);
+    assert_eq!(
+        statuses(&[answered_first, answered_second]),
+        [
+            ("now", Some(ChangeStatus::Succeeded)),
+            ("before", Some(ChangeStatus::Succeeded)),
+        ]
+    );
+    assert_eq!(money.balance_of(&member).await, 700);
 }
 
 #[tokio::test]
-async fn a_voided_top_up_moves_no_money_and_is_not_credited_later() {
+async fn a_voided_top_up_moves_no_money_and_is_not_credited_or_released_later() {
     let money = Money::start().await;
     let member = new_member();
     let request_id = requested(&money, &member, 700).await;
@@ -146,25 +216,37 @@ async fn a_voided_top_up_moves_no_money_and_is_not_credited_later() {
         carry(&money, TopUpStep::Void, &request_id, &member, 700).await,
         carry(&money, TopUpStep::Void, &request_id, &member, 700).await,
         carry(&money, TopUpStep::Credit, &request_id, &member, 700).await,
-        carry(&money, TopUpStep::Release, &request_id, &member, 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &request_id, &member, 700).await,
+        carry(
+            &money,
+            RELEASE_REFUND_UNCONFIRMED,
+            &request_id,
+            &member,
+            700,
+        )
+        .await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::Failed),
-            ("before", ChangeStatus::Failed),
-            ("refused", ChangeStatus::Failed),
-            ("refused", ChangeStatus::Failed),
+            ("now", Some(ChangeStatus::Failed)),
+            ("before", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
         ]
     );
     assert_eq!(money.balance_of(&member).await, 0);
-    assert_eq!(status_of(&money, &request_id).await, "FAILED");
+    assert_eq!(
+        status_of(&money, &request_id).await.as_deref(),
+        Some("FAILED")
+    );
     assert_eq!(money.reconciliation().await["bank"], 0);
 }
 
 #[tokio::test]
-async fn a_credited_top_up_is_not_voided_held_or_released_later() {
+async fn a_credited_top_up_is_not_voided_held_released_or_credited_from_a_hold_later() {
     let money = Money::start().await;
     let member = new_member();
     let request_id = requested(&money, &member, 700).await;
@@ -172,21 +254,22 @@ async fn a_credited_top_up_is_not_voided_held_or_released_later() {
 
     let answers = [
         carry(&money, TopUpStep::Void, &request_id, &member, 700).await,
-        carry(&money, TopUpStep::Hold, &request_id, &member, 700).await,
-        carry(&money, TopUpStep::Release, &request_id, &member, 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &request_id, &member, 700).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &request_id, &member, 700).await,
+        carry(&money, RELEASE_REFUSED_CHARGE, &request_id, &member, 700).await,
+        carry(&money, CREDIT_REFUSED_CHARGE, &request_id, &member, 700).await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
-        [("refused", ChangeStatus::Succeeded); 3]
+        statuses(&answers),
+        [("refused", Some(ChangeStatus::Succeeded)); 5]
     );
     assert_eq!(money.balance_of(&member).await, 700);
     assert_eq!(suspense(&money).await["balance"], 0);
 }
 
 #[tokio::test]
-async fn a_hold_keeps_the_amount_in_suspense_as_a_refund_unconfirmed_after_a_void_and_as_a_refused_charge_before()
- {
+async fn each_hold_keeps_the_amount_in_suspense_only_from_the_state_it_names() {
     let money = Money::start().await;
     let member = new_member();
     let pending = requested(&money, &member, 700).await;
@@ -194,23 +277,33 @@ async fn a_hold_keeps_the_amount_in_suspense_as_a_refund_unconfirmed_after_a_voi
     carry(&money, TopUpStep::Void, &voided, &member, 300).await;
 
     let answers = [
-        carry(&money, TopUpStep::Hold, &pending, &member, 700).await,
-        carry(&money, TopUpStep::Hold, &pending, &member, 700).await,
-        carry(&money, TopUpStep::Hold, &voided, &member, 300).await,
-        carry(&money, TopUpStep::Hold, &voided, &member, 300).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &pending, &member, 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &voided, &member, 300).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &pending, &member, 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &pending, &member, 700).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &voided, &member, 300).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &voided, &member, 300).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &pending, &member, 700).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &voided, &member, 300).await,
         carry(&money, TopUpStep::Void, &voided, &member, 300).await,
         carry(&money, TopUpStep::Void, &pending, &member, 700).await,
+        carry(&money, TopUpStep::Credit, &pending, &member, 700).await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::ChargeRefusedButMoved),
-            ("before", ChangeStatus::ChargeRefusedButMoved),
-            ("now", ChangeStatus::RollbackUnconfirmed),
-            ("before", ChangeStatus::RollbackUnconfirmed),
-            ("before", ChangeStatus::RollbackUnconfirmed),
-            ("refused", ChangeStatus::ChargeRefusedButMoved),
+            ("refused", Some(ChangeStatus::Pending)),
+            ("refused", Some(ChangeStatus::Failed)),
+            ("now", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("before", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("now", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("before", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("refused", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("refused", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("before", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("refused", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("refused", Some(ChangeStatus::ChargeRefusedButMoved)),
         ]
     );
     let held = suspense(&money).await;
@@ -218,45 +311,52 @@ async fn a_hold_keeps_the_amount_in_suspense_as_a_refund_unconfirmed_after_a_voi
     assert_eq!(held["items"], 2, "{held}");
     assert_eq!(money.balance_of(&member).await, 0);
     let (_, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
-    let mut statuses: Vec<&str> = top_ups
+    let mut listed: Vec<&str> = top_ups
         .as_array()
         .unwrap()
         .iter()
         .map(|top_up| top_up["status"].as_str().unwrap())
         .collect();
-    statuses.sort_unstable();
-    assert_eq!(
-        statuses,
-        ["CHARGE_REFUSED_BUT_MOVED", "ROLLBACK_UNCONFIRMED"]
-    );
+    listed.sort_unstable();
+    assert_eq!(listed, ["CHARGE_REFUSED_BUT_MOVED", "ROLLBACK_UNCONFIRMED"]);
 }
 
 #[tokio::test]
-async fn a_held_top_up_is_released_once_and_is_not_held_again_or_credited_after() {
+async fn a_held_top_up_is_released_once_from_the_hold_it_names_and_is_not_held_again_or_credited_after()
+ {
     let money = Money::start().await;
     let member = new_member();
     let held = requested(&money, &member, 700).await;
     let only_voided = requested(&money, &member, 700).await;
     carry(&money, TopUpStep::Void, &held, &member, 700).await;
     carry(&money, TopUpStep::Void, &only_voided, &member, 700).await;
-    carry(&money, TopUpStep::Hold, &held, &member, 700).await;
+    carry(&money, HOLD_REFUND_UNCONFIRMED, &held, &member, 700).await;
 
     let answers = [
-        carry(&money, TopUpStep::Release, &held, &member, 700).await,
-        carry(&money, TopUpStep::Release, &held, &member, 700).await,
-        carry(&money, TopUpStep::Hold, &held, &member, 700).await,
-        carry(&money, TopUpStep::Credit, &held, &member, 700).await,
-        carry(&money, TopUpStep::Release, &only_voided, &member, 700).await,
+        carry(&money, RELEASE_REFUSED_CHARGE, &held, &member, 700).await,
+        carry(&money, RELEASE_REFUND_UNCONFIRMED, &held, &member, 700).await,
+        carry(&money, RELEASE_REFUND_UNCONFIRMED, &held, &member, 700).await,
+        carry(&money, HOLD_REFUND_UNCONFIRMED, &held, &member, 700).await,
+        carry(&money, CREDIT_REFUND_UNCONFIRMED, &held, &member, 700).await,
+        carry(
+            &money,
+            RELEASE_REFUND_UNCONFIRMED,
+            &only_voided,
+            &member,
+            700,
+        )
+        .await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::Failed),
-            ("before", ChangeStatus::Failed),
-            ("refused", ChangeStatus::Failed),
-            ("refused", ChangeStatus::Failed),
-            ("refused", ChangeStatus::Failed),
+            ("refused", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("now", Some(ChangeStatus::Failed)),
+            ("before", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
+            ("refused", Some(ChangeStatus::Failed)),
         ]
     );
     let released = suspense(&money).await;
@@ -267,29 +367,62 @@ async fn a_held_top_up_is_released_once_and_is_not_held_again_or_credited_after(
 }
 
 #[tokio::test]
-async fn a_held_top_up_that_is_credited_leaves_the_suspense_and_reaches_the_wallet_once() {
+async fn a_held_top_up_reaches_the_wallet_only_by_a_credit_of_its_hold_and_leaves_the_suspense_once()
+ {
     let money = Money::start().await;
     let member = new_member();
     let refund_unconfirmed = requested(&money, &member, 700).await;
     let refused_charge = requested(&money, &member, 300).await;
     carry(&money, TopUpStep::Void, &refund_unconfirmed, &member, 700).await;
-    carry(&money, TopUpStep::Hold, &refund_unconfirmed, &member, 700).await;
-    carry(&money, TopUpStep::Hold, &refused_charge, &member, 300).await;
+    carry(
+        &money,
+        HOLD_REFUND_UNCONFIRMED,
+        &refund_unconfirmed,
+        &member,
+        700,
+    )
+    .await;
+    carry(&money, HOLD_REFUSED_CHARGE, &refused_charge, &member, 300).await;
 
     let answers = [
-        carry(&money, TopUpStep::Credit, &refund_unconfirmed, &member, 700).await,
         carry(&money, TopUpStep::Credit, &refused_charge, &member, 300).await,
-        carry(&money, TopUpStep::Credit, &refused_charge, &member, 300).await,
-        carry(&money, TopUpStep::Release, &refused_charge, &member, 300).await,
+        carry(
+            &money,
+            CREDIT_REFUND_UNCONFIRMED,
+            &refused_charge,
+            &member,
+            300,
+        )
+        .await,
+        carry(
+            &money,
+            CREDIT_REFUND_UNCONFIRMED,
+            &refund_unconfirmed,
+            &member,
+            700,
+        )
+        .await,
+        carry(&money, CREDIT_REFUSED_CHARGE, &refused_charge, &member, 300).await,
+        carry(&money, CREDIT_REFUSED_CHARGE, &refused_charge, &member, 300).await,
+        carry(
+            &money,
+            RELEASE_REFUSED_CHARGE,
+            &refused_charge,
+            &member,
+            300,
+        )
+        .await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::Succeeded),
-            ("now", ChangeStatus::Succeeded),
-            ("before", ChangeStatus::Succeeded),
-            ("refused", ChangeStatus::Succeeded),
+            ("refused", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("refused", Some(ChangeStatus::ChargeRefusedButMoved)),
+            ("now", Some(ChangeStatus::Succeeded)),
+            ("now", Some(ChangeStatus::Succeeded)),
+            ("before", Some(ChangeStatus::Succeeded)),
+            ("refused", Some(ChangeStatus::Succeeded)),
         ]
     );
     assert_eq!(money.balance_of(&member).await, 1000);
@@ -316,15 +449,18 @@ async fn a_command_with_another_member_or_amount_under_the_identity_of_a_top_up_
         carry(&money, TopUpStep::Credit, &request_id, &member, 701).await,
         carry(&money, TopUpStep::Credit, &request_id, &new_member(), 700).await,
         carry(&money, TopUpStep::Void, &request_id, &member, 1).await,
-        carry(&money, TopUpStep::Hold, &request_id, &member, 1).await,
-        carry(&money, TopUpStep::Release, &request_id, &member, 1).await,
+        carry(&money, HOLD_REFUSED_CHARGE, &request_id, &member, 1).await,
+        carry(&money, RELEASE_REFUND_UNCONFIRMED, &request_id, &member, 1).await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
-        [("other content", ChangeStatus::Pending); 5]
+        statuses(&answers),
+        [("other content", Some(ChangeStatus::Pending)); 5]
     );
-    assert_eq!(status_of(&money, &request_id).await, "PENDING");
+    assert_eq!(
+        status_of(&money, &request_id).await.as_deref(),
+        Some("PENDING")
+    );
     assert_eq!(money.balance_of(&member).await, 0);
     assert_eq!(money.reconciliation().await["bank"], 0);
 }
@@ -343,7 +479,7 @@ async fn review(money: &Money, request_id: &str, member: &str, amount: i64) -> T
     let mut transaction = money.database.pool().begin().await.unwrap();
     let answer = need_review(
         &mut *transaction,
-        &TopUpCommand::new(TopUpStep::Hold, request_id, member, amount),
+        &TopUpCommand::new(HOLD_REFUND_UNCONFIRMED, request_id, member, amount),
         5,
         "The bank refused the refund",
     )
@@ -360,6 +496,7 @@ async fn a_top_up_that_needs_review_is_held_first_and_one_the_ledger_refuses_to_
     let member = new_member();
     let voided = requested(&money, &member, 700).await;
     let credited = requested(&money, &member, 700).await;
+    let pending = requested(&money, &member, 700).await;
     carry(&money, TopUpStep::Void, &voided, &member, 700).await;
     carry(&money, TopUpStep::Credit, &credited, &member, 700).await;
 
@@ -367,18 +504,21 @@ async fn a_top_up_that_needs_review_is_held_first_and_one_the_ledger_refuses_to_
         review(&money, &voided, &member, 700).await,
         review(&money, &voided, &member, 700).await,
         review(&money, &credited, &member, 700).await,
+        review(&money, &pending, &member, 700).await,
     ];
 
     assert_eq!(
-        answers.iter().map(status).collect::<Vec<_>>(),
+        statuses(&answers),
         [
-            ("now", ChangeStatus::RollbackUnconfirmed),
-            ("before", ChangeStatus::RollbackUnconfirmed),
-            ("refused", ChangeStatus::Succeeded),
+            ("now", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("before", Some(ChangeStatus::RollbackUnconfirmed)),
+            ("refused", Some(ChangeStatus::Succeeded)),
+            ("refused", Some(ChangeStatus::Pending)),
         ]
     );
     assert!(review_needed(&money, &voided).await);
     assert!(!review_needed(&money, &credited).await);
+    assert!(!review_needed(&money, &pending).await);
     assert_eq!(suspense(&money).await["balance"], 700);
 }
 
@@ -400,7 +540,11 @@ async fn a_top_up_credited_in_a_transaction_that_rolls_back_leaves_no_trace() {
     }
     transaction.rollback().await.unwrap();
 
-    assert_eq!(status_of(&money, &request_id).await, "PENDING");
+    assert_eq!(
+        status_of(&money, &request_id).await.as_deref(),
+        Some("PENDING")
+    );
+    assert_eq!(status_of(&money, &never_seen).await, None);
     assert_eq!(money.balance_of(&member).await, 0);
     assert_eq!(money.reconciliation().await["bank"], 0);
     assert!(matches!(
@@ -434,9 +578,9 @@ async fn a_top_up_has_one_record_of_its_command_that_follows_its_result_and_name
     carry(&money, TopUpStep::Credit, &credited, &member, 700).await;
     carry(&money, TopUpStep::Void, &held, &member, 700).await;
     let voided = command_of(&money, &held).await;
-    carry(&money, TopUpStep::Hold, &held, &member, 700).await;
+    carry(&money, HOLD_REFUND_UNCONFIRMED, &held, &member, 700).await;
     let in_suspense = command_of(&money, &held).await;
-    carry(&money, TopUpStep::Release, &held, &member, 700).await;
+    carry(&money, RELEASE_REFUND_UNCONFIRMED, &held, &member, 700).await;
 
     let by_the_flow = Some("money-service".to_owned());
     assert_eq!(

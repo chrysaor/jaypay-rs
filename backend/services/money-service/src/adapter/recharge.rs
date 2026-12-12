@@ -20,7 +20,7 @@ use crate::{
         membership::MembershipService,
     },
     application::{
-        Members, TopUpAnswer, TopUpCommand, TopUpStep, Unrecorded, carry_top_up, need_review,
+        Held, Members, TopUpAnswer, TopUpCommand, TopUpStep, Unrecorded, carry_top_up, need_review,
     },
     domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
 };
@@ -460,18 +460,24 @@ impl Recharge {
                 }
             }
             RechargeEffect::HoldInSuspense { order } => {
-                error!(
-                    recharge_id = order.recharge_id,
-                    "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
-                );
-                let held = carry_top_up(connection, &ledger(TopUpStep::Hold, &order)).await?;
+                let held = carry_top_up(
+                    connection,
+                    &ledger(TopUpStep::Hold(Held::RefundUnconfirmed), &order),
+                )
+                .await?;
+                if let TopUpAnswer::Now(_) = held {
+                    error!(
+                        recharge_id = order.recharge_id,
+                        "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
+                    );
+                }
                 not_carried(&order, &held, "hold in suspense");
             }
             RechargeEffect::HoldRefusedCharge { order } => {
                 let recharge_id = &order.recharge_id;
                 let held = need_review(
                     connection,
-                    &ledger(TopUpStep::Hold, &order),
+                    &ledger(TopUpStep::Hold(Held::RefusedCharge), &order),
                     0,
                     crate::domain::CHARGE_REFUSED_BUT_MOVED,
                 )
@@ -485,8 +491,11 @@ impl Recharge {
                 not_carried(&order, &held, "hold the refused charge");
             }
             RechargeEffect::ReleaseFromSuspense { order } => {
-                let released =
-                    carry_top_up(connection, &ledger(TopUpStep::Release, &order)).await?;
+                let released = carry_top_up(
+                    connection,
+                    &ledger(TopUpStep::Release(Held::RefundUnconfirmed), &order),
+                )
+                .await?;
                 if let TopUpAnswer::Now(_) = released {
                     info!(
                         recharge_id = order.recharge_id,
@@ -500,17 +509,19 @@ impl Recharge {
                 attempts,
                 error: asked,
             } => {
-                error!(
-                    recharge_id = order.recharge_id,
-                    "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
-                );
                 let held = need_review(
                     connection,
-                    &ledger(TopUpStep::Hold, &order),
+                    &ledger(TopUpStep::Hold(Held::RefundUnconfirmed), &order),
                     attempts,
                     asked.error(),
                 )
                 .await?;
+                if matches!(held, TopUpAnswer::Now(_) | TopUpAnswer::Before(_)) {
+                    error!(
+                        recharge_id = order.recharge_id,
+                        "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
+                    );
+                }
                 not_carried(&order, &held, "hold for review");
             }
         }

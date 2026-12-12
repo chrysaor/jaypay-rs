@@ -1695,10 +1695,11 @@ async fn settle_review<W: Work>(
     work: &mut W,
     change: &WalletChange,
     resolution: Resolution,
-) -> Result<(), Unrecorded> {
+) -> Result<(), ReviewFailed> {
+    let held = Held::of(change.status).ok_or(ReviewFailed::NotInReview)?;
     let step = match resolution {
-        Resolution::Refunded => TopUpStep::Release,
-        Resolution::Charged => TopUpStep::Credit,
+        Resolution::Refunded => TopUpStep::Release(held),
+        Resolution::Charged => TopUpStep::CreditHeld(held),
     };
     let command = TopUpCommand::new(
         step,
@@ -1714,7 +1715,7 @@ async fn settle_review<W: Work>(
                 ?other,
                 "A recharge in review was not settled as resolved"
             );
-            Err(Unrecorded::Store)
+            Err(ReviewFailed::NotInReview)
         }
     }
 }
@@ -1754,11 +1755,35 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedReq
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    RefusedCharge,
+    RefundUnconfirmed,
+}
+
+impl Held {
+    fn status(self) -> ChangeStatus {
+        match self {
+            Self::RefusedCharge => ChangeStatus::ChargeRefusedButMoved,
+            Self::RefundUnconfirmed => ChangeStatus::RollbackUnconfirmed,
+        }
+    }
+
+    pub fn of(status: ChangeStatus) -> Option<Self> {
+        match status {
+            ChangeStatus::ChargeRefusedButMoved => Some(Self::RefusedCharge),
+            ChangeStatus::RollbackUnconfirmed => Some(Self::RefundUnconfirmed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpStep {
     Credit,
     Void,
-    Hold,
-    Release,
+    Hold(Held),
+    CreditHeld(Held),
+    Release(Held),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1819,17 +1844,28 @@ fn top_up_rule(step: TopUpStep, status: ChangeStatus, released_before: bool) -> 
         (T::Credit, S::Pending) => Move(TopUpMove::Credit {
             from_suspense: false,
         }),
-        (T::Credit, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Move(TopUpMove::Credit {
-            from_suspense: true,
-        }),
         (T::Credit, S::Succeeded) => Before,
         (T::Void, S::Pending) => Move(TopUpMove::Void),
         (T::Void, S::Failed | S::RollbackUnconfirmed) => Before,
-        (T::Hold, S::Pending) => Move(TopUpMove::Hold(S::ChargeRefusedButMoved)),
-        (T::Hold, S::Failed) if !released_before => Move(TopUpMove::Hold(S::RollbackUnconfirmed)),
-        (T::Hold, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Before,
-        (T::Release, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Move(TopUpMove::Release),
-        (T::Release, S::Failed) if released_before => Before,
+        (T::Hold(Held::RefusedCharge), S::Pending) => {
+            Move(TopUpMove::Hold(S::ChargeRefusedButMoved))
+        }
+        (T::Hold(Held::RefundUnconfirmed), S::Failed) if !released_before => {
+            Move(TopUpMove::Hold(S::RollbackUnconfirmed))
+        }
+        (T::Hold(held) | T::CreditHeld(held) | T::Release(held), status)
+            if status == held.status() =>
+        {
+            match step {
+                T::Hold(_) => Before,
+                T::CreditHeld(_) => Move(TopUpMove::Credit {
+                    from_suspense: true,
+                }),
+                _ => Move(TopUpMove::Release),
+            }
+        }
+        (T::CreditHeld(_), S::Succeeded) if released_before => Before,
+        (T::Release(_), S::Failed) if released_before => Before,
         _ => Refused,
     }
 }
@@ -1847,19 +1883,33 @@ pub async fn carry_top_up<B: Books>(
             return Ok(TopUpAnswer::OtherContent(change));
         }
         Some(change) => change,
-        None if command.step == TopUpStep::Release => return Ok(TopUpAnswer::Unknown),
+        None if !matches!(
+            command.step,
+            TopUpStep::Credit | TopUpStep::Void | TopUpStep::Hold(Held::RefusedCharge)
+        ) =>
+        {
+            return Ok(TopUpAnswer::Unknown);
+        }
         None => {
             books.open_wallet(&command.membership_id).await?;
             let pending = command.pending();
             match books.claim(&pending).await? {
-                Some(earlier) => return Ok(TopUpAnswer::OtherContent(earlier)),
                 None => pending,
+                Some(earlier) if !earlier.same_change_as(&pending) => {
+                    return Ok(TopUpAnswer::OtherContent(earlier));
+                }
+                Some(_) => match books.find_for_update(request_id).await? {
+                    Some(change) => change,
+                    None => return Ok(TopUpAnswer::Unknown),
+                },
             }
         }
     };
     let released = Entry::recharge_released(request_id, change.amount);
-    let released_before =
-        change.status == ChangeStatus::Failed && books.find_entry(released.key()).await?.is_some();
+    let released_before = matches!(
+        change.status,
+        ChangeStatus::Failed | ChangeStatus::Succeeded
+    ) && books.find_entry(released.key()).await?.is_some();
     let step = match top_up_rule(command.step, change.status, released_before) {
         TopUpRule::Before => return Ok(TopUpAnswer::Before(change)),
         TopUpRule::Refused => return Ok(TopUpAnswer::Refused(change)),
@@ -1914,14 +1964,7 @@ pub async fn need_review<B: Books>(
     attempts: u32,
     error: &str,
 ) -> Result<TopUpAnswer, Unrecorded> {
-    let held = carry_top_up(
-        books,
-        &TopUpCommand {
-            step: TopUpStep::Hold,
-            ..command.clone()
-        },
-    )
-    .await?;
+    let held = carry_top_up(books, command).await?;
     if matches!(held, TopUpAnswer::Now(_) | TopUpAnswer::Before(_)) {
         books
             .need_review(&command.request_id, attempts, error)
