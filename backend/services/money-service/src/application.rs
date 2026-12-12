@@ -1777,6 +1777,29 @@ impl Held {
     }
 }
 
+impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
+    MoneyService<S, M, A, F>
+{
+    pub async fn carry_top_up_asked(
+        &self,
+        command: &TopUpCommand,
+    ) -> Result<TopUpAnswer, Unrecorded> {
+        let mut work = self.store.begin().await?;
+        let answer = carry_top_up(work.books(), command).await?;
+        work.commit().await?;
+        Ok(answer)
+    }
+
+    pub async fn top_up(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut work = self.store.begin().await?;
+        Ok(work
+            .books()
+            .find_for_update(request_id)
+            .await?
+            .filter(|change| change.change_type == ChangeType::Increase))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpStep {
     Credit,

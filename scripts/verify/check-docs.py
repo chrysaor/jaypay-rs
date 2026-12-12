@@ -25,6 +25,7 @@ CALL_PURPOSES = {
     ("remittance-service", "money-service"): "wallet debit, credit, refund",
     ("payment-service", "membership-service"): "payer and merchant check",
     ("payment-service", "money-service"): "wallet debit",
+    ("wallet-service", "money-service"): "top-up steps",
     ("payment-service", "banking-service"): "merchant account, firm banking",
     ("money-aggregation-service", "membership-service"): "members by address",
     ("money-aggregation-service", "money-service"): "balances",

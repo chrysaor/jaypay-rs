@@ -80,6 +80,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
 | money-service | GET | `/money/reviews` |
@@ -101,6 +102,10 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payouts/confirm` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
+| money-service | POST | `/ledger/top-ups/{requestId}/credit` |
+| money-service | POST | `/ledger/top-ups/{requestId}/hold` |
+| money-service | POST | `/ledger/top-ups/{requestId}/release` |
+| money-service | POST | `/ledger/top-ups/{requestId}/void` |
 | money-service | POST | `/ledger/transfers/confirm` |
 | money-service | POST | `/ledger/wallets/reserved/recount` |
 | money-service | POST | `/money/approvals/{approvalId}/approve` |
@@ -1454,6 +1459,19 @@ Response body: `object`
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
+### GET `/ledger/top-ups/{requestId}`
+
+`GET /ledger/top-ups/{requestId}` answers a top-up as the ledger keeps it, so that wallet-service learns the result of a step without sending it again, and 404 `TOP_UP_NOT_FOUND` when the ledger has none with that `requestId`. The gateway does not route it, and only wallet-service may ask.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestId` | string | yes |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
+
 ### GET `/money/approvals`
 
 `GET /money/approvals` and `POST /money/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of money-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
@@ -1998,6 +2016,94 @@ Response body: `object`
 | --- | --- |
 | `recorded` | `boolean` |
 | `totalBefore` | `int64` |
+
+### POST `/ledger/top-ups/{requestId}/credit`
+
+`POST /ledger/top-ups/{requestId}/credit` credits a top-up to the wallet of `membershipId`: a pending one, or, with `held`, one whose money the ledger holds in `RECHARGE_SUSPENSE` for that reason. A credit takes a top-up the ledger has not seen. Of a credit and a void of one top-up the first to commit is the result, and the other answers 409. The gateway does not route it, and only wallet-service may send it: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The steps carry one top-up under its `requestId`, the identity of the top-up, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). Each answers 200 with the top-up and `answer` `NOW` when it moved the ledger, or `BEFORE` when the ledger had already taken the same step, so a caller that lost an answer sends the step again. A step the state of the top-up does not follow answers 409 `TOP_UP_STEP_REFUSED`, the same `requestId` with another member or amount 409 `REQUEST_ID_REUSED`, both with the top-up as the ledger keeps it, a step that needs a top-up the ledger never saw 404 `TOP_UP_NOT_FOUND`, and a body that does not fit the step 400 `INVALID_TOP_UP_STEP`. None of them is used by a flow yet: money-service runs every top-up until the saga moves, [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `held` | one of REFUSED_CHARGE, REFUND_UNCONFIRMED | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestId` | string | yes |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
+| `answer` | one of NOW, BEFORE | yes |
+
+### POST `/ledger/top-ups/{requestId}/hold`
+
+`POST /ledger/top-ups/{requestId}/hold` keeps money the bank moved that is not credited in `RECHARGE_SUSPENSE`: `REFUSED_CHARGE` for a charge the bank refused but moved, from a pending top-up or one the ledger has not seen, and `REFUND_UNCONFIRMED` for a refund the bank did not confirm after a void. The gateway does not route it, and only wallet-service may send it: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The steps carry one top-up under its `requestId`, the identity of the top-up, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). Each answers 200 with the top-up and `answer` `NOW` when it moved the ledger, or `BEFORE` when the ledger had already taken the same step, so a caller that lost an answer sends the step again. A step the state of the top-up does not follow answers 409 `TOP_UP_STEP_REFUSED`, the same `requestId` with another member or amount 409 `REQUEST_ID_REUSED`, both with the top-up as the ledger keeps it, a step that needs a top-up the ledger never saw 404 `TOP_UP_NOT_FOUND`, and a body that does not fit the step 400 `INVALID_TOP_UP_STEP`. None of them is used by a flow yet: money-service runs every top-up until the saga moves, [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `held` | one of REFUSED_CHARGE, REFUND_UNCONFIRMED | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestId` | string | yes |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
+| `answer` | one of NOW, BEFORE | yes |
+
+### POST `/ledger/top-ups/{requestId}/release`
+
+`POST /ledger/top-ups/{requestId}/release` takes the money of a held top-up out of `RECHARGE_SUSPENSE` as refunded, for the `held` it names. The gateway does not route it, and only wallet-service may send it: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The steps carry one top-up under its `requestId`, the identity of the top-up, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). Each answers 200 with the top-up and `answer` `NOW` when it moved the ledger, or `BEFORE` when the ledger had already taken the same step, so a caller that lost an answer sends the step again. A step the state of the top-up does not follow answers 409 `TOP_UP_STEP_REFUSED`, the same `requestId` with another member or amount 409 `REQUEST_ID_REUSED`, both with the top-up as the ledger keeps it, a step that needs a top-up the ledger never saw 404 `TOP_UP_NOT_FOUND`, and a body that does not fit the step 400 `INVALID_TOP_UP_STEP`. None of them is used by a flow yet: money-service runs every top-up until the saga moves, [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `held` | one of REFUSED_CHARGE, REFUND_UNCONFIRMED | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestId` | string | yes |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
+| `answer` | one of NOW, BEFORE | yes |
+
+### POST `/ledger/top-ups/{requestId}/void`
+
+`POST /ledger/top-ups/{requestId}/void` ends a pending top-up that moved nothing, so that a late credit of it is refused. It takes a top-up the ledger has not seen, and takes no `held`. The gateway does not route it, and only wallet-service may send it: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The steps carry one top-up under its `requestId`, the identity of the top-up, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). Each answers 200 with the top-up and `answer` `NOW` when it moved the ledger, or `BEFORE` when the ledger had already taken the same step, so a caller that lost an answer sends the step again. A step the state of the top-up does not follow answers 409 `TOP_UP_STEP_REFUSED`, the same `requestId` with another member or amount 409 `REQUEST_ID_REUSED`, both with the top-up as the ledger keeps it, a step that needs a top-up the ledger never saw 404 `TOP_UP_NOT_FOUND`, and a body that does not fit the step 400 `INVALID_TOP_UP_STEP`. None of them is used by a flow yet: money-service runs every top-up until the saga moves, [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `held` | one of REFUSED_CHARGE, REFUND_UNCONFIRMED | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestId` | string | yes |
+| `membershipId` | string | yes |
+| `amount` | integer | yes |
+| `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
+| `answer` | one of NOW, BEFORE | yes |
 
 ### POST `/ledger/transfers/confirm`
 

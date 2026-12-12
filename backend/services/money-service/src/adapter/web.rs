@@ -43,10 +43,10 @@ use crate::{
         persistence::PgMoney,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
+        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
         LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
         PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        VoidFailed,
+        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -104,6 +104,11 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
+        .route("/ledger/top-ups/{requestId}", get(top_up_of))
+        .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
+        .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
+        .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
+        .route("/ledger/top-ups/{requestId}/release", post(release_top_up))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
@@ -2452,6 +2457,234 @@ async fn record_refund(
             amount: asked.amount,
             fee: asked.fee,
         })
+    };
+    answered(uri.path(), answer.await)
+}
+
+const TOP_UPS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "TOP_UPS_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that runs top-ups moves the ledger for one or asks for one.",
+};
+
+fn top_up_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(())
+    } else {
+        Err(Refused::Answered(Box::new(
+            TOP_UPS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpSent {
+    #[serde(default)]
+    membership_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    held: Sent<String>,
+}
+
+#[derive(Clone, Copy)]
+enum TopUpRoute {
+    Credit,
+    Void,
+    Hold,
+    Release,
+}
+
+impl TopUpRoute {
+    fn route(self) -> &'static str {
+        match self {
+            Self::Credit => "POST /ledger/top-ups/{requestId}/credit",
+            Self::Void => "POST /ledger/top-ups/{requestId}/void",
+            Self::Hold => "POST /ledger/top-ups/{requestId}/hold",
+            Self::Release => "POST /ledger/top-ups/{requestId}/release",
+        }
+    }
+
+    fn step(self, held: Option<Held>) -> Option<TopUpStep> {
+        match (self, held) {
+            (Self::Credit, None) => Some(TopUpStep::Credit),
+            (Self::Credit, Some(held)) => Some(TopUpStep::CreditHeld(held)),
+            (Self::Void, None) => Some(TopUpStep::Void),
+            (Self::Hold, Some(held)) => Some(TopUpStep::Hold(held)),
+            (Self::Release, Some(held)) => Some(TopUpStep::Release(held)),
+            _ => None,
+        }
+    }
+}
+
+fn held_named(name: Option<String>) -> Result<Option<Held>, Rejection> {
+    match name.as_deref() {
+        None => Ok(None),
+        Some("REFUSED_CHARGE") => Ok(Some(Held::RefusedCharge)),
+        Some("REFUND_UNCONFIRMED") => Ok(Some(Held::RefundUnconfirmed)),
+        Some(_) => Err(invalid_top_up_step()),
+    }
+}
+
+fn invalid_top_up_step() -> Rejection {
+    Rejection::new(
+        "INVALID_TOP_UP_STEP",
+        "Send held as REFUSED_CHARGE or REFUND_UNCONFIRMED to hold, to release, or to credit from a hold, and no held to credit or to void a pending top-up.",
+    )
+}
+
+fn top_up_not_found() -> Refused {
+    Refused::NotFound(Rejection::new(
+        "TOP_UP_NOT_FOUND",
+        "The ledger has no top-up with that requestId.",
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerTopUp {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'static str>,
+}
+
+impl LedgerTopUp {
+    fn of(change: &WalletChange, answer: Option<&'static str>) -> Self {
+        Self {
+            request_id: change.request_id.clone(),
+            membership_id: change.membership_id.clone(),
+            amount: change.amount,
+            status: change.status.name(),
+            answer,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TopUpConflict {
+    error: &'static str,
+    message: &'static str,
+    #[serde(flatten)]
+    top_up: LedgerTopUp,
+}
+
+fn top_up_conflict(error: &'static str, message: &'static str, change: &WalletChange) -> Refused {
+    Refused::Answered(Box::new(
+        (
+            StatusCode::CONFLICT,
+            Json(TopUpConflict {
+                error,
+                message,
+                top_up: LedgerTopUp::of(change, None),
+            }),
+        )
+            .into_response(),
+    ))
+}
+
+async fn carried(
+    money: &Money,
+    to: TopUpRoute,
+    request_id: String,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<LedgerTopUp, Refused> {
+    top_up_caller(headers, to.route())?;
+    if !well_formed_request_id(&request_id) {
+        return Err(top_up_not_found());
+    }
+    let sent: TopUpSent = body::read(headers, body)?;
+    let membership_id = member_number(sent.membership_id.read()?, "membershipId")?;
+    let amount = amount(sent.amount.read()?)?;
+    let step = to
+        .step(held_named(sent.held.read()?)?)
+        .ok_or_else(invalid_top_up_step)?;
+    let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
+    match money.carry_top_up_asked(&command).await? {
+        TopUpAnswer::Now(change) => Ok(LedgerTopUp::of(&change, Some("NOW"))),
+        TopUpAnswer::Before(change) => Ok(LedgerTopUp::of(&change, Some("BEFORE"))),
+        TopUpAnswer::Refused(change) => Err(top_up_conflict(
+            "TOP_UP_STEP_REFUSED",
+            "The top-up is in a state this step does not follow, and the ledger is unchanged.",
+            &change,
+        )),
+        TopUpAnswer::OtherContent(change) => Err(top_up_conflict(
+            "REQUEST_ID_REUSED",
+            "The requestId names another member, amount or kind of change, and the ledger is unchanged.",
+            &change,
+        )),
+        TopUpAnswer::Unknown => Err(top_up_not_found()),
+    }
+}
+
+async fn credit_top_up(
+    State(money): Service,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&money, TopUpRoute::Credit, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn void_top_up(
+    State(money): Service,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&money, TopUpRoute::Void, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn hold_top_up(
+    State(money): Service,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&money, TopUpRoute::Hold, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn release_top_up(
+    State(money): Service,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&money, TopUpRoute::Release, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn top_up_of(
+    State(money): Service,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/top-ups/{requestId}")?;
+        if !well_formed_request_id(&request_id) {
+            return Err(top_up_not_found());
+        }
+        let change = money
+            .top_up(&request_id)
+            .await?
+            .ok_or_else(top_up_not_found)?;
+        Ok(LedgerTopUp::of(&change, None))
     };
     answered(uri.path(), answer.await)
 }

@@ -63,7 +63,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | Memory limit | `64m` |
 | Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `ledger_command`, `ledger_fact`, `account_balance`, `account_balance_recount`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_projection`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request`, `wallet_recharged_set_aside` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
-| Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
+| Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `wallet-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, `jaypay.wallet.recharged`, one record for each credited top-up, and `jaypay.ledger.entries`, one record for each posted entry, the events `flow.step`, `wallet.recharged` and `ledger.entry-posted` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `RECHARGE_DEADLINE_ATTEMPTS`, the attempts of a deadline of a top-up before it is marked failed, 10 when it is not set, `APPROVAL_SECOND_PERSON_ABOVE`, `APPROVAL_ADMIN_ABOVE` and `APPROVAL_ALONE_DAILY_LIMIT`, the amounts of the approval of decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), required and without a default, `APPROVAL_WAITS_AT_MOST_SECONDS`, after which a request that waits expires, 604800 when it is not set, `LEDGER_HOLDS_OPEN`, `true` once every instance runs a release that leaves held money alone and not set before, so that no hold is opened, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
@@ -208,11 +208,11 @@ The service that will own the top-up saga, its deadlines, its calls to banking-s
 | Host port | none |
 | Memory limit | `64m` |
 | Database | PostgreSQL `wallet`, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
-| Calls | none |
+| Calls | `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}`, which no flow sends yet |
 | Called by | none |
 | Kafka | none |
 | Other stores | none |
-| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
+| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
 The code is in `backend/services/wallet-service`. The HTTP server, the database pool, the management port, the check of the caller's identity, the metrics and the logs come from `backend/libs/common`.
 
