@@ -73,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
+| money-service | GET | `/ledger/commands/{scope}/{businessId}` |
 | money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
@@ -1255,6 +1256,26 @@ Response body: `list of object`
 | `[].membershipId` | `string, null` |
 | `[].openedAt` | `string` |
 | `[].requestId` | `string` |
+
+### GET `/ledger/commands/{scope}/{businessId}`
+
+`GET /ledger/commands/{scope}/{businessId}` answers what the ledger recorded for one command, so that a caller that lost the answer, because a process or the network died after the commit, learns the result without sending the command again. The gateway does not route it. Only the services that `backend/libs/common/callers.json` names for it may ask, and 403 `SERVICE_NOT_NAMED` or `COMMANDS_NOT_FOR_THIS_SERVICE` answers any other caller. `scope` is the name of a scope of `ledger_command`: `CHANGE` for a change of a wallet under its request id, and `REVERSAL`, `PAYOUT`, `PAYOUT_CONFIRMATION`, `TRANSFER_CONFIRMATION`, `PAYMENT_REFUND`, `BANK_CLAIM_ANSWER`, `BANK_CLAIM_PAID_TWICE`, `BANK_CLAIM_RECOVERY`, `ADJUSTMENT`, `DIRECT_TOP_UP_SETTLEMENT`, `HOLD` and `HOLD_END`. Another scope, or a business id that is not 1 to 200 letters, digits, `-`, `_` or `:`, is refused with 400 `INVALID_COMMAND_IDENTITY`. A command the ledger holds no record of is answered 200 with `known` false and no other field, so a caller tells "never recorded" from "recorded" in one answer. A record is kept for good, see decision 0118.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `scope` | string | yes |
+| `businessId` | string | yes |
+| `known` | boolean | yes |
+| `operation` | string | no |
+| `caller` | string | no |
+| `result` | string | no |
+| `entryKeys` | list of string | no |
+| `recordedAt` | instant | no |
+| `resultAt` | instant | no |
 
 ### GET `/ledger/holds/{holdKey}`
 

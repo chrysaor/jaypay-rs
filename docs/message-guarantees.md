@@ -50,6 +50,10 @@ money-query-service is the only receiver whose only guard is an inbox that forge
 
 A step that comes again after its flow was deleted makes a flow of that one step, which is deleted 30 days later.
 
+## An answer that is lost
+
+A command to money-service can be committed and its answer lost, when the process or the network dies between the commit and the answer. The caller then does not know whether money moved. It sends the same command again under the same identity, which answers the first result and moves nothing twice, or it asks `GET /ledger/commands/{scope}/{businessId}`, which answers the recorded result, or `known` false when the ledger never recorded the command. `ledger_command` keeps every record for good, decision 0118, so the question has an answer at any age. `a_caller_that_lost_the_answer_after_the_commit_asks_by_the_identity_and_gets_the_posted_result` in the tests of money-service holds this.
+
 ## Choosing a guarantee for a new message
 
 A message goes through `outlast_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
