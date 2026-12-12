@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 276" width="836" height="276" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 372" width="836" height="372" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay Kafka topics</title>
-<desc id="desc">money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.</desc>
+<desc id="desc">money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -26,7 +26,7 @@
 .green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
 .gray{stroke:#8b949e}.grayf{fill:#9198a1}}
 </style>
-<rect class="bg" x="0" y="0" width="836" height="276" rx="12"/>
+<rect class="bg" x="0" y="0" width="836" height="372" rx="12"/>
 <rect class="box" x="16" y="24" width="210" height="36" rx="8"/>
 <text class="t" x="121" y="46">money-service</text>
 <path class="purple" d="M226 42 H263"/>
@@ -50,10 +50,17 @@
 <path class="purple" d="M226 234 H300"/>
 <path class="purplef" d="M292 229 L292 239 L300 234 Z"/>
 <rect class="purplebox" x="300" y="216" width="250" height="36" rx="18"/>
-<text class="t" x="425" y="238">jaypay.wallet.recharged</text>
-<path class="purple" d="M550 234 H640"/>
-<path class="purplef" d="M632 229 L632 239 L640 234 Z"/>
-<rect class="box" x="640" y="216" width="180" height="36" rx="8"/>
-<text class="t" x="730" y="238">money-query-service</text>
-<text class="l purplef" text-anchor="middle" x="425" y="210">one record for each credited top-up</text>
+<text class="t" x="425" y="238">jaypay.ledger.entries</text>
+<text class="l purplef" text-anchor="middle" x="425" y="210">one record for each posted entry</text>
+<rect class="box" x="16" y="312" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="334">money-service</text>
+<path class="purple" d="M226 330 H300"/>
+<path class="purplef" d="M292 325 L292 335 L300 330 Z"/>
+<rect class="purplebox" x="300" y="312" width="250" height="36" rx="18"/>
+<text class="t" x="425" y="334">jaypay.wallet.recharged</text>
+<path class="purple" d="M550 330 H640"/>
+<path class="purplef" d="M632 325 L632 335 L640 330 Z"/>
+<rect class="box" x="640" y="312" width="180" height="36" rx="8"/>
+<text class="t" x="730" y="334">money-query-service</text>
+<text class="l purplef" text-anchor="middle" x="425" y="306">one record for each credited top-up</text>
 </svg>

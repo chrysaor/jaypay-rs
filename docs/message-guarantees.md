@@ -54,13 +54,17 @@ A step that comes again after its flow was deleted makes a flow of that one step
 
 A command to money-service can be committed and its answer lost, when the process or the network dies between the commit and the answer. The caller then does not know whether money moved. It asks [`GET /ledger/commands/{scope}/{businessId}`](api-contract.md#get-ledgercommandsscopebusinessid) for the recorded result, and when no record is there it sends the same command again under the same identity, which settles it and moves nothing twice. `a_caller_that_lost_the_answer_after_the_commit_asks_by_the_identity_and_gets_the_posted_result` in the tests of money-service holds this.
 
+## The facts of the ledger
+
+Each entry the ledger posts writes its fact to `outlast_outbox` and the id of the event to `ledger_fact` in the transaction that posts it, decision [0143](decisions/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md). A command is posted and answered while Kafka is down, and its fact is sent once Kafka is back. A fact can arrive twice with the same id, and `ledger_fact` keeps the id after the outbox row is deleted, for the check of decision 0116. `commands_are_posted_and_answered_while_kafka_is_unreachable_and_their_facts_arrive_once_it_is_back` in the tests of money-service holds this. `postedAt` is when the transaction of the entry began and does not order the facts. An entry that an instance of the previous release posts during a rollout has no fact.
+
 ## Choosing a guarantee for a new message
 
 A message goes through `outlast_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
 
 ## When a guaranteed message does not get through
 
-At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work`, which the Reviews page of the admin console shows, lists the messages published and the deadlines first due more than a minute ago, the oldest first and at most 100 of each, with the top-up, the kind, the attempts, the last error and the time since when.
+At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work`, which the Reviews page of the admin console shows, lists the messages published, except the facts of the ledger, and the deadlines first due more than a minute ago, the oldest first and at most 100 of each, with the top-up, the kind, the attempts, the last error and the time since when.
 
 | Alert | Fires while |
 | --- | --- |

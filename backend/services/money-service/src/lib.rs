@@ -82,6 +82,7 @@ use crate::{
         approvals::{MoneyCarry, PgAloneBook, StaffActions},
         bank_balance::PgBalances,
         banking::BankingService,
+        facts::LedgerFacts,
         flow::Flow,
         membership::MembershipService,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
@@ -196,6 +197,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { relay.run(pending()).await }
         },
     );
+    let facts = Arc::new(ledger_facts(pool.clone(), &kafka, &metrics));
+    workers.start_counted("ledger-facts", facts.panics(), RESTART_AFTER, move || {
+        let facts = facts.clone();
+        async move { facts.run(pending()).await }
+    });
     let deadlines = Arc::new(recharge_deadlines(pool.clone(), &settings, flow));
     workers.start_counted(
         "recharge-deadlines",
@@ -366,6 +372,21 @@ pub fn wallet_recharges(
     Dispatcher::new(
         pool,
         WalletRecharges::new(bootstrap_servers, metrics),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
+    )
+}
+
+pub fn ledger_facts(
+    pool: PgPool,
+    bootstrap_servers: &str,
+    metrics: &Metrics,
+) -> Dispatcher<LedgerFacts> {
+    Dispatcher::new(
+        pool,
+        LedgerFacts::new(bootstrap_servers, metrics),
         DispatcherConfig {
             concurrency: STEPS_AT_ONCE,
             ..DispatcherConfig::default()

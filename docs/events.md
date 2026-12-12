@@ -47,10 +47,13 @@ After a change of the document, `make events` writes the table below again.
 | --- | --- | --- | --- | --- | --- | --- |
 | `wallet.recharged` | `jaypay.wallet.recharged` | money-service | money-query-service | The member | 1 | `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt`, `messageId` |
 | `flow.step` | `jaypay.flow.events` | money-service, payment-service, remittance-service | event-flow-service | The flow id | 1 | `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId`, `amount` |
+| `ledger.entry-posted` | `jaypay.ledger.entries` | money-service |  | The entry key | 1 | `entryKey`, `postedAt`, `lines` |
 
 ## Where the move to the envelope stands
 
 A reader of release 0.16.0 takes both shapes. A record with `type`, `version` and `payload` is read as an envelope. Any other record is read as its own payload, the shape the producers write today, where `wallet.recharged` carries its id as `messageId` beside the fields and a step has no id. That id is the id of the event `wallet-charged-from-bank` of the wallet, or of the outbox message for a notice the release before published.
+
+`ledger.entry-posted` is the exception: its topic is new and has no reader of the old shape, so it carries the envelope from its first record.
 
 The producers still write the shape without the envelope. They change in the release after 0.16.0, so that the release before the one that writes envelopes can already read them, and a release that is taken back leaves no record in a topic that the running readers cannot read.
 

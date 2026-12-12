@@ -29,9 +29,9 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 ## Messaging and storage
 
-Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, and a record for each credited top-up, which money-query-service adds to the total of its address.
+Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, a record for each credited top-up, which money-query-service adds to the total of its address, and a record for each entry the ledger posted, which no service reads yet.
 
-![money-service, payment-service and remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
+![money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
 
 money-service runs the top-up saga on the crate outlast in its own database and calls membership-service and banking-service over HTTP for its steps.
 
@@ -52,7 +52,7 @@ The stack also runs components that this repository does not build. Keycloak hol
 | Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the four sites with a sign-in send the browser to it, membership-service creates customer accounts in it |
 | keycloak-config | Applies the realm configuration at start and exits | Keycloak |
 | PostgreSQL | One database for each service that stores data, and one for Keycloak | Every service but money-aggregation-service, and Keycloak |
-| Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
+| Kafka | The flow topic, `jaypay.wallet.recharged` and `jaypay.ledger.entries` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
 | kafka-ui | Shows the topics and their records | People |
 | Vault | Holds the key that seals member emails | membership-service |
 | OpenTelemetry Collector | Receives the traces and reads the logs of the services and of the dependency components | Every service |

@@ -58,7 +58,7 @@ use crate::{
     },
 };
 
-const CURRENCY: &str = "KRW";
+use crate::domain::CURRENCY;
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 

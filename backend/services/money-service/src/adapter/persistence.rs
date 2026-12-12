@@ -15,6 +15,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
+    adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
@@ -121,6 +122,17 @@ impl TryFrom<ChangeRow> for WalletChange {
             status,
         })
     }
+}
+
+#[derive(FromRow)]
+struct LateOutboxRow {
+    message_id: Uuid,
+    key: String,
+    kind: String,
+    payload: Value,
+    attempts: i32,
+    last_error: Option<String>,
+    waited: f64,
 }
 
 #[derive(FromRow)]
@@ -518,9 +530,19 @@ impl Store for PgMoney {
         let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = outlast::outbox::late(pool, longer_than, shown)
-            .await
-            .map_err(failed)?;
+        let messages: Vec<LateOutboxRow> = sqlx::query_as(
+            "SELECT message_id, key, kind, payload, attempts, last_error, \
+                    extract(epoch FROM now() - published_at)::float8 AS waited \
+             FROM outlast_outbox \
+             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
+             ORDER BY published_at, id LIMIT $3",
+        )
+        .bind(longer_than.as_secs_f64())
+        .bind(ENTRY_POSTED_KIND)
+        .bind(i64::from(shown))
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
             "SELECT message_id, request_id, membership_id, attempts, last_error, \
                     extract(epoch FROM now() - set_aside_at)::float8 \
@@ -559,19 +581,19 @@ impl Store for PgMoney {
                 .collect(),
             messages: messages
                 .into_iter()
-                .map(|message| LateMessage {
-                    message_id: message.id.to_string(),
-                    request_id: if message.kind == WALLET_RECHARGED {
-                        serde_json::from_value::<WalletRecharged>(message.payload)
+                .map(|row| LateMessage {
+                    message_id: row.message_id.to_string(),
+                    request_id: if row.kind == WALLET_RECHARGED {
+                        serde_json::from_value::<WalletRecharged>(row.payload)
                             .ok()
                             .map(|recharged| recharged.recharging_request_id)
                     } else {
-                        Some(message.key)
+                        Some(row.key)
                     },
-                    kind: message.kind,
-                    attempts: message.attempts,
-                    last_error: message.last_error,
-                    waited: message.waited,
+                    kind: row.kind,
+                    attempts: row.attempts.unsigned_abs(),
+                    last_error: row.last_error,
+                    waited: Duration::from_secs_f64(row.waited.max(0.0)),
                 })
                 .collect(),
         })
@@ -1411,18 +1433,17 @@ impl Books for PgConnection {
 
     async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
         let entry = posting.entry();
-        let claimed = sqlx::query(
+        let Some(posted_at) = sqlx::query_scalar::<_, OffsetDateTime>(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
-             ON CONFLICT (entry_key) DO NOTHING",
+             ON CONFLICT (entry_key) DO NOTHING RETURNING recorded_at",
         )
         .bind(entry.key())
-        .execute(&mut *self)
+        .fetch_optional(&mut *self)
         .await
         .map_err(failed)?
-        .rows_affected();
-        if claimed == 0 {
+        else {
             return Ok(false);
-        }
+        };
         for (account, booked) in entry.changes_of_the_balance_rows() {
             let written = sqlx::query(
                 "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
@@ -1463,6 +1484,9 @@ impl Books for PgConnection {
             .await
             .map_err(failed)?;
         }
+        crate::adapter::facts::publish(self, entry, posted_at)
+            .await
+            .map_err(failed)?;
         Ok(true)
     }
 

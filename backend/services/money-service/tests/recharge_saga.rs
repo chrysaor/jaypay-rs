@@ -883,6 +883,10 @@ async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_u
     );
     assert!(stack.saga_ended().await);
     assert_eq!(stack.banking.rollbacks(), 1);
+    stack
+        .money
+        .execute("DELETE FROM outlast_outbox WHERE kind = 'ledger-entry-posted'")
+        .await;
     let metrics = Metrics::default();
     let gauges = GaveUpGauges::new(&metrics);
     let before = metrics.encode();

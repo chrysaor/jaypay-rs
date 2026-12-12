@@ -4,6 +4,7 @@ pub mod bank_balance;
 pub mod banking;
 pub mod commands;
 pub mod defects;
+pub mod facts;
 pub mod flow;
 pub mod holds;
 pub mod membership;
