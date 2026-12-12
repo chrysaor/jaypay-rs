@@ -319,6 +319,26 @@ class AClusterThatExists(unittest.TestCase):
         self.assertIn("dev/service.yaml", result.stderr)
         self.assertNotIn("apply", calls)
 
+    def test_a_values_file_that_never_pulls_its_image_is_refused(self):
+        self.write("dev/frontend.yaml", "image:\n  tag: v0.8.0\n  pullPolicy: Never\n")
+
+        result, calls = self.handed_over()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dev/frontend.yaml", result.stderr)
+        self.assertNotIn("apply", calls)
+
+    def test_a_workload_whose_image_has_no_digest_is_refused(self):
+        self.write("dev/service/second-service.yaml", "replicas: 1\n")
+
+        result, calls = self.handed_over()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dev/service.yaml", result.stderr)
+        self.assertIn("second-service", result.stderr)
+        self.assertNotIn("first-service", result.stderr)
+        self.assertNotIn("apply", calls)
+
     def test_a_repository_without_a_directory_of_an_environment_is_refused(self):
         empty = self.work / "empty"
         empty.mkdir()
