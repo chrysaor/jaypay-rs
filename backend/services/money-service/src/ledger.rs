@@ -31,6 +31,7 @@ pub enum Operation {
     HoldOpen,
     HoldRelease,
     HoldCapture,
+    HoldExpire,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +93,7 @@ impl Operation {
             Self::HoldOpen => "HOLD_OPEN",
             Self::HoldRelease => "HOLD_RELEASE",
             Self::HoldCapture => "HOLD_CAPTURE",
+            Self::HoldExpire => "HOLD_EXPIRE",
         }
     }
 
@@ -114,7 +116,7 @@ impl Operation {
             Self::Adjustment => Scope::Adjustment,
             Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
             Self::HoldOpen => Scope::Hold,
-            Self::HoldRelease | Self::HoldCapture => Scope::HoldEnd,
+            Self::HoldRelease | Self::HoldCapture | Self::HoldExpire => Scope::HoldEnd,
         }
     }
 }
@@ -320,6 +322,10 @@ impl Command {
 
     pub fn hold_capture(caller: &str, hold_key: &str) -> Self {
         Self::new(Some(caller), Operation::HoldCapture, hold_key)
+    }
+
+    pub fn hold_expire(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldExpire, hold_key)
     }
 
     pub fn caller(&self) -> Option<&str> {

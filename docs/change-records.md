@@ -119,6 +119,8 @@ A member who reads its own history through the customer site gets every row with
 
 An action of staff that moves money without an answer of the bank waits for approval by its amount, as decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md) reads. The routes `POST {prefix}/approvals/{approvalId}/approve`, `approve-as-admin`, `refuse` and `cancel`, with the prefix `/money`, `/remittance` or `/settlement`, come from `jaypay_common::approval_book` and are not in `web.rs`, so the check does not read them. Each writes one row of `approval_decision` with the staff member, the decision, the reason code, the reason and the reference, in the transaction that changes `approval_request`. A trigger refuses any UPDATE or DELETE of `approval_decision`. The request itself is written as a `REQUESTED` row, the sweep writes `EXPIRED` and `OVERTAKEN` rows without a staff member, and the action writes `CARRIED_OUT` in the transaction that moves the money. `POST /ledger/staff-alone-actions` of money-service, which counts what a staff member acted on alone in a day, is called only by remittance-service and payment-service, and `staff_alone_action` keeps every count with the service, the action, the subject and the amount.
 
+A hold past its time is ended by no route: the round `expire-holds` of money-service ends it, and `ledger_hold` keeps `money-service` as `ended_by` with the reason `EXPIRED_PAST_ITS_TIME` and when, and `ledger_command` keeps the command `HOLD_EXPIRE` with `money-service` as its caller.
+
 ## Reading the history
 
 | Route | Who reads it | Through |

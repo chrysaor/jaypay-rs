@@ -90,6 +90,7 @@ pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
+pub const EXPIRE_HOLDS_EVERY: Duration = Duration::from_secs(30);
 
 pub type Money = web::Money;
 pub type Balances = web::Balances;
@@ -208,6 +209,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let watched = pool.clone();
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
         watch_what_gave_up_every(watched.clone(), gave_up.clone(), WATCH_EVERY)
+    });
+    let holding = pool.clone();
+    workers.start("expire-holds", RESTART_AFTER, move || {
+        expire_holds_every(holding.clone(), EXPIRE_HOLDS_EVERY)
     });
     workers.start("forget-ended-recharges", RESTART_AFTER, move || {
         forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
@@ -411,6 +416,29 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
     loop {
         if let Ok(reconciliation) = money.reconcile().await {
             gauges.reconciled(reconciliation);
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn expire_holds_past_their_time(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut expired = 0;
+    loop {
+        let mut transaction = pool.begin().await?;
+        let Some(hold) = adapter::holds::expire_one_past_its_time(&mut transaction, NAME).await?
+        else {
+            return Ok(expired);
+        };
+        transaction.commit().await?;
+        tracing::info!(hold_key = %hold.hold_key, "Expired a hold past its time");
+        expired += 1;
+    }
+}
+
+pub async fn expire_holds_every(pool: PgPool, every: Duration) {
+    loop {
+        if let Err(error) = expire_holds_past_their_time(&pool).await {
+            tracing::warn!(%error, "Could not expire the holds past their time");
         }
         sleep(every).await;
     }

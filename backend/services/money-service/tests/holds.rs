@@ -785,3 +785,173 @@ async fn captures_holds_and_payments_at_the_same_time_never_take_more_than_the_w
     }
     nothing_differs(&money).await;
 }
+
+async fn past_its_time(money: &Money, key: &str) {
+    sqlx::query(
+        "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
+    )
+    .bind(key)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+}
+
+async fn expired(money: &Money) -> u64 {
+    money_service::expire_holds_past_their_time(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_hold_past_its_time_is_expired_once_and_what_it_held_is_available_again() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let (due, open) = (new_request_id(), new_request_id());
+    held(&money, &hold_body(&due, &member, 3000, &new_member())).await;
+    held(&money, &hold_body(&open, &member, 1500, &new_member())).await;
+    past_its_time(&money, &due).await;
+
+    let first = expired(&money).await;
+    let again = expired(&money).await;
+
+    assert_eq!((first, again), (1, 0));
+    let (_, hold) = money.get(&format!("/ledger/holds/{due}")).await;
+    assert_eq!(hold["status"], "EXPIRED", "{hold}");
+    assert_eq!(hold["released"], 3000);
+    assert_eq!(hold["captured"], 0);
+    assert_eq!(hold["remaining"], 0);
+    assert_eq!(hold["endedBy"], "money-service");
+    assert_eq!(hold["endedReason"], "EXPIRED_PAST_ITS_TIME");
+    assert!(hold["endedAt"].is_string(), "{hold}");
+    let (_, other) = money.get(&format!("/ledger/holds/{open}")).await;
+    assert_eq!(other["status"], "OPEN", "{other}");
+    assert_eq!(reserved_of(&money, &member).await, 1500);
+    assert_eq!(money.balance_of(&member).await, 5000);
+    let commands: Vec<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT operation, caller, result FROM ledger_command \
+         WHERE business_id = $1 ORDER BY operation",
+    )
+    .bind(&due)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        commands,
+        [
+            (
+                "HOLD_EXPIRE".to_owned(),
+                Some("money-service".to_owned()),
+                "EXPIRED".to_owned()
+            ),
+            (
+                "HOLD_OPEN".to_owned(),
+                Some(CALLER.to_owned()),
+                "OPEN".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(paid(&money, &member, 3500).await, SUCCEEDED);
+    nothing_differs(&money).await;
+}
+
+#[tokio::test]
+async fn an_expired_hold_is_neither_captured_nor_released() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let key = new_request_id();
+    held(&money, &hold_body(&key, &member, 3000, &new_member())).await;
+    past_its_time(&money, &key).await;
+    expired(&money).await;
+
+    let (capture, not_captured) = captured(&money, &key).await;
+    let (release, not_released) = released(&money, &key).await;
+
+    assert_eq!(
+        (capture, release),
+        (StatusCode::CONFLICT, StatusCode::CONFLICT)
+    );
+    assert_eq!(not_captured["error"], "HOLD_NOT_OPEN");
+    assert_eq!(not_released["error"], "HOLD_NOT_OPEN");
+    assert_eq!(money.balance_of(&member).await, 5000);
+    assert_eq!(reserved_of(&money, &member).await, 0);
+    nothing_differs(&money).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expiries_captures_and_releases_of_the_same_holds_at_the_same_time_end_each_once() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(40_000).await;
+    let mut keys = Vec::new();
+    for _ in 0..12 {
+        let key = new_request_id();
+        held(&money, &hold_body(&key, &member, 3000, &new_member())).await;
+        past_its_time(&money, &key).await;
+        keys.push(key);
+    }
+    let to = |key: &str, end: &str| {
+        money
+            .client()
+            .post(format!("{}/ledger/holds/{key}/{end}", money.service))
+            .header("x-jaypay-service", CALLER)
+    };
+    let requests = keys
+        .iter()
+        .enumerate()
+        .flat_map(|(index, key)| {
+            let end = if index % 2 == 0 { "capture" } else { "release" };
+            [to(key, end), to(key, end)]
+        })
+        .collect();
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let pool = money.database.pool().clone();
+            tokio::spawn(async move { money_service::expire_holds_past_their_time(&pool).await })
+        })
+        .collect();
+
+    let answers = all_at_once(requests).await;
+    let mut by_workers = 0;
+    for worker in workers {
+        by_workers += worker.await.unwrap().unwrap();
+    }
+    by_workers += expired(&money).await;
+
+    let ends: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT status, captured, released FROM ledger_hold WHERE hold_key = ANY($1)",
+    )
+    .bind(&keys)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(ends.len(), 12);
+    assert!(
+        ends.iter().all(|(status, captured, released)| {
+            (status == "EXPIRED" || status == "RELEASED") && (*captured, *released) == (0, 3000)
+        }),
+        "{ends:?}"
+    );
+    let expired_holds = ends
+        .iter()
+        .filter(|(status, ..)| status == "EXPIRED")
+        .count();
+    assert_eq!(by_workers, expired_holds as u64, "{ends:?}");
+    assert!(
+        answers
+            .iter()
+            .all(|(status, answer)| *status == StatusCode::CONFLICT
+                || answer["status"] == "RELEASED"),
+        "{answers:?}"
+    );
+    let ended: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_command \
+         WHERE business_id = ANY($1) AND operation IN ('HOLD_EXPIRE', 'HOLD_RELEASE', 'HOLD_CAPTURE')",
+    )
+    .bind(&keys)
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(ended, 12);
+    assert_eq!(money.balance_of(&member).await, 40_000);
+    assert_eq!(reserved_of(&money, &member).await, 0);
+    nothing_differs(&money).await;
+}
