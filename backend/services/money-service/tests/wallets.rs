@@ -93,21 +93,6 @@ async fn names_the_limit_and_the_fields_it_refuses() {
         "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
     );
 
-    for named_like_an_entry_of_a_top_up in ["held", "released"] {
-        let id = format!("{}-{named_like_an_entry_of_a_top_up}", new_request_id());
-        for route in [INCREASE, DECREASE] {
-            let (status, body) = money
-                .post_json(route, &change_body(&id, &member, "10"))
-                .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {id}");
-            assert_refused(
-                &body,
-                "INVALID_REQUEST_ID",
-                "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
-            );
-        }
-    }
-
     for unreadable in ["{", "[]", r#"{"requestId":{"a":1}}"#] {
         let (status, body) = money.post_json(DECREASE, unreadable).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{unreadable}");

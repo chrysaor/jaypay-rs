@@ -1908,7 +1908,12 @@ pub async fn carry_top_up<B: Books>(
     let released_before = matches!(
         change.status,
         ChangeStatus::Failed | ChangeStatus::Succeeded
-    ) && books.find_entry(released.key()).await?.as_ref() == Some(&released);
+    ) && (stored_as(books, &released).await?
+        || stored_as(
+            books,
+            &Entry::recharge_released_before_the_prefix(request_id, change.amount),
+        )
+        .await?);
     let step = match top_up_rule(command.step, change.status, released_before) {
         TopUpRule::Before => return Ok(TopUpAnswer::Before(change)),
         TopUpRule::Refused => return Ok(TopUpAnswer::Refused(change)),
@@ -1942,7 +1947,6 @@ pub async fn carry_top_up<B: Books>(
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
             let held = Entry::recharge_held(request_id, change.amount);
-            free_for(books, &released).await?;
             post(books, &held).await?;
             (status, vec![held.key().to_owned()])
         }
@@ -1967,11 +1971,8 @@ async fn post<B: Books>(books: &mut B, entry: &Entry) -> Result<(), Unrecorded> 
     }
 }
 
-async fn free_for<B: Books>(books: &mut B, entry: &Entry) -> Result<(), Unrecorded> {
-    match books.find_entry(entry.key()).await? {
-        Some(stored) if &stored != entry => Err(held_by_another(entry, Some(stored))),
-        _ => Ok(()),
-    }
+async fn stored_as<B: Books>(books: &mut B, entry: &Entry) -> Result<bool, StoreFailed> {
+    Ok(books.find_entry(entry.key()).await?.as_ref() == Some(entry))
 }
 
 fn held_by_another(entry: &Entry, stored: Option<Entry>) -> Unrecorded {

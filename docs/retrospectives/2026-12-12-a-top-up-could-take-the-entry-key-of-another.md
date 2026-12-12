@@ -10,18 +10,23 @@ The second local review of the follow-up of [#567](https://github.com/chrysaor/j
 
 ## Fix
 
-- `POST /money/increase` and `POST /money/decrease` refuse a `requestId` that ends in `-held` or `-released` with 400 `INVALID_REQUEST_ID`. The suffixes are named once, where the entries are built.
-- A top-up counts as released only when the stored entry under its release key has the lines of its release.
-- Before the hold of a top-up moves money into suspense, the ledger checks that its release key is free or holds its release. A posting whose key holds an entry of other lines is not skipped. Both leave a row in `entry_not_posted` with the reason `KEY_OF_ANOTHER_ENTRY`, log an `ERROR` and move nothing.
+Decision [0148](../decisions/0148-the-hold-and-the-release-of-a-top-up-take-a-key-no-request-id-can-have.md).
+
+- A new hold is posted under `held:{requestId}` and a new release under `released:{requestId}`. No request id can hold `:`, so no change can take these keys.
+- A top-up counts as released only when the stored entry under its release key, new or old, has the lines of its release.
+- The comparison of the bank balance counts an entry as held by its line of `RECHARGE_SUSPENSE`, so a change whose id ends in `-held` is no longer counted as a held top-up.
+- A posting whose key holds an entry of other lines is not skipped. It leaves a row in `entry_not_posted` with the reason `KEY_OF_ANOTHER_ENTRY`, logs an `ERROR` and moves nothing.
+
+A first fix refused a `requestId` that ends in `-held` or `-released`. The third review found that it refused the void and the repeat of a change recorded before under such an id, and missed refunds, so it was replaced.
 
 ## Why the checks missed it
 
-The tests of the rule used ids that `new_request_id` generates, which never end like a key of an entry. No test built two top-ups whose keys meet.
+The tests of the rule used ids that `new_request_id` generates, which never end like a key of an entry. No test built two changes whose keys meet.
 
 ## What changed so it is caught next time
 
-`tests/wallets.rs` sends both suffixes to both routes. `tests/recharging.rs` builds a top-up named like the release of another and checks that nothing moves into suspense and that a credit never opens a wallet it was not asked to.
+`tests/recharging.rs` builds a top-up named like the old release key of another and checks that the other is still held and released, and that a release under the old key counts. `tests/bank_balance.rs` checks that a change named like a hold is not counted as held.
 
 ## What an operator does with a cluster that ran the code
 
-Look for a top-up that ended like this: `SELECT request_id FROM wallet_change WHERE request_id LIKE '%-held' OR request_id LIKE '%-released'`. For each row, read the lines under the key with `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1` and check that the entries of the top-up it names are its own. An empty answer means nothing to do.
+Look for a change named like the hold or the release of a top-up: `SELECT request_id FROM wallet_change WHERE request_id LIKE '%-held' OR request_id LIKE '%-released'`. For each row, read the lines under the key with `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1` and check that the entries of the top-up it names are its own. An empty answer means nothing to do.
