@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- Each service with a Kafka reader serves `kafka_consumer_partitions_read`, the partitions its group gave the instance, and the alert `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes ([#570](https://github.com/chrysaor/jaypay-rs/issues/570))
 - The ledger keeps the fee a payout was checked against with the record of its command, and `GET /ledger/commands/PAYOUT/{paymentId}` answers it in `checked` ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
 - The ledger tells each entry it posts as the event `ledger.entry-posted` on the topic `jaypay.ledger.entries`, through the outbox and at least once, and keeps the id of each event ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
 - A service that lost the answer of a command to the ledger asks `GET /ledger/commands/{scope}/{businessId}` for the result of its own command, and sends the command again when the ledger has no record of it ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
@@ -33,6 +34,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- A Kafka reader takes its partitions back after Kafka restarts or reloads its group. It waited after each error the client answered with while the broker could not be reached, and the assignment of the next rejoin never reached it, so the service read nothing until it restarted ([#570](https://github.com/chrysaor/jaypay-rs/issues/570))
 - `POST /money/create-member-money` and `POST /money/member-money` answer 400 `INVALID_MEMBERSHIP_ID` to a member number that is missing or is not 1 to 18 digits, where they answered 500. A number with a sign, such as `-5`, no longer opens a wallet ([#484](https://github.com/chrysaor/jaypay-rs/issues/484))
 - `POST /banking/account/register` refuses a registration it does not make, where it answered 200 with an empty body: 400 `INVALID_MEMBERSHIP_ID`, `INVALID_BANK_ACCOUNT` or `VALID_REQUIRED` for a missing field, 404 `MEMBERSHIP_NOT_FOUND`, 409 `MEMBERSHIP_NOT_VALID` and 400 `BANK_ACCOUNT_REFUSED`. A request without `valid` stored an account that is not valid before. `GET /banking/account/{membershipId}` answers 404 `BANK_ACCOUNT_NOT_FOUND` with a body, and `POST /banking/info` answers 400 `INVALID_BANK_ACCOUNT` without a bank name or an account number, where it answered that the account is valid ([#498](https://github.com/chrysaor/jaypay-rs/issues/498))
 - `PUT /memberships/{membershipId}` changes the member of the path, answers 404 `MEMBERSHIP_NOT_FOUND` instead of 500 for a member that is not stored, before it asks Keycloak anything, and answers 400 `MEMBERSHIP_ID_MISMATCH` when the body names another member, which it changed before. `GET /memberships/{membershipId}` answers 404 `MEMBERSHIP_NOT_FOUND` with a body, and a name or an address of no-break spaces only is refused as blank ([#497](https://github.com/chrysaor/jaypay-rs/issues/497))

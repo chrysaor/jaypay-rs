@@ -329,6 +329,45 @@ async fn hands_a_record_again_after_its_handler_panicked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reads_again_after_kafka_restarted_and_loaded_the_group_again() {
+    let (kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    let collected = Collected::default();
+    create_topic(&broker, TOPIC, 1).await;
+    let consumer = start(&broker, &database, &collected);
+    produce(&broker, TOPIC, 0, &["before"]).await;
+    eventually("the consumer read the record before the restart", || {
+        collected.values().len() == 1
+    })
+    .await;
+
+    for down in [2, 12] {
+        kafka.stop_with_timeout(Some(0)).await.unwrap();
+        sleep(Duration::from_secs(down)).await;
+        kafka.start().await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+    }
+    produce(&broker, TOPIC, 0, &["after"]).await;
+    let control = Collected::default();
+    let fresh = Consumer::start(
+        Subscription::new("control-group", TOPIC, &broker),
+        database.clone(),
+        &Metrics::default(),
+        control.clone(),
+    );
+    eventually("another group read the record after the restarts", || {
+        control.values().iter().any(|value| value == "after")
+    })
+    .await;
+    fresh.stop();
+    eventually("the consumer read the record after the restarts", || {
+        collected.values().iter().any(|value| value == "after")
+    })
+    .await;
+    consumer.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reads_a_topic_that_appears_after_it_started() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
@@ -399,6 +438,81 @@ async fn counts_the_records_it_handled_and_the_records_it_is_behind_for_each_par
     .await;
     consumer.stop();
     assert_eq!(collected.attempts("stuck"), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_the_partitions_each_member_reads_as_the_group_shares_them() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 2).await;
+    let first_metrics = Metrics::default();
+    let second_metrics = Metrics::default();
+    let reads = |metrics: &Metrics, partitions: i64| {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} {partitions}\n"
+        ))
+    };
+
+    let first = counted(&broker, &database, &first_metrics, &Collected::default());
+    eventually("the only member reads both partitions", || {
+        reads(&first_metrics, 2)
+    })
+    .await;
+    let second = counted(&broker, &database, &second_metrics, &Collected::default());
+    eventually("each member reads one partition", || {
+        reads(&first_metrics, 1) && reads(&second_metrics, 1)
+    })
+    .await;
+    second.stop();
+    eventually("the member left reads both partitions again", || {
+        reads(&first_metrics, 2)
+    })
+    .await;
+    first.stop();
+    assert!(reads(&first_metrics, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_got_no_partition_counts_none() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    let first_metrics = Metrics::default();
+    let second_metrics = Metrics::default();
+    let reads = |metrics: &Metrics, partitions: i64| {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} {partitions}\n"
+        ))
+    };
+
+    let first = counted(&broker, &database, &first_metrics, &Collected::default());
+    eventually("the first member reads the partition", || {
+        reads(&first_metrics, 1)
+    })
+    .await;
+    let second = counted(&broker, &database, &second_metrics, &Collected::default());
+    eventually("the second member counts no partition", || {
+        reads(&second_metrics, 0)
+    })
+    .await;
+    second.stop();
+    first.stop();
+
+    assert!(reads(&first_metrics, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_topic_that_does_not_exist_counts_nothing() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    let metrics = Metrics::default();
+
+    let consumer = counted(&broker, &database, &metrics, &Collected::default());
+    sleep(Duration::from_secs(15)).await;
+    assert!(!metrics.encode().contains("kafka_consumer_partitions_read{"));
+    consumer.stop();
+
+    assert!(!metrics.encode().contains("kafka_consumer_partitions_read{"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
