@@ -15,7 +15,7 @@ JayPay builds what a payment service does, for a member, a merchant, an operator
 | An operator | Follows every money flow step by step in the admin console, closes a remittance or a payment that waits for review with a reason and its evidence, and needs a second person for an action on money above an amount. Alerts reach Slack and Discord. See [the admin console](frontend/apps/admin/README.md), [approval by amount](docs/runbooks/approval-by-amount.md) and [alerts](docs/alerts.md) |
 | Settlement staff | Run settlement on a site of its own, with views that open by role and group: payouts, unpaid payments, the reconciliation of each merchant, the payout stop, refunds and their controls, approvals, reports and CSV exports. See [the runbooks](docs/runbooks/README.md) |
 
-- Eight Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
+- Nine Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
 - Six React sites: the customer site with the merchant console, the admin console, the settlement site, a partner test site, a demo shop and the developer site.
 - The outbox, the inbox, the deadlines and the sagas of the services come from the crate [outlast](https://github.com/chrysaor/outlast) on PostgreSQL.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.

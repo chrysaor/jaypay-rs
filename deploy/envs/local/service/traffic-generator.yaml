@@ -10,7 +10,6 @@ secretEnv:
   STAFF_OPERATOR_PASSWORD: STAFF_OPERATOR_PASSWORD
 resources:
   requests:
-    cpu: 50m
     memory: 64Mi
   limits:
     memory: 64Mi

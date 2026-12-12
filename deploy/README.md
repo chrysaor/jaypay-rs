@@ -1,6 +1,6 @@
 # Kubernetes packaging
 
-This directory packages every workload as Helm charts: the eight services and the three nginx sites. Every service runs the image this repository builds. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/local` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
+This directory packages every workload as Helm charts: the nine services and the three nginx sites. Every service runs the image this repository builds. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/local` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
 
 ## Environments
 
@@ -11,7 +11,7 @@ The environments are `local`, `dev`, `staging` and `prod`, decision [0043](../do
 ```
 deploy/
   charts/
-    service/                 one chart for all eight services
+    service/                 one chart for all nine services
     frontend/                one chart for frontend-web and frontend-admin
     dependency/              one chart for the dependencies of the local cluster
       files/                 links to the Compose and Terraform files that configure them
@@ -465,7 +465,7 @@ The repository has a directory per environment with the files of `deploy/envs/<e
 dev/
   charts.yaml              chartRevision: the full commit of this repository whose charts dev runs
                            chartVersion: the version under which the registry holds those charts
-  service.yaml             image.tag and image.digests of the eight services
+  service.yaml             image.tag and image.digests of the nine services
   frontend.yaml            image.tag and image.digests of the six sites
   dependency.yaml, gateway.yaml, network-policy.yaml, admission-policy.yaml
   service/, frontend/, dependency/, gateway/, network-policy/, admission-policy/

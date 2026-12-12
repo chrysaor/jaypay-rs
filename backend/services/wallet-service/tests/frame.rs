@@ -111,13 +111,16 @@ async fn the_frame_reports_its_database_and_answers_no_route_yet() {
 }
 
 const SCHEMA: &str = "SELECT string_agg(line, E'\\n' ORDER BY line) FROM ( \
-     SELECT format('%s.%s %s %s %s', table_name, column_name, data_type, is_nullable, coalesce(column_default, '')) AS line \
-     FROM information_schema.columns WHERE table_schema = 'public' AND table_name LIKE 'outlast_%' \
+     SELECT format('%s.%s %s %s %s %s %s', table_name, column_name, data_type, is_nullable, coalesce(column_default, ''), is_identity, coalesce(identity_generation, '')) AS line \
+     FROM information_schema.columns WHERE table_schema = 'public' AND table_name LIKE 'outlast\\_%' \
      UNION ALL \
-     SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename LIKE 'outlast_%' \
+     SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename LIKE 'outlast\\_%' \
      UNION ALL \
      SELECT format('%s %s %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) FROM pg_constraint \
-     WHERE connamespace = 'public'::regnamespace AND conrelid::regclass::text LIKE 'outlast_%' \
+     WHERE connamespace = 'public'::regnamespace AND conrelid::regclass::text LIKE 'outlast\\_%' \
+     UNION ALL \
+     SELECT format('%s %s', tgrelid::regclass, pg_get_triggerdef(oid)) FROM pg_trigger \
+     WHERE NOT tgisinternal AND tgrelid::regclass::text LIKE 'outlast\\_%' \
      ) AS schema";
 
 async fn schema_of(url: &str) -> String {
