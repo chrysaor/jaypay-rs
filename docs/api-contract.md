@@ -73,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
+| money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/open-items` |
@@ -88,6 +89,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
 | money-service | POST | `/ledger/clearing/direct-top-ups/{requestId}/settle` |
+| money-service | POST | `/ledger/entries-not-posted/{defectId}/close` |
 | money-service | POST | `/ledger/holds` |
 | money-service | POST | `/ledger/holds/{holdKey}/capture` |
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
@@ -1313,6 +1315,24 @@ Response body: `object`
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
+### GET `/ledger/entries-not-posted`
+
+`GET /ledger/entries-not-posted` lists for staff the entries the code built that could not be posted and that no staff member closed, the one met last first. Each is a defect of the service: its request answered 500 `ENTRY_NOT_POSTABLE`, or its step of the recharge failed with that code in its error, and nothing was recorded. `reason` is one of `WITHOUT_A_KEY`, `FEWER_THAN_TWO_LINES`, `A_LINE_OF_ZERO`, `A_LINE_OUT_OF_RANGE`, `AN_ACCOUNT_THAT_IS_NOT_ONE` and `NOT_BALANCED`. `metAt` is the method and the path of the request, or `recharge saga:` and the effect of the step. `times` counts how often the same entry was met at the same place. `entries` carries at most 200, and `more` is true when there are more.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `entries` | list of object | yes |
+| `entries[].defectId` | integer | yes |
+| `entries[].entryKey` | string | yes |
+| `entries[].reason` | string | yes |
+| `entries[].metAt` | string | yes |
+| `entries[].times` | integer | yes |
+| `entries[].firstAt` | instant | yes |
+| `entries[].lastAt` | instant | yes |
+| `more` | boolean | yes |
+
 ### GET `/ledger/open-holds`
 
 `GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first, so the holds past their time that no round expired come first. `holds` carries at most 200, and `more` is true when more are open than it carries. `accountOwner`, sent once as the number of a member, keeps only the holds of that member, and anything else answers 400 `INVALID_OWNER_OF_HOLDS`. Each hold is as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
@@ -1700,6 +1720,24 @@ Response body: `object`
 | `entryKey` | `string` |
 | `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
 | `requestId` | `string` |
+
+### POST `/ledger/entries-not-posted/{defectId}/close`
+
+`POST /ledger/entries-not-posted/{defectId}/close` lets a staff member close a row of `GET /ledger/entries-not-posted` once the defect is fixed and what the entry stood for is settled, with `reasonCode`, `reason` and the staff member from `X-JayPay-Staff`. The row keeps the staff member, the reason code, the reason and the reference, leaves the list and is no longer counted by `jaypay_entries_not_posted`. The same entry met again at the same place starts a new row. A row that was closed before answers 409 `ENTRY_NOT_POSTED_CLOSED`, and an unknown id 404 `ENTRY_NOT_POSTED_NOT_FOUND`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `defectId` | integer | yes |
 
 ### POST `/ledger/holds`
 

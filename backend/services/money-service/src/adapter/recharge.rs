@@ -20,7 +20,7 @@ use crate::{
         membership::MembershipService,
     },
     application::{
-        Members, Recharging, StoreFailed, fail_recharging, finish_recharging, hold_in_suspense,
+        Members, Recharging, Unrecorded, fail_recharging, finish_recharging, hold_in_suspense,
         hold_refused_charge as hold_refused_charge_in_suspense, need_review, release_from_suspense,
     },
     domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
@@ -172,6 +172,7 @@ pub struct WalletRecharged {
 pub struct Recharge {
     timing: RechargeTiming,
     flow: Flow,
+    defects: sqlx::PgPool,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -179,10 +180,11 @@ pub struct Recharge {
 type RechargeStep = Step<RechargeState, RechargeEffect>;
 
 impl Recharge {
-    pub fn new(timing: RechargeTiming, flow: Flow) -> Self {
+    pub fn new(timing: RechargeTiming, flow: Flow, defects: sqlx::PgPool) -> Self {
         Self {
             timing,
             flow,
+            defects,
             #[cfg(feature = "failpoints")]
             failpoints: std::sync::Arc::default(),
         }
@@ -411,24 +413,43 @@ impl Saga for Recharge {
         connection: &mut PgConnection,
         effect: RechargeEffect,
     ) -> Result<(), BoxError> {
+        let met_at = effect.met_at();
+        match self.carry_out(connection, effect).await {
+            Ok(()) => Ok(()),
+            Err(Unrecorded::NotPosted(defect)) => {
+                crate::adapter::defects::note(&self.defects, &defect, met_at).await;
+                Err(store(Unrecorded::NotPosted(defect)))
+            }
+            Err(unrecorded) => Err(store(unrecorded)),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
+    }
+}
+
+impl Recharge {
+    async fn carry_out(
+        &self,
+        connection: &mut PgConnection,
+        effect: RechargeEffect,
+    ) -> Result<(), Unrecorded> {
         match effect {
             RechargeEffect::Fail {
                 recharge_id,
                 failure,
             } => {
-                if let Recharging::SettledNow(change) = fail_recharging(connection, &recharge_id)
-                    .await
-                    .map_err(store)?
+                if let Recharging::SettledNow(change) =
+                    fail_recharging(connection, &recharge_id).await?
                 {
                     info!(recharge_id, reason = failure.reason(), "A recharge failed");
                     self.flow.recharge_failed(&change, failure);
                 }
             }
             RechargeEffect::Credit { recharge_id } => {
-                match finish_recharging(&mut *connection, &recharge_id)
-                    .await
-                    .map_err(store)?
-                {
+                match finish_recharging(&mut *connection, &recharge_id).await? {
                     Recharging::SettledNow(change) => {
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
@@ -445,14 +466,11 @@ impl Saga for Recharge {
                     recharge_id,
                     "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
                 );
-                hold_in_suspense(connection, &recharge_id)
-                    .await
-                    .map_err(store)?;
+                hold_in_suspense(connection, &recharge_id).await?;
             }
             RechargeEffect::HoldRefusedCharge { recharge_id } => {
                 if hold_refused_charge_in_suspense(connection, &recharge_id)
-                    .await
-                    .map_err(store)?
+                    .await?
                     .is_some()
                 {
                     error!(
@@ -462,10 +480,7 @@ impl Saga for Recharge {
                 }
             }
             RechargeEffect::ReleaseFromSuspense { recharge_id } => {
-                if release_from_suspense(connection, &recharge_id)
-                    .await
-                    .map_err(store)?
-                {
+                if release_from_suspense(connection, &recharge_id).await? {
                     info!(
                         recharge_id,
                         "The bank confirmed the refund of a failed recharge late, so its amount left the suspense account"
@@ -481,22 +496,38 @@ impl Saga for Recharge {
                     recharge_id,
                     "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
                 );
-                need_review(connection, &recharge_id, attempts, asked.error())
-                    .await
-                    .map_err(store)?;
+                need_review(connection, &recharge_id, attempts, asked.error()).await?;
             }
         }
         Ok(())
     }
+}
 
-    #[cfg(feature = "failpoints")]
-    fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
-        self.failpoints.clone()
+impl RechargeEffect {
+    fn met_at(&self) -> &'static str {
+        match self {
+            Self::Fail { .. } => "recharge saga: Fail",
+            Self::Credit { .. } => "recharge saga: Credit",
+            Self::HoldInSuspense { .. } => "recharge saga: HoldInSuspense",
+            Self::HoldRefusedCharge { .. } => "recharge saga: HoldRefusedCharge",
+            Self::ReleaseFromSuspense { .. } => "recharge saga: ReleaseFromSuspense",
+            Self::NeedReview { .. } => "recharge saga: NeedReview",
+        }
     }
 }
 
-fn store(_: StoreFailed) -> BoxError {
-    "The money store failed".into()
+fn store(unrecorded: impl Into<Unrecorded>) -> BoxError {
+    use crate::domain::ENTRY_NOT_POSTABLE;
+
+    match unrecorded.into() {
+        Unrecorded::Store => "The money store failed".into(),
+        Unrecorded::NotPosted(defect) => format!(
+            "{ENTRY_NOT_POSTABLE}: the entry {} cannot be posted, {}",
+            defect.entry_key,
+            defect.reason.name()
+        )
+        .into(),
+    }
 }
 
 pub struct Calls {

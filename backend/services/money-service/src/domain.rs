@@ -535,6 +535,27 @@ pub enum NotPostable {
     NotBalanced,
 }
 
+impl NotPostable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WithoutAKey => "WITHOUT_A_KEY",
+            Self::FewerThanTwoLines => "FEWER_THAN_TWO_LINES",
+            Self::ALineOfZero => "A_LINE_OF_ZERO",
+            Self::ALineOutOfRange => "A_LINE_OUT_OF_RANGE",
+            Self::AnAccountThatIsNotOne => "AN_ACCOUNT_THAT_IS_NOT_ONE",
+            Self::NotBalanced => "NOT_BALANCED",
+        }
+    }
+}
+
+pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotPosted {
+    pub entry_key: String,
+    pub reason: NotPostable,
+}
+
 impl Entry {
     pub fn key(&self) -> &str {
         &self.key

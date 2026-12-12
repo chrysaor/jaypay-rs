@@ -147,6 +147,7 @@ enum Refused {
     NotYours(NotYourMembership),
     Body(BodyRefused),
     Answered(Box<Response>),
+    Defect(crate::domain::NotPosted),
     Failed,
 }
 
@@ -170,7 +171,37 @@ impl Refused {
             )
                 .into_response(),
             Self::Answered(answer) => *answer,
+            Self::Defect(defect) => {
+                let mut answer = (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(Rejection::new(
+                        crate::domain::ENTRY_NOT_POSTABLE,
+                        format!(
+                            "The entry {} cannot be posted: {}. Nothing was recorded, and the same request fails the same way.",
+                            if defect.entry_key.trim().is_empty() {
+                                "without a key"
+                            } else {
+                                defect.entry_key.as_str()
+                            },
+                            defect.reason.name()
+                        ),
+                    )),
+                )
+                    .into_response();
+                answer.extensions_mut().insert(defect);
+                answer
+            }
             Self::Failed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
+        }
+    }
+}
+
+impl From<crate::application::Unrecorded> for Refused {
+    fn from(unrecorded: crate::application::Unrecorded) -> Self {
+        use crate::application::Unrecorded;
+        match unrecorded {
+            Unrecorded::Store => Self::Failed,
+            Unrecorded::NotPosted(defect) => Self::Defect(defect),
         }
     }
 }
@@ -232,6 +263,7 @@ impl From<ChangeFailed> for Refused {
                 "REGISTERED_ACCOUNT_NOT_CONFIRMED",
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
+            ChangeFailed::NotPosted(defect) => Self::Defect(defect),
             ChangeFailed::StoreFailed => Self::Failed,
         }
     }
@@ -256,6 +288,7 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
+            ReviewFailed::NotPosted(defect) => Self::Defect(defect),
             ReviewFailed::StoreFailed => Self::Failed,
         }
     }
@@ -341,6 +374,7 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
+            PayoutFailed::NotPosted(defect) => Self::Defect(defect),
             PayoutFailed::StoreFailed => Self::Failed,
         }
     }
@@ -390,6 +424,7 @@ impl From<RefundFailed> for Refused {
                 "MEMBERSHIP_NOT_CONFIRMED",
                 "The member could not be checked, so nothing changed. Send the same request again.",
             )),
+            RefundFailed::NotPosted(defect) => Self::Defect(defect),
             RefundFailed::StoreFailed => Self::Failed,
         }
     }
@@ -1360,6 +1395,11 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
         .route("/ledger/open-holds", get(open_holds))
+        .route("/ledger/entries-not-posted", get(entries_not_posted))
+        .route(
+            "/ledger/entries-not-posted/{defectId}/close",
+            post(close_entry_not_posted),
+        )
         .route(
             "/ledger/open-holds/{holdKey}/release",
             post(release_hold_by_staff),
@@ -1499,6 +1539,66 @@ async fn open_holds(
         listed.await.map_err(store_failed)
     };
     answered(uri.path(), answer.await)
+}
+
+async fn entries_not_posted(State(staff): Staff, uri: Uri) -> Response {
+    let listed = crate::adapter::defects::newest(staff.money.store().pool())
+        .await
+        .map_err(store_failed);
+    answered(uri.path(), listed)
+}
+
+async fn close_entry_not_posted(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(defect_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    use crate::adapter::defects::{Closed, close};
+
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let not_found = || {
+            Refused::NotFound(Rejection::new(
+                "ENTRY_NOT_POSTED_NOT_FOUND",
+                "No entry that was not posted has that id.",
+            ))
+        };
+        let id = defect_id.parse::<i64>().map_err(|_| not_found())?;
+        let by = staff_reason_of(&acting.reason);
+        match close(staff.money.store().pool(), id, &by)
+            .await
+            .map_err(store_failed)?
+        {
+            Closed::Closed => Ok(EntryNotPostedClosed { defect_id: id }),
+            Closed::ClosedBefore => Err(Refused::Conflict(Rejection::new(
+                "ENTRY_NOT_POSTED_CLOSED",
+                "A staff member closed it before. Nothing was changed.",
+            ))),
+            Closed::NotFound => Err(not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryNotPostedClosed {
+    defect_id: i64,
+}
+
+pub async fn note_entries_not_posted(
+    State(pool): State<sqlx::PgPool>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let met_at = format!("{} {}", request.method(), request.uri().path());
+    let mut answer = next.run(request).await;
+    if let Some(defect) = answer.extensions_mut().remove::<crate::domain::NotPosted>() {
+        crate::adapter::defects::note(&pool, &defect, &met_at).await;
+    }
+    answer
 }
 
 async fn release_hold_by_staff(
@@ -1890,6 +1990,7 @@ async fn answer_bank_claim(
                     status.name()
                 ),
             ))),
+            Err(ClaimFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
@@ -1952,6 +2053,7 @@ async fn claim_paid_twice(
                 "REQUEST_ID_REUSED",
                 "This requestId was already used for a different transfer.",
             ),
+            Err(PaidTwiceFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
@@ -2005,6 +2107,7 @@ async fn recover_bank_claim(
                     status.name()
                 ),
             ))),
+            Err(ClaimFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
         }
     };

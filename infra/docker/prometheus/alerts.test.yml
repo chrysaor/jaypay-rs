@@ -680,6 +680,24 @@ tests:
             exp_annotations:
               summary: A hold of money-service passed its time 6m 0s ago and is still open, so its money stays reserved
 
+  - name: an entry that could not be posted raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_entries_not_posted{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EntryNotPosted
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: EntryNotPosted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: 2 entries of money-service could not be posted because the code built them wrongly, and what they stand for is not in the ledger
+
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
     input_series:
