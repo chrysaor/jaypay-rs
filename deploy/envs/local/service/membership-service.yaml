@@ -8,7 +8,7 @@ secretEnv:
   VAULT_TOKEN: VAULT_MEMBERSHIP_TOKEN
 resources:
   requests:
-    cpu: 100m
+    cpu: 50m
     memory: 64Mi
   limits:
     memory: 64Mi
