@@ -2461,14 +2461,14 @@ const TOP_UPS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     message: "Only the service that runs top-ups moves the ledger for one or asks for one.",
 };
 
-fn top_up_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
+fn top_up_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
     let Some(caller) = service_named(headers) else {
         return Err(Refused::Answered(Box::new(
             SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         )));
     };
     if may_call(crate::NAME, route, caller) {
-        Ok(())
+        Ok(caller)
     } else {
         Err(Refused::Answered(Box::new(
             TOP_UPS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
@@ -2607,7 +2607,7 @@ async fn carried(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<LedgerTopUp, Refused> {
-    top_up_caller(headers, to.route())?;
+    let caller = top_up_caller(headers, to.route())?;
     if !top_ups.open {
         return Err(Refused::Conflict(Rejection::new(
             "TOP_UPS_NOT_OPEN",
@@ -2622,7 +2622,7 @@ async fn carried(
         .step(held_named(sent.held.read()?)?)
         .ok_or_else(invalid_top_up_step)?;
     let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
-    let answer = match top_ups.money.carry_top_up_asked(&command).await? {
+    let answer = match top_ups.money.carry_top_up_asked(caller, &command).await? {
         WalletStep::Answered(answer) => answer,
         WalletStep::MemberNotValid => {
             return Err(Refused::Conflict(Rejection::new(
@@ -2636,10 +2636,16 @@ async fn carried(
                 "The member could not be checked, so nothing changed. Send the same request again.",
             )));
         }
-        WalletStep::RunByTheSaga => {
+        WalletStep::OpenedElsewhere => {
             return Err(Refused::Conflict(Rejection::new(
-                "TOP_UP_RUN_BY_MONEY_SERVICE",
-                "The saga of money-service runs this top-up, so only that saga moves it, and the ledger is unchanged.",
+                "TOP_UP_OPENED_ELSEWHERE",
+                "Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged.",
+            )));
+        }
+        WalletStep::InReview => {
+            return Err(Refused::Conflict(Rejection::new(
+                "TOP_UP_IN_REVIEW",
+                "The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged.",
             )));
         }
     };
@@ -2711,13 +2717,11 @@ async fn top_up_of(
     headers: HeaderMap,
 ) -> Response {
     let answer = async {
-        top_up_caller(&headers, "GET /ledger/top-ups/{requestId}")?;
-        if !well_formed_request_id(&request_id) {
-            return Err(top_up_not_found());
-        }
+        let caller = top_up_caller(&headers, "GET /ledger/top-ups/{requestId}")?;
+        let request_id = self::request_id(Some(request_id))?;
         let change = top_ups
             .money
-            .top_up(&request_id)
+            .top_up(caller, &request_id)
             .await?
             .ok_or_else(top_up_not_found)?;
         Ok(LedgerTopUp::of(&change, None))

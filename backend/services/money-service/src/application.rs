@@ -437,6 +437,17 @@ pub trait Books: Send {
         request_id: &str,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn opened_by(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreFailed>> + Send;
+
+    fn note_opened(
+        &mut self,
+        request_id: &str,
+        caller: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn command(
         &mut self,
         scope: Scope,
@@ -1792,9 +1803,17 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 {
     pub async fn carry_top_up_asked(
         &self,
+        caller: &str,
         command: &TopUpCommand,
     ) -> Result<WalletStep, Unrecorded> {
-        if command.step.may_open_the_top_up() && self.top_up(&command.request_id).await?.is_none() {
+        let seen = self
+            .store
+            .begin()
+            .await?
+            .books()
+            .find(&command.request_id)
+            .await?;
+        if seen.is_none() && command.step.asks_for_the_member() {
             match self.members.is_valid(&command.membership_id).await {
                 Ok(true) => {}
                 Ok(false) => return Ok(WalletStep::MemberNotValid),
@@ -1802,39 +1821,52 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             }
         }
         let mut work = self.store.begin().await?;
+        let books = work.books();
+        match books.find_for_update(&command.request_id).await? {
+            Some(_) if books.opened_by(&command.request_id).await?.as_deref() != Some(caller) => {
+                return Ok(WalletStep::OpenedElsewhere);
+            }
+            Some(_)
+                if command.step.settles_a_hold()
+                    && books.in_review(&command.request_id).await? =>
+            {
+                return Ok(WalletStep::InReview);
+            }
+            Some(_) => {}
+            None => books.note_opened(&command.request_id, caller).await?,
+        }
         let answer = match command.step {
             TopUpStep::Hold(Held::RefusedCharge) => {
-                need_review(
-                    work.books(),
-                    command,
-                    0,
-                    crate::domain::CHARGE_REFUSED_BUT_MOVED,
-                )
-                .await?
+                need_review(books, command, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED).await?
             }
-            _ => carry_top_up(work.books(), command).await?,
+            _ => carry_top_up(books, command).await?,
         };
-        if work.books().run_by_the_saga(&command.request_id).await? {
-            return Ok(WalletStep::RunByTheSaga);
+        if books.run_by_the_saga(&command.request_id).await? {
+            return Ok(WalletStep::OpenedElsewhere);
         }
         work.commit().await?;
         Ok(WalletStep::Answered(answer))
     }
 
-    pub async fn top_up(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+    pub async fn top_up(
+        &self,
+        caller: &str,
+        request_id: &str,
+    ) -> Result<Option<WalletChange>, StoreFailed> {
         let mut work = self.store.begin().await?;
-        Ok(work
-            .books()
-            .find(request_id)
-            .await?
-            .filter(|change| change.change_type == ChangeType::Increase))
+        let books = work.books();
+        if books.opened_by(request_id).await?.as_deref() != Some(caller) {
+            return Ok(None);
+        }
+        books.find(request_id).await
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletStep {
     Answered(TopUpAnswer),
-    RunByTheSaga,
+    OpenedElsewhere,
+    InReview,
     MemberNotValid,
     MemberNotConfirmed,
 }
@@ -1854,6 +1886,14 @@ impl TopUpStep {
             self,
             Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
+    }
+
+    fn asks_for_the_member(self) -> bool {
+        self.may_open_the_top_up() && self != Self::Void
+    }
+
+    fn settles_a_hold(self) -> bool {
+        matches!(self, Self::CreditHeld(_) | Self::Release(_))
     }
 }
 
@@ -1954,11 +1994,7 @@ pub async fn carry_top_up<B: Books>(
             return Ok(TopUpAnswer::OtherContent(change));
         }
         Some(change) => change,
-        None if !matches!(
-            command.step,
-            TopUpStep::Credit | TopUpStep::Void | TopUpStep::Hold(Held::RefusedCharge)
-        ) =>
-        {
+        None if !command.step.may_open_the_top_up() => {
             return Ok(TopUpAnswer::Unknown);
         }
         None => {
