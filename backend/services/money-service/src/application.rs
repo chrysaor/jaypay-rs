@@ -1891,7 +1891,6 @@ pub async fn carry_top_up<B: Books>(
             return Ok(TopUpAnswer::Unknown);
         }
         None => {
-            books.open_wallet(&command.membership_id).await?;
             let pending = command.pending();
             match books.claim(&pending).await? {
                 None => pending,
@@ -1909,7 +1908,7 @@ pub async fn carry_top_up<B: Books>(
     let released_before = matches!(
         change.status,
         ChangeStatus::Failed | ChangeStatus::Succeeded
-    ) && books.find_entry(released.key()).await?.is_some();
+    ) && books.find_entry(released.key()).await?.as_ref() == Some(&released);
     let step = match top_up_rule(command.step, change.status, released_before) {
         TopUpRule::Before => return Ok(TopUpAnswer::Before(change)),
         TopUpRule::Refused => return Ok(TopUpAnswer::Refused(change)),
@@ -1919,9 +1918,10 @@ pub async fn carry_top_up<B: Books>(
         TopUpMove::Credit { from_suspense } => {
             let mut entry_keys = Vec::new();
             if from_suspense {
-                books.record(posting(&released)?).await?;
+                post(books, &released).await?;
                 entry_keys.push(released.key().to_owned());
             }
+            books.open_wallet(&change.membership_id).await?;
             books
                 .apply(
                     &change.membership_id,
@@ -1931,24 +1931,22 @@ pub async fn carry_top_up<B: Books>(
                     },
                 )
                 .await?;
-            books
-                .record(posting(&Entry::bank_to_wallet(
-                    request_id,
-                    &change.membership_id,
-                    change.amount,
-                ))?)
-                .await?;
+            post(
+                books,
+                &Entry::bank_to_wallet(request_id, &change.membership_id, change.amount),
+            )
+            .await?;
             entry_keys.push(request_id.to_owned());
             (ChangeStatus::Succeeded, entry_keys)
         }
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
             let held = Entry::recharge_held(request_id, change.amount);
-            books.record(posting(&held)?).await?;
+            post(books, &held).await?;
             (status, vec![held.key().to_owned()])
         }
         TopUpMove::Release => {
-            books.record(posting(&released)?).await?;
+            post(books, &released).await?;
             (ChangeStatus::Failed, vec![released.key().to_owned()])
         }
     };
@@ -1956,6 +1954,19 @@ pub async fn carry_top_up<B: Books>(
     let keys: Vec<&str> = entry_keys.iter().map(String::as_str).collect();
     top_up_recorded(books, &settled, &keys).await?;
     Ok(TopUpAnswer::Now(settled))
+}
+
+async fn post<B: Books>(books: &mut B, entry: &Entry) -> Result<(), Unrecorded> {
+    if books.record(posting(entry)?).await?
+        || books.find_entry(entry.key()).await?.as_ref() == Some(entry)
+    {
+        Ok(())
+    } else {
+        Err(Unrecorded::NotPosted(NotPosted {
+            entry_key: entry.key().to_owned(),
+            reason: crate::domain::NotPostable::KeyOfAnotherEntry,
+        }))
+    }
 }
 
 pub async fn need_review<B: Books>(

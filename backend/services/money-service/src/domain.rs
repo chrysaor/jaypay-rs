@@ -541,6 +541,7 @@ pub enum NotPostable {
     ALineOutOfRange,
     AnAccountThatIsNotOne,
     NotBalanced,
+    KeyOfAnotherEntry,
 }
 
 impl NotPostable {
@@ -552,6 +553,7 @@ impl NotPostable {
             Self::ALineOutOfRange => "A_LINE_OUT_OF_RANGE",
             Self::AnAccountThatIsNotOne => "AN_ACCOUNT_THAT_IS_NOT_ONE",
             Self::NotBalanced => "NOT_BALANCED",
+            Self::KeyOfAnotherEntry => "KEY_OF_ANOTHER_ENTRY",
         }
     }
 }
