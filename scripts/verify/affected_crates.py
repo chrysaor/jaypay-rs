@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -26,13 +27,45 @@ def dependents(metadata, folders):
     return found
 
 
-def affected(metadata, root, changed):
+def paths_read(source, top_folders):
+    found = set()
+    for literal in re.findall(r'"([^"\s]+)"', source):
+        path = re.sub(r"^(?:\.\./)+", "", literal).rstrip("/")
+        if "/" in path and path.split("/", 1)[0] in top_folders:
+            found.add(path)
+    return found
+
+
+def reads_of_crates(root, folders):
+    top_folders = {
+        name for name in os.listdir(root) if name != "backend" and not name.startswith(".") and os.path.isdir(os.path.join(root, name))
+    }
+    reads = {}
+    for name, folder in folders.items():
+        found = set()
+        for walked, _, files in os.walk(folder):
+            if os.sep + "target" in walked[len(folder) :]:
+                continue
+            for file in files:
+                if file.endswith(".rs"):
+                    with open(os.path.join(walked, file), encoding="utf-8") as source:
+                        found |= paths_read(source.read(), top_folders)
+        reads[name] = found
+    return reads
+
+
+def read_by(reads, path):
+    return {name for name, paths in reads.items() if any(path == read or path.startswith(read + "/") for read in paths)}
+
+
+def affected(metadata, root, changed, reads):
     folders = crate_folders(metadata)
     backend = os.path.join(root, "backend")
     hit = set()
     for path in changed:
         full = os.path.join(root, path)
         if not full.startswith(backend + os.sep):
+            hit |= read_by(reads, path)
             continue
         owner = next((name for name, folder in folders.items() if full.startswith(folder + os.sep)), None)
         if owner is None:
@@ -71,7 +104,7 @@ def main():
             text=True,
         ).stdout
     )
-    found = affected(metadata, root, changed_files(root, base))
+    found = affected(metadata, root, changed_files(root, base), reads_of_crates(root, crate_folders(metadata)))
     print("all" if found is None else " ".join(found))
 
 

@@ -26,8 +26,11 @@ METADATA = {
 }
 
 
+READS = {"banking": {"infra/docker/settlement-clickhouse", "docs/events/schemas/envelope.json"}}
+
+
 def affected(*changed):
-    return affected_crates.affected(METADATA, "/repo", list(changed))
+    return affected_crates.affected(METADATA, "/repo", list(changed), READS)
 
 
 class AffectedCratesTest(unittest.TestCase):
@@ -47,6 +50,19 @@ class AffectedCratesTest(unittest.TestCase):
 
     def test_a_crate_whose_folder_starts_like_another_is_not_mixed_up(self):
         self.assertEqual(affected("backend/services/moneyx/src/lib.rs"), None)
+
+    def test_a_file_outside_the_backend_that_a_crate_reads_tests_that_crate(self):
+        self.assertEqual(affected("infra/docker/settlement-clickhouse/init.sql"), ["banking"])
+        self.assertEqual(affected("docs/events/schemas/envelope.json"), ["banking"])
+        self.assertEqual(affected("docs/events/schemas/flow-step.v1.json"), [])
+        self.assertEqual(affected("infra/docker/settlement-clickhouse-old/init.sql"), [])
+
+    def test_the_paths_a_crate_reads_outside_the_backend_are_found_in_its_sources(self):
+        source = 'include_str!("../../../../docs/events/schemas/envelope.json");\nlet x = root.join("infra/docker/compose.yaml");\nlet y = "../callers.json"; let z = "docs";\n'
+        self.assertEqual(
+            affected_crates.paths_read(source, {"docs", "infra"}),
+            {"docs/events/schemas/envelope.json", "infra/docker/compose.yaml"},
+        )
 
 
 if __name__ == "__main__":
