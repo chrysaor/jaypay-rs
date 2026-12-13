@@ -2,7 +2,7 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use payment_service::failpoints::{OF_A_REFUND, OF_A_REFUND_SWEEP};
+use payment_service::failpoints::{OF_A_REFUND, OF_A_REFUND_SWEEP, REFUND_AFTER_LEDGER};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, payment, request_id};
@@ -1049,6 +1049,54 @@ async fn a_marked_refund_sent_again_without_an_answer_goes_back_to_the_sweep() {
         "{succeeded}"
     );
     assert_eq!(service.jaypay.refund_calls().len(), 3);
+}
+
+#[tokio::test]
+async fn a_marked_refund_whose_repeat_dies_after_the_ledger_goes_back_to_the_sweep() {
+    let service = Payment::start().await;
+    let failpoints = service.payments.failpoints();
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = true);
+    let key = idempotency();
+    let body = json!({"amount": 2000, "reason": "DUPLICATE"});
+    refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    )
+    .await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = false);
+
+    fail_parallel::cfg(failpoints.clone(), REFUND_AFTER_LEDGER, "panic").unwrap();
+    let died = service
+        .client()
+        .post(format!(
+            "{}/payments/{}/refunds",
+            service.service, paid.payment_id
+        ))
+        .bearer_auth(&paid.credential)
+        .header("Idempotency-Key", &key)
+        .json(&body)
+        .send()
+        .await;
+    fail_parallel::remove(failpoints.clone(), REFUND_AFTER_LEDGER);
+    service.refund_tries_grow_a_minute_older().await;
+    service.sweep_refunds().await;
+    let (_, succeeded) = service.get("/settlement/refunds?status=SUCCEEDED").await;
+
+    assert!(died.is_err(), "the repeat did not die after the ledger");
+    assert_eq!(
+        succeeded["refunds"].as_array().map(Vec::len),
+        Some(1),
+        "{succeeded}"
+    );
+    assert_eq!(service.jaypay.recorded_refunds(), 1);
 }
 
 #[tokio::test]
