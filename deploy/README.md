@@ -304,7 +304,7 @@ Two `ImageValidatingPolicy` in `deploy/kyverno/policy.yaml` check an image `ghcr
 | `deny` | `jaypay-provenance-deny` | Refused |
 | `warn` | `jaypay-provenance-warn` | Passes with a warning that names the policy |
 
-`make k8s-up` labels every namespace of the local cluster `warn`. `make cluster-up` labels `platform` `warn` and every other environment `deny`. A namespace without the label is not checked. The attestation must be of the predicate type `https://slsa.dev/provenance/v1` and signed through GitHub Actions by `release.yml` of `chrysaor/jaypay-rs` at a tag `vX.Y.Z` or a branch `release/X.Y.Z`, and a run from another ref does not pass. The policy also replaces the tag of a checked image with the digest it verified.
+`make k8s-up` labels every namespace of the local cluster `warn`. `make cluster-up` labels `platform` `warn` and every other environment `deny`. A namespace without the label is not checked. The attestation must be of the predicate type `https://slsa.dev/provenance/v1` and signed through GitHub Actions by `release.yml` of `chrysaor/jaypay-rs` at a branch `release/X.Y.Z`, the only ref at which it attests, and a run from another ref does not pass. An update of a pod that changes no image is not checked. The policy also replaces the tag of a checked image with the digest it verified.
 
 On a cluster that exists the controller runs two replicas spread over nodes and zones, a PodDisruptionBudget keeps one of them during a drain, and a pod of a `deny` namespace is refused when the controller does not answer. To let pods start while it is down, label the namespace `warn`, then label it `deny` again once `make k8s-admission-check` passes. On the local cluster both policies let a pod through when the controller does not answer.
 

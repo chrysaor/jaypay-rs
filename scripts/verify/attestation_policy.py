@@ -10,10 +10,18 @@ import release_candidate
 POLICY = "ImageValidatingPolicy"
 LABEL = "jaypay/image-provenance"
 ISSUER = "https://token.actions.githubusercontent.com"
+REKOR = "https://rekor.sigstore.dev"
 CONTROLLER = "kyverno-admission-controller"
 MODES = {"deny": ("jaypay-provenance-deny", "Deny"), "warn": ("jaypay-provenance-warn", "Warn")}
 OVERLAYS = {"local": ({"deny": "Ignore", "warn": "Ignore"}, 1), "cluster": ({"deny": "Fail", "warn": "Ignore"}, 2)}
 PODS = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": ["pods", "pods/ephemeralcontainers"]}
+IMAGES_CHANGE = {
+    "name": "images-change",
+    "expression": "request.operation == 'CREATE' || (has(request.subResource) && request.subResource == 'ephemeralcontainers')"
+    " || object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image)"
+    " || (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : [])"
+    " != (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])",
+}
 WITH_PROVENANCE = "jaypay-rs-banking-service:v0.19.0@sha256:9d7134b75b71899b6cd252bcc27d0da97538d305f6e93cccb4bd692daa15eedd"
 WITHOUT_PROVENANCE = "jaypay-rs-banking-service:v0.18.0@sha256:dfe9b5a2eed9449ffeb6fd5958ecd830f74b7828f20809c6babeeb3d9a4b4205"
 
@@ -38,15 +46,16 @@ def named(manifests, kind, name):
 
 def subject_problems(root, pattern):
     signer = f"https://github.com/{source(root)}/{release_candidate.Attestations.WORKFLOW}"
-    accepted = [f"{signer}@refs/tags/v1.2.3", f"{signer}@refs/heads/release/1.2.3"]
+    accepted = [f"{signer}@refs/heads/release/1.2.3"]
     refused = [
-        f"https://github.com/{source(root)}/.github/workflows/ci.yml@refs/tags/v1.2.3",
-        f"https://github.com/{source(root)}-fork/{release_candidate.Attestations.WORKFLOW}@refs/tags/v1.2.3",
-        f"https://example.com/{signer}@refs/tags/v1.2.3",
+        f"https://github.com/{source(root)}/.github/workflows/ci.yml@refs/heads/release/1.2.3",
+        f"https://github.com/{source(root)}-fork/{release_candidate.Attestations.WORKFLOW}@refs/heads/release/1.2.3",
+        f"https://example.com/{signer}@refs/heads/release/1.2.3",
         f"{signer}@refs/heads/develop",
         f"{signer}@refs/heads/feature/1-release",
+        f"{signer}@refs/heads/release/1.2.3-unreviewed",
         f"{signer}@refs/pull/1/merge",
-        f"{signer}@refs/tags/v1.2.3-unreviewed",
+        f"{signer}@refs/tags/v1.2.3",
     ]
     try:
         expression = re.compile(pattern)
@@ -66,8 +75,12 @@ def verification_problems(root, spec):
     if len(attestors) != 1:
         return problems + [f"it must have one attestor, not {len(attestors)}"]
     attestor = attestors[0]
-    identities = (attestor.get("cosign") or {}).get("keyless", {}).get("identities") or []
-    if len(identities) != 1 or identities[0].get("issuer") != ISSUER:
+    cosign = attestor.get("cosign") or {}
+    keyless = cosign.get("keyless") or {}
+    identities = keyless.get("identities") or []
+    if set(attestor) != {"name", "cosign"} or set(cosign) != {"keyless", "ctlog"} or cosign.get("ctlog") != {"url": REKOR} or set(keyless) != {"identities"}:
+        problems.append(f"its attestor must be cosign keyless with the transparency log {REKOR} and the public roots of Sigstore, and nothing else")
+    if len(identities) != 1 or identities[0].get("issuer") != ISSUER or set(identities[0]) != {"issuer", "subjectRegExp"}:
         problems.append(f"its attestor must accept one keyless identity issued by {ISSUER}")
     else:
         problems += subject_problems(root, identities[0].get("subjectRegExp", ""))
@@ -93,6 +106,8 @@ def policy_problems(root, mode, failure, policy):
     constraints = spec.get("matchConstraints") or {}
     if constraints.get("namespaceSelector") != {"matchLabels": {LABEL: mode}}:
         problems.append(f"it must select the namespaces labelled {LABEL}={mode} and no other")
+    if spec.get("matchConditions") != [IMAGES_CHANGE]:
+        problems.append("it must skip an update that changes no image with the match condition images-change, so that a pod can lose a finalizer while the registry or the log cannot be reached")
     if constraints.get("resourceRules") != [PODS]:
         problems.append("it must check the creation and the update of every pod and of its ephemeral containers and nothing else")
     return problems + verification_problems(root, spec)

@@ -23,6 +23,10 @@ spec:
     namespaceSelector:
       matchLabels:
         jaypay/image-provenance: deny
+  matchConditions:
+    - name: images-change
+      expression: >-
+        request.operation == 'CREATE' || (has(request.subResource) && request.subResource == 'ephemeralcontainers') || object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) || (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) != (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
   matchImageReferences:
     - glob: ghcr.io/chrysaor/jaypay-rs-*
   attestors:
@@ -31,7 +35,7 @@ spec:
         keyless:
           identities:
             - issuer: https://token.actions.githubusercontent.com
-              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/(tags/v|heads/release/)[0-9]+\.[0-9]+\.[0-9]+$
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+$
         ctlog:
           url: https://rekor.sigstore.dev
   attestations:
@@ -67,6 +71,10 @@ spec:
     namespaceSelector:
       matchLabels:
         jaypay/image-provenance: warn
+  matchConditions:
+    - name: images-change
+      expression: >-
+        request.operation == 'CREATE' || (has(request.subResource) && request.subResource == 'ephemeralcontainers') || object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) || (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) != (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
   matchImageReferences:
     - glob: ghcr.io/chrysaor/jaypay-rs-*
   attestors:
@@ -75,7 +83,7 @@ spec:
         keyless:
           identities:
             - issuer: https://token.actions.githubusercontent.com
-              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/(tags/v|heads/release/)[0-9]+\.[0-9]+\.[0-9]+$
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+$
         ctlog:
           url: https://rekor.sigstore.dev
   attestations:

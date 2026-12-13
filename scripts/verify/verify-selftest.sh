@@ -19,7 +19,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts Makefile README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
       printf '%s\n' "$path"
@@ -656,6 +656,14 @@ expect_later charts fail "$dir" "release.yml@refs/heads/develop, which is not"
 dir=$(copy_repo charts-image-policy-containers)
 perl -pi -e 's{expression: images\.all\(kind, images\[kind\]\.all\(image, (.*) > 0\)\)$}{expression: images.containers.map(image, $1).all(count, count > 0)}' "$dir/deploy/kyverno/policy.yaml"
 expect_later charts fail "$dir" "checks the image of every container, init container and ephemeral container"
+
+dir=$(copy_repo charts-image-policy-tlog)
+perl -pi -e 's{^(\s+)ctlog:$}{$1ctlog:\n$1  insecureIgnoreTlog: true}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "its attestor must be cosign keyless with the transparency log"
+
+dir=$(copy_repo charts-image-policy-updates)
+perl -0pi -e 's/  matchConditions:\n    - name: images-change\n      expression: >-\n        [^\n]*\n//g' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "it must skip an update that changes no image"
 
 dir=$(copy_repo charts-kyverno-disruption)
 perl -ni -e 'print unless /^  - disruption\.yaml$/' "$dir/deploy/kyverno/cluster/kustomization.yaml"
