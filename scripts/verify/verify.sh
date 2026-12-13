@@ -208,18 +208,35 @@ docker_host() {
   [ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST
 }
 
-step_backend() {
-  local scope=(--workspace) package
+backend_packages() {
   if [ -n "${VERIFY_BACKEND_PACKAGES:-}" ]; then
-    scope=()
-    for package in $VERIFY_BACKEND_PACKAGES; do scope+=(-p "$package"); done
+    echo "$VERIFY_BACKEND_PACKAGES"
+  elif [ "${VERIFY_BACKEND:-$([ -n "${CI:-}" ] && echo all || echo affected)}" = all ]; then
+    echo all
+  else
+    python3 scripts/verify/affected_crates.py . "${VERIFY_BACKEND_BASE:-origin/develop}"
   fi
+}
+
+step_backend() {
+  local scope=(--workspace) linted package packages
+  packages=$(backend_packages) || return
+  if [ -z "$packages" ]; then
+    echo "no backend crate changed against ${VERIFY_BACKEND_BASE:-origin/develop}; VERIFY_BACKEND=all tests them all"
+    return 0
+  fi
+  if [ "$packages" != all ]; then
+    echo "backend crates: $packages"
+    scope=()
+    for package in $packages; do scope+=(-p "$package"); done
+  fi
+  linted=("${scope[@]}")
   for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
   if [ -z "${VERIFY_BACKEND_PACKAGES:-}" ]; then
-    (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings) || return
+    (cd backend && cargo fmt --all --check && cargo clippy --locked "${linted[@]}" --all-targets -- -D warnings) || return
   fi
   (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}")
 }
@@ -231,15 +248,19 @@ for step in "${steps[@]}"; do
 done
 
 failed=()
+timings=()
 for step in "${steps[@]}"; do
   echo "==> $step"
+  started=$SECONDS
   if "step_$step"; then
     echo "<== $step ok"
   else
     echo "<== $step FAILED"
     failed+=("$step")
   fi
+  timings+=("$step $((SECONDS - started))s")
 done
+printf 'took: %s\n' "${timings[@]}"
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo "FAILED: ${failed[*]}"

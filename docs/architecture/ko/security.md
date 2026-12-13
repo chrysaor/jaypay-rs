@@ -36,7 +36,7 @@ flowchart LR
 | 규칙을 어긴 pod를 거절한다 | Partial | 지금은 경고입니다. [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | 비밀 값이 git에 들어가지 않는다 | Implemented | 모든 pull request의 commit에 gitleaks를 돌리고, 비밀처럼 읽히는 이름에는 literal을 넣지 않습니다 |
 | 알려진 취약점이 빌드나 매일의 스캔을 실패시킨다 | Implemented | [SECURITY](../../../SECURITY.md#automated-checks)의 검사들. 외부 이미지에 열린 발견이 하나 있습니다. [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
 | 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -47,7 +47,7 @@ flowchart LR
 ## 목표 구조
 
 - AWS의 환경이 NetworkPolicy를 실제로 적용하고, 규칙을 어긴 pod를 거절합니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386)
-- 이미지마다 출처 증명과 내용 목록 두 가지를 갖고, 배포가 이를 확인합니다. [#492](https://github.com/chrysaor/jaypay-rs/issues/492)
+- 출처 증명이 없는 이미지를 클러스터가 거절합니다. [#588](https://github.com/chrysaor/jaypay-rs/issues/588)
 - 제안 단계이고 결정되지 않은 것: service mesh로 서비스 사이에 상호 TLS([#306](https://github.com/chrysaor/jaypay-rs/issues/306)), 서비스별 데이터베이스 역할과 Kafka 인증([#19](https://github.com/chrysaor/jaypay-rs/issues/19)), PCI DSS를 따르는 카드 환경([#237](https://github.com/chrysaor/jaypay-rs/issues/237)).
 
 ## 변화 이력
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 다음 단계
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492), [#30](https://github.com/chrysaor/jaypay-rs/issues/30): 공급망과, 실행 중인 스택을 공격하는 스캔.
+- [#588](https://github.com/chrysaor/jaypay-rs/issues/588), [#30](https://github.com/chrysaor/jaypay-rs/issues/30): 공급망과, 실행 중인 스택을 공격하는 스캔.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS의 네트워크와 pod 규칙.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 매일 스캔의 열린 발견.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19), [#306](https://github.com/chrysaor/jaypay-rs/issues/306): 서비스 사이의 신뢰.

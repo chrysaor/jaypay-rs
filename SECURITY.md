@@ -94,7 +94,7 @@ gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<dig
 
 `make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
 
-The cluster does not check it yet. See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
+`make deploy-dev` and `make promote-prod` check the provenance of every digest they write into the environment repository, and write nothing when one has none. The cluster does not check it yet, [#588](https://github.com/chrysaor/jaypay-rs/issues/588). See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
 
 ## Image findings
 

@@ -22,6 +22,13 @@ WORKLOADS = {"service": ["first-service", "second-service"], "frontend": ["front
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 responses = json.load(open(os.environ["FAKE_GH_RESPONSES"]))
+if sys.argv[1:3] == ["attestation", "verify"]:
+    with open(os.environ["FAKE_GH_VERIFIED"], "a") as verified:
+        verified.write(" ".join(sys.argv[3:]) + "\\n")
+    if sys.argv[3] in responses.get("unproven", []):
+        print(f"no attestations found for {sys.argv[3]}", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 if sys.argv[1:2] != ["api"] or sys.argv[2] not in responses:
     print(f"gh: HTTP 404: {sys.argv[1:]}", file=sys.stderr)
     sys.exit(1)
@@ -168,7 +175,8 @@ class Promotion(unittest.TestCase):
     def run_tool(self, *args):
         responses = self.work / "responses.json"
         responses.write_text(json.dumps(self.responses))
-        env = dict(os.environ, PATH=f"{self.work / 'bin'}:{os.environ['PATH']}", FAKE_GH_RESPONSES=str(responses))
+        env = dict(os.environ, PATH=f"{self.work / 'bin'}:{os.environ['PATH']}", FAKE_GH_RESPONSES=str(responses),
+                   FAKE_GH_VERIFIED=str(self.work / "verified.txt"))
         body = self.work / "body.md"
         result = subprocess.run(
             [sys.executable, str(SCRIPT), args[0], "--registry", f"{self.registry.address}/example",
@@ -315,6 +323,49 @@ class Promotion(unittest.TestCase):
         self.assertIn("jaypay-rs-frontend-web", result.stderr)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(body, "")
+
+    def oci(self, name):
+        return f"oci://{self.registry.address}/example/jaypay-rs-{name}@{self.digest(name)}"
+
+    def verified(self):
+        path = self.work / "verified.txt"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_deploy_checks_the_provenance_of_every_digest_it_pins(self):
+        result, _ = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            sorted(self.verified()),
+            sorted(
+                f"{self.oci(name)} --repo {REPOSITORY} --signer-workflow {REPOSITORY}/.github/workflows/release.yml "
+                "--predicate-type https://slsa.dev/provenance/v1"
+                for name in sum(WORKLOADS.values(), [])
+            ),
+        )
+
+    def test_deploy_of_an_image_without_provenance_changes_no_file(self):
+        self.responses["unproven"] = [self.oci("second-service")]
+        before = self.snapshot()
+
+        result, body = self.deploy()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("jaypay-rs-second-service", result.stderr)
+        self.assertIn("provenance", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(body, "")
+
+    def test_promote_of_an_image_without_provenance_changes_no_file(self):
+        self.deploy()
+        self.responses["unproven"] = [self.oci("frontend-web")]
+        before = self.snapshot()
+
+        result, _ = self.promote()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("jaypay-rs-frontend-web", result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
     def promote(self):
         return self.run_tool("promote", str(self.environments), "dev", "prod")
