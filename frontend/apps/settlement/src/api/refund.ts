@@ -21,6 +21,7 @@ const refundSchema = z.object({
   afterPayout: z.boolean(),
   requestedAt: z.string(),
   concludedAt: z.string().nullable(),
+  ledgerDefectAt: z.string().nullish(),
 })
 
 const negativeBalanceSchema = z.object({

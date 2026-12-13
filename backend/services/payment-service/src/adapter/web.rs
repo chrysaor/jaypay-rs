@@ -2642,6 +2642,7 @@ struct RefundDetail<'a> {
     ledger_entry_key: Option<&'a str>,
     requested_at: String,
     concluded_at: Option<String>,
+    ledger_defect_at: Option<String>,
     order_id: Option<&'a str>,
 }
 
@@ -2665,6 +2666,9 @@ impl<'a> RefundDetail<'a> {
     fn seen_by(viewer: Viewer) -> impl Fn(&'a Refund) -> Self {
         move |refund| {
             let mut detail = Self::from(refund);
+            if viewer == Viewer::Merchant {
+                detail.ledger_defect_at = None;
+            }
             if viewer == Viewer::Merchant && matches!(refund.requester, Requester::Staff(_)) {
                 detail.requester = None;
                 detail.reference = None;
@@ -2696,6 +2700,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             ledger_entry_key: refund.ledger_entry_key.as_deref(),
             requested_at: instant(&refund.requested_at),
             concluded_at: refund.concluded_at.as_ref().map(instant),
+            ledger_defect_at: refund.ledger_defect_at.as_ref().map(instant),
             order_id: refund.order_id.as_ref().map(OrderId::as_str),
         }
     }

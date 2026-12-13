@@ -132,6 +132,16 @@ impl Rejection {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct EntryNotPostable<'a> {
+    error: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry_key: Option<&'a str>,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct NotRefundableDetail<'a> {
     error: &'static str,
     message: &'static str,
@@ -173,20 +183,20 @@ impl Refused {
                 .into_response(),
             Self::Answered(answer) => *answer,
             Self::Defect(defect) => {
+                let entry_key =
+                    Some(defect.entry_key.as_str()).filter(|key| !key.trim().is_empty());
                 let mut answer = (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(Rejection::new(
-                        crate::domain::ENTRY_NOT_POSTABLE,
-                        format!(
+                    Json(EntryNotPostable {
+                        error: crate::domain::ENTRY_NOT_POSTABLE,
+                        message: format!(
                             "The entry {} cannot be posted: {}. Nothing was recorded, and the same request fails the same way.",
-                            if defect.entry_key.trim().is_empty() {
-                                "without a key"
-                            } else {
-                                defect.entry_key.as_str()
-                            },
+                            entry_key.unwrap_or("without a key"),
                             defect.reason.name()
                         ),
-                    )),
+                        entry_key,
+                        reason: defect.reason.name(),
+                    }),
                 )
                     .into_response();
                 answer.extensions_mut().insert(defect);

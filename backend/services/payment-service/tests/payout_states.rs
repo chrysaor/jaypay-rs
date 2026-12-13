@@ -404,6 +404,40 @@ async fn a_payment_the_ledger_refused_is_settled_again_by_a_person_once_the_caus
     );
 }
 
+#[tokio::test]
+async fn a_payout_the_ledger_cannot_post_is_held_and_left_out_of_the_runs_until_a_person_settles_it_again()
+ {
+    let service = Payment::start().await;
+    let merchant = merchant_with(&service, ACCOUNT);
+    let one = service.paid(&merchant, 9700).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.payouts_not_postable.insert(merchant.clone()));
+
+    service.settle().await;
+    service.settle().await;
+    service
+        .jaypay
+        .with(|ledger| ledger.payouts_not_postable.clear());
+    service.settle().await;
+    let tried = service.jaypay.payout_records().len();
+    let held = reason_of(&service, one).await;
+    let (status, settled) = act(
+        &service,
+        &format!("/settlement/unpaid-payments/{one}/settle-again"),
+    )
+    .await;
+
+    assert_eq!(tried, 1);
+    assert_eq!(held.as_deref(), Some("ENTRY_NOT_POSTABLE"));
+    assert_eq!(status, StatusCode::OK, "{settled}");
+    assert_eq!(settled["paymentStatus"], "SETTLED", "{settled}");
+    assert_eq!(
+        service.jaypay.landed_on(ACCOUNT.1),
+        [format!("settlement-{one}")]
+    );
+}
+
 async fn unanswered(account: (&str, &str)) -> (Payment, i64) {
     let service = Payment::start().await;
     let one = service.paid(&merchant_with(&service, account), 9700).await;
