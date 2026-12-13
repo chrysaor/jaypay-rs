@@ -53,7 +53,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 
 ## Target Architecture
 
-Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow.
+Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow. It is the centre of [the target we build toward](README.md#the-target-we-build-toward).
 
 - money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
 - One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).

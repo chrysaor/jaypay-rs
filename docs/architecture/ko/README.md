@@ -27,6 +27,44 @@ JayPay를 보는 여덟 가지 관점입니다. 관점 문서 하나는 한 가�
 | [품질](quality.md) | 무엇을 어떻게 시험하고, 어떤 주장에 어떤 근거가 있는가. |
 | [위험](risks.md) | 알려진 한계, 열려 있는 것, 그리고 각각을 닫을 이슈. |
 
+## 개발의 목표 구조
+
+2026-12-09에 소유자가 JayPay의 목표를 정했습니다. 원장을 중심에 둔 이벤트 기반 금융 플랫폼입니다. 그 리뷰에서 [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) 위에 결정 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)부터 [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md)까지가 나왔습니다. 개발은 이 목표를 향합니다. 새 설계와 새 이슈는 이것을 따르고, 여기서 벗어나는 선택은 그 이슈나 결정 기록에 이유를 적습니다. 각 관점의 목표 구조 절은 그 관점이 다루는 부분을 담고, 평가 절은 코드가 어디까지 왔는지 말합니다.
+
+```mermaid
+flowchart LR
+  subgraph flows[업무 흐름]
+    topup[충전]
+    payment[결제]
+    remittance[송금]
+    settlement[정산]
+    card[카드]
+    refund[환불]
+  end
+  subgraph ledger[원장 서비스]
+    journal[분개, 잔액, 예약, outbox]
+  end
+  kafka[(Kafka: 원장의 사실)]
+  subgraph readers[독립 구독자]
+    reporting[읽기 모델과 보고서]
+    reconciliation[대사]
+    risk[위험]
+    webhook[Webhook]
+    notification[알림]
+    assistant[운영 도우미]
+  end
+  flows -->|멱등 HTTP 명령| ledger
+  ledger -->|기록된 사실| kafka
+  kafka --> readers
+```
+
+목표이며 현재 모습이 아닙니다.
+
+- **업무 흐름**은 업무의 단계를 실행하고 그 상태를 갖습니다. 잔액을 직접 바꾸지 않습니다.
+- **원장**은 강한 일관성의 유일한 경계입니다. 분개가 움직인 돈의 기준이고, 잔액 행과 예약은 그 분개의 트랜잭션에서 바뀝니다. 같은 명령은 그 식별자로 같은 결과를 받고, 식별자와 결과는 금융 기록이 있는 동안 보관합니다.
+- **Kafka**는 원장이 확정한 사실을 outbox를 거쳐 나릅니다. 메시지가 출금을 승인하는 일은 없습니다.
+- **구독자**는 사실을 각자 따라갑니다. 원장이 발행한 id와 각 구독자가 반영한 id를 한 검사가 비교합니다.
+
 ## 관점 문서의 다섯 절
 
 1. **현재 구조**: 지금 읽는 브랜치에 실제로 있는 것. 그림 하나를 둡니다.

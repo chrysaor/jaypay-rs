@@ -27,6 +27,44 @@ The views are written in English here, in Korean in [ko/](ko/README.md) and in J
 | [Quality](quality.md) | What is tested how, and which claim has which evidence. |
 | [Risks](risks.md) | The known limits, what is left open and the issue that closes each. |
 
+## The target we build toward
+
+On 2026-12-09 the owner set the target of JayPay: an event-driven financial platform with the ledger at its centre. Its review led to decisions [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) to [0119](../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md), on top of [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md). Development builds toward it: a new design and a new issue follow it, and a choice that departs from it says why in its issue or its decision record. The Target Architecture of each view holds the part of it that the view covers, and its Assessment says how far the code is.
+
+```mermaid
+flowchart LR
+  subgraph flows[Transaction workflows]
+    topup[Top-up]
+    payment[Payment]
+    remittance[Remittance]
+    settlement[Settlement]
+    card[Card]
+    refund[Refund]
+  end
+  subgraph ledger[Ledger service]
+    journal[Journal, balances, holds, outbox]
+  end
+  kafka[(Kafka: facts of the ledger)]
+  subgraph readers[Independent readers]
+    reporting[Read models and reports]
+    reconciliation[Reconciliation]
+    risk[Risk]
+    webhook[Webhooks]
+    notification[Notifications]
+    assistant[Operations assistant]
+  end
+  flows -->|idempotent HTTP command| ledger
+  ledger -->|posted fact| kafka
+  kafka --> readers
+```
+
+Target, not current.
+
+- **Workflows** run the steps of a business flow and keep its state. They never change a balance themselves.
+- **The ledger** is the one boundary of strong consistency: the journal is the authority for money that moved, and a balance row and a hold change in the transaction of their entry. The same command, by its identity, gets the same result, and the identity and the result are kept as long as the financial record.
+- **Kafka** carries the facts that the ledger committed, through its outbox. A message never approves a debit.
+- **Readers** follow the facts on their own. A check compares the ids the ledger published with the ids each reader applied.
+
 ## The five sections of a view
 
 1. **Current Architecture**: what exists on the branch you read, with one diagram.
