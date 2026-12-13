@@ -51,4 +51,7 @@ psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 SELECT format('ALTER ROLE %I NOSUPERUSER NOREPLICATION NOBYPASSRLS', account)
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money', 'wallet']) AS account
 WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
+SELECT 'REVOKE wallet FROM CURRENT_USER GRANTED BY CURRENT_USER'
+WHERE NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+  AND EXISTS (SELECT FROM pg_auth_members WHERE roleid = 'wallet'::regrole AND member = current_user::regrole AND grantor = current_user::regrole) \gexec
 SQL
