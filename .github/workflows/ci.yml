@@ -19,8 +19,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      frontend: ${{ steps.filter.outputs.frontend }}
       selftest: ${{ steps.outside.outputs.selftest_outside == 'true' || steps.filter.outputs.selftest_inside == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,18 +28,6 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
-            backend:
-              - 'backend/**'
-              - '.github/workflows/ci.yml'
-              - 'Makefile'
-              - 'scripts/verify/verify.sh'
-              - 'scripts/verify/coverage.py'
-            frontend:
-              - 'frontend/**'
-              - '.github/workflows/ci.yml'
-              - 'Makefile'
-              - 'scripts/verify/verify.sh'
-              - 'scripts/verify/coverage.py'
             selftest_inside:
               - 'backend/Cargo.toml'
               - 'backend/services/event-flow-service/src/adapter/web.rs'
@@ -109,7 +95,6 @@ jobs:
 
   backend-tests:
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -143,11 +128,10 @@ jobs:
         run: |
           echo "changes $CHANGES, backend-tests $TESTS"
           test "$CHANGES" = success
-          test "$TESTS" = success || test "$TESTS" = skipped
+          test "$TESTS" = success
 
   frontend:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
