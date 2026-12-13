@@ -54,3 +54,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-12 | [An export test failed when the time of an error held 7890](2026-12-12-an-export-test-failed-when-the-time-of-an-error-held-7890.md) | [#563](https://github.com/chrysaor/jaypay-rs/issues/563) |
 | 2026-12-12 | [A top-up could take the entry key of another](2026-12-12-a-top-up-could-take-the-entry-key-of-another.md) | [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | 2026-12-13 | [A Kafka reader never took its partition back after a run of errors](2026-12-13-a-kafka-reader-never-took-its-partition-back-after-a-run-of-errors.md) | [#570](https://github.com/chrysaor/jaypay-rs/issues/570) |
+| 2026-12-13 | [The memory probe of a load measurement kept running after the measurement ended](2026-12-13-the-memory-probe-of-a-load-measurement-kept-running.md) | [#573](https://github.com/chrysaor/jaypay-rs/issues/573) |
