@@ -149,6 +149,14 @@ groups:
         for: 10m
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+      - alert: WalletReservesOtherThanItsHolds
+        labels:
+          severity: warning
+          service: money-service
+        expr: jaypay_ledger_mismatched_reserved != 0
+        for: 10m
+        annotations:
+          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} wallets that reserve another amount than their open holds set aside, so money is held without a hold or a hold holds nothing
       - alert: LedgerNotReconciled
         labels:
           severity: critical
@@ -219,6 +227,18 @@ groups:
         expr: max by (namespace, service) (jaypay_deadline_oldest_overdue_seconds) > 300
         annotations:
           summary: A deadline of {{ $labels.service }} was first due {{ $value | humanizeDuration }} ago and has not completed, because no worker ran it or it keeps failing
+      - alert: HoldNotExpired
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_hold_oldest_past_its_time_seconds) > 300
+        annotations:
+          summary: A hold of {{ $labels.service }} passed its time {{ $value | humanizeDuration }} ago and is still open, so its money stays reserved
+      - alert: EntryNotPosted
+        labels:
+          severity: critical
+        expr: max by (namespace, service) (jaypay_entries_not_posted) > 0
+        annotations:
+          summary: '{{ $value }} entries of {{ $labels.service }} could not be posted because the code built them wrongly, and what they stand for is not in the ledger'
       - alert: DeadlineFailed
         labels:
           severity: warning
@@ -302,6 +322,13 @@ groups:
         expr: max by (namespace, service) (jaypay_kafka_parked_records) > 0
         annotations:
           summary: '{{ $value }} Kafka records of {{ $labels.service }} are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console'
+      - alert: KafkaGroupReadsNoPartition
+        labels:
+          severity: critical
+        expr: sum by (namespace, service, group, topic) (kafka_consumer_partitions_read{job="jaypay"}) == 0
+        for: 10m
+        annotations:
+          summary: 'No member of the Kafka group {{ $labels.group }} of {{ $labels.service }} reads a partition of {{ $labels.topic }}, so its records wait unread. Restart the service and check the warnings of its Kafka reader'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning

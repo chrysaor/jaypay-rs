@@ -25,6 +25,16 @@
         }
       },
       "x-subject": "The flow id"
+    },
+    "ledgerEntries": {
+      "address": "jaypay.ledger.entries",
+      "description": "One record for each entry the ledger posted. The key is the entry key.",
+      "messages": {
+        "ledger.entry-posted": {
+          "$ref": "#/components/messages/ledger.entry-posted"
+        }
+      },
+      "x-subject": "The entry key"
     }
   },
   "operations": {
@@ -69,6 +79,13 @@
         "$ref": "#/channels/flowEvents"
       },
       "x-service": "event-flow-service"
+    },
+    "moneyServiceWritesLedgerEntryPosted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/ledgerEntries"
+      },
+      "x-service": "money-service"
     }
   },
   "components": {
@@ -135,6 +152,32 @@
             },
             {
               "$ref": "schemas/flow-step.v1.json"
+            }
+          ]
+        }
+      },
+      "ledger.entry-posted": {
+        "name": "ledger.entry-posted",
+        "title": "The ledger posted an entry",
+        "contentType": "application/json",
+        "payload": {
+          "allOf": [
+            {
+              "$ref": "schemas/envelope.json"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "ledger.entry-posted"
+                },
+                "version": {
+                  "const": 1
+                },
+                "payload": {
+                  "$ref": "schemas/ledger-entry-posted.v1.json"
+                }
+              }
             }
           ]
         }

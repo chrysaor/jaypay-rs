@@ -30,6 +30,30 @@ pub mod failpoints {
     pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
     pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
+    static NOT_POSTABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn entries_holding_are_not_postable(part_of_the_key: &str) {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(part_of_the_key.to_owned());
+    }
+
+    pub fn entries_holding_are_postable_again(part_of_the_key: &str) {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|part| part != part_of_the_key);
+    }
+
+    pub fn not_postable(entry_key: &str) -> bool {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|part| entry_key.contains(part.as_str()))
+    }
+
     pub const OF_A_RECHARGE_STEP: &[&str] = &[
         RECHARGE_BEFORE_CALL,
         RECHARGE_AFTER_CALL,
@@ -65,6 +89,7 @@ use crate::{
         approvals::{MoneyCarry, PgAloneBook, StaffActions},
         bank_balance::PgBalances,
         banking::BankingService,
+        facts::LedgerFacts,
         flow::Flow,
         membership::MembershipService,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
@@ -90,6 +115,7 @@ pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
+pub const EXPIRE_HOLDS_EVERY: Duration = Duration::from_secs(30);
 
 pub type Money = web::Money;
 pub type Balances = web::Balances;
@@ -103,6 +129,8 @@ pub struct Settings {
     pub deadline_attempts: u32,
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
+    pub holds_open: bool,
+    pub top_ups_open: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -120,6 +148,8 @@ impl Settings {
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
+            holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
+            top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -176,6 +206,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { relay.run(pending()).await }
         },
     );
+    let facts = Arc::new(ledger_facts(pool.clone(), &kafka, &metrics));
+    workers.start_counted("ledger-facts", facts.panics(), RESTART_AFTER, move || {
+        let facts = facts.clone();
+        async move { facts.run(pending()).await }
+    });
     let deadlines = Arc::new(recharge_deadlines(pool.clone(), &settings, flow));
     workers.start_counted(
         "recharge-deadlines",
@@ -207,6 +242,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
         watch_what_gave_up_every(watched.clone(), gave_up.clone(), WATCH_EVERY)
     });
+    let holding = pool.clone();
+    workers.start("expire-holds", RESTART_AFTER, move || {
+        expire_holds_every(holding.clone(), EXPIRE_HOLDS_EVERY)
+    });
     workers.start("forget-ended-recharges", RESTART_AFTER, move || {
         forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
     });
@@ -216,7 +255,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         approvals_every(swept.clone(), APPROVALS_EVERY)
     });
     Ok(App::with_database(
-        router(money, approving, settings.tiers).merge(web::bank_balance_routes(balances)),
+        router(money, approving, &settings).merge(web::bank_balance_routes(balances)),
         metrics,
         database,
     ))
@@ -232,7 +271,11 @@ pub fn money(
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, recharge(settings, flow.clone()), steps),
+        PgMoney::new(
+            database.clone(),
+            recharge(settings, flow.clone(), database.pool().clone()),
+            steps,
+        ),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -272,7 +315,7 @@ pub fn recharge_steps(
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let calls = Calls::new(
         pool.clone(),
-        recharge(settings, Flow::new(flow)),
+        recharge(settings, Flow::new(flow), pool.clone()),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
     );
@@ -282,8 +325,8 @@ pub fn recharge_steps(
     Ok(steps)
 }
 
-fn recharge(settings: &Settings, flow: Flow) -> Recharge {
-    let recharge = Recharge::new(settings.recharge, flow);
+fn recharge(settings: &Settings, flow: Flow, defects: PgPool) -> Recharge {
+    let recharge = Recharge::new(settings.recharge, flow, defects);
     #[cfg(feature = "failpoints")]
     let recharge = recharge.with_failpoints(settings.failpoints.clone());
     recharge
@@ -295,8 +338,8 @@ pub fn recharge_deadlines(
     flow: FlowEvents,
 ) -> DeadlineWorker<Timeouts<Recharge>> {
     DeadlineWorker::new(
-        pool,
-        Timeouts::new(recharge(settings, Flow::new(flow))),
+        pool.clone(),
+        Timeouts::new(recharge(settings, Flow::new(flow), pool)),
         WorkerConfig {
             max_attempts: settings.deadline_attempts,
             backoff: Backoff {
@@ -345,9 +388,38 @@ pub fn wallet_recharges(
     )
 }
 
-pub fn router(money: Arc<Money>, approvals: Arc<Approvals<MoneyCarry>>, tiers: Tiers) -> Router {
+pub fn ledger_facts(
+    pool: PgPool,
+    bootstrap_servers: &str,
+    metrics: &Metrics,
+) -> Dispatcher<LedgerFacts> {
+    Dispatcher::new(
+        pool,
+        LedgerFacts::new(bootstrap_servers, metrics),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
+    )
+}
+
+pub fn router(
+    money: Arc<Money>,
+    approvals: Arc<Approvals<MoneyCarry>>,
+    settings: &Settings,
+) -> Router {
     let alone = PgAloneBook::new(money.store().pool().clone());
+    let defects = money.store().pool().clone();
+    let tiers = settings.tiers;
     web::routes(money.clone())
+        .merge(web::top_up_routes(Arc::new(web::TopUps {
+            money: money.clone(),
+            open: settings.top_ups_open,
+        })))
+        .merge(web::hold_routes(Arc::new(web::Holds {
+            pool: money.store().pool().clone(),
+            open: settings.holds_open,
+        })))
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),
@@ -358,6 +430,10 @@ pub fn router(money: Arc<Money>, approvals: Arc<Approvals<MoneyCarry>>, tiers: T
             tiers,
             alone,
         })))
+        .layer(axum::middleware::from_fn_with_state(
+            defects,
+            web::note_entries_not_posted,
+        ))
 }
 
 pub fn approvals(
@@ -400,6 +476,53 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
     loop {
         if let Ok(reconciliation) = money.reconcile().await {
             gauges.reconciled(reconciliation);
+        }
+        sleep(every).await;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HoldsExpired {
+    pub expired: u64,
+    pub not_expired: u64,
+}
+
+pub async fn expire_holds_past_their_time(pool: &PgPool) -> Result<HoldsExpired, sqlx::Error> {
+    let mut round = HoldsExpired::default();
+    let mut after = None;
+    loop {
+        let mut transaction = pool.begin().await?;
+        let Some(due) =
+            adapter::holds::next_past_its_time(&mut transaction, after.as_ref()).await?
+        else {
+            return Ok(round);
+        };
+        let ended = match adapter::holds::expire(&mut transaction, NAME, &due.hold_key).await {
+            Ok(_) => transaction.commit().await,
+            Err(error) => Err(error),
+        };
+        match ended {
+            Ok(()) => {
+                tracing::info!(hold_key = %due.hold_key, "Expired a hold past its time");
+                round.expired += 1;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    hold_key = %due.hold_key,
+                    %error,
+                    "Could not expire a hold past its time, which stays open"
+                );
+                round.not_expired += 1;
+            }
+        }
+        after = Some(due);
+    }
+}
+
+pub async fn expire_holds_every(pool: PgPool, every: Duration) {
+    loop {
+        if let Err(error) = expire_holds_past_their_time(&pool).await {
+            tracing::warn!(%error, "Could not expire the holds past their time");
         }
         sleep(every).await;
     }

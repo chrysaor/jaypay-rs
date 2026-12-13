@@ -1,6 +1,7 @@
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::domain::{ChangeType, PaidTwice, Payee, PaymentRefund};
+use crate::domain::{ChangeType, NewHold, PaidTwice, Payee, PaymentRefund};
 
 pub const FINGERPRINT_VERSION: i16 = 1;
 
@@ -28,38 +29,50 @@ pub enum Operation {
     BankClaimRecovery,
     Adjustment,
     DirectTopUpSettlement,
+    HoldOpen,
+    HoldRelease,
+    HoldCapture,
+    HoldExpire,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    Change,
-    Reversal,
-    Payout,
-    PayoutConfirmation,
-    TransferConfirmation,
-    PaymentRefund,
-    BankClaimAnswer,
-    BankClaimPaidTwice,
-    BankClaimRecovery,
-    Adjustment,
-    DirectTopUpSettlement,
+macro_rules! scopes {
+    ($($scope:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Scope {
+            $($scope),+
+        }
+
+        impl Scope {
+            pub const ALL: &'static [Self] = &[$(Self::$scope),+];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$scope => $name),+
+                }
+            }
+        }
+    };
+}
+
+scopes! {
+    Change => "CHANGE",
+    Reversal => "REVERSAL",
+    Payout => "PAYOUT",
+    PayoutConfirmation => "PAYOUT_CONFIRMATION",
+    TransferConfirmation => "TRANSFER_CONFIRMATION",
+    PaymentRefund => "PAYMENT_REFUND",
+    BankClaimAnswer => "BANK_CLAIM_ANSWER",
+    BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+    BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+    Adjustment => "ADJUSTMENT",
+    DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+    Hold => "HOLD",
+    HoldEnd => "HOLD_END",
 }
 
 impl Scope {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Change => "CHANGE",
-            Self::Reversal => "REVERSAL",
-            Self::Payout => "PAYOUT",
-            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
-            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
-            Self::PaymentRefund => "PAYMENT_REFUND",
-            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
-            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
-            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
-            Self::Adjustment => "ADJUSTMENT",
-            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
-        }
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|scope| scope.name() == name)
     }
 }
 
@@ -82,6 +95,10 @@ impl Operation {
             Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
             Self::Adjustment => "ADJUSTMENT",
             Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+            Self::HoldOpen => "HOLD_OPEN",
+            Self::HoldRelease => "HOLD_RELEASE",
+            Self::HoldCapture => "HOLD_CAPTURE",
+            Self::HoldExpire => "HOLD_EXPIRE",
         }
     }
 
@@ -103,6 +120,8 @@ impl Operation {
             Self::BankClaimRecovery => Scope::BankClaimRecovery,
             Self::Adjustment => Scope::Adjustment,
             Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
+            Self::HoldOpen => Scope::Hold,
+            Self::HoldRelease | Self::HoldCapture | Self::HoldExpire => Scope::HoldEnd,
         }
     }
 }
@@ -113,6 +132,7 @@ pub struct Command {
     operation: Operation,
     business_id: String,
     payload: Vec<(&'static str, String)>,
+    checked: Map<String, Value>,
 }
 
 impl Command {
@@ -122,11 +142,19 @@ impl Command {
             operation,
             business_id: business_id.to_owned(),
             payload: Vec::new(),
+            checked: Map::new(),
         }
     }
 
     fn with(mut self, name: &'static str, value: impl ToString) -> Self {
         self.payload.push((name, value.to_string()));
+        self
+    }
+
+    fn checked_against(mut self, name: &str, value: Option<impl Into<Value>>) -> Self {
+        if let Some(value) = value {
+            self.checked.insert(name.to_owned(), value.into());
+        }
         self
     }
 
@@ -210,12 +238,14 @@ impl Command {
         merchant_id: &str,
         amount: i64,
         offset: i64,
+        fee: Option<i64>,
     ) -> Self {
         Self::new(caller, Operation::Payout, payment_id)
             .with("debitRequestId", debit_request_id)
             .with("merchantId", merchant_id)
             .with("amount", amount)
             .with("offset", offset)
+            .checked_against("fee", fee)
     }
 
     pub fn payout_confirmation(caller: Option<&str>, payment_id: &str) -> Self {
@@ -287,6 +317,33 @@ impl Command {
             .with("lines", lines)
     }
 
+    pub fn hold_open(caller: &str, hold: &NewHold) -> Self {
+        let mut command = Self::new(Some(caller), Operation::HoldOpen, &hold.key)
+            .with("accountType", hold.account.kind.name())
+            .with("accountOwner", &hold.account.owner)
+            .with("amount", hold.amount)
+            .with("expiresInSeconds", hold.expires_in_seconds);
+        for line in &hold.counter_lines {
+            command = command
+                .with("counterAccountType", line.account.kind.name())
+                .with("counterAccountOwner", &line.account.owner)
+                .with("counterAmount", line.amount);
+        }
+        command
+    }
+
+    pub fn hold_release(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldRelease, hold_key)
+    }
+
+    pub fn hold_capture(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldCapture, hold_key)
+    }
+
+    pub fn hold_expire(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldExpire, hold_key)
+    }
+
     pub fn caller(&self) -> Option<&str> {
         self.caller.as_deref()
     }
@@ -297,6 +354,10 @@ impl Command {
 
     pub fn business_id(&self) -> &str {
         &self.business_id
+    }
+
+    pub fn checked(&self) -> Option<Value> {
+        (!self.checked.is_empty()).then(|| Value::Object(self.checked.clone()))
     }
 
     pub fn fingerprint(&self) -> String {
@@ -334,6 +395,15 @@ pub struct Recorded {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_scope_is_found_by_its_name_and_no_other_name_finds_one() {
+        for scope in Scope::ALL {
+            assert_eq!(Scope::named(scope.name()), Some(*scope));
+        }
+        assert_eq!(Scope::named("WALLET"), None);
+        assert_eq!(Scope::named("change"), None);
+    }
+
     fn payee(merchant_id: &str, fee: i64) -> Payee {
         Payee {
             merchant_id: merchant_id.to_owned(),
@@ -363,6 +433,25 @@ mod tests {
         ] {
             assert_ne!(command.fingerprint(), other.fingerprint(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn the_fee_a_payout_is_checked_against_is_kept_apart_from_its_fingerprint() {
+        let first = Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, Some(90));
+        let after_a_refund =
+            Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, Some(60));
+
+        assert_eq!(first.fingerprint(), after_a_refund.fingerprint());
+        assert_eq!(first.checked(), Some(serde_json::json!({"fee": 90})));
+        assert_eq!(
+            after_a_refund.checked(),
+            Some(serde_json::json!({"fee": 60}))
+        );
+        assert_eq!(
+            Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, None).checked(),
+            None
+        );
+        assert_eq!(Command::payout_confirmation(None, "7").checked(), None);
     }
 
     #[test]

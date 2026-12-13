@@ -207,7 +207,7 @@ macro_rules! refund_columns {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
-         sweep_attempts, after_payout, reference, approval_reason, \
+         sweep_attempts, after_payout, reference, approval_reason, ledger_defect_at, \
          (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id"
     };
 }
@@ -609,6 +609,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         requested_at: row.try_get("requested_at").map_err(failed)?,
         concluded_at: row.try_get("concluded_at").map_err(failed)?,
         sweep_attempts: row.try_get("sweep_attempts").map_err(failed)?,
+        ledger_defect_at: row.try_get("ledger_defect_at").map_err(failed)?,
         order_id: order_id(row)?,
     })
 }
@@ -656,6 +657,22 @@ async fn give_back(transaction: &mut Transaction<'_>, held: &Refund) -> Result<(
     .await
     .map_err(failed)?;
     Ok(())
+}
+
+async fn of_the_latest_attempt(
+    mut transaction: Transaction<'_>,
+    held: Refund,
+    query: SqlQuery<'_>,
+) -> Result<Option<(Refund, bool)>, StoreFailed> {
+    let Some(changed) = query
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+    else {
+        return Ok(Some((held, false)));
+    };
+    transaction.commit().await.map_err(failed)?;
+    Ok(Some((refund(&changed)?, false)))
 }
 
 async fn refund_moved(
@@ -1531,6 +1548,7 @@ impl Payments for PgStore {
             "SELECT ",
             columns!(),
             " FROM payment WHERE payment_status = 'PAID' \
+             AND settlement_hold IS DISTINCT FROM 'ENTRY_NOT_POSTABLE' \
              AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
              AND NOT EXISTS (SELECT 1 FROM merchant \
              WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
@@ -3008,9 +3026,23 @@ impl Refunds for PgStore {
         })
     }
 
+    async fn begin_refund_attempt(&self, id: i64) -> Result<i32, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "UPDATE refund SET ledger_attempts = ledger_attempts + 1, ledger_defect_at = NULL, \
+             last_tried_at = now() \
+             WHERE refund_id = $1 RETURNING ledger_attempts",
+        )
+        .bind(id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn conclude_refund(
         &self,
         id: i64,
+        attempt: i32,
         answer: &RefundLedgerAnswer,
     ) -> Result<Option<(Refund, bool)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
@@ -3021,13 +3053,29 @@ impl Refunds for PgStore {
             return Ok(Some((held, false)));
         }
         let moved = match answer {
-            RefundLedgerAnswer::NotAnswered => return Ok(Some((held, false))),
+            RefundLedgerAnswer::NotAnswered => {
+                return Ok(Some((held, false)));
+            }
+            RefundLedgerAnswer::NotPostable => {
+                return of_the_latest_attempt(
+                    transaction,
+                    held,
+                    sqlx::query(concat!(
+                        "UPDATE refund SET ledger_defect_at = COALESCE(ledger_defect_at, now()) \
+                         WHERE refund_id = $1 AND ledger_attempts = $2 RETURNING ",
+                        refund_columns!()
+                    ))
+                    .bind(id)
+                    .bind(attempt),
+                )
+                .await;
+            }
             RefundLedgerAnswer::Recorded(entry_key) => {
                 refund_moved(
                     &mut transaction,
                     sqlx::query(concat!(
                         "UPDATE refund SET refund_status = 'SUCCEEDED', ledger_entry_key = $2, \
-                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
+                         concluded_at = now(), ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id)
@@ -3041,7 +3089,7 @@ impl Refunds for PgStore {
                     &mut transaction,
                     sqlx::query(concat!(
                         "UPDATE refund SET refund_status = 'REFUSED', refusal_reason = $2, \
-                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
+                         concluded_at = now(), ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id)
@@ -3053,8 +3101,8 @@ impl Refunds for PgStore {
                 refund_moved(
                     &mut transaction,
                     sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE' \
-                         WHERE refund_id = $1 RETURNING ",
+                        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE', \
+                         ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id),
@@ -3076,7 +3124,7 @@ impl Refunds for PgStore {
             sqlx::query(concat!(
                 "UPDATE refund SET sweep_attempts = sweep_attempts + 1, last_tried_at = now() \
                  WHERE refund_id = (SELECT refund_id FROM refund \
-                                    WHERE refund_status = 'REQUESTED' \
+                                    WHERE refund_status = 'REQUESTED' AND ledger_defect_at IS NULL \
                                       AND (last_tried_at IS NULL OR last_tried_at <= now() - make_interval(secs => $1)) \
                                       AND refund_id <> ALL($2) \
                                     ORDER BY refund_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
@@ -3212,8 +3260,8 @@ impl Refunds for PgStore {
                 refund_moved(
                     &mut transaction,
                     sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'REQUESTED', last_tried_at = now() \
-                         WHERE refund_id = $1 RETURNING ",
+                        "UPDATE refund SET refund_status = 'REQUESTED', last_tried_at = now(), \
+                         ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id),

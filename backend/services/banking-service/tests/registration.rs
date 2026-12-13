@@ -56,7 +56,7 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
 }
 
 #[tokio::test]
-async fn answers_the_latest_account_of_a_member_and_404_for_a_member_without_one() {
+async fn answers_the_latest_account_of_a_member_and_says_when_a_member_has_none() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking
@@ -78,32 +78,42 @@ async fn answers_the_latest_account_of_a_member_and_404_for_a_member_without_one
     assert_eq!(answer["bankAccountNumber"], "100-2");
     assert_eq!(answer["linkedStatusIsValid"], false);
 
-    let response = banking
-        .client()
-        .get(format!("{}/banking/account/2", banking.service))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert_eq!(response.text().await.unwrap(), "");
+    let (status, answer) = banking.get("/banking/account/2").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_refused(
+        &answer,
+        "BANK_ACCOUNT_NOT_FOUND",
+        "No bank account is registered for the member 2.",
+    );
 }
 
 #[tokio::test]
-async fn registers_nothing_for_a_member_who_is_not_valid_or_not_found() {
+async fn refuses_the_account_of_a_member_who_is_not_valid_or_not_found_and_registers_nothing() {
     let banking = Banking::start().await;
     banking.members.answer("3", Reply::member(false));
 
-    for membership_id in ["3", "404"] {
-        let response = banking
-            .client()
-            .post(format!("{}/banking/account/register", banking.service))
-            .header("content-type", "application/json")
-            .body(registration(membership_id, "100-1", true))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.text().await.unwrap(), "");
+    for (membership_id, expected, error, message) in [
+        (
+            "3",
+            StatusCode::CONFLICT,
+            "MEMBERSHIP_NOT_VALID",
+            "The member is not valid, so nothing was registered.",
+        ),
+        (
+            "404",
+            StatusCode::NOT_FOUND,
+            "MEMBERSHIP_NOT_FOUND",
+            "No membership has the id 404.",
+        ),
+    ] {
+        let (status, answer) = banking
+            .post_json(
+                "/banking/account/register",
+                &registration(membership_id, "100-1", true),
+            )
+            .await;
+        assert_eq!(status, expected, "{membership_id}: {answer}");
+        assert_refused(&answer, error, message);
     }
     assert_eq!(count(&banking).await, 0);
 }
@@ -137,18 +147,43 @@ async fn registers_nothing_and_asks_for_the_request_again_when_the_member_could_
 }
 
 #[tokio::test]
-async fn asks_about_member_null_when_the_request_names_none() {
+async fn refuses_a_registration_that_lacks_a_field_before_it_asks_about_the_member() {
     let banking = Banking::start().await;
+    banking.members.answer("12", Reply::member(true));
 
-    let (status, _) = banking
-        .post_json(
-            "/banking/account/register",
+    for (body, error, message) in [
+        (
             r#"{"bankName":"KB","bankAccountNumber":"1","valid":true}"#,
-        )
-        .await;
-
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(banking.members.asked(), ["null"]);
+            "INVALID_MEMBERSHIP_ID",
+            "Send the membershipId as a member number.",
+        ),
+        (
+            r#"{"membershipId":"x12","bankName":"KB","bankAccountNumber":"1","valid":true}"#,
+            "INVALID_MEMBERSHIP_ID",
+            "Send the membershipId as a member number.",
+        ),
+        (
+            r#"{"membershipId":"12","bankName":" ","bankAccountNumber":"1","valid":true}"#,
+            "INVALID_BANK_ACCOUNT",
+            "Send the bank name and account number of the member's account.",
+        ),
+        (
+            r#"{"membershipId":"12","bankName":"KB","valid":true}"#,
+            "INVALID_BANK_ACCOUNT",
+            "Send the bank name and account number of the member's account.",
+        ),
+        (
+            r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","isValid":true}"#,
+            "VALID_REQUIRED",
+            "Send valid as true or false.",
+        ),
+    ] {
+        let (status, answer) = banking.post_json("/banking/account/register", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+        assert_refused(&answer, error, message);
+    }
+    assert!(banking.members.asked().is_empty());
+    assert_eq!(count(&banking).await, 0);
 }
 
 #[tokio::test]
@@ -193,7 +228,7 @@ async fn the_customer_site_registers_and_reads_only_the_account_of_the_member_si
 }
 
 #[tokio::test]
-async fn the_event_registration_stores_the_account_without_asking_about_the_member() {
+async fn a_post_to_the_registration_that_checked_nothing_registers_nothing() {
     let banking = Banking::start().await;
 
     let response = banking
@@ -205,13 +240,9 @@ async fn the_event_registration_stores_the_account_without_asking_about_the_memb
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "");
-    assert!(banking.members.asked().is_empty());
-    let (status, answer) = banking.get("/banking/account/9").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer["bankAccountNumber"], "100-9");
-    assert!(is_uuid(&answer["aggregateIdentifier"]), "{answer}");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let (status, _) = banking.get("/banking/account/9").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -247,11 +278,7 @@ async fn reads_a_field_of_a_registration_only_in_its_own_json_type() {
 async fn answers_a_body_it_cannot_read_with_the_spring_default_error() {
     let banking = Banking::start().await;
 
-    for path in [
-        "/banking/account/register",
-        "/banking/account/register-eda",
-        "/banking/info",
-    ] {
+    for path in ["/banking/account/register", "/banking/info"] {
         for body in [
             "",
             "null",
@@ -271,7 +298,7 @@ async fn answers_a_body_it_cannot_read_with_the_spring_default_error() {
 }
 
 #[tokio::test]
-async fn answers_every_account_as_valid_at_the_pretend_bank() {
+async fn answers_every_account_as_valid_at_the_pretend_bank_and_refuses_a_check_without_one() {
     let banking = Banking::start().await;
 
     assert_eq!(
@@ -286,17 +313,23 @@ async fn answers_every_account_as_valid_at_the_pretend_bank() {
             json!({ "bankName": "KB", "bankAccountNumber": "1-2", "valid": true })
         )
     );
-    assert_eq!(
-        banking.post_json("/banking/info", "{}").await,
-        (
-            StatusCode::OK,
-            json!({ "bankName": null, "bankAccountNumber": null, "valid": true })
-        )
-    );
+    for body in [
+        "{}",
+        r#"{"bankName":"KB"}"#,
+        r#"{"bankName":"KB","bankAccountNumber":" "}"#,
+    ] {
+        let (status, answer) = banking.post_json("/banking/info", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_refused(
+            &answer,
+            "INVALID_BANK_ACCOUNT",
+            "Send the bank name and account number of the checked account.",
+        );
+    }
 }
 
 #[tokio::test]
-async fn new_accounts_take_ids_in_blocks_of_fifty_after_the_ids_java_took() {
+async fn new_accounts_take_ids_in_blocks_of_fifty_after_the_ids_already_taken() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     sqlx::query(

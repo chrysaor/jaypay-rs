@@ -1,0 +1,4 @@
+paths:
+  .github/workflows/security-digest.yml:
+    ignore:
+      - unknown permission scope "vulnerability-alerts"

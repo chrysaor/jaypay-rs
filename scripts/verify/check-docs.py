@@ -25,6 +25,7 @@ CALL_PURPOSES = {
     ("remittance-service", "money-service"): "wallet debit, credit, refund",
     ("payment-service", "membership-service"): "payer and merchant check",
     ("payment-service", "money-service"): "wallet debit",
+    ("wallet-service", "money-service"): "top-up steps",
     ("payment-service", "banking-service"): "merchant account, firm banking",
     ("money-aggregation-service", "membership-service"): "members by address",
     ("money-aggregation-service", "money-service"): "balances",
@@ -33,10 +34,12 @@ CALL_PURPOSES = {
 TOPIC_PURPOSES = {
     "jaypay.flow.events": "one record for each flow step",
     "jaypay.wallet.recharged": "one record for each credited top-up",
+    "jaypay.ledger.entries": "one record for each posted entry",
 }
 PRODUCERS = {
     "FlowEvents::start": "jaypay.flow.events",
     "WalletRecharges": "jaypay.wallet.recharged",
+    "LedgerFacts": "jaypay.ledger.entries",
 }
 CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
@@ -49,8 +52,9 @@ GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite", "settlement": "settlementSite"}
 SITES_WITHOUT_SIGN_IN = {"shop": "shopSite", "developers": "developersSite"}
 REQUEST_PATH = "request-path.svg"
+KAFKA = "kafka.svg"
 OVERVIEW = "overview.svg"
-ARCHITECTURE_DOC = os.path.join("docs", "architecture.md")
+ARCHITECTURE_DOC = os.path.join("docs", "system-reference.md")
 COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "alertmanager", "grafana"]
 FLOW_SERVICES = ["money-service", "payment-service", "remittance-service"]
 FLOW_CALL_ADAPTERS = ["banking.rs", "money.rs", "membership.rs"]
@@ -549,15 +553,17 @@ def kafka(m):
         for topic in info[service]["consumes"]:
             topics.setdefault(topic, (set(), set()))[1].add(service)
     problems = [f"scripts/verify/check-docs.py: {t} is a Kafka topic, add its purpose to TOPIC_PURPOSES" for t in sorted(set(topics) - set(TOPIC_PURPOSES))]
-    problems += [f"scripts/verify/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes and reads" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
-    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects one service to read {t}, found {sorted(readers) or 'none'}"
-                 for t, (writers, readers) in sorted(topics.items()) if len(readers) != 1 or not writers]
+    problems += [f"scripts/verify/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
+    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects at most one service to read {t}, found {sorted(readers)}"
+                 for t, (writers, readers) in sorted(topics.items()) if len(readers) > 1]
+    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects a service to write {t}, found none"
+                 for t, (writers, readers) in sorted(topics.items()) if not writers]
     if problems:
         return None, problems
     pitch, box_h, top = 48, 36, 24
     left_x, left_w, topic_x, topic_w, right_x, right_w = 16, 210, 300, 250, 640, 180
     width = right_x + right_w + 16
-    sections = [(t, [s for s in m["services"] if s in topics[t][0]], next(iter(topics[t][1]))) for t in sorted(topics)]
+    sections = [(t, [s for s in m["services"] if s in topics[t][0]], next(iter(topics[t][1]), None)) for t in sorted(topics)]
     rows = sum(len(producers) for _, producers, _ in sections) + len(sections) - 1
     height = top * 2 + pitch * (rows - 1) + box_h
 
@@ -565,7 +571,8 @@ def kafka(m):
         return top + row * pitch + box_h / 2
 
     svg = Svg(width, height, "JayPay Kafka topics", " ".join(
-        f"{', '.join(producers)} {'write' if len(producers) > 1 else 'writes'} {TOPIC_PURPOSES[topic]} to {topic}, which {reader} reads." for topic, producers, reader in sections))
+        f"{', '.join(producers)} {'write' if len(producers) > 1 else 'writes'} {TOPIC_PURPOSES[topic]} to {topic}, "
+        + (f"which {reader} reads." if reader else "which no service reads yet.") for topic, producers, reader in sections))
     bus = (left_x + left_w + topic_x) / 2
     first = 0
     for topic, producers, reader in sections:
@@ -579,8 +586,9 @@ def kafka(m):
             svg.path([(bus, y(first)), (bus, y(last))], "purple")
         svg.arrow([(left_x + left_w, y(middle)), (topic_x, y(middle))], "purple", "purplef")
         svg.box(topic_x, top + middle * pitch, topic_w, box_h, topic, cls="purplebox", rx=18)
-        svg.arrow([(topic_x + topic_w, y(middle)), (right_x, y(middle))], "purple", "purplef")
-        svg.box(right_x, top + middle * pitch, right_w, box_h, reader)
+        if reader:
+            svg.arrow([(topic_x + topic_w, y(middle)), (right_x, y(middle))], "purple", "purplef")
+            svg.box(right_x, top + middle * pitch, right_w, box_h, reader)
         svg.label(topic_x + topic_w / 2, top + middle * pitch - 6, TOPIC_PURPOSES[topic], "purplef", "middle")
         first = last + 2
     return svg, []
@@ -623,7 +631,7 @@ def diagrams(m):
     kafka_svg, problems = kafka(m)
     result = {OVERVIEW: overview(m), REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
     if kafka_svg:
-        result["kafka.svg"] = kafka_svg
+        result[KAFKA] = kafka_svg
     result["storage.svg"] = storage(m)
     rendered = {name: svg.render() for name, svg in result.items()}
     for svg in result.values():
@@ -689,6 +697,9 @@ def check_readme(root, m, descriptions):
     alt_problems = picture_problems(text, "README.md", f"{DIAGRAM_DIR}/{OVERVIEW}", descriptions[OVERVIEW])
     alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
                                      f"{os.path.basename(DIAGRAM_DIR)}/{REQUEST_PATH}", descriptions[REQUEST_PATH])
+    if KAFKA in descriptions:
+        alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+                                         f"{os.path.basename(DIAGRAM_DIR)}/{KAFKA}", descriptions[KAFKA])
     header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
     if not header:
         return alt_problems + ["README.md: no table that starts with | Service |"]
@@ -705,6 +716,24 @@ def check_readme(root, m, descriptions):
         elif row[index] != expected_port(m["info"][name]["port"]):
             problems.append(f"README.md: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
     return problems
+
+
+MEMORY_UNITS = {"m": 1, "g": 1024}
+MEMORY_SENTENCE = re.compile(r"The (\d+) containers of the stack have memory limits that add up to ([\d,]+) MiB")
+
+
+def check_memory_of_the_stack(root):
+    containers = compose_services(root)
+    without = sorted(name for name, entry in containers.items() if not entry.get("mem_limit"))
+    if without:
+        return [f"infra/docker/compose.yaml: {name} has no mem_limit" for name in without]
+    total = sum(int(entry["mem_limit"][:-1]) * MEMORY_UNITS[entry["mem_limit"][-1]] for entry in containers.values())
+    said = MEMORY_SENTENCE.search(read(os.path.join(root, "README.md")))
+    if not said:
+        return ["README.md: no sentence says how many containers the stack has and what their memory limits add up to"]
+    if (int(said.group(1)), int(said.group(2).replace(",", ""))) != (len(containers), total):
+        return [f"README.md: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
+    return []
 
 
 def section(text, heading):
@@ -728,26 +757,26 @@ def flow_calls(root):
 
 
 def check_failure_paths(root):
-    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), FAILURE_PATHS)
+    text = section(read(os.path.join(root, OBSERVABILITY_DOC)), FAILURE_PATHS)
     if text is None:
-        return [f"{ARCHITECTURE_DOC}: no section {FAILURE_PATHS}"]
+        return [f"{OBSERVABILITY_DOC}: no section {FAILURE_PATHS}"]
     problems, documented = [], set()
     counted = {request for service, request in repeatable(root) if service == "money-service"}
     for cells in table_lines(text.split(f"\n{REPEATED_SERIES}\n")[0]):
         if len(cells) != 5:
-            problems.append(f"{ARCHITECTURE_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
+            problems.append(f"{OBSERVABILITY_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
             continue
         caller, route = cells[0].strip("`"), cells[1].strip("`")
         documented.add((caller, route))
         for cell, column in ((cells[2], 'status="IO_ERROR"'), (cells[3], 'outcome="SERVER_ERROR"')):
             if f'uri="{route}"' not in cell or column not in cell:
-                problems.append(f"{ARCHITECTURE_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
+                problems.append(f"{OBSERVABILITY_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
         for request in re.findall(r'request="([^"]*)"', cells[4]):
             if request not in counted:
-                problems.append(f"{ARCHITECTURE_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
+                problems.append(f"{OBSERVABILITY_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
     calls = flow_calls(root)
-    problems += [f"{ARCHITECTURE_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
-    problems += [f"{ARCHITECTURE_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
+    problems += [f"{OBSERVABILITY_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
+    problems += [f"{OBSERVABILITY_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
     return problems
 
 
@@ -840,21 +869,21 @@ def repeatable(root):
 
 
 def check_repeated_series(root):
-    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), REPEATED_SERIES)
+    text = section(read(os.path.join(root, OBSERVABILITY_DOC)), REPEATED_SERIES)
     if text is None:
-        return [f"{ARCHITECTURE_DOC}: no section {REPEATED_SERIES}"]
+        return [f"{OBSERVABILITY_DOC}: no section {REPEATED_SERIES}"]
     rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
-    problems = [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
+    problems = [f"{OBSERVABILITY_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
     rows = [row for row in rows if len(row) == 3]
-    problems += [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
+    problems += [f"{OBSERVABILITY_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
     if len({tuple(row) for row in rows}) != len(rows):
-        problems.append(f"{ARCHITECTURE_DOC}: the repeat series table lists a combination twice")
+        problems.append(f"{OBSERVABILITY_DOC}: the repeat series table lists a combination twice")
     stated = re.search(r"at most (\d+) series", text)
     if not stated or int(stated.group(1)) != len(rows):
-        problems.append(f"{ARCHITECTURE_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+        problems.append(f"{OBSERVABILITY_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
     named, listed = repeatable(root), {(row[0], row[1]) for row in rows}
-    problems += [f"{ARCHITECTURE_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
-    problems += [f"{ARCHITECTURE_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
+    problems += [f"{OBSERVABILITY_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
+    problems += [f"{OBSERVABILITY_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
     return problems
 
 
@@ -942,6 +971,7 @@ def main():
             problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/verify/check-docs.py")
     problems += check_services_doc(root, m)
     problems += check_readme(root, m, descriptions)
+    problems += check_memory_of_the_stack(root)
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)

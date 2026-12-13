@@ -21,8 +21,9 @@ use jaypay_common::{
     },
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
-    error::default_error,
+    error::{Refusal, default_error},
     paging::Page,
+    service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
 use serde::{Deserialize, Serialize};
@@ -37,26 +38,27 @@ use crate::{
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
+        holds,
         membership::MembershipService,
         persistence::PgMoney,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
+        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
         LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
         PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        VoidFailed,
+        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
-        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, LateDeadline,
-        LateMessage, LateWork, MerchantLedger, MerchantLedgerPage, MerchantLedgers, PaidTwice,
-        Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution,
-        Review, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
-        well_formed_request_id,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch,
+        LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, Reason,
+        ReasonCode, Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp,
+        Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
-const CURRENCY: &str = "KRW";
+use crate::domain::CURRENCY;
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
@@ -104,6 +106,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/commands/{scope}/{businessId}", get(command_of))
         .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
@@ -129,6 +132,16 @@ impl Rejection {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct EntryNotPostable<'a> {
+    error: &'static str,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry_key: Option<&'a str>,
+    reason: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct NotRefundableDetail<'a> {
     error: &'static str,
     message: &'static str,
@@ -145,6 +158,7 @@ enum Refused {
     NotYours(NotYourMembership),
     Body(BodyRefused),
     Answered(Box<Response>),
+    Defect(crate::domain::NotPosted),
     Failed,
 }
 
@@ -168,7 +182,37 @@ impl Refused {
             )
                 .into_response(),
             Self::Answered(answer) => *answer,
+            Self::Defect(defect) => {
+                let entry_key =
+                    Some(defect.entry_key.as_str()).filter(|key| !key.trim().is_empty());
+                let mut answer = (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(EntryNotPostable {
+                        error: crate::domain::ENTRY_NOT_POSTABLE,
+                        message: format!(
+                            "The entry {} cannot be posted: {}. Nothing was recorded, and the same request fails the same way.",
+                            entry_key.unwrap_or("without a key"),
+                            defect.reason.name()
+                        ),
+                        entry_key,
+                        reason: defect.reason.name(),
+                    }),
+                )
+                    .into_response();
+                answer.extensions_mut().insert(defect);
+                answer
+            }
             Self::Failed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
+        }
+    }
+}
+
+impl From<crate::application::Unrecorded> for Refused {
+    fn from(unrecorded: crate::application::Unrecorded) -> Self {
+        use crate::application::Unrecorded;
+        match unrecorded {
+            Unrecorded::Store => Self::Failed,
+            Unrecorded::NotPosted(defect) => Self::Defect(defect),
         }
     }
 }
@@ -230,6 +274,11 @@ impl From<ChangeFailed> for Refused {
                 "REGISTERED_ACCOUNT_NOT_CONFIRMED",
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
+            ChangeFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
+            ChangeFailed::NotPosted(defect) => Self::Defect(defect),
             ChangeFailed::StoreFailed => Self::Failed,
         }
     }
@@ -254,6 +303,7 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
+            ReviewFailed::NotPosted(defect) => Self::Defect(defect),
             ReviewFailed::StoreFailed => Self::Failed,
         }
     }
@@ -335,10 +385,15 @@ impl From<PayoutFailed> for Refused {
                 "OFFSET_OVER_THE_RECEIVABLE",
                 "The merchant owes less than the offset, so the payout was not recorded.",
             )),
+            PayoutFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
+            PayoutFailed::NotPosted(defect) => Self::Defect(defect),
             PayoutFailed::StoreFailed => Self::Failed,
         }
     }
@@ -355,6 +410,10 @@ impl From<RefundFailed> for Refused {
             RefundFailed::PayoutRecorded => conflict(
                 "PAYOUT_RECORDED",
                 "The payout of this payment is recorded, so the refund was not recorded.",
+            ),
+            RefundFailed::MoneyHeld => conflict(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             ),
             RefundFailed::RefundedWhole => conflict(
                 "PAYMENT_REFUNDED_OTHERWISE",
@@ -388,6 +447,7 @@ impl From<RefundFailed> for Refused {
                 "MEMBERSHIP_NOT_CONFIRMED",
                 "The member could not be checked, so nothing changed. Send the same request again.",
             )),
+            RefundFailed::NotPosted(defect) => Self::Defect(defect),
             RefundFailed::StoreFailed => Self::Failed,
         }
     }
@@ -675,13 +735,13 @@ async fn create_member_money(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let membership_id = match body::text(&headers, &body) {
-            Some(membership_id) => membership_id,
+        let sent = match body::text(&headers, &body) {
+            Some(membership_id) => Some(membership_id),
             None => body::read::<MemberSent>(&headers, &body)?
                 .membership_id
-                .read()?
-                .ok_or(Refused::Failed)?,
+                .read()?,
         };
+        let membership_id = member_number(sent, "membershipId")?;
         money.create_member_money(&membership_id).await?;
         Ok::<_, Refused>(())
     };
@@ -735,10 +795,10 @@ async fn member_money(
         let membership_ids = sent.target_membership_ids.read()?;
         may_act_for_all(&headers, membership_ids.as_deref())?;
         let membership_ids = membership_ids
-            .ok_or(Refused::Failed)?
+            .unwrap_or_else(|| vec![None])
             .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or(Refused::Failed)?;
+            .map(|membership_id| member_number(membership_id, "targetMembershipIds"))
+            .collect::<Result<Vec<_>, _>>()?;
         let wallets = money.member_money(&membership_ids).await?;
         Ok(wallets
             .into_iter()
@@ -972,6 +1032,8 @@ struct ActingSent {
     account_owner: Sent<String>,
     #[serde(default)]
     currency: Sent<String>,
+    #[serde(default, rename = "membershipId")]
+    membership_id: Sent<String>,
 }
 
 #[derive(Deserialize)]
@@ -1105,12 +1167,276 @@ async fn ask_again(
     answered(uri.path(), answer.await)
 }
 
+const OPEN_A_HOLD: &str = "POST /ledger/holds";
+const RELEASE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/release";
+const CAPTURE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/capture";
+
+pub struct Holds {
+    pub pool: sqlx::PgPool,
+    pub open: bool,
+}
+
+const HOLDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "HOLDS_NOT_FOR_THIS_SERVICE",
+    message: "Only a service that may hold money opens, captures or releases a hold.",
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CounterLineSent {
+    #[serde(default)]
+    account_type: Sent<String>,
+    #[serde(default)]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HoldSent {
+    #[serde(default)]
+    hold_key: Sent<String>,
+    #[serde(default)]
+    account_type: Sent<String>,
+    #[serde(default)]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    expires_in_seconds: Sent<Whole>,
+    #[serde(default)]
+    counter_lines: Sent<Vec<CounterLineSent>>,
+}
+
+fn hold_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(caller)
+    } else {
+        Err(Refused::Answered(Box::new(
+            HOLDS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+fn new_hold(sent: HoldSent) -> Result<Option<NewHold>, Unreadable> {
+    let (key, kind, owner, amount, expires_in, lines) = (
+        sent.hold_key.read()?,
+        sent.account_type.read()?,
+        sent.account_owner.read()?,
+        sent.amount.read()?,
+        sent.expires_in_seconds.read()?,
+        sent.counter_lines.read()?,
+    );
+    let mut credited = Vec::new();
+    for line in lines.unwrap_or_default() {
+        let (kind, owner, amount) = (
+            line.account_type.read()?,
+            line.account_owner.read()?,
+            line.amount.read()?,
+        );
+        let account = kind
+            .as_deref()
+            .and_then(AccountType::named)
+            .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+        let amount = amount.and_then(|amount| amount.within(1, AMOUNT_MAX));
+        let (Some(account), Some(amount)) = (account, amount) else {
+            return Ok(None);
+        };
+        credited.push((account, amount));
+    }
+    let account = kind
+        .as_deref()
+        .and_then(AccountType::named)
+        .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+    let amount = amount.and_then(|amount| amount.within(1, AMOUNT_MAX));
+    let expires_in = expires_in
+        .and_then(|seconds| seconds.within(1, i64::from(LONGEST_HOLD_SECONDS)))
+        .and_then(|seconds| u32::try_from(seconds).ok());
+    let (Some(key), Some(account), Some(amount), Some(expires_in)) =
+        (key, account, amount, expires_in)
+    else {
+        return Ok(None);
+    };
+    Ok(NewHold::new(&key, account, amount, expires_in, credited))
+}
+
+fn hold_not_found() -> Refused {
+    Refused::NotFound(Rejection::new("HOLD_NOT_FOUND", "No hold has that key."))
+}
+
+fn a_key_a_hold_can_have(key: &str) -> Result<(), Refused> {
+    if crate::domain::well_formed_request_id(key) {
+        Ok(())
+    } else {
+        Err(hold_not_found())
+    }
+}
+
+const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
+
+async fn open_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, OPEN_A_HOLD)?;
+        let sent: HoldSent = body::read(&headers, &body)?;
+        let hold = new_hold(sent)?.ok_or_else(|| {
+            Refused::from(Rejection::new(
+                "INVALID_HOLD",
+                format!(
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number or MERCHANT_PAYABLES with the merchant number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and for a WALLET counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. A hold on MERCHANT_PAYABLES has no counterLines."
+                ),
+            ))
+        })?;
+        if !holds.open {
+            return Err(Refused::Conflict(Rejection::new(
+                "HOLDS_NOT_OPEN",
+                "This service does not open holds yet. Every instance must first run a release that leaves held money alone.",
+            )));
+        }
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let opened = holds::open(&mut transaction, caller, &hold).await?;
+            transaction.commit().await?;
+            Ok::<_, holds::NotOpened>(opened)
+        };
+        written.await.map_err(|refused| match refused {
+            holds::NotOpened::KeyReused => Refused::Conflict(Rejection::new(
+                "HOLD_KEY_REUSED",
+                "This holdKey was already used for a different hold.",
+            )),
+            holds::NotOpened::NoWallet => Refused::NotFound(Rejection::new(
+                "WALLET_NOT_FOUND",
+                "That member has no wallet.",
+            )),
+            holds::NotOpened::NotEnough => Refused::Conflict(Rejection::new(
+                "NOT_ENOUGH_AVAILABLE",
+                "The account has less available than the amount: its balance less what its open holds set aside.",
+            )),
+            holds::NotOpened::Store(failed) => store_failed(failed),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn release_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, RELEASE_A_HOLD)?;
+        a_key_a_hold_can_have(&hold_key)?;
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let released = holds::release(&mut transaction, caller, &hold_key).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(released)
+        };
+        match written.await.map_err(store_failed)? {
+            holds::Released::Released(hold) => Ok(hold),
+            holds::Released::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not released.", hold.status),
+            ))),
+            holds::Released::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn capture_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, CAPTURE_A_HOLD)?;
+        a_key_a_hold_can_have(&hold_key)?;
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let captured = holds::capture(&mut transaction, caller, &hold_key).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(captured)
+        };
+        match written.await.map_err(store_failed)? {
+            holds::Captured::Captured(hold) => Ok(hold),
+            holds::Captured::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not captured.", hold.status),
+            ))),
+            holds::Captured::PastItsTime(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_PAST_ITS_TIME",
+                format!(
+                    "The hold expired at {} and is not captured. Hold the money again.",
+                    hold.expires_at
+                ),
+            ))),
+            holds::Captured::NotCapturable(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_CAPTURABLE",
+                format!(
+                    "A hold on {} is released or expires and is not captured.",
+                    hold.account_type
+                ),
+            ))),
+            holds::Captured::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn hold(State(holds): State<Arc<Holds>>, uri: Uri, Path(hold_key): Path<String>) -> Response {
+    let answer = async {
+        a_key_a_hold_can_have(&hold_key)?;
+        let found = async {
+            let mut connection = holds.pool.acquire().await?;
+            holds::find(&mut connection, &hold_key).await
+        };
+        found
+            .await
+            .map_err(store_failed)?
+            .ok_or_else(hold_not_found)
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub fn hold_routes(holds: Arc<Holds>) -> Router {
+    Router::new()
+        .route("/ledger/holds", post(open_hold))
+        .route("/ledger/holds/{holdKey}", get(hold))
+        .route("/ledger/holds/{holdKey}/release", post(release_hold))
+        .route("/ledger/holds/{holdKey}/capture", post(capture_hold))
+        .with_state(holds)
+}
+
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
+        .route("/ledger/open-holds", get(open_holds))
+        .route("/ledger/entries-not-posted", get(entries_not_posted))
+        .route(
+            "/ledger/entries-not-posted/{defectId}/close",
+            post(close_entry_not_posted),
+        )
+        .route(
+            "/ledger/open-holds/{holdKey}/release",
+            post(release_hold_by_staff),
+        )
+        .route("/ledger/wallets/reserved/recount", post(recount_reserved))
         .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
@@ -1223,6 +1549,205 @@ async fn open_items(
     answered(uri.path(), answer.await)
 }
 
+async fn open_holds(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let owner = single(&pairs, "accountOwner")
+            .ok()
+            .filter(|owner| owner.is_none_or(crate::domain::well_formed_number))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountOwner once, as the number of a member or of a merchant, or not at all.",
+                ))
+            })?;
+        let kind = single(&pairs, "accountType")
+            .ok()
+            .and_then(|kind| match kind {
+                None => Some(None),
+                Some(kind) => AccountType::named(kind)
+                    .filter(|kind| NewHold::HELD.contains(kind))
+                    .map(Some),
+            })
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountType once, as WALLET or MERCHANT_PAYABLES, or not at all.",
+                ))
+            })?;
+        let listed = async {
+            let mut connection = staff.money.store().pool().acquire().await?;
+            holds::open_holds(&mut connection, kind, owner).await
+        };
+        listed.await.map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn entries_not_posted(State(staff): Staff, uri: Uri) -> Response {
+    let listed = crate::adapter::defects::newest(staff.money.store().pool())
+        .await
+        .map_err(store_failed);
+    answered(uri.path(), listed)
+}
+
+async fn close_entry_not_posted(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(defect_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    use crate::adapter::defects::{Closed, close};
+
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let not_found = || {
+            Refused::NotFound(Rejection::new(
+                "ENTRY_NOT_POSTED_NOT_FOUND",
+                "No entry that was not posted has that id.",
+            ))
+        };
+        let id = defect_id.parse::<i64>().map_err(|_| not_found())?;
+        let by = staff_reason_of(&acting.reason);
+        match close(staff.money.store().pool(), id, &by)
+            .await
+            .map_err(store_failed)?
+        {
+            Closed::Closed => Ok(EntryNotPostedClosed { defect_id: id }),
+            Closed::ClosedBefore => Err(Refused::Conflict(Rejection::new(
+                "ENTRY_NOT_POSTED_CLOSED",
+                "A staff member closed it before. Nothing was changed.",
+            ))),
+            Closed::NotFound => Err(not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryNotPostedClosed {
+    defect_id: i64,
+}
+
+pub async fn note_entries_not_posted(
+    State(pool): State<sqlx::PgPool>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let met_at = format!("{} {}", request.method(), request.uri().path());
+    let mut answer = next.run(request).await;
+    if let Some(defect) = answer.extensions_mut().remove::<crate::domain::NotPosted>() {
+        crate::adapter::defects::note(&pool, &defect, &met_at).await;
+    }
+    answer
+}
+
+async fn release_hold_by_staff(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        a_key_a_hold_can_have(&hold_key)?;
+        let by = staff_reason_of(&acting.reason);
+        let released = async {
+            let mut transaction = pool.begin().await?;
+            let released = holds::release_by_staff(&mut transaction, &hold_key, &by).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(released)
+        };
+        match released.await.map_err(store_failed)? {
+            holds::ReleasedByStaff::Released(hold) => Ok(hold),
+            holds::ReleasedByStaff::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not released.", hold.status),
+            ))),
+            holds::ReleasedByStaff::NotPastItsTime(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_PAST_ITS_TIME",
+                format!(
+                    "The hold expires at {} and its service can still capture it. It is not released.",
+                    hold.expires_at
+                ),
+            ))),
+            holds::ReleasedByStaff::ReservesLess { reserved, hold } => {
+                Err(Refused::Conflict(Rejection::new(
+                    "RESERVED_LESS_THAN_THE_HOLD",
+                    if hold.account_type == AccountType::Wallet.name() {
+                        format!(
+                            "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
+                            hold.remaining
+                        )
+                    } else {
+                        format!(
+                            "The account reserves {reserved} and the hold sets aside {}. Count the balance row of the account again, then release the hold.",
+                            hold.remaining
+                        )
+                    },
+                )))
+            }
+            holds::ReleasedByStaff::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recount_reserved(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let member = acting
+            .sent
+            .membership_id
+            .read()
+            .ok()
+            .flatten()
+            .filter(|member| {
+                crate::domain::well_formed_number(member)
+                    && !(member.len() > 1 && member.starts_with('0'))
+            })
+            .and_then(|member| member.parse::<i64>().ok())
+            .ok_or_else(|| {
+                Refused::Rejected(Rejection::new(
+                    "INVALID_WALLET_TO_RECOUNT",
+                    "Send the membershipId of the wallet, as a string of digits without leading zeros.",
+                ))
+            })?;
+        let by = staff_reason_of(&acting.reason);
+        let recounted = async {
+            let mut transaction = pool.begin().await?;
+            let recounted = holds::recount_reserved(&mut transaction, member, &by).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(recounted)
+        };
+        match recounted.await.map_err(store_failed)? {
+            holds::Recount::Recounted(recounted) => Ok(recounted),
+            holds::Recount::NotDifferent => Err(Refused::Conflict(Rejection::new(
+                "RESERVED_NOT_DIFFERENT",
+                "The wallet reserves what its open holds set aside. Nothing was changed.",
+            ))),
+            holds::Recount::NoWallet => Err(Refused::NotFound(Rejection::new(
+                "WALLET_NOT_FOUND",
+                "That member has no wallet.",
+            ))),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn open_direct_top_ups(
     State(staff): Staff,
     uri: Uri,
@@ -1278,7 +1803,7 @@ async fn recount_balance_row(
         written.await.map_err(store_failed)?.ok_or_else(|| {
             Refused::Conflict(Rejection::new(
                 "ACCOUNT_BALANCE_NOT_DIFFERENT",
-                "The balance row of that account is equal to the sum of its lines. Nothing was changed.",
+                "The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed.",
             ))
         })
     };
@@ -1406,12 +1931,22 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     }
     let written = async {
         let mut transaction = staff.money.store().pool().begin().await?;
+        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
+            return Ok(None);
+        }
         let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
         transaction.commit().await?;
-        Ok::<_, sqlx::Error>(adjusted)
+        Ok::<_, sqlx::Error>(Some(adjusted))
     };
     match written.await {
-        Ok(adjusted) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(None) => answered::<()>(
+            uri.path(),
+            Err(Refused::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            ))),
+        ),
         Err(failure) => {
             jaypay_common::database::noted(&failure);
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
@@ -1518,6 +2053,7 @@ async fn answer_bank_claim(
                     status.name()
                 ),
             ))),
+            Err(ClaimFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
@@ -1580,6 +2116,7 @@ async fn claim_paid_twice(
                 "REQUEST_ID_REUSED",
                 "This requestId was already used for a different transfer.",
             ),
+            Err(PaidTwiceFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
@@ -1633,6 +2170,7 @@ async fn recover_bank_claim(
                     status.name()
                 ),
             ))),
+            Err(ClaimFailed::NotPosted(defect)) => Err(Refused::Defect(defect)),
             Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
         }
     };
@@ -1928,6 +2466,267 @@ async fn record_refund(
     answered(uri.path(), answer.await)
 }
 
+const TOP_UPS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "TOP_UPS_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that runs top-ups moves the ledger for one or asks for one.",
+};
+
+fn top_up_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(caller)
+    } else {
+        Err(Refused::Answered(Box::new(
+            TOP_UPS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpSent {
+    #[serde(default)]
+    membership_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    held: Sent<String>,
+}
+
+#[derive(Clone, Copy)]
+enum TopUpRoute {
+    Credit,
+    Void,
+    Hold,
+    Release,
+}
+
+impl TopUpRoute {
+    fn route(self) -> &'static str {
+        match self {
+            Self::Credit => "POST /ledger/top-ups/{requestId}/credit",
+            Self::Void => "POST /ledger/top-ups/{requestId}/void",
+            Self::Hold => "POST /ledger/top-ups/{requestId}/hold",
+            Self::Release => "POST /ledger/top-ups/{requestId}/release",
+        }
+    }
+
+    fn step(self, held: Option<Held>) -> Option<TopUpStep> {
+        match (self, held) {
+            (Self::Credit, None) => Some(TopUpStep::Credit),
+            (Self::Credit, Some(held)) => Some(TopUpStep::CreditHeld(held)),
+            (Self::Void, None) => Some(TopUpStep::Void),
+            (Self::Hold, Some(held)) => Some(TopUpStep::Hold(held)),
+            (Self::Release, Some(held)) => Some(TopUpStep::Release(held)),
+            _ => None,
+        }
+    }
+}
+
+fn held_named(name: Option<String>) -> Result<Option<Held>, Rejection> {
+    match name.as_deref() {
+        None => Ok(None),
+        Some("REFUSED_CHARGE") => Ok(Some(Held::RefusedCharge)),
+        Some("REFUND_UNCONFIRMED") => Ok(Some(Held::RefundUnconfirmed)),
+        Some(_) => Err(invalid_top_up_step()),
+    }
+}
+
+fn invalid_top_up_step() -> Rejection {
+    Rejection::new(
+        "INVALID_TOP_UP_STEP",
+        "Send held as REFUSED_CHARGE or REFUND_UNCONFIRMED to hold, to release, or to credit from a hold, and no held to credit or to void a pending top-up.",
+    )
+}
+
+fn top_up_not_found() -> Refused {
+    Refused::NotFound(Rejection::new(
+        "TOP_UP_NOT_FOUND",
+        "The ledger has no top-up with that requestId.",
+    ))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerTopUp {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'static str>,
+}
+
+impl LedgerTopUp {
+    fn of(change: &WalletChange, answer: Option<&'static str>) -> Self {
+        Self {
+            request_id: change.request_id.clone(),
+            membership_id: change.membership_id.clone(),
+            amount: change.amount,
+            status: change.status.name(),
+            answer,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct TopUpConflict {
+    error: &'static str,
+    message: &'static str,
+    #[serde(flatten)]
+    top_up: LedgerTopUp,
+}
+
+fn top_up_conflict(error: &'static str, message: &'static str, change: &WalletChange) -> Refused {
+    Refused::Answered(Box::new(
+        (
+            StatusCode::CONFLICT,
+            Json(TopUpConflict {
+                error,
+                message,
+                top_up: LedgerTopUp::of(change, None),
+            }),
+        )
+            .into_response(),
+    ))
+}
+
+pub struct TopUps {
+    pub money: Arc<Money>,
+    pub open: bool,
+}
+
+pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
+    Router::new()
+        .route("/ledger/top-ups/{requestId}", get(top_up_of))
+        .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
+        .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
+        .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
+        .route("/ledger/top-ups/{requestId}/release", post(release_top_up))
+        .with_state(top_ups)
+}
+
+async fn carried(
+    top_ups: &TopUps,
+    to: TopUpRoute,
+    request_id: String,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Result<LedgerTopUp, Refused> {
+    let caller = top_up_caller(headers, to.route())?;
+    if !top_ups.open {
+        return Err(Refused::Conflict(Rejection::new(
+            "TOP_UPS_NOT_OPEN",
+            "This service does not take the steps of a top-up from another service yet. Its own saga runs every top-up until the saga moves to wallet-service.",
+        )));
+    }
+    let request_id = self::request_id(Some(request_id))?;
+    let sent: TopUpSent = body::read(headers, body)?;
+    let membership_id = member_number(sent.membership_id.read()?, "membershipId")?;
+    let amount = amount(sent.amount.read()?)?;
+    let step = to
+        .step(held_named(sent.held.read()?)?)
+        .ok_or_else(invalid_top_up_step)?;
+    let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
+    let answer = match top_ups.money.carry_top_up_asked(caller, &command).await? {
+        WalletStep::Answered(answer) => answer,
+        WalletStep::OpenedElsewhere => {
+            return Err(Refused::Conflict(Rejection::new(
+                "TOP_UP_OPENED_ELSEWHERE",
+                "Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged.",
+            )));
+        }
+        WalletStep::InReview => {
+            return Err(Refused::Conflict(Rejection::new(
+                "TOP_UP_IN_REVIEW",
+                "The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged.",
+            )));
+        }
+    };
+    match answer {
+        TopUpAnswer::Now(change) => Ok(LedgerTopUp::of(&change, Some("NOW"))),
+        TopUpAnswer::Before(change) => Ok(LedgerTopUp::of(&change, Some("BEFORE"))),
+        TopUpAnswer::Refused(change) => Err(top_up_conflict(
+            "TOP_UP_STEP_REFUSED",
+            "The top-up is in a state this step does not follow, and the ledger is unchanged.",
+            &change,
+        )),
+        TopUpAnswer::OtherContent(change) => Err(top_up_conflict(
+            "REQUEST_ID_REUSED",
+            "The requestId names another member, amount or kind of change, and the ledger is unchanged.",
+            &change,
+        )),
+        TopUpAnswer::Unknown => Err(top_up_not_found()),
+    }
+}
+
+async fn credit_top_up(
+    State(top_ups): State<Arc<TopUps>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&top_ups, TopUpRoute::Credit, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn void_top_up(
+    State(top_ups): State<Arc<TopUps>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&top_ups, TopUpRoute::Void, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn hold_top_up(
+    State(top_ups): State<Arc<TopUps>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&top_ups, TopUpRoute::Hold, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn release_top_up(
+    State(top_ups): State<Arc<TopUps>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&top_ups, TopUpRoute::Release, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
+}
+
+async fn top_up_of(
+    State(top_ups): State<Arc<TopUps>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /ledger/top-ups/{requestId}")?;
+        let request_id = self::request_id(Some(request_id))?;
+        let change = top_ups
+            .money
+            .top_up(caller, &request_id)
+            .await?
+            .ok_or_else(top_up_not_found)?;
+        Ok(LedgerTopUp::of(&change, None))
+    };
+    answered(uri.path(), answer.await)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutConfirmation {
@@ -2002,6 +2801,8 @@ struct AccountBalanceDetail {
     currency: String,
     booked: i64,
     ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<AccountBalanceMismatch> for AccountBalanceDetail {
@@ -2012,6 +2813,8 @@ impl From<AccountBalanceMismatch> for AccountBalanceDetail {
             currency: mismatch.currency,
             booked: mismatch.booked,
             ledger_balance: mismatch.ledger_balance,
+            reserved: mismatch.reserved,
+            open_holds: mismatch.open_holds,
         }
     }
 }
@@ -2056,6 +2859,16 @@ struct ReconciliationDetail {
     bank_claims_difference: i64,
     mismatched_account_balance_count: i64,
     mismatched_account_balances: Vec<AccountBalanceDetail>,
+    mismatched_reserved_count: i64,
+    mismatched_reserved: Vec<ReservedDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReservedDetail {
+    membership_id: String,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -2087,6 +2900,16 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .mismatched_account_balances
                 .into_iter()
                 .map(AccountBalanceDetail::from)
+                .collect(),
+            mismatched_reserved_count: reconciliation.mismatched_reserved_count,
+            mismatched_reserved: reconciliation
+                .mismatched_reserved
+                .into_iter()
+                .map(|wallet| ReservedDetail {
+                    membership_id: wallet.membership_id,
+                    reserved: wallet.reserved,
+                    open_holds: wallet.open_holds,
+                })
                 .collect(),
         }
     }
@@ -2239,6 +3062,63 @@ async fn merchant_ledgers(
         let page = merchant_ledger_page(&asked)?;
         let ledgers = money.merchant_ledgers(&page).await?;
         Ok(MerchantLedgersDetail::from(ledgers))
+    };
+    answered(uri.path(), answer.await)
+}
+
+const COMMANDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "COMMANDS_NOT_FOR_THIS_SERVICE",
+    message: "Only a service that sends commands to the ledger asks for their results.",
+};
+
+const COMMAND_OF_ANOTHER_CALLER: Refusal = Refusal {
+    error: "COMMAND_OF_ANOTHER_CALLER",
+    message: "Another caller sent this command. A service asks only for the results of its own commands.",
+};
+
+async fn command_of(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path((scope, business_id)): Path<(String, String)>,
+) -> Response {
+    use crate::adapter::commands;
+
+    let answer = async {
+        let Some(caller) = service_named(&headers) else {
+            return Err(Refused::Answered(Box::new(
+                SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+            )));
+        };
+        if !may_call(
+            crate::NAME,
+            "GET /ledger/commands/{scope}/{businessId}",
+            caller,
+        ) {
+            return Err(Refused::Answered(Box::new(
+                COMMANDS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+            )));
+        }
+        let scope = crate::ledger::Scope::named(&scope)
+            .filter(|_| commands::a_business_id_the_ledger_can_hold(&business_id))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_COMMAND_IDENTITY",
+                    format!(
+                        "Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to {} letters, digits, '-', '_' or ':'.",
+                        commands::LONGEST_BUSINESS_ID
+                    ),
+                ))
+            })?;
+        let answer = commands::of(money.store().pool(), scope, &business_id)
+            .await
+            .map_err(store_failed)?;
+        if answer.sent_by_another(caller) {
+            return Err(Refused::Answered(Box::new(
+                COMMAND_OF_ANOTHER_CALLER.answer(StatusCode::FORBIDDEN),
+            )));
+        }
+        Ok(answer)
     };
     answered(uri.path(), answer.await)
 }

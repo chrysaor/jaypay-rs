@@ -25,6 +25,18 @@ pub fn count_or(name: &str, default: u32) -> Result<u32, ConfigError> {
     parse_count(name, env::var(name).ok(), default)
 }
 
+pub fn switch(name: &str) -> Result<bool, ConfigError> {
+    parse_switch(name, env::var(name).ok())
+}
+
+fn parse_switch(name: &str, value: Option<String>) -> Result<bool, ConfigError> {
+    match value.as_deref().map(str::trim) {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err(ConfigError(format!("{name} must be true or false"))),
+    }
+}
+
 pub fn amount(name: &str) -> Result<i64, ConfigError> {
     parse_amount(name, env::var(name).ok())
 }
@@ -77,6 +89,15 @@ fn parse_url(name: &str, value: Option<String>) -> Result<Url, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_is_true_or_false_and_off_when_it_is_not_set() {
+        assert_eq!(parse_switch("A", None), Ok(false));
+        assert_eq!(parse_switch("A", Some(" false ".into())), Ok(false));
+        assert_eq!(parse_switch("A", Some("true".into())), Ok(true));
+        assert!(parse_switch("A", Some("yes".into())).is_err());
+        assert!(parse_switch("A", Some(String::new())).is_err());
+    }
 
     #[test]
     fn an_amount_is_a_whole_number_from_zero_and_has_no_default() {

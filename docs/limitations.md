@@ -5,10 +5,9 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 **Customers**
 
 - A top-up through the customer site withdraws from the linked bank account, and that bank is a fake inside banking-service that accepts every transfer except one from or to an account number that ends in `-refused`.
-- A customer cannot reset a forgotten password, and the email address of an account is not verified.
 - A sign-up finds a member of the same email address that waits for its account by opening the email of every `PENDING` member, because the email is sealed with a fresh nonce and no column can be compared. A sign-up that comes after another one went on with that member goes on again with its own values.
 - The gateway admits a customer token without a member id, and only the services refuse it. The sign-in pages count their own 300 requests a minute per address, apart from the API ([chrysaor/JayPay#255](https://github.com/chrysaor/JayPay/issues/255)).
-- On Compose a service port that is reached directly, not through the gateway, trusts the request without a token. On Kubernetes a service takes a call only with a token that proves the name of the caller, see [Service identity](architecture.md#service-identity).
+- On Compose a service port that is reached directly, not through the gateway, trusts the request without a token. On Kubernetes a service takes a call only with a token that proves the name of the caller, see [Service identity](../SECURITY.md#service-identity).
 
 **Services trust the machine and the network**
 
@@ -23,10 +22,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 
 **Bank and settlement**
 
-- The fake bank in banking-service accepts every account and every transfer to an account number that does not end in `-refused`, and forgets its answers when it restarts. A real bank has to deduplicate a transfer by its request id for a repeated request to stay safe.
-- A bank transfer, a bank remittance or a payout that the bank does not answer waits until the same request is sent again or the next settlement run. Nothing retries a remittance in the background.
 - A remittance to a bank account whose transfer the bank did not answer cannot be refunded by hand until the bank answers a repeat: banking-service cannot say that the transfer never reaches the bank, and no person can end it ([#256](https://github.com/chrysaor/jaypay-rs/issues/256)).
-- A payout the bank refuses keeps its payment unsettled until the merchant registers another account, and the next settlement run then pays it to that account.
 - A merchant record that was stored with a fee rate of 10000 basis points before the limit of 1000 keeps it. A payment of such a merchant has a payout of 0, which the ledger does not record, so it stays `PAID` and no list shows it. Set the rate of the merchant to 1000 or less: payments taken after that settle, the ones taken before keep the rate they were taken at.
 - The reports of the settlement site read copies that ClickHouse makes of the whole of `payment`, `payout`, `ledger_entry` and `ledger_line` every minute, and nothing copies only what changed. That fits tables of thousands of rows. It stops fitting when a copy takes a large part of the minute or a table nears ten million rows: `SettlementCopySlow` fires once a copy has taken more than 20 seconds for 5 minutes, and the change to make then is change data capture over logical replication, see decision 0088. The number of rows itself is not measured.
 
@@ -53,7 +49,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - When the sweep finds no account while Keycloak still works on a request for it that started more than 5 minutes before, the sign-up is undone and that account stays without a member once Keycloak finishes it. Two replicas may check the same member at once, and both record their check.
 - When a lookup finds no account while Keycloak still works on the request that timed out, that account stays without a member once Keycloak finishes it.
 - When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
-- The column `refresh_token` is no longer written and is not removed yet, decision [0041](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
+- The column `refresh_token` of `membership` is no longer written and is not removed yet, because the release before writes it, [#535](https://github.com/chrysaor/jaypay-rs/issues/535).
 - A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
 
 ### banking-service
@@ -66,21 +62,15 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A request whose caller left is not waited for when banking-service shuts down. It ends as a process that stopped does, with a `PENDING` row and a lease.
 - The bank is asked a second time under the same id when a request stops after the bank answered and before the answer is committed, or when a process stalls for longer than the 30 seconds between the wait for the bank and the end of the lease. Only the bank's deduplication by request id keeps the money from moving twice then.
 - `asks` counts a request that took the lease and stopped before it reached the bank as an ask, so a `PENDING` row with `asks` above 0 says that the bank may have been asked, not that it was.
-- Firm banking requests from before the `bank_transfer` table stay in the old `request_firm_banking` table, which banking-service no longer reads.
-- `POST /banking/account/register` answers 200 with an empty body when the member is not valid or the fake bank does not confirm the account.
 
 ### money-service
 
 - `POST /money/increase` adds to a wallet without a bank withdrawal. The gateway routes it for no site, so only a caller inside the network reaches it, and a service checks no caller. The customer site tops up through `POST /money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when the signed-in member names another member.
-- A top-up that the Java version started through Axon Server is not finished by this version, which does not read the events of Axon Server. Its wallet change stays `0`.
 - `GET /money/top-ups/{membershipId}` does not tell a direct top-up from a saga top-up, because a `wallet_change` row does not record which one it was. A top-up whose caller chose a request id that starts with `remittance-` is not listed.
-- Wallets from before the `wallet` table stay in the old `member_money` table, which money-service no longer reads.
 - The bank account of the ledger is what the ledger records, not a balance read from the bank. Since [#33](https://github.com/chrysaor/jaypay-rs/issues/33) it is compared each day with the closing balance of the statement, see the comparison above, and nothing corrects it. A remittance between two members takes the amount out of the bank account with its debit and brings it back with its credit, so the bank account is low by a remittance that is not finished.
 - Nothing closes the items of the direct top-up clearing. They stay open until a bank transfer is matched with them, which nothing does yet.
 - The ledger tells the credit of a remittance from a direct top-up only by its request id. An increase `remittance-<id>-increase` that a caller sends with the amount of a debit `remittance-<id>-decrease` it did not make, before remittance-service credits it, is booked against the bank, not the direct top-up clearing.
-- The entries written before the clearing accounts keep their accounts. A direct top-up and the opening balances of `V2` stay in the bank, because a `wallet_change` row does not tell a direct top-up from a saga top-up, and a payout or a bank transfer recorded before them already credited the bank. A payout that a payment-service before 0.8.0 recorded without its settlement, then recorded again by 0.8.0, answers 409 `PAYOUT_RECORDED_OTHERWISE` and stays `PAID` for an operator.
-- The ledger starts at the migration `V2`. The payments, fees and payouts before it are not in the ledger. A payment taken before it and not settled is refused as `PAYMENT_DEBIT_NOT_IN_LEDGER` since 0.14.0 and waits on the list of unpaid payments of payment-service, with no action that pays it out, because the data the Java version left are no longer considered, see decision [0063](decisions/0063-a-payout-whose-payment-debit-the-ledger-does-not-hold-is-refused.md). The fee of a payment taken before `V2` never enters the fee revenue.
-- A wallet changed by a money-service of 0.7.0 on the new schema, during a rollout or a rollback, has no entry. The reconciliation shows it as a `difference` and a mismatched wallet, and nothing corrects the ledger. A payout settled by a payment-service of 0.7.0 is not in the ledger either, and leaves the payables and the bank too high by the same amount, which the `difference` does not show.
+- The ledger starts at the migration `V2`. The payments, fees and payouts before it are not in the ledger. A payment taken before it and not settled is refused as `PAYMENT_DEBIT_NOT_IN_LEDGER` since 0.14.0 and waits on the list of unpaid payments of payment-service, with no action that pays it out, because data from before the ledger are no longer considered, see decision [0063](decisions/0063-a-payout-whose-payment-debit-the-ledger-does-not-hold-is-refused.md). The fee of a payment taken before `V2` never enters the fee revenue.
 - `GET /ledger/reconciliation` is not routed through the admin gateway. It answers on the service port.
 - Every money-service replica reconciles the whole ledger each minute, so the database reads it once a minute for each replica. A ledger that goes off shows in the gauges up to a minute and a scrape later, and the age of a clearing item is its age at the last reconciliation.
 - The oldest item of the direct top-up clearing only grows older, because nothing closes those items, so its age says nothing that needs action.
@@ -88,29 +78,24 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 ### remittance-service
 
 - The sender comes from the request body, not from a token, so a caller can send money from any member's wallet ([#91](https://github.com/chrysaor/JayPay/issues/91)).
-- A remittance that money-service or banking-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `remittance` table by a status other than `COMPLETED`, `FAILED`, `REFUNDED` or `REFUND_CLOSED` and `sweep_attempts` at five. A remittance that a version before the sweep left unfinished has waited longer than every sweep, so its sweeps come one per 30 seconds, all five within about two minutes of the start.
+- A remittance that money-service or banking-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `remittance` table by a status other than `COMPLETED`, `FAILED`, `REFUNDED` or `REFUND_CLOSED` and `sweep_attempts` at five.
 - A remittance closed as `REFUND_CLOSED` leaves the sender debited in the ledger. What was done for the sender, such as an entry through `POST /ledger/adjustments`, is named in the reference of the action and is not checked by remittance-service.
 - A process that dies between the count of a sweep and the call that sweep would have sent uses one of the five sweeps of that one remittance without a call. The count comes first so that no call goes out uncounted. A remittance whose process died there five times is listed for review with five attempts although fewer calls were sent.
-- A refund by hand of a `TRANSFERRING` remittance is refused for as long as the bank says it still processes the transfer or cannot be reached. Only the answer of the bank ends such a remittance. banking-service voids a `PENDING` transfer with `asks = 0`, which a row written by the Java version has whatever happened.
+- A refund by hand of a `TRANSFERRING` remittance is refused for as long as the bank says it still processes the transfer or cannot be reached. Only the answer of the bank ends such a remittance.
 - A refund by hand that stops between the void and its own commit leaves a remittance that still reads `DEBITED` or `TRANSFERRING` and can only be refunded: the next try is refused by the voided id and refunds the sender. The `review_action` row with the outcome `STARTED` is what says that a person began it.
 - remittance-service trusts any caller and calls money-service and banking-service without service-to-service authentication ([#100](https://github.com/chrysaor/JayPay/issues/100)).
-- The limit of an amount and the timing of the sweep are constants in `backend/services/remittance-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `REMITTANCE_AMOUNT_MAX` and `remittance.sweep.*`.
-- Remittances from before the `remittance` table stay in the old `request_remittance` table, which remittance-service no longer reads.
+- The limit of an amount and the timing of the sweep are constants in `backend/services/remittance-service/src/lib.rs`, so changing them takes a new image.
 
 ### payment-service
 
 - The paying member comes from the request body, not from a token, so a caller can pay from any member's wallet ([#91](https://github.com/chrysaor/JayPay/issues/91)).
-- Payments from before the `payment` table stay in the old `payment_request` table, which payment-service no longer reads, so they are not paid out.
-- Nothing returns the money of a `PAID` payment to the wallet. There is no refund or cancellation.
 - A merchant switched off after a settlement run read the list still gets the payouts of that run. A payout the bank did not answer before the merchant was switched off is asked again only once the merchant is switched on.
 - The payout account is not part of the merchant record. The settlement pays the account the merchant registered in banking-service.
 - A payout the bank refuses keeps its payment `PAID` until the merchant registers another account. A refusal for a reason that passes, with the same account, is never sent again.
 - An unanswered payout is sent to the account it was first sent to, even after the merchant changes the account, until the bank answers.
-- The attempts settlement-service of 0.7.0 stored stay in its `settlement` database, which payment-service does not read. payment-service starts each payment it finds `PAID` at attempt 1, under the same request ids. A payment that 0.7.0 sent to an account the merchant has changed since gets `REQUEST_ID_REUSED` from banking-service, so it stays `PAID` with an `UNCONFIRMED` payout for an operator, and nothing is paid twice.
 - The payout stop reads the reconciliation once, at the start of a run. A ledger that goes off during the run is found by the next run, and the payouts of that run are sent.
 - money-service builds the reconciliation from several queries, so a top-up or a payment that commits between them can show a difference that is not there. That stops the payouts until a settlement manager lifts the stop.
 - A money-service that does not answer, during a restart or a rollout, stops the payouts when a payment is due in that time.
-- A stop of one merchant is not seen by a version that predates it: payment-service of the previous release, 0.13.0, and of 0.14.0 reads the newest row as the stop of every payout, so on the schema of this release it holds every payout while a merchant is stopped, stores its own stop with the cause `LEDGER` and no merchant, and its lift lifts every stop in force.
 - The gauge keeps its last value while the `payment` database does not answer, and an instance learns of a stop or a lift that another instance stored only at its next settlement run.
 - A payment that money-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `payment` table by the status `REQUESTED` and `sweep_attempts` at five.
 - A process that dies between the count of a sweep and the debit call that sweep would have sent uses one of the five sweeps of that one payment without a call. The count comes first so that no call goes out uncounted. A payment whose process died there five times is listed for review with five attempts although fewer calls were sent.
@@ -118,29 +103,24 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - The gateway routes only the two endpoints of the checkout sessions for an API key. The reads of a merchant, the refunds and the webhook endpoints answer a key at the service, and no route of the gateway carries a key to them yet.
 - `GET /payment/checkout/{sessionId}` does not say whether the merchant is switched off, so the checkout screen learns it only when the member pays.
 - A member whose balance is below the amount of a session cannot try the same session again. The merchant opens another one under another `orderId`, so one order of the shop can have two order ids at JayPay.
-- A payment of `POST /payment/request` carries no order id, and the request takes none. The answers with a payment that the Java version 0.9.0 gave, `POST /payment/request`, `GET /payment/history/{membershipId}` and `GET /payment/normal-status`, keep their fields and carry no `orderId`, so the member who paid does not see it. The consoles of staff do not show or search the order id, and no endpoint answers one payment by its order id other than the filter of `GET /merchants/{merchantId}/payments`.
+- A payment of `POST /payment/request` carries no order id, and the request takes none. The answers with a payment of `POST /payment/request`, `GET /payment/history/{membershipId}` and `GET /payment/normal-status` carry no `orderId`, so the member who paid does not see it. The consoles of staff do not show or search the order id, and no endpoint answers one payment by its order id other than the filter of `GET /merchants/{merchantId}/payments`.
 - A session whose payment money-service never confirmed stays `OPEN` after its 15 minutes, with a `paymentId`, until the same member approves it again or an operator finishes the payment.
 - A member who holds the id of a session can end it as `FAILED` by sending `POST /payment/request` with that id for another merchant or amount. It costs that member the payment and pays the session nothing.
-- Nothing calls the merchant when a session is paid. The merchant reads the session, and the webhook is a later step of #201.
+- Nothing calls the merchant when a session is paid. The merchant reads the session, and the webhook of a payment is [#341](https://github.com/chrysaor/jaypay-rs/issues/341).
 - The rows of `merchant_api_key` and `checkout_session` are never deleted.
 - A merchant can receive a webhook event more than once, and the events of one merchant can arrive out of order while an earlier one waits for a retry. An endpoint that keeps failing stays `ENABLED`, and nothing disables it on its own. A new `PAYMENT_WEBHOOK_ENCRYPTION_KEY` cannot open the signing secrets sealed with the old one, so every endpoint then needs a rotation. The rows of the webhook tables and of `outlast_outbox` are never deleted. The console of staff does not show the endpoints, the deliveries or the statement yet.
 - A merchant does not see since when and why it is switched off, only that it is: payment-service does not store it.
 - The summary and the lists put a payment in the period of its request, not of its approval or its payout, so a payment the sweep finished after midnight counts on the day it was requested.
 - The customer site routes the reads of a merchant for every signed-in member, and a member that is not a merchant reads empty lists and zeros of its own number.
 - The reconciliation of each merchant holds the payouts of a merchant from the first reconciliation that sees a mismatch. A payment whose id was taken before the books were read and that commits after it can show as a mismatch for one reconciliation, and then the payouts of that merchant leave one settlement run later. It reads the whole `payment` table and every merchant of the ledger, in each settlement run and on its own schedule, in every instance. A mismatch smaller than a payment in flight hides until that payment moves on. `SALES` holds by itself while the check constraint `payment_fee_and_payout_make_the_price` holds, so only a change of the schema breaks it. A `SETTLED` payment without an attempt, such as one that `POST /payment/finish-settlement` or a payment-service before 0.8.0 settled, is a `SETTLED_PAYOUTS` mismatch, and a payout the ledger recorded with an opening entry, `opening:payment:<paymentId>`, is a `FEES` mismatch, because the fee of its payment never entered the fee revenue. The ledger is not compared with what banking-service sent ([#279](https://github.com/chrysaor/jaypay-rs/issues/279)), and no admin console screen shows the mismatches yet ([#288](https://github.com/chrysaor/jaypay-rs/issues/288)). See decision [0068](decisions/0068-the-payments-of-each-merchant-are-reconciled-against-the-ledger-and-the-payouts.md).
-- The price limit, the default fee rate, the lifetime of a checkout session and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `PAYMENT_AMOUNT_MAX`, `PAYMENT_FEE_RATE_BASIS_POINTS` and `payment.*`.
+- The price limit, the default fee rate, the lifetime of a checkout session and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image.
 - The reports of the settlement site read whole copies that ClickHouse makes again every minute, each table at its own moment, so a report can be a minute behind PostgreSQL and a report over two copies can show a payment without the payout of the same minute. A restart of `settlement-clickhouse` empties the copies until the first refresh. The connection from ClickHouse to PostgreSQL is not encrypted. Decision [0088](decisions/0088-the-reports-of-the-settlement-site-read-copies-that-a-clickhouse-of-their-own-makes-from-postgresql.md).
-
-### money-aggregation-service
-
-- PostgreSQL still creates the database `money_aggregation`, which no service uses.
 
 ### money-query-service
 
 - Only saga top-ups reach the read model. `POST /money/increase` writes no record, so the total can differ from the sum that money-aggregation-service returns.
 - A top-up whose member has no address, or whose address membership-service did not give, is not in a total until it has one. `GET /money/query/recharges-waiting-for-address` lists them, and the answer of a total does not say that it leaves some out.
 - A top-up that waited is counted at the address the member has when it is added, not the one at the time of the top-up.
-- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md).
 
 ### event-flow-service
 
@@ -151,13 +131,13 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A record is handled at least once. When a partition moves to another instance, or an instance stops before its last commit, the records since the last commit of at most a second before are handled again. The step table and the inbox keep it correct.
 - When a new member joins the group, the readers of the partitions that move are stopped in the middle of a record, and the new owner handles that record again.
 - The services still write to Kafka with the client `rskafka`, so a service that reads and writes carries two Kafka clients.
-- The first start on a database of the Java version reads the whole topic again, because the Java version kept its offsets in Kafka. Each step it already holds stays as it was.
-- The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image. The Java version read it from `FLOW_RETENTION_PERIOD`.
+- A consumer group that has no offset committed in Kafka, and no row in `kafka_consumer_offset` that a release before left, reads the whole topic from its start. Each step it already holds stays as it was.
+- The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image.
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.
 - A parked record is listed as text, so a value that is not UTF-8 shows replacement characters. The row holds the bytes.
 - A database that answers some statements and fails others for about a minute can park a record that is whole. Processing it again adds it.
 - The list of parked records shows the oldest 100. The count is of all.
-- `GET /flows/{flowType}/{flowId}` with an encoded `/` in the id answers 404 `FLOW_NOT_FOUND`. The Java version answered the error page of Tomcat with 400.
+- `GET /flows/{flowType}/{flowId}` with an encoded `/` in the id answers 404 `FLOW_NOT_FOUND`.
 
 ### frontend-web
 

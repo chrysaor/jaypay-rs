@@ -558,6 +558,55 @@ async fn a_debit_money_service_fails_with_5xx_takes_nothing_and_the_repeat_debit
 }
 
 #[tokio::test]
+async fn a_debit_that_meets_an_entry_the_ledger_cannot_post_is_voided_and_the_payment_fails_for_good()
+ {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    let body = payment(&request_id, &payer, &merchant, "3000");
+    service
+        .jaypay
+        .with(|ledger| ledger.debits_not_postable.insert(payer.clone()));
+
+    let failed = service.pay(&body).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.debits_not_postable.remove(&payer));
+    let repeat = service.pay(&body).await;
+    service.sweep().await;
+
+    assert_eq!(status(&failed), "FAILED", "{failed}");
+    assert_eq!(status(&repeat), "FAILED", "{repeat}");
+    assert_eq!(service.jaypay.balance(&payer), 10000);
+    let (debits, voids) = service
+        .jaypay
+        .with(|ledger| (ledger.money_calls.len(), ledger.void_calls.len()));
+    assert_eq!((debits, voids), (1, 1));
+    assert_eq!(stored_status(&service, &request_id).await, "FAILED");
+}
+
+#[tokio::test]
+async fn a_debit_the_ledger_applied_although_it_answered_the_defect_is_paid_once_its_void_says_so()
+{
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let body = payment(&request_id(), &payer, &merchant, "3000");
+    service.jaypay.with(|ledger| {
+        ledger
+            .debits_applied_then_not_postable
+            .insert(payer.clone())
+    });
+
+    let paid = service.pay(&body).await;
+
+    assert_eq!(status(&paid), "PAID", "{paid}");
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+    assert!(service.payable_ids().await.contains(&id(&paid)));
+}
+
+#[tokio::test]
 async fn a_payment_requested_before_the_clock_of_the_database_stepped_back_is_paid_by_the_sweep() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);

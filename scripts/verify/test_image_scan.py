@@ -237,6 +237,31 @@ class EvaluateTest(unittest.TestCase):
             self.assertEqual([(e["id"], e["package"]) for e in result["unused"]], [("CVE-2026-0001", "sqlite-libs")])
             self.assertTrue(image_scan.fails([result]))
 
+    def test_a_released_image_is_judged_with_the_exceptions_of_the_image_as_it_is_built(self):
+        exceptions = self.exceptions(exception(image="jaypay/grafana"))
+        found = report(finding("CVE-2026-0001", "sqlite-libs", "HIGH", "3.50"))
+        released = "ghcr.io/chrysaor/jaypay-rs-grafana:0.18.0"
+        named = image_scan.exception_image(released, "ghcr.io/chrysaor")
+        self.assertEqual(named, "jaypay/grafana")
+        self.assertEqual(image_scan.exception_image(f"postgres:18@{DIGEST}", "ghcr.io/chrysaor"), "postgres")
+        self.assertEqual(image_scan.exception_image(released, None), "ghcr.io/chrysaor/jaypay-rs-grafana")
+        accepted = image_scan.evaluate(released, found, exceptions, TODAY, named)
+        self.assertEqual([f["id"] for f in accepted["accepted"]], ["CVE-2026-0001"])
+        self.assertEqual(accepted["image"], released)
+        self.assertEqual(len(image_scan.evaluate(released, found, exceptions, TODAY)["blocked"]), 1)
+
+    def test_the_result_file_names_each_image_with_counts_and_no_finding(self):
+        results = [
+            self.evaluate(report(finding("CVE-1", "guava", "HIGH", "33.0"))),
+            image_scan.evaluate(f"postgres:18@{DIGEST}", None, [], TODAY),
+            self.evaluate(report()),
+        ]
+        self.assertEqual(image_scan.result_records(results), [
+            {"image": f"quay.io/keycloak/keycloak:26@{DIGEST}", "blocked": 1, "unused": 0, "error": False},
+            {"image": f"postgres:18@{DIGEST}", "blocked": 0, "unused": 0, "error": True},
+            {"image": f"quay.io/keycloak/keycloak:26@{DIGEST}", "blocked": 0, "unused": 0, "error": False},
+        ])
+
     def test_a_scan_that_did_not_run_fails(self):
         result = image_scan.evaluate(f"postgres:18@{DIGEST}", None, [], TODAY)
         self.assertTrue(result["error"])

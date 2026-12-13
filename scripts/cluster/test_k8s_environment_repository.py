@@ -169,5 +169,33 @@ class EnvironmentRepository(unittest.TestCase):
         self.assertIn("dev", result.stderr)
 
 
+    def checked_environments(self, **variables):
+        python = self.work / "python3"
+        python.write_text('#!/usr/bin/env bash\necho "$3" >>"$FAKE_STATE/checked"\n')
+        python.chmod(python.stat().st_mode | stat.S_IEXEC)
+        for env in ["platform", "local", "dev", "prod"]:
+            rendered = self.root / "build" / "charts" / f"{env}.json"
+            rendered.parent.mkdir(parents=True, exist_ok=True)
+            rendered.write_text("{}")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_ENV_REPO")}
+        env.update(PATH=f"{self.work}:{os.environ['PATH']}", FAKE_STATE=str(self.work), **variables)
+        result = subprocess.run([str(self.root / "scripts" / "cluster" / "k8s.sh"), "policy-check"],
+                                capture_output=True, text=True, env=env, timeout=60)
+        checked = self.work / "checked"
+        return result, [pathlib.Path(line).stem for line in checked.read_text().split()] if checked.exists() else []
+
+    def test_without_an_environment_repository_the_cluster_runs_platform_and_local_only(self):
+        result, checked = self.checked_environments()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(checked, ["platform", "local"])
+
+    def test_with_an_environment_repository_dev_and_prod_run_too(self):
+        result, checked = self.checked_environments(K8S_ENV_REPO=f"file://{self.environments}", K8S_ENV_REPO_KEY=str(self.key))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(checked, ["platform", "local", "dev", "prod"])
+
+
 if __name__ == "__main__":
     unittest.main()

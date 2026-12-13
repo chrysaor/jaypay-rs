@@ -11,7 +11,7 @@ use reqwest::StatusCode;
 use support::{
     Money, TEST_TIMEOUT,
     banking::{Banking, Charge, Refund},
-    change_body, new_request_id,
+    change_body, new_member, new_request_id, payment_body,
 };
 
 const CHARGE: &str = "request-firm-banking";
@@ -315,5 +315,58 @@ async fn a_request_whose_process_dies_around_its_commit_is_answered_by_its_repea
         assert_eq!(settled.told_recharged, 1, "{point}");
         assert_eq!(settled.saga_ended, Some(true), "{point}");
         assert_eq!(settled.charges, 1, "{point}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payment_whose_process_dies_around_its_commit_is_not_answered_as_paid_and_its_repeat_debits_once()
+ {
+    let stack = Stack::start().await;
+    for (point, stored) in [(MONEY_BEFORE_COMMIT, false), (MONEY_AFTER_COMMIT, true)] {
+        let payer = stack.money.member_with_balance(5000).await;
+        let id = new_request_id();
+        let body = payment_body(&id, &payer, &new_member(), 3000, "90");
+        let entries = || {
+            stack.money.count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = $1",
+                &id,
+            )
+        };
+
+        fail_parallel::cfg(stack.failpoints.clone(), point, "panic").unwrap();
+        let answer = stack
+            .money
+            .client()
+            .post(format!("{}/money/decrease", stack.money.service))
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .send()
+            .await
+            .ok()
+            .map(|answer| answer.status());
+        fail_parallel::remove(stack.failpoints.clone(), point);
+        let left_by_the_dead = (entries().await, stack.money.balance_of(&payer).await);
+        let (repeat, paid) = stack.money.post_json("/money/decrease", &body).await;
+
+        assert_ne!(answer, Some(StatusCode::OK), "{point}");
+        assert_eq!(
+            left_by_the_dead,
+            if stored { (1, 2000) } else { (0, 5000) },
+            "{point}"
+        );
+        assert_eq!(repeat, StatusCode::OK, "{point}: {paid}");
+        assert_eq!(entries().await, 1, "{point}");
+        assert_eq!(stack.money.balance_of(&payer).await, 2000, "{point}");
+        assert_eq!(
+            stack
+                .money
+                .count(
+                    "SELECT count(*) FROM ledger_command WHERE business_id = $1",
+                    &id
+                )
+                .await,
+            1,
+            "{point}"
+        );
     }
 }

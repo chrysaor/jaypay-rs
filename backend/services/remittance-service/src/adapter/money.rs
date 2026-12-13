@@ -11,7 +11,9 @@ const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
 const VOIDED: i64 = 4;
 const NOT_REFUNDABLE: &str = "NOT_REFUNDABLE";
+const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 const REFUSED_STATUS: u16 = 409;
+const DEFECT_STATUS: u16 = 500;
 
 pub struct MoneyService {
     client: HttpClient,
@@ -115,11 +117,17 @@ impl MoneyService {
     ) -> Outcome {
         match self
             .client
-            .post::<_, MoneyChangingResult>(&self.base, route, &[], request)
+            .exchange(Method::POST, &self.base, route, &[], |builder| {
+                builder.json(request)
+            })
             .await
         {
             Ok(reply) => {
-                if let Some(result) = &reply.body
+                if not_postable(reply.status.as_u16(), &reply.body, request_id) {
+                    return Outcome::NotPostable;
+                }
+                if reply.status.is_success()
+                    && let Ok(result) = serde_json::from_slice::<MoneyChangingResult>(&reply.body)
                     && result.money_changing_request_id.as_deref() == Some(request_id)
                 {
                     match result.money_changing_result_status {
@@ -146,6 +154,47 @@ impl MoneyService {
             }
         }
         Outcome::Unconfirmed
+    }
+
+    async fn void(
+        &self,
+        route: &'static str,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+    ) -> Voiding {
+        let request = MoneyChangingRequest {
+            request_id,
+            target_membership_id: membership_id.as_str(),
+            amount,
+            bank_transfer: false,
+        };
+        match self
+            .client
+            .post::<_, VoidResult>(&self.base, route, &[], &request)
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id)
+                {
+                    match result.outcome.as_deref() {
+                        Some("VOIDED" | "FAILED") => return Voiding::Voided,
+                        Some("APPLIED") => return Voiding::Applied,
+                        _ => {}
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not confirm that the change is void"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the void of a change");
+            }
+        }
+        Voiding::Unconfirmed
     }
 }
 
@@ -187,38 +236,18 @@ impl Wallet for MoneyService {
         membership_id: &MembershipId,
         amount: i64,
     ) -> Voiding {
-        let request = MoneyChangingRequest {
-            request_id,
-            target_membership_id: membership_id.as_str(),
-            amount,
-            bank_transfer: false,
-        };
-        match self
-            .client
-            .post::<_, VoidResult>(&self.base, "/money/increase/void", &[], &request)
+        self.void("/money/increase/void", request_id, membership_id, amount)
             .await
-        {
-            Ok(reply) => {
-                if let Some(result) = &reply.body
-                    && result.request_id.as_deref() == Some(request_id)
-                {
-                    match result.outcome.as_deref() {
-                        Some("VOIDED" | "FAILED") => return Voiding::Voided,
-                        Some("APPLIED") => return Voiding::Applied,
-                        _ => {}
-                    }
-                }
-                warn!(
-                    request_id,
-                    status = reply.status.as_u16(),
-                    "money-service did not confirm that the increase is void"
-                );
-            }
-            Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "money-service did not answer the void of an increase");
-            }
-        }
-        Voiding::Unconfirmed
+    }
+
+    async fn void_decrease(
+        &self,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+    ) -> Voiding {
+        self.void("/money/decrease/void", request_id, membership_id, amount)
+            .await
     }
 
     async fn refund(
@@ -240,6 +269,9 @@ impl Wallet for MoneyService {
             .await
         {
             Ok(reply) => {
+                if not_postable(reply.status.as_u16(), &reply.body, request_id) {
+                    return RefundAnswer::refused(RefundRefusal::EntryNotPostable);
+                }
                 if let Ok(result) = &serde_json::from_slice::<RefundResult>(&reply.body) {
                     if reply.status.as_u16() == REFUSED_STATUS
                         && result.error.as_deref() == Some(NOT_REFUNDABLE)
@@ -400,5 +432,57 @@ impl Wallet for MoneyService {
             }
         }
         false
+    }
+}
+
+fn not_postable(status: u16, body: &[u8], request_id: &str) -> bool {
+    let Ok(defect) = serde_json::from_slice::<Defect>(body) else {
+        return false;
+    };
+    let not_postable =
+        status == DEFECT_STATUS && defect.error.as_deref() == Some(ENTRY_NOT_POSTABLE);
+    if not_postable {
+        error!(
+            request_id,
+            entry_key = defect.entry_key.as_deref(),
+            reason = defect.reason.as_deref(),
+            "money-service cannot post the entry of {request_id}"
+        );
+    }
+    not_postable
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Defect {
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    entry_key: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_500_that_names_entry_not_postable_is_a_defect_of_the_ledger() {
+        let defect = br#"{"error":"ENTRY_NOT_POSTABLE","message":"m","entryKey":"k","reason":"NOT_BALANCED"}"#;
+
+        assert!(not_postable(500, defect, "r"));
+        assert!(not_postable(500, br#"{"error":"ENTRY_NOT_POSTABLE"}"#, "r"));
+        for (status, body) in [
+            (500, &br#"{"status":500}"#[..]),
+            (500, b""),
+            (500, b"not json"),
+            (500, br#"{"error":"STORE_FAILED"}"#),
+            (503, &defect[..]),
+            (409, &defect[..]),
+            (200, &defect[..]),
+        ] {
+            assert!(!not_postable(status, body, "r"), "{status}");
+        }
     }
 }

@@ -35,6 +35,33 @@ def filtered_paths(workflow):
     return {line.split("- ", 1)[1].strip().strip("'\"") for line in listed.group(1).splitlines()}
 
 
+def selftest_shares(workflow):
+    listed = re.search(r"^\s+share: \[([0-9, ]+)\]$", workflow, re.M)
+    count = re.search(r"SELFTEST_SHARE: \$\{\{ matrix\.share \}\}/(\d+)$", workflow, re.M)
+    if not listed or not count:
+        return None
+    return [int(share) for share in listed.group(1).split(",")], int(count.group(1))
+
+
+WHOLE_GATE_JOBS = ("backend-tests", "frontend")
+
+
+def job_block(workflow, name):
+    found = re.search(rf"^  {re.escape(name)}:\n((?:(?: {{4}}.*)?\n)*)", workflow, re.M)
+    return found.group(1) if found else None
+
+
+def gate_problems(workflow):
+    found = []
+    for name in WHOLE_GATE_JOBS:
+        block = job_block(workflow, name)
+        if block is None:
+            found.append(f"ci.yml has no job {name}")
+        elif re.search(r"^    if:", block, re.M):
+            found.append(f"the job {name} runs only for some changes, and every pull request runs the whole gate")
+    return found
+
+
 def problems(root):
     with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as file:
         workflow = file.read()
@@ -61,7 +88,12 @@ def problems(root):
         for path in sorted(selftest_paths(selftest)):
             if path not in filtered and f"{path}/**" not in filtered:
                 found.append(f"verify-selftest.sh reads {path}, which the filter selftest_inside does not name")
-    return found
+    shares = selftest_shares(workflow)
+    if shares is None:
+        found.append("ci.yml names no shares of the self-test")
+    elif sorted(shares[0]) != list(range(1, shares[1] + 1)):
+        found.append(f"ci.yml runs the shares {', '.join(str(share) for share in shares[0])} of the self-test, not 1 to {shares[1]}")
+    return found + gate_problems(workflow)
 
 
 def main():

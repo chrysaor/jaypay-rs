@@ -8,21 +8,93 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 | Check | Workflow | Runs on |
 | --- | --- | --- |
-| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | PR, push to a long-lived branch, weekly |
+| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`, `actions` for the workflows). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | Push to a long-lived branch and weekly: every language. PR: the language of what it changes, `frontend/`, `backend/` or `.github/`, and none for a PR that changes nothing of these |
 | Dependency review | `security.yml` | PR |
-| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
+| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. The findings under `frontend/` are uploaded as the category `trivy-frontend` and all others as `trivy-backend`. | `security.yml` | Push to a long-lived branch and weekly. PR that changes `backend/`, `frontend/`, `infra/`, `deploy/`, `.trivyignore.yaml` or the scan |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
+| OWASP ZAP baseline scan of the six sites of the running stack after `make smoke`, `make zap`, which fails as [Stack findings](#stack-findings) says. The reports are the artifact `zap-reports` of the run. | `smoke.yml`, which `release.yml` calls | Push to `develop` and to `release/**` |
+| Trivy image scan of the images of the newest release, read from the registry by the newest tag `v*`, `make scan-release-images`, with the same rules and the exceptions of the image as it is built. A vulnerability that is published after a release is found here. | `images.yml` | Daily and by hand |
+| The digest of the open alerts of code scanning and Dependabot, `scripts/verify/security_notice.py`, see [Notices](#notices) | `security-digest.yml` | Daily and by hand |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
-| `npm audit` on `frontend/package-lock.json`: the advisories npm knows for a package of the lock file, development packages included | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
+| The npm packages of `frontend/package-lock.json`, development packages included: `npm audit` for the advisories npm knows, and `scripts/verify/npm_packages.py`, which fails for a package with an install script that `frontend/npm-packages.json` does not list with a reason, for a licence that file does not allow, for a package that names none, for one that does not come from the npm registry, and when `frontend/.npmrc` no longer turns install scripts off or sets no wait | `security.yml`, the `npm` step of `make verify` | Push to a long-lived branch and weekly. PR that changes `frontend/` or the check |
+| zizmor on `.github/workflows`, beside actionlint: what a workflow may be made to do, such as a credential a checkout leaves behind, an expression of a pull request inside a script, or a cache a release reads. `.github/zizmor.yml` turns off the rule `self-repository`, because actionlint 1.7.12 refuses the syntax it asks for. | `ci.yml`, the `actionlint` step of `make verify` | PR and push to a long-lived branch |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.
 
-The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). `scripts/verify/security_workflow.py`, in the `actionlint` step of `make verify`, fails when the gate does not need a job, when a push or the weekly run would not check everything, and when the path filter of `changes` would run a job of the backend for a pull request that changes only `frontend/`, a job of the frontend for one that changes only `backend/`, any job but the analysis of the workflows for one that changes only `.github/workflows/`, or any of them for one that changes only a document. Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
+
+`frontend/.npmrc` sets `ignore-scripts=true`, so `npm ci` and `npm install` run no install script of a package, on a machine, in CI and in the image build, and `min-release-age=5`, so npm resolves no release that is younger than 5 days when it writes the lock file. The wait does not apply to `npm ci`, which installs what the lock file names. A package that needs its script to work is listed in `frontend/npm-packages.json` with the reason, and its script is then run by name where it is needed.
+
+The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+
+## Review of a change
+
+The checks above find known patterns. A person or an agent that reviews a change asks the questions below, for the parts the change touches. The sections further down name what is not covered yet, so a finding is a change that opens a new gap or widens a known one. Environment variables and secrets are in [AGENTS.md](AGENTS.md#code-review-rules), money and concurrency in [backend/AGENTS.md](backend/AGENTS.md#code-review-rules), the cluster in [deploy/AGENTS.md](deploy/AGENTS.md#code-review-rules) and AWS in [infra/terraform/AGENTS.md](infra/terraform/AGENTS.md#code-review-rules).
+
+| Part | Ask |
+| --- | --- |
+| Who calls | Does every new route check a customer token, a staff token, an API key or a service identity, and is it refused when the proof is missing? Is a new caller of another service in `callers.json`, for that route only? |
+| What the caller may do | Does the code check that the member, payment, refund or merchant belongs to the caller, and not only that the caller is signed in? Does a staff route name the role or group it needs? |
+| Identity from the request | Is a member, a merchant, a staff member, a price or a fee taken from a body or a header where the server could know it itself? |
+| Actions of staff | Is an action on money stored with the person, the reason and the evidence in the transaction of the action, and does it wait for a second person above the limit? |
+| Input | Is every field limited in length, range and form before it is used? Is a list limited in length, and a page in size? |
+| Queries | Are values bound and never formatted into SQL? Where `AssertSqlSafe` is used, does only a constant of the code reach the text, never input? |
+| Calls to an address a user chose | Does the call refuse private, loopback and link-local addresses after the name is resolved, follow no redirect and end after a time limit? The webhooks of merchants do this. |
+| Keys, tokens and signatures | Does the value come from a cryptographic random source, is it stored as a digest or sealed, shown once and compared in constant time? Does a token have an end, and can it be revoked? |
+| Personal data | Does a log, a trace, an event, an export or an error hold an email, an address, an account number or a token? Does an answer hold a field its reader does not need? |
+| Errors | Does an answer to a caller leave out SQL, addresses of services, file paths and whether another account exists? |
+| Limits | Can one caller make the service work without a bound, by many requests, a large body, a slow query or an attempt that never counts? |
+| The sites | Is HTML from outside never set as markup, and is a link or a redirect limited to known addresses? Does the `Content-Security-Policy` stay as narrow as before? |
+| Dependencies and workflows | Is a new package needed, maintained and from its usual registry? Does a workflow keep the smallest `permissions`, pin each action by commit and run no text of a pull request as a script? |
+| A check that is turned off | Does a new exception name one finding, its reason and its end? |
+
+A report of a finding says who the attacker is, what they send and what they gain. A finding that can be used on a released version goes through [Reporting a vulnerability](#reporting-a-vulnerability) and not into a public comment.
+
+## Notices
+
+Two Discord channels receive what the checks find, each through a webhook that is a secret of the repository. Without the secret nothing is sent and the rest of the run goes on. The repository is public, so a message holds counts, names of images and jobs, and links, never a value that was found and never the detail of a finding that is not fixed.
+
+| What | Where | Acted on within | Action |
+| --- | --- | --- | --- |
+| A secret that was found | Alerts channel, when `SECURITY_SECRET_ALERTS_TOKEN` is set. The mail of GitHub in any case | The same day | Revoke the value and issue a new one first, then clean the history. Never the other way round |
+| A new CRITICAL alert with a fix | Alerts channel, and an issue with the label `security` | 7 days | A PR that raises the version. A hotfix when a release that has it is out |
+| A failed scheduled scan, of the third-party images, of the images of the newest release or of the weekly `security.yml`, and a failed image scan of a release | Alerts channel, and an issue with the label `security` | 7 days | Fix what blocks, as [Image findings](#image-findings) says |
+| A HIGH alert with a fix | Digest channel | 30 days | In the next release |
+| A CRITICAL or HIGH alert without a fix | Digest channel | 30 days, 90 days | Write in an issue whether its path can be reached, and an exception with an end |
+| Alerts below HIGH | Digest channel, their number on a Monday | None | Left to the weekly updates of Dependabot |
+| A daily scan that has not run on its schedule for 3 days, the weekly one for 10 | Digest channel, each day while it lasts | 7 days | Find why the schedule stopped |
+
+- The alerts channel is `SECURITY_ALERTS_WEBHOOK_URL`, the digest channel `SECURITY_DIGEST_WEBHOOK_URL`.
+- The digest opens with the number of open CRITICAL and HIGH alerts and the number past their limit. It names what is new since the last digest that succeeded, what came within 2 days of a limit of 7 days or within 7 days of a longer one, and what passed its limit, again every 7 days after that. A day on which none of these changed sends nothing.
+- An issue is opened once: a run that finds an open issue with the same title opens none. The closed issue is the record of what was done.
+- A message is sent once a day at the latest, by the digest, not at the moment an alert appears. GitHub mails the owner at that moment.
+- The token of a workflow cannot read the alerts of secret scanning. They are counted only when the owner stores a token that may read them as `SECURITY_SECRET_ALERTS_TOKEN`.
+- An alert of CodeQL is closed by a person, with the reason: fixed, not reachable with the evidence, or a false positive.
+
+## Provenance of an image
+
+From the release after 0.18.0, each image of a release candidate carries an attestation, signed through Sigstore with the identity of the workflow, that says `release.yml` of this repository built that digest from which commit. A tag `vX.Y.Z` gives its name to a candidate only after every image of the candidate has one, so a release without provenance is not published. The attestation is stored at GitHub and next to the image in the registry, as a tag `sha256-<digest>`.
+
+```
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0 --repo chrysaor/jaypay-rs --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml
+```
+
+Each platform of an image also carries two lists of what it holds, one in CycloneDX and one in SPDX, written by Trivy and attested the same way. A service is built with `cargo auditable build`, which writes its crates into the binary, so the lists and the image scan name them. A list belongs to the digest of a platform, not to the digest a tag names, so read that digest first:
+
+```
+docker buildx imagetools inspect ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://cyclonedx.org/bom
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://spdx.dev/Document/v2.3
+```
+
+`make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
+
+`make deploy-dev` and `make promote-prod` check the provenance of every digest they write into the environment repository, and write nothing when one has none. The cluster does not check it yet, [#588](https://github.com/chrysaor/jaypay-rs/issues/588). See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
 
 ## Image findings
 
@@ -39,9 +111,23 @@ The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitH
 
 Fix a finding by moving to an image that has the fix, the next release of the upstream image or, for an image of ours, a base image or a package update in its Dockerfile. Write an exception only when no such image exists, and say in its reason why the finding stays.
 
+## Stack findings
+
+`make zap` runs the baseline scan of OWASP ZAP, `ZAP_IMAGE` of the `Makefile` pinned by digest, on each site of `zap-baseline.json`: the six ports of the gateway, 8090, 8091, 8094, 8097, 8098 and 8099. ZAP spiders each site for a minute and reads what it answers, its headers, cookies and pages, and sends no attack. `scripts/stack/zap_baseline.py` reads the JSON report of each site and decides.
+
+- A finding of any risk, Informational included, fails the scan, unless `zap-baseline.json` accepts its rule for that site.
+- An accepted rule names the ZAP rule number, its name, the highest risk it accepts, the sites and the reason. A finding of the same rule at a higher risk fails, and so does the rule on a site the entry does not name.
+- An accepted rule that the scan of a site no longer reports is printed as a warning, so the entry is narrowed or removed.
+- ZAP that stops with an error or writes no report fails the scan.
+- The unit tests of `scripts/stack` check the file: every field, a known risk, the sites of the file, a reason, no rule twice.
+
+`build/zap` holds the HTML, JSON and Markdown report of each site and `summary.md`, and the workflow adds the summary to the run. Fix a finding in the gateway, whose route of each site sets the headers of [deploy/README.md](deploy/README.md), or in the site. Accept it only when the finding names no weakness of JayPay, and say in its reason what the scan matched. Decision [0145](docs/decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md).
+
+The scan reads only what a spider finds without running scripts and without signing in, so the screens behind a sign-in and the API routes are not in it. An active scan and a penetration test are [#30](https://github.com/chrysaor/jaypay-rs/issues/30).
+
 ## Admin console access
 
-The admin console requires a staff account in the Keycloak realm `staff`. Keycloak stores the passwords, signs staff in with the Authorization Code flow and PKCE, and locks an account for a minute after 5 wrong passwords in a row, longer with each further failure up to 15 minutes. The gateway checks the Keycloak token's signature, issuer, audience and expiry, and the role of the route, before it forwards an `/api` request. The roles viewer, operator and admin, the decision table and the password policy are described in [infra/docker/README.md](infra/docker/README.md#staff-accounts) and [docs/architecture.md](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md#admin-console-sign-in-through-keycloak).
+The admin console requires a staff account in the Keycloak realm `staff`. Keycloak stores the passwords, signs staff in with the Authorization Code flow and PKCE, and locks an account for a minute after 5 wrong passwords in a row, longer with each further failure up to 15 minutes. The gateway checks the Keycloak token's signature, issuer, audience and expiry, and the role of the route, before it forwards an `/api` request. The roles viewer, operator and admin, the decision table and the password policy are described in [infra/docker/README.md](infra/docker/README.md#staff-accounts) and [docs/system-reference.md](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md#admin-console-sign-in-through-keycloak).
 
 The realm file `infra/docker/keycloak/import/staff.json` holds no password or secret. The first three accounts and their passwords come from `STAFF_*` keys in `infra/docker/.env`, and the Keycloak `admin` password from `KEYCLOAK_ADMIN_PASSWORD`. `scripts/stack/init-env.py` generates them and git ignores the file. The repository holds no default username or password. The Keycloak admin console listens on `127.0.0.1:8092` only and is not proxied by the admin site.
 
@@ -91,6 +177,17 @@ What this does not cover:
 - No staff role may settle a payment by hand. payment-service settles a payment only after the bank confirmed its payout.
 - The saga, the events and the bank transfer leave account numbers out of their log text.
 
+## Service identity
+
+On Kubernetes a service proves its name to the service it calls with a token of its Kubernetes service account, decision [0076](docs/decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). `SERVICE_IDENTITY` chooses the way: `deploy/envs/*/service.yaml` sets `proven` and `infra/docker/compose.yaml` sets `declared`, and a service does not start without one of the two.
+
+- The service chart mounts at `/var/run/jaypay/service-tokens/<service>` a token for each service named by a `SERVICE_*_URL` of the workload, with that service as the audience and a life of 10 minutes, which the kubelet renews. The HTTP client of `jaypay_common` reads the file of the host it calls before every request and sends it in `X-JayPay-Service-Token`. The gateway mounts a token for each service it routes to, and a Lua `EnvoyExtensionPolicy` removes the header a client sends and puts the token of the service in the path `/api/<service>/`.
+- On `proven` the receiver checks the signature with the keys the API server publishes, which it reads with its own token from `/var/run/jaypay/identity`, keeps for 5 minutes and reads again, at most every 10 seconds, for a key it does not know. It checks the issuer, that the audience is itself and that the token has not expired. The caller is the service account of the token, a service of the same namespace or the proxies of the gateway, whose account starts with `gatewayAccount` of the service chart.
+- Refusals: 401 `SERVICE_TOKEN_MISSING` without a token, 401 `SERVICE_TOKEN_INVALID` for a wrong signature, issuer or audience or an expired token, 503 `SERVICE_KEYS_NOT_READ` when the keys cannot be read, 403 `SERVICE_NAME_MISMATCH` when `X-JayPay-Service` names another service than the token, 403 `CALLER_NOT_ALLOWED` for another account or a route the caller may not call, 403 `STAFF_HEADER_NOT_FROM_GATEWAY` for `X-JayPay-Staff`, `X-JayPay-Staff-Roles` or `X-JayPay-Staff-Groups` from a caller other than the gateway, and 403 `SITE_HEADER_NOT_FROM_GATEWAY` for `X-JayPay-Customer-Site` or `X-JayPay-Member-Id` from one. Each counts in `service_identity_refusals_total` with its reason as `reason`.
+- `backend/libs/common/callers.json` lists for each service the routes other services call and which services may call each. The gateway may call every route. The `charts` step of `make verify` fails when the callers it lists for a service differ from the services the NetworkPolicy lets reach its `http` port.
+- A request that passes carries the proven name in `X-JayPay-Service` and `X-JayPay-Service-Proof: PROVEN`, which both modes remove from what a caller sends. A change record keeps it in `service_proof`, see [docs/change-records.md](docs/change-records.md).
+- `make k8s-smoke` sends its direct calls to banking-service and money-service with a token of the gateway's account that `kubectl create token` makes, and checks that banking-service refuses a token of payment-service that names remittance-service, a call without a token, a token of money-query-service on a route it may not call, and a token of payment-service that names a staff member.
+
 ## Known findings
 
 None. When a secret reaches git history, rotate it first, then add its single gitleaks fingerprint to `.github/.gitleaksignore` and pass that file to gitleaks with `--gitleaks-ignore-path`, so the rule keeps catching every other match.
@@ -106,4 +203,6 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 
 The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
 
-`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.
+`make up smoke zap` starts the stack and runs the ZAP baseline scan as `smoke.yml` does, and `make zap ZAP_SITES="web admin"` scans only the sites named.
+
+`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-release-images` scans the images of the newest release from the registry. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.

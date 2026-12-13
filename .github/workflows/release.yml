@@ -55,6 +55,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,15 +65,22 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
 
       - run: rustup toolchain install
         working-directory: backend
       - run: make verify
         if: matrix.arch == 'amd64'
       - run: make images
-      - run: make scan-images
+      - run: make scan-images SCAN_RESULT="$RUNNER_TEMP/scan.json"
+        id: scan
+      - name: Tell the alerts channel and open an issue
+        if: failure() && steps.scan.outcome == 'failure'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/verify/security_notice.py scan-failed --what "the images this release builds" --result "$RUNNER_TEMP/scan.json" --run "$RUN"
 
       - name: Log in to ghcr.io
         env:
@@ -91,6 +99,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      subjects: ${{ steps.subjects.outputs.subjects }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,9 +114,95 @@ jobs:
       - run: make push-manifest TAG="$IMAGE_TAG"
         env:
           IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
+      - run: make -s subjects TAG="$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+        id: subjects
+        env:
+          IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
       - run: make push-charts TAG="$IMAGE_TAG"
         env:
           IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
+
+  provenance:
+    if: github.ref_type == 'branch'
+    needs: [candidate]
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.candidate.outputs.subjects) }}
+    name: provenance (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
+          push-to-registry: true
+
+  sbom:
+    if: github.ref_type == 'branch'
+    needs: [candidate]
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.candidate.outputs.subjects) }}
+    name: sbom (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Write the CycloneDX and the SPDX list of each platform
+        env:
+          REPOSITORY: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
+          AMD64: ${{ matrix.platforms.amd64 }}
+          ARM64: ${{ matrix.platforms.arm64 }}
+        run: |
+          make sboms IMAGE="$REPOSITORY@$AMD64" NAME="$IMAGE-amd64"
+          make sboms IMAGE="$REPOSITORY@$ARM64" NAME="$IMAGE-arm64"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.amd64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-amd64.cyclonedx.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.amd64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-amd64.spdx-json.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.arm64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-arm64.cyclonedx.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.arm64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-arm64.spdx-json.json
+          push-to-registry: true
 
   release:
     if: github.ref_type == 'tag'
@@ -115,6 +211,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,6 +230,7 @@ jobs:
         run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
       - run: make promote FROM="$CANDIDATE_TAG" TAG="$IMAGE_TAG"
         env:
+          GH_TOKEN: ${{ github.token }}
           CANDIDATE_TAG: ${{ needs.version.outputs.candidate-tag }}
           IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
 

@@ -13,6 +13,7 @@ WORKFLOW = """jobs:
               - 'backend/Cargo.toml'
               - 'backend/services/one/**'
   backend-tests:
+    needs: changes
     strategy:
       matrix:
         include:
@@ -22,6 +23,16 @@ WORKFLOW = """jobs:
             packages: two three
           - part: rest
             exclude: one two three
+  selftest-shares:
+    strategy:
+      matrix:
+        share: [1, 2, 3]
+    env:
+      SELFTEST_SHARE: ${{ matrix.share }}/3
+  frontend:
+    needs: changes
+    steps:
+      - run: make verify STEPS=frontend
 """
 
 SELFTEST = 'perl -pi -e s/a/b/ "$dir/backend/Cargo.toml"\nrm -r "$dir/backend/services/one"\nmkdir "$repo/backend/services/planted-service"\n'
@@ -71,7 +82,37 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_a_workflow_without_parts_or_filter_fails(self):
         found = ci_workflow.problems(repository("jobs: {}\n"))
-        self.assertEqual(found, ["ci.yml names no parts of the backend tests", "ci.yml has no filter selftest_inside"])
+        self.assertEqual(
+            found,
+            [
+                "ci.yml names no parts of the backend tests",
+                "ci.yml has no filter selftest_inside",
+                "ci.yml names no shares of the self-test",
+                "ci.yml has no job backend-tests",
+                "ci.yml has no job frontend",
+            ],
+        )
+
+    def test_a_share_of_the_selftest_that_no_job_runs_is_named(self):
+        found = ci_workflow.problems(repository(WORKFLOW.replace("share: [1, 2, 3]", "share: [1, 2]")))
+        self.assertEqual(found, ["ci.yml runs the shares 1, 2 of the self-test, not 1 to 3"])
+
+    def test_a_test_job_that_runs_only_for_some_changes_is_named(self):
+        gated = WORKFLOW.replace(
+            "  backend-tests:\n    needs: changes\n", "  backend-tests:\n    needs: changes\n    if: needs.changes.outputs.backend == 'true'\n"
+        ).replace("  frontend:\n    needs: changes\n", "  frontend:\n    needs: changes\n    if: needs.changes.outputs.frontend == 'true'\n")
+        found = ci_workflow.problems(repository(gated))
+        self.assertEqual(
+            found,
+            [
+                "the job backend-tests runs only for some changes, and every pull request runs the whole gate",
+                "the job frontend runs only for some changes, and every pull request runs the whole gate",
+            ],
+        )
+
+    def test_a_workflow_without_a_test_job_names_it(self):
+        found = ci_workflow.problems(repository(WORKFLOW.replace("  frontend:\n", "  web:\n")))
+        self.assertEqual(found, ["ci.yml has no job frontend"])
 
 
 if __name__ == "__main__":

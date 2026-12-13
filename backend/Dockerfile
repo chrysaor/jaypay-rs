@@ -3,6 +3,7 @@ RUN apk add --no-cache bash g++ make
 WORKDIR /backend
 COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain
+RUN cargo install --locked cargo-auditable@0.7.8
 
 FROM toolchain AS skeleton
 WORKDIR /source
@@ -11,10 +12,10 @@ RUN sh skeleton.sh /skeleton
 
 FROM toolchain AS build
 COPY --from=skeleton /skeleton/ ./
-RUN cargo build --release --locked --workspace
+RUN cargo auditable build --release --locked --workspace
 COPY . .
 RUN find libs services -name '*.rs' -exec touch {} + \
-    && cargo build --release --locked --workspace
+    && cargo auditable build --release --locked --workspace
 
 FROM build AS binary
 ARG SERVICE

@@ -1,0 +1,33 @@
+{
+  "sites": {
+    "web": "http://localhost:8090",
+    "admin": "http://localhost:8091",
+    "partner": "http://localhost:8094",
+    "settlement": "http://localhost:8097",
+    "shop": "http://localhost:8098",
+    "developers": "http://localhost:8099"
+  },
+  "accepted": [
+    {
+      "rule": "10027",
+      "name": "Information Disclosure - Suspicious Comments",
+      "risk": "Informational",
+      "sites": ["admin", "settlement", "shop"],
+      "reason": "The match is the word FROM in an error message of react-router inside the minified bundle, next to a link to github.com/ungap/url-search-params. It is code of a library, not a comment of ours, and names nothing of JayPay."
+    },
+    {
+      "rule": "10049",
+      "name": "Storable and Cacheable Content",
+      "risk": "Informational",
+      "sites": ["web", "admin", "partner", "settlement", "shop", "developers"],
+      "reason": "frontend/site.conf.template serves /assets/ with max-age=31536000 and immutable, because their names carry a hash of their content, and every other path with no-cache. The scan saw only these static files, which are the same for every visitor."
+    },
+    {
+      "rule": "10109",
+      "name": "Modern Web Application",
+      "risk": "Informational",
+      "sites": ["web", "admin", "partner", "settlement", "shop", "developers"],
+      "reason": "It reports that the page has scripts and no links, so the site is a single page application. It names no weakness. The baseline scan reads only the pages its spider finds without running scripts."
+    }
+  ]
+}

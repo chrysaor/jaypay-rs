@@ -19,8 +19,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      backend: ${{ steps.filter.outputs.backend }}
-      frontend: ${{ steps.filter.outputs.frontend }}
       selftest: ${{ steps.outside.outputs.selftest_outside == 'true' || steps.filter.outputs.selftest_inside == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,18 +28,6 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
-            backend:
-              - 'backend/**'
-              - '.github/workflows/ci.yml'
-              - 'Makefile'
-              - 'scripts/verify/verify.sh'
-              - 'scripts/verify/coverage.py'
-            frontend:
-              - 'frontend/**'
-              - '.github/workflows/ci.yml'
-              - 'Makefile'
-              - 'scripts/verify/verify.sh'
-              - 'scripts/verify/coverage.py'
             selftest_inside:
               - 'backend/Cargo.toml'
               - 'backend/services/event-flow-service/src/adapter/web.rs'
@@ -51,7 +37,9 @@ jobs:
               - 'backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql'
               - 'backend/services/remittance-service/src/adapter/banking.rs'
               - 'backend/**/migrations/**'
+              - 'frontend/.npmrc'
               - 'frontend/apps/partner/src/keycloak.ts'
+              - 'frontend/npm-packages.json'
               - 'frontend/package-lock.json'
       - id: outside
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -61,6 +49,7 @@ jobs:
             selftest_outside:
               - '!backend/**'
               - '!frontend/**'
+              - '!CHANGELOG.md'
 
   checks:
     needs: changes
@@ -73,12 +62,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts dependencies"
-      - if: github.event_name != 'pull_request' || needs.changes.outputs.selftest == 'true'
-        run: make verify-selftest
+
+  selftest-shares:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.selftest == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4]
+    env:
+      SELFTEST_SHARE: ${{ matrix.share }}/4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: make verify-selftest
+
+  selftest:
+    needs: [changes, selftest-shares]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARES: ${{ needs.selftest-shares.result }}
+        run: |
+          echo "changes $CHANGES, selftest-shares $SHARES"
+          test "$CHANGES" = success
+          test "$SHARES" = success || test "$SHARES" = skipped
 
   backend-tests:
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -112,11 +128,10 @@ jobs:
         run: |
           echo "changes $CHANGES, backend-tests $TESTS"
           test "$CHANGES" = success
-          test "$TESTS" = success || test "$TESTS" = skipped
+          test "$TESTS" = success
 
   frontend:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,7 +140,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
       - run: make verify STEPS=frontend
       - run: python3 scripts/verify/coverage.py frontend >> "$GITHUB_STEP_SUMMARY"

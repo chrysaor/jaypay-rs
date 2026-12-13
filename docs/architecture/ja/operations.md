@@ -1,0 +1,73 @@
+# 運用
+
+何を観測し、どのアラートが誰に届き、運用者が何をするかを扱います。詳細は[可観測性](../../observability.md)、[アラート](../../alerts.md)、[運用手順](../../runbooks/README.md)、[フローごとの状態](../../flow-states.md)、[負荷](../../load.md)にあります。
+
+## 現在のアーキテクチャ
+
+```mermaid
+flowchart LR
+  services[サービス] -->|OTLP の trace、stdout のログ| collector[OpenTelemetry Collector]
+  collector --> clickhouse[(ClickHouse)]
+  services -->|メトリクス| prometheus[(Prometheus)]
+  prometheus -->|ルール| alertmanager[Alertmanager]
+  alertmanager --> channels[Slack と Discord]
+  clickhouse --> grafana[Grafana]
+  prometheus --> grafana
+  operator[運用者] --> grafana
+  operator --> consoles[管理コンソールと精算サイト]
+```
+
+現在の姿です。
+
+- **シグナル**: JSON のログと trace は ClickHouse に 72 時間、メトリクスは Prometheus に 3 日保持します。ログの一行には、そのリクエストの trace id が入っています。
+- **アラート**: すべてのルールに重大度があります。`critical` はお金が誤って動いたか、全員に対して止まったという意味で、人がすぐ動きます。`warning` は人の対応を待つ仕事があるという意味です。Alertmanager はアラートをまとめ、別のアラートで説明できるものは抑え、Slack と Discord へ送ります。
+- **人を待つ仕事**: 自分では終わらないフローはすべて、状態、画面の一覧、そして誰がなぜどの証拠で処理したかを残す操作を持ちます。[運用手順](../../runbooks/README.md)は、精算、支払いの停止、加盟店の照合、返金の統制、金額別の承認を扱います。
+- **ヘルスチェック**: readiness は PostgreSQL に従い、liveness は従いません。そのためデータベースが止まると、pod は再起動せずにトラフィックから外れるだけです。
+- **保護**: サービスは同時に 64 を超えるリクエストを断り、接続やロックを得られなかったリクエストには、もう一度来るよう答えます。
+- **トラフィック**: 本番を除くすべての環境で、生成器がチャージ、送金、決済を作り続けるので、ダッシュボードとアラートに見せるものがあります。
+- **障害の後**: `develop` に届いた、または gate を通り抜けたバグは、直す pull request に[振り返り](../../retrospectives/README.md)を一緒に残します。
+
+## 評価
+
+| 能力 | 状態 | 根拠と範囲 |
+| --- | --- | --- |
+| すべてのアラートルールが、鳴るべきときに鳴る | Verified | `charts` ステップで `promtool` がルールごとにテストを実行します |
+| アラートが重大度に応じて届けられる | Verified | `scripts/verify/check-alert-delivery.sh` が、メッセージを記録するローカルのサーバーを相手に確認します。実際の workspace へ送ってみる検査はありません |
+| フローが止まりうるすべての状態に一覧と操作がある | Partial | [フローごとの状態](../../flow-states.md#gaps)の Gaps の表: 一つ開いています。[#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| スタックが毎秒 300 件のチャージに追いつく | Verified | [負荷](../../load.md)の 2026-12-11 の測定: サービスごとにインスタンス一つ、Compose、マシン一台 |
+| データベースが 5 秒止まっても失敗するリクエストがない | Verified | 同じ文書。毎秒 160 件のチャージ、再試行する呼び出し側が前提 |
+| 一つの加盟店に毎秒 500 件の決済 | Partial | 追いつきません。[#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
+| payment-service と remittance-service が負荷の下でメモリの上限内にとどまる | Partial | 再起動します。[#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
+| データを失った後に復元する | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)。今はデータボリュームを複製するものがありません |
+| フローの id からそのログと trace へたどる | Planned | [#211](https://github.com/chrysaor/jaypay-rs/issues/211) |
+| 72 時間を超えるログの保持方針がある | Planned | [#145](https://github.com/chrysaor/jaypay-rs/issues/145) |
+| 可用性や遅延の目標を定めて測る | Not Implemented | [負荷](../../load.md)は目標のない基準線です。まだ issue がありません |
+| オンコールがある | Not Implemented | メンテナーは一人です |
+
+## 目標アーキテクチャ
+
+- 特定の時点への復元を実際に行い、その後でお金を確認します。[#240](https://github.com/chrysaor/jaypay-rs/issues/240)
+- フローの id からそのログと trace へたどり([#211](https://github.com/chrysaor/jaypay-rs/issues/211))、すべてのログ呼び出しのレベルを見直します([#144](https://github.com/chrysaor/jaypay-rs/issues/144))。
+- サービス間の呼び出しに circuit breaker を置きます。[#220](https://github.com/chrysaor/jaypay-rs/issues/220)
+- リリース前に、スタックを遅くし、再起動と飛ぶ時計を混ぜて動かす検査を置きます。[#344](https://github.com/chrysaor/jaypay-rs/issues/344)
+- 提案の段階で、決まっていないもの: 可用性と遅延の目標を定め、アラートをそこから導くこと。
+
+## 変遷
+
+| リリース | 変更 | 記録 |
+| --- | --- | --- |
+| 0.10.0 | stdout の JSON ログ、OTLP の trace、コンテナのログファイルを読む Collector | [0003](../../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md)、[0004](../../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
+| 0.12.0 | readiness は PostgreSQL に従い、liveness は従わない | [0026](../../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
+| 0.12.0 | 本番を除くすべての環境でトラフィック生成器が動く | [0031](../../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
+| 0.14.0 | worker が panic の後も生き残り、その回数を数える | [0059](../../decisions/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | アラートが Alertmanager を通って重大度別に Slack と Discord へ届く | [0081](../../decisions/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | 接続プール 10、ロック待ち 1 秒 | [0098](../../decisions/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)、[0100](../../decisions/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.17.0 | サービスが同時に 64 リクエストを処理し、文は長くても 10 秒実行 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md)、[0123](../../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
+
+## 次のステップ
+
+- [#449](https://github.com/chrysaor/jaypay-rs/issues/449)、[#488](https://github.com/chrysaor/jaypay-rs/issues/488): 負荷の下でのメモリと残高の行。
+- [#240](https://github.com/chrysaor/jaypay-rs/issues/240): 復元の訓練。
+- [#211](https://github.com/chrysaor/jaypay-rs/issues/211)、[#144](https://github.com/chrysaor/jaypay-rs/issues/144)、[#145](https://github.com/chrysaor/jaypay-rs/issues/145): ログ。
+- [#344](https://github.com/chrysaor/jaypay-rs/issues/344): リリース前の遅いスタック。
+- [#425](https://github.com/chrysaor/jaypay-rs/issues/425): 受け取る額より支払う額が多い加盟店。

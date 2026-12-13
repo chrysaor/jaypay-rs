@@ -64,6 +64,20 @@ async fn settlements(money: &Money) -> i64 {
 }
 
 #[tokio::test]
+async fn a_direct_top_up_recorded_after_the_clock_of_the_database_is_listed_with_an_age_of_zero() {
+    let money = Money::start().await;
+    money.member_with_balance(700).await;
+    money
+        .execute("UPDATE ledger_entry SET recorded_at = now() + interval '1 minute'")
+        .await;
+
+    let listed = open_items(&money).await;
+
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["ageSeconds"], 0, "{listed:?}");
+}
+
+#[tokio::test]
 async fn a_direct_top_up_is_an_open_item_with_its_member_and_its_age_until_it_is_settled_once_as_received_by_the_bank()
  {
     let money = Money::start().await;

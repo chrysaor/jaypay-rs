@@ -382,7 +382,8 @@ WITH bank AS ( \
       WHEN line.entry_key LIKE 'remittance-%' OR line.entry_key LIKE 'confirmed:remittance-%' THEN 'REMITTANCE' \
       WHEN line.entry_key LIKE 'confirmed:payout:%' THEN 'PAYOUT' \
       ELSE 'OTHER' END AS kind, \
-    line.entry_key LIKE '%-held' OR line.entry_key LIKE '%-released' AS held \
+    EXISTS (SELECT 1 FROM ledger_line suspense WHERE suspense.entry_key = line.entry_key \
+      AND suspense.account_type = 'RECHARGE_SUSPENSE') AND line.entry_key NOT LIKE 'adjustment:%' AS held \
   FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
   WHERE line.account_type = 'BANK' AND entry.recorded_at < $1 \
     AND ($3::timestamptz IS NULL OR entry.recorded_at >= $3) \

@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domain::{
     Arrival, BankAccount, BankAnswer, MembershipId, NewRemittance, Outcome, Reason, Receiver,
-    RefundAnswer, Refusal, Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome,
-    ReviewReason, Settles, Status, Step, Voiding,
+    RefundAnswer, RefundRefusal, Refusal, Remittance, RequestId, ReviewAction, ReviewActionKind,
+    ReviewOutcome, ReviewReason, Settles, Status, Step, Voiding,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -161,6 +161,7 @@ pub enum ReviewRefused {
     LedgerNotConfirmed,
     TransferNeverSent,
     RefundNotConfirmed,
+    EntryNotPostable,
     BankClaimNotRecovered,
     StoreFailed,
 }
@@ -228,6 +229,13 @@ pub trait Wallet {
     ) -> impl Future<Output = Outcome> + Send;
 
     fn void_increase(
+        &self,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+    ) -> impl Future<Output = Voiding> + Send;
+
+    fn void_decrease(
         &self,
         request_id: &str,
         membership_id: &MembershipId,
@@ -616,27 +624,42 @@ where
         let outcome = match step {
             Step::Debit => {
                 let to_bank_account = matches!(request.receiver, Receiver::BankAccount(_));
+                let request_id = remittance.debit_request_id();
                 failpoint!(self, DEBIT_BEFORE_CALL);
                 let debit = self
                     .wallet
-                    .decrease(
-                        &remittance.debit_request_id(),
-                        &request.from,
-                        request.amount,
-                        to_bank_account,
-                    )
+                    .decrease(&request_id, &request.from, request.amount, to_bank_account)
                     .await;
                 failpoint!(self, DEBIT_AFTER_CALL);
-                debit
+                match debit {
+                    Outcome::NotPostable => {
+                        let voiding = self
+                            .wallet
+                            .void_decrease(&request_id, &request.from, request.amount)
+                            .await;
+                        self.concluded_by_the_void(remittance, &request_id, voiding)
+                    }
+                    debit => debit,
+                }
             }
             Step::Credit(member) => {
+                let request_id = remittance.credit_request_id();
                 failpoint!(self, CREDIT_BEFORE_CALL);
                 let credit = self
                     .wallet
-                    .increase(&remittance.credit_request_id(), member, request.amount)
+                    .increase(&request_id, member, request.amount)
                     .await;
                 failpoint!(self, CREDIT_AFTER_CALL);
-                credit
+                match credit {
+                    Outcome::NotPostable => {
+                        let voiding = self
+                            .wallet
+                            .void_increase(&request_id, member, request.amount)
+                            .await;
+                        self.concluded_by_the_void(remittance, &request_id, voiding)
+                    }
+                    credit => credit,
+                }
             }
             Step::StartTransfer => Outcome::Succeeded,
             Step::Transfer(account) => {
@@ -667,6 +690,22 @@ where
             bank: None,
             refund: None,
         }
+    }
+
+    fn concluded_by_the_void(
+        &self,
+        remittance: &Remittance,
+        request_id: &str,
+        voiding: Voiding,
+    ) -> Outcome {
+        let outcome = Outcome::of_the_void(voiding);
+        error!(
+            remittance_id = %remittance.id,
+            request_id,
+            outcome = ?outcome,
+            "The ledger cannot post the entry of {request_id}, so its change was voided and the answer of the void concludes the step"
+        );
+        outcome
     }
 
     async fn refund(&self, remittance: &Remittance, ahead_of_bank: bool) -> RefundAnswer {
@@ -986,7 +1025,19 @@ where
             | ReviewOutcome::RefundClosed
             | ReviewOutcome::LedgerRefunded
             | ReviewOutcome::AlreadyRefunded => {}
-            ReviewOutcome::RefundNotConfirmed => return Err(ReviewRefused::RefundNotConfirmed),
+            ReviewOutcome::RefundNotConfirmed => {
+                let defect = action
+                    .refund
+                    .as_ref()
+                    .and_then(RefundAnswer::refusal)
+                    .map(|refused| refused.why)
+                    == Some(RefundRefusal::EntryNotPostable);
+                return Err(if defect {
+                    ReviewRefused::EntryNotPostable
+                } else {
+                    ReviewRefused::RefundNotConfirmed
+                });
+            }
             ReviewOutcome::Arrived => {
                 let current = self.remittances.find(id).await?;
                 let reached = self.drive(current).await?;

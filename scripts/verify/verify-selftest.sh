@@ -8,22 +8,39 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 later=0
 at_once=${SELFTEST_AT_ONCE:-4}
+share=${SELFTEST_SHARE:-1/1}
+share_number=${share%/*}
+share_count=${share#*/}
+cases=0
+ran=0
 mkdir "$work/later"
 export INSTALL_CACHE=$root/build/install
 
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
-      [ -e "$root/$path" ] || continue
-      mkdir -p "$dest/$(dirname "$path")"
-      cp -P "$root/$path" "$dest/$path"
-    done
+      [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
+      printf '%s\n' "$path"
+    done |
+    tar -C "$root" -cf - -T - |
+    tar -C "$dest" -xf -
   echo "$dest"
 }
 
+in_share() {
+  cases=$((cases + 1))
+  [ $(((cases - 1) % share_count)) -eq $((share_number - 1)) ] || return 1
+  ran=$((ran + 1))
+}
+
 expect() {
+  in_share || return 0
+  expect_now "$@"
+}
+
+expect_now() {
   local step=$1 want=$2 dir=$3 planted=${4:-}
   local out status=0
   out=$("$dir/scripts/verify/verify.sh" "$step" 2>&1) || status=$?
@@ -39,9 +56,10 @@ expect() {
 }
 
 expect_later() {
+  in_share || return 0
   later=$((later + 1))
   while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
-  (expect "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  (expect_now "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
 }
 
 settle() {
@@ -75,7 +93,7 @@ changelog() {
 
 steps_of() { sed -nE "s/$1/\\1/p" "$2" | tr ' ' '\n' | sort -u; }
 expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS=\((.*)\)$' "$root/scripts/verify/verify.sh") \
-  <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
+  <(cat "$root/.github/workflows/ci.yml" "$root/.github/workflows/security.yml" | steps_of '.*make verify STEPS="?([^"]*)"?$' /dev/stdin)
 
 expect_run "CI tests every backend package in one part and runs the self-test for every file it reads" pass "" python3 "$root/scripts/verify/ci_workflow.py" "$root"
 
@@ -131,8 +149,28 @@ perl -pi -e 's/409 `ORDER_ID_REUSED`/409 `ORDER_ID_TAKEN`/' "$dir/docs/api-contr
 expect docs fail "$dir" "names the code ORDER_ID_TAKEN next to a status, which docs/errors.md does not list"
 
 dir=$(copy_repo docs-alt)
-perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
-expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"
+perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/system-reference.md"
+expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/request-path.svg differs from its description"
+
+dir=$(copy_repo docs-view-gone)
+rm "$dir/docs/architecture/risks.md"
+expect docs fail "$dir" "docs/architecture/risks.md is missing"
+
+dir=$(copy_repo docs-view-ninth)
+printf '# Performance\n' >"$dir/docs/architecture/performance.md"
+expect docs fail "$dir" "docs/architecture/performance.md is not one of the eight views or their index"
+
+dir=$(copy_repo docs-view-section)
+perl -pi -e 's/^## Target Architecture$/## Later/' "$dir/docs/architecture/devops.md"
+expect docs fail "$dir" "docs/architecture/devops.md has the sections"
+
+dir=$(copy_repo docs-view-translation)
+rm "$dir/docs/architecture/ja/security.md"
+expect docs fail "$dir" "docs/architecture/ja/security.md is missing"
+
+dir=$(copy_repo docs-view-state)
+perl -0pi -e 's/\| Planned \|/| Implemented |/' "$dir/docs/architecture/quality.md"
+expect docs fail "$dir" "docs/architecture/ko/quality.md differs from docs/architecture/quality.md in the states of its assessment"
 
 dir=$(copy_repo docs-overview)
 perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
@@ -141,6 +179,10 @@ expect docs fail "$dir" "overview.svg differs from what scripts/verify/check-doc
 dir=$(copy_repo docs-overview-alt)
 perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
 expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
+
+dir=$(copy_repo readme-memory)
+perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/README.md"
+expect docs fail "$dir" "README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -185,6 +227,13 @@ expect docs fail "$dir" "money-query-service is built in this repository"
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
 expect english fail "$dir" planted-hangul.md
+
+dir=$(copy_repo english-korean-view)
+expect english pass "$dir" ""
+
+dir=$(copy_repo english-japanese-view)
+printf '\xed\x95\x9c\xea\xb8\x80\n' >>"$dir/docs/architecture/ja/system.md"
+expect english fail "$dir" "docs/architecture/ja/system.md"
 
 dir=$(copy_repo english-jamo)
 printf '\xe3\x85\x8e\xe3\x85\x8f\n' >"$dir/docs/planted-jamo.md"
@@ -329,6 +378,10 @@ dir=$(copy_repo scripts-image-exception)
 perl -pi -e 's/"expires": "\d{4}-/"expires": "2099-/' "$dir/image-exceptions.json"
 expect scripts fail "$dir" "lasts at most 90 days"
 
+dir=$(copy_repo scripts-zap-baseline)
+perl -pi -e 's/"reason": "The match[^"]*"/"reason": "planted"/' "$dir/zap-baseline.json"
+expect scripts fail "$dir" "accepted rule 10027: the reason says why the finding stays"
+
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect_later terraform fail "$dir" misaligned
@@ -361,6 +414,26 @@ expect_later terraform fail "$dir" "modules/network/README.md is out of date"
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
 expect actionlint fail "$dir" broken.yml
+
+dir=$(copy_repo zizmor)
+printf 'on: pull_request\npermissions: {}\njobs:\n  kept:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n' >"$dir/.github/workflows/kept.yml"
+expect actionlint fail "$dir" artipacked
+
+dir=$(copy_repo security-gate)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the job security does not need gitleaks"
+
+dir=$(copy_repo security-notice)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); head, tail = text.rsplit("  notice:", 1); open(path, "w").write(head + "  notice:" + tail.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the job notice does not need the jobs that security needs"
+
+dir=$(copy_repo security-filter)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("            backend:\n              - '"'"'backend/**'"'"'\n", "            backend:\n              - '"'"'backend/**'"'"'\n              - '"'"'frontend/**'"'"'\n", 1))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "a pull request that changes only frontend/apps/partner/src/keycloak.ts runs the filter backend"
+
+dir=$(copy_repo security-everything)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("EVERYTHING: ${{ github.event_name != '"'"'pull_request'"'"' }}", "EVERYTHING: false"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the languages are not all analysed on a push and on the weekly run"
 
 dir=$(copy_repo charts-schema)
 perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
@@ -611,7 +684,20 @@ expect dependencies fail "$dir" "GPL-3.0-only"
 
 dir=$(copy_repo dependencies-npm)
 perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": ")[0-9.]+|${1}7.0.6|' "$dir/frontend/package-lock.json"
-expect dependencies fail "$dir" "cross-spawn"
+expect npm fail "$dir" "cross-spawn"
+
+dir=$(copy_repo npm-install-script)
+expect npm pass "$dir"
+perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": "[0-9.]+",)|$1\n      "hasInstallScript": true,|' "$dir/frontend/package-lock.json"
+expect npm fail "$dir" "cross-spawn .* has an install script and is not listed with a reason"
+
+dir=$(copy_repo npm-licence)
+perl -0pi -e 's|("node_modules/cross-spawn": \{.*?"license": ")MIT|${1}GPL-3.0-only|s' "$dir/frontend/package-lock.json"
+expect npm fail "$dir" "cross-spawn .* has the licence GPL-3.0-only"
+
+dir=$(copy_repo npm-scripts-on)
+printf 'ignore-scripts=false\nmin-release-age=5\n' >"$dir/frontend/.npmrc"
+expect npm fail "$dir" "does not turn install scripts off"
 
 dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
@@ -619,4 +705,4 @@ expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
 settle
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
-echo "verify.sh catches every planted failure"
+echo "verify.sh catches every planted failure: $ran of $cases cases ran in share $share"

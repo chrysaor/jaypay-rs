@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 372" width="876" height="372" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 420" width="876" height="420" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay data stores</title>
-<desc id="desc">membership-service uses the PostgreSQL database membership. payment-service uses the PostgreSQL database payment. banking-service uses the PostgreSQL database banking. event-flow-service uses the PostgreSQL database event_flow. money-query-service uses the PostgreSQL database money_query. money-service uses the PostgreSQL database money. remittance-service uses the PostgreSQL database remittance. membership-service reads the email encryption key from Vault. payment-service reads the copies for the reports from a ClickHouse that copies them from PostgreSQL.</desc>
+<desc id="desc">membership-service uses the PostgreSQL database membership. payment-service uses the PostgreSQL database payment. banking-service uses the PostgreSQL database banking. event-flow-service uses the PostgreSQL database event_flow. money-query-service uses the PostgreSQL database money_query. money-service uses the PostgreSQL database money. remittance-service uses the PostgreSQL database remittance. wallet-service uses the PostgreSQL database wallet. membership-service reads the email encryption key from Vault. payment-service reads the copies for the reports from a ClickHouse that copies them from PostgreSQL.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -26,7 +26,7 @@
 .green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
 .gray{stroke:#8b949e}.grayf{fill:#9198a1}}
 </style>
-<rect class="bg" x="0" y="0" width="876" height="372" rx="12"/>
+<rect class="bg" x="0" y="0" width="876" height="420" rx="12"/>
 <rect class="box" x="330" y="24" width="210" height="36" rx="8"/>
 <text class="t" x="435" y="46">membership-service</text>
 <path class="gray" d="M540 42 H690"/>
@@ -62,9 +62,14 @@
 <path class="gray" d="M540 330 H690"/>
 <path class="grayf" d="M682 325 L682 335 L690 330 Z"/>
 <text class="l grayf" text-anchor="middle" x="615" y="324">remittance</text>
-<rect class="box" x="690" y="24" width="170" height="324" rx="8"/>
-<text class="t" x="775" y="183">PostgreSQL</text>
-<text class="s" x="775" y="199">one database per service</text>
+<rect class="box" x="330" y="360" width="210" height="36" rx="8"/>
+<text class="t" x="435" y="382">wallet-service</text>
+<path class="gray" d="M540 378 H690"/>
+<path class="grayf" d="M682 373 L682 383 L690 378 Z"/>
+<text class="l grayf" text-anchor="middle" x="615" y="372">wallet</text>
+<rect class="box" x="690" y="24" width="170" height="372" rx="8"/>
+<text class="t" x="775" y="207">PostgreSQL</text>
+<text class="s" x="775" y="223">one database per service</text>
 <rect class="box" x="16" y="24" width="160" height="36" rx="8"/>
 <text class="t" x="96" y="46">Vault</text>
 <path class="gray" d="M330 42 H176"/>

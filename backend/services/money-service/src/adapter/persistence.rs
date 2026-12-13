@@ -15,6 +15,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
+    adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
@@ -25,9 +26,10 @@ use crate::{
         Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
         ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
         LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
+        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting,
+        Reconciliation, RegisteredAccount, ReservedMismatch, Review, ReviewAction, ReviewState,
+        SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+        WalletMismatch,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -123,6 +125,17 @@ impl TryFrom<ChangeRow> for WalletChange {
 }
 
 #[derive(FromRow)]
+struct LateOutboxRow {
+    message_id: Uuid,
+    key: String,
+    kind: String,
+    payload: Value,
+    attempts: i32,
+    last_error: Option<String>,
+    waited: f64,
+}
+
+#[derive(FromRow)]
 struct LineRow {
     account_type: String,
     account_owner: String,
@@ -165,12 +178,22 @@ struct MismatchRow {
 }
 
 #[derive(FromRow)]
+struct ReservedRow {
+    membership_id: String,
+    reserved: i64,
+    open_holds: i64,
+    mismatched: i64,
+}
+
+#[derive(FromRow)]
 struct AccountBalanceRow {
     account_type: String,
     account_owner: String,
     currency: String,
     booked: i64,
     ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
     mismatched: i64,
 }
 
@@ -191,7 +214,7 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
             WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
             WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
-            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid', 'wallet-hold-captured') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
         FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
@@ -210,7 +233,7 @@ const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
             WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
             WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
-            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid', 'wallet-hold-captured') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
         FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
@@ -253,6 +276,9 @@ fn payload_of(event: &WalletEvent) -> Value {
             merchant_id,
             amount,
         } => json!({ "requestId": request_id, "merchantId": merchant_id, "amount": amount }),
+        WalletEvent::HoldCaptured { hold_key, amount } => {
+            json!({ "holdKey": hold_key, "amount": amount })
+        }
     }
 }
 
@@ -294,8 +320,53 @@ pub fn wallet_event(event_type: &str, payload: &Value) -> Option<WalletEvent> {
             merchant_id: text("merchantId")?,
             amount: number("amount")?,
         },
+        "wallet-hold-captured" => WalletEvent::HoldCaptured {
+            hold_key: text("holdKey")?,
+            amount: number("amount")?,
+        },
         _ => return None,
     })
+}
+
+pub async fn take_what_a_hold_reserved(
+    connection: &mut PgConnection,
+    membership_id: &str,
+    event: &WalletEvent,
+) -> Result<bool, StoreFailed> {
+    let changed = sqlx::query_as::<_, ChangedWallet>(
+        "UPDATE wallet SET balance = balance + $2, recorded_balance = balance + $2, \
+         reserved = reserved + $2 \
+         WHERE membership_id = $1 AND reserved + $2 >= 0 AND balance + $2 >= 0 \
+         RETURNING old.balance AS before, old.recorded_balance AS recorded",
+    )
+    .bind(member_number(membership_id)?)
+    .bind(event.change())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(failed)?;
+    match changed {
+        Some(changed) => record_change_of_a_wallet(connection, membership_id, &changed, event)
+            .await
+            .map(|()| true),
+        None => Ok(false),
+    }
+}
+
+async fn record_change_of_a_wallet(
+    connection: &mut PgConnection,
+    membership_id: &str,
+    changed: &ChangedWallet,
+    event: &WalletEvent,
+) -> Result<(), StoreFailed> {
+    let lead = match changed.before {
+        None => Some(WalletEvent::Opened),
+        Some(balance) if changed.recorded != Some(balance) => {
+            Some(WalletEvent::BalanceImported { balance })
+        }
+        Some(_) => None,
+    };
+    let events: Vec<WalletEvent> = lead.into_iter().chain([event.clone()]).collect();
+    record_wallet_events(connection, membership_id, &events).await
 }
 
 fn event_id(membership_id: &str, event: &WalletEvent) -> Uuid {
@@ -459,9 +530,19 @@ impl Store for PgMoney {
         let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = outlast::outbox::late(pool, longer_than, shown)
-            .await
-            .map_err(failed)?;
+        let messages: Vec<LateOutboxRow> = sqlx::query_as(
+            "SELECT message_id, key, kind, payload, attempts, last_error, \
+                    extract(epoch FROM now() - published_at)::float8 AS waited \
+             FROM outlast_outbox \
+             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
+             ORDER BY published_at, id LIMIT $3",
+        )
+        .bind(longer_than.as_secs_f64())
+        .bind(ENTRY_POSTED_KIND)
+        .bind(i64::from(shown))
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
             "SELECT message_id, request_id, membership_id, attempts, last_error, \
                     extract(epoch FROM now() - set_aside_at)::float8 \
@@ -500,19 +581,19 @@ impl Store for PgMoney {
                 .collect(),
             messages: messages
                 .into_iter()
-                .map(|message| LateMessage {
-                    message_id: message.id.to_string(),
-                    request_id: if message.kind == WALLET_RECHARGED {
-                        serde_json::from_value::<WalletRecharged>(message.payload)
+                .map(|row| LateMessage {
+                    message_id: row.message_id.to_string(),
+                    request_id: if row.kind == WALLET_RECHARGED {
+                        serde_json::from_value::<WalletRecharged>(row.payload)
                             .ok()
                             .map(|recharged| recharged.recharging_request_id)
                     } else {
-                        Some(message.key)
+                        Some(row.key)
                     },
-                    kind: message.kind,
-                    attempts: message.attempts,
-                    last_error: message.last_error,
-                    waited: message.waited,
+                    kind: row.kind,
+                    attempts: row.attempts.unsigned_abs(),
+                    last_error: row.last_error,
+                    waited: Duration::from_secs_f64(row.waited.max(0.0)),
                 })
                 .collect(),
         })
@@ -628,17 +709,35 @@ impl Store for PgMoney {
             "WITH ledger AS ( \
                  SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
                  WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
+             ), held AS ( \
+                 SELECT account_type, account_owner, \
+                        sum(authorized - captured - released) AS open_holds \
+                 FROM ledger_hold WHERE status = 'OPEN' AND account_type = ANY($2) \
+                 GROUP BY account_type, account_owner \
+             ), rows AS ( \
+                 SELECT coalesce(b.account_type, l.account_type) AS account_type, \
+                        coalesce(b.account_owner, l.account_owner) AS account_owner, \
+                        coalesce(b.currency, l.currency) AS currency, \
+                        coalesce(b.booked, 0)::bigint AS booked, \
+                        coalesce(l.balance, 0)::bigint AS ledger_balance, \
+                        coalesce(b.reserved, 0)::bigint AS reserved \
+                 FROM account_balance b FULL JOIN ledger l \
+                   ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
+                  AND l.currency = b.currency \
              ) \
-             SELECT coalesce(b.account_type, l.account_type) AS account_type, \
-                    coalesce(b.account_owner, l.account_owner) AS account_owner, \
-                    coalesce(b.currency, l.currency) AS currency, \
-                    coalesce(b.booked, 0)::bigint AS booked, \
-                    coalesce(l.balance, 0)::bigint AS ledger_balance, \
+             SELECT coalesce(r.account_type, h.account_type) AS account_type, \
+                    coalesce(r.account_owner, h.account_owner) AS account_owner, \
+                    coalesce(r.currency, 'KRW') AS currency, \
+                    coalesce(r.booked, 0)::bigint AS booked, \
+                    coalesce(r.ledger_balance, 0)::bigint AS ledger_balance, \
+                    coalesce(r.reserved, 0)::bigint AS reserved, \
+                    coalesce(h.open_holds, 0)::bigint AS open_holds, \
                     count(*) OVER () AS mismatched \
-             FROM account_balance b FULL JOIN ledger l \
-               ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
-              AND l.currency = b.currency \
-             WHERE coalesce(b.booked, 0) <> coalesce(l.balance, 0) \
+             FROM rows r FULL JOIN held h \
+               ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
+              AND r.currency = 'KRW' \
+             WHERE coalesce(r.booked, 0) <> coalesce(r.ledger_balance, 0) \
+                OR coalesce(r.reserved, 0) <> coalesce(h.open_holds, 0) \
              ORDER BY 1, 2, 3 \
              LIMIT $1",
         )
@@ -652,7 +751,31 @@ impl Store for PgMoney {
         .fetch_all(&mut *transaction)
         .await
         .map_err(failed)?;
+        let reserved = sqlx::query_as::<_, ReservedRow>(
+            "WITH held AS ( \
+                 SELECT account_owner AS membership_id, \
+                        sum(authorized - captured - released) AS open_holds \
+                 FROM ledger_hold WHERE status = 'OPEN' AND account_type = 'WALLET' \
+                 GROUP BY account_owner \
+             ), wallets AS ( \
+                 SELECT membership_id::text AS membership_id, reserved FROM wallet \
+                 WHERE reserved <> 0 \
+             ) \
+             SELECT coalesce(w.membership_id, h.membership_id) AS membership_id, \
+                    coalesce(w.reserved, 0)::bigint AS reserved, \
+                    coalesce(h.open_holds, 0)::bigint AS open_holds, \
+                    count(*) OVER () AS mismatched \
+             FROM wallets w FULL JOIN held h ON h.membership_id = w.membership_id \
+             WHERE coalesce(w.reserved, 0) <> coalesce(h.open_holds, 0) \
+             ORDER BY length(coalesce(w.membership_id, h.membership_id)), 1 \
+             LIMIT $1",
+        )
+        .bind(mismatches_shown)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
+        let mismatched_reserved = reserved.first().map_or(0, |row| row.mismatched);
         let mismatched_wallet_count = mismatches.first().map_or(0, |row| row.mismatched);
         let mismatched_account_balances = account_balances.first().map_or(0, |row| row.mismatched);
         let account_balances = account_balances
@@ -664,6 +787,8 @@ impl Store for PgMoney {
                     currency: row.currency,
                     booked: row.booked,
                     ledger_balance: row.ledger_balance,
+                    reserved: row.reserved,
+                    open_holds: row.open_holds,
                 })
             })
             .collect::<Result<Vec<_>, StoreFailed>>()?;
@@ -683,7 +808,18 @@ impl Store for PgMoney {
                 })
                 .collect(),
         )
-        .with_account_balances(mismatched_account_balances, account_balances))
+        .with_account_balances(mismatched_account_balances, account_balances)
+        .with_reserved(
+            mismatched_reserved,
+            reserved
+                .into_iter()
+                .map(|row| ReservedMismatch {
+                    membership_id: row.membership_id,
+                    reserved: row.reserved,
+                    open_holds: row.open_holds,
+                })
+                .collect(),
+        ))
     }
 
     async fn merchant_ledgers(
@@ -1114,8 +1250,8 @@ impl Books for PgConnection {
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO ledger_command \
-             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys, checked) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (scope, business_id) DO UPDATE SET result = EXCLUDED.result, result_at = now(), \
              entry_keys = ledger_command.entry_keys || ARRAY(SELECT key FROM unnest($8::text[]) AS key \
              WHERE key <> ALL (ledger_command.entry_keys)) \
@@ -1130,6 +1266,7 @@ impl Books for PgConnection {
         .bind(FINGERPRINT_VERSION)
         .bind(result)
         .bind(entry_keys)
+        .bind(command.checked().map(Json))
         .execute(&mut *self)
         .await
         .map_err(failed)?;
@@ -1167,6 +1304,45 @@ impl Books for PgConnection {
         .bind(request_id)
         .bind(i32::try_from(attempts).unwrap_or(i32::MAX))
         .bind(error)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn find(&mut self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        change_by_id(
+            self,
+            "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
+    async fn run_by_the_saga(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE kind = $1 AND id = $2)")
+            .bind(Recharge::KIND)
+            .bind(request_id)
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn opened_by(&mut self, request_id: &str) -> Result<Option<String>, StoreFailed> {
+        sqlx::query_scalar("SELECT opened_by FROM ledger_top_up_opened WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn note_opened(&mut self, request_id: &str, caller: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, $2) \
+             ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(request_id)
+        .bind(caller)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
@@ -1254,7 +1430,7 @@ impl Books for PgConnection {
         let change = event.change();
         let sql = if change < 0 {
             "UPDATE wallet SET balance = balance + $2, recorded_balance = balance + $2 \
-             WHERE membership_id = $1 AND balance + $2 >= 0 \
+             WHERE membership_id = $1 AND balance - reserved + $2 >= 0 \
              RETURNING old.balance AS before, old.recorded_balance AS recorded"
         } else {
             "INSERT INTO wallet (membership_id, balance, aggregate_identifier, recorded_balance) \
@@ -1273,15 +1449,7 @@ impl Books for PgConnection {
         else {
             return Ok(false);
         };
-        let lead = match changed.before {
-            None => Some(WalletEvent::Opened),
-            Some(balance) if changed.recorded != Some(balance) => {
-                Some(WalletEvent::BalanceImported { balance })
-            }
-            Some(_) => None,
-        };
-        let events: Vec<WalletEvent> = lead.into_iter().chain([event.clone()]).collect();
-        record_wallet_events(self, membership_id, &events).await?;
+        record_change_of_a_wallet(self, membership_id, &changed, event).await?;
         Ok(true)
     }
 
@@ -1303,37 +1471,52 @@ impl Books for PgConnection {
         Ok(())
     }
 
-    async fn record(&mut self, entry: &Entry) -> Result<bool, StoreFailed> {
-        let claimed = sqlx::query(
+    async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
+        let entry = posting.entry();
+        let Some(posted_at) = sqlx::query_scalar::<_, OffsetDateTime>(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
-             ON CONFLICT (entry_key) DO NOTHING",
+             ON CONFLICT (entry_key) DO NOTHING RETURNING recorded_at",
         )
-        .bind(&entry.key)
-        .execute(&mut *self)
+        .bind(entry.key())
+        .fetch_optional(&mut *self)
         .await
         .map_err(failed)?
-        .rows_affected();
-        if claimed == 0 {
+        else {
             return Ok(false);
-        }
+        };
         for (account, booked) in entry.changes_of_the_balance_rows() {
-            sqlx::query(
+            let written = sqlx::query(
                 "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
                  ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
-                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now()",
+                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now() \
+                 WHERE EXCLUDED.booked >= 0 OR account_balance.reserved = 0 \
+                    OR account_balance.booked + EXCLUDED.booked >= account_balance.reserved",
             )
             .bind(account.kind.name())
             .bind(&account.owner)
             .bind(booked)
             .execute(&mut *self)
             .await
-            .map_err(failed)?;
+            .map_err(failed)?
+            .rows_affected();
+            if written == 0 {
+                error!(
+                    entry_key = entry.key(),
+                    account_type = account.kind.name(),
+                    account_owner = account.owner,
+                    "The entry {} is not recorded, because it takes what an open hold set aside of the account {} of {}",
+                    entry.key(),
+                    account.kind.name(),
+                    account.owner
+                );
+                return Err(StoreFailed);
+            }
         }
-        for line in &entry.lines {
+        for line in entry.lines() {
             sqlx::query(
                 "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
             )
-            .bind(&entry.key)
+            .bind(entry.key())
             .bind(line.account.kind.name())
             .bind(&line.account.owner)
             .bind(line.amount)
@@ -1341,6 +1524,9 @@ impl Books for PgConnection {
             .await
             .map_err(failed)?;
         }
+        crate::adapter::facts::publish(self, entry, posted_at)
+            .await
+            .map_err(failed)?;
         Ok(true)
     }
 
@@ -1537,6 +1723,20 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {
+        let held: Option<bool> = sqlx::query_scalar(
+            "SELECT reserved > 0 AND booked - $3 < reserved FROM account_balance \
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
+        )
+        .bind(account.kind.name())
+        .bind(&account.owner)
+        .bind(amount)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(held == Some(true))
     }
 
     async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {

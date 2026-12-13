@@ -7,6 +7,7 @@ use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
+pub const CURRENCY: &str = "KRW";
 
 const CREDIT_PREFIX: &str = "remittance-";
 const CREDIT_SUFFIX: &str = "-increase";
@@ -17,6 +18,10 @@ const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
+
+const HELD_SUFFIX: &str = "-held";
+const RELEASED_SUFFIX: &str = "-released";
+const RELEASED_PREFIX: &str = "released:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -369,6 +374,98 @@ pub struct Line {
     pub amount: i64,
 }
 
+pub const LONGEST_HOLD_SECONDS: u32 = 2_592_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldStatus {
+    Open,
+    Captured,
+    Released,
+    Expired,
+}
+
+impl HoldStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Captured => "CAPTURED",
+            Self::Released => "RELEASED",
+            Self::Expired => "EXPIRED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHold {
+    pub(crate) key: String,
+    pub(crate) account: Account,
+    pub(crate) amount: i64,
+    pub(crate) expires_in_seconds: u32,
+    pub(crate) counter_lines: Vec<Line>,
+}
+
+impl NewHold {
+    pub const HELD: [AccountType; 2] = [AccountType::Wallet, AccountType::MerchantPayables];
+    pub const CAPTURED: [AccountType; 1] = [AccountType::Wallet];
+    pub const COUNTER_OF_A_WALLET: [AccountType; 2] =
+        [AccountType::MerchantPayables, AccountType::FeeRevenue];
+
+    pub fn new(
+        key: &str,
+        account: Account,
+        amount: i64,
+        expires_in_seconds: u32,
+        credited: Vec<(Account, i64)>,
+    ) -> Option<Self> {
+        let mut counter_lines: Vec<Line> = credited
+            .into_iter()
+            .map(|(account, amount)| Line { account, amount })
+            .collect();
+        counter_lines.sort_by(|one, other| {
+            (one.account.kind.name(), &one.account.owner)
+                .cmp(&(other.account.kind.name(), &other.account.owner))
+        });
+        let each_account_once = counter_lines
+            .windows(2)
+            .all(|pair| pair[0].account != pair[1].account);
+        let hold = Self {
+            key: key.to_owned(),
+            account,
+            amount,
+            expires_in_seconds,
+            counter_lines,
+        };
+        (well_formed_request_id(key)
+            && Self::HELD.contains(&hold.account.kind)
+            && well_formed_number(&hold.account.owner)
+            && !(hold.account.owner.len() > 1 && hold.account.owner.starts_with('0'))
+            && amount > 0
+            && (1..=LONGEST_HOLD_SECONDS).contains(&expires_in_seconds)
+            && each_account_once
+            && hold.credits_what_its_account_allows())
+        .then_some(hold)
+    }
+
+    fn credits_what_its_account_allows(&self) -> bool {
+        if !Self::CAPTURED.contains(&self.account.kind) {
+            return self.counter_lines.is_empty();
+        }
+        self.counter_lines.iter().all(|line| {
+            line.amount > 0
+                && Self::COUNTER_OF_A_WALLET.contains(&line.account.kind)
+                && if line.account.kind.owned() {
+                    well_formed_number(&line.account.owner)
+                } else {
+                    line.account.owner.is_empty()
+                }
+        }) && self.capture().is_some()
+    }
+
+    pub fn capture(&self) -> Option<Entry> {
+        Entry::capture_of_a_hold(&self.key, &self.account, self.amount, &self.counter_lines)
+    }
+}
+
 fn debit(account: Account, amount: i64) -> Option<Line> {
     (amount != 0).then_some(Line { account, amount })
 }
@@ -427,11 +524,123 @@ impl PaymentRefund {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    pub key: String,
-    pub lines: Vec<Line>,
+    key: String,
+    lines: Vec<Line>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Posting<'a>(&'a Entry);
+
+impl Posting<'_> {
+    pub fn entry(&self) -> &Entry {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPostable {
+    WithoutAKey,
+    FewerThanTwoLines,
+    ALineOfZero,
+    ALineOutOfRange,
+    AnAccountThatIsNotOne,
+    NotBalanced,
+    KeyOfAnotherEntry,
+}
+
+impl NotPostable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WithoutAKey => "WITHOUT_A_KEY",
+            Self::FewerThanTwoLines => "FEWER_THAN_TWO_LINES",
+            Self::ALineOfZero => "A_LINE_OF_ZERO",
+            Self::ALineOutOfRange => "A_LINE_OUT_OF_RANGE",
+            Self::AnAccountThatIsNotOne => "AN_ACCOUNT_THAT_IS_NOT_ONE",
+            Self::NotBalanced => "NOT_BALANCED",
+            Self::KeyOfAnotherEntry => "KEY_OF_ANOTHER_ENTRY",
+        }
+    }
+}
+
+pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotPosted {
+    pub entry_key: String,
+    pub reason: NotPostable,
 }
 
 impl Entry {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn same_as(&self, other: &Entry) -> bool {
+        self.key == other.key && self.sorted_lines() == other.sorted_lines()
+    }
+
+    fn sorted_lines(&self) -> Vec<(&'static str, &str, i64)> {
+        let mut lines: Vec<_> = self
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.account.kind.name(),
+                    line.account.owner.as_str(),
+                    line.amount,
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    pub fn posting(&self) -> Result<Posting<'_>, NotPostable> {
+        self.postable().map(|()| Posting(self))
+    }
+
+    pub fn postable(&self) -> Result<(), NotPostable> {
+        if self.key.trim().is_empty() {
+            return Err(NotPostable::WithoutAKey);
+        }
+        if self.lines.len() < 2 {
+            return Err(NotPostable::FewerThanTwoLines);
+        }
+        if self.lines.iter().any(|line| line.amount == 0) {
+            return Err(NotPostable::ALineOfZero);
+        }
+        if self.lines.iter().any(|line| line.amount == i64::MIN) {
+            return Err(NotPostable::ALineOutOfRange);
+        }
+        if self
+            .lines
+            .iter()
+            .any(|line| Account::new(line.account.kind, &line.account.owner).is_none())
+        {
+            return Err(NotPostable::AnAccountThatIsNotOne);
+        }
+        let sum = self
+            .lines
+            .iter()
+            .try_fold(0_i64, |sum, line| sum.checked_add(line.amount));
+        if sum != Some(0) {
+            return Err(NotPostable::NotBalanced);
+        }
+        Ok(())
+    }
+
+    pub fn taken_from_the_balance_rows(&self) -> Vec<(Account, i64)> {
+        self.changes_of_the_balance_rows()
+            .into_iter()
+            .filter(|(_, change)| *change < 0)
+            .map(|(account, change)| (account, -change))
+            .collect()
+    }
+
     pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
         let mut changes: Vec<(Account, i64)> = Vec::new();
         for line in &self.lines {
@@ -452,18 +661,35 @@ impl Entry {
         changes
     }
 
+    pub fn key_of_a_capture(hold_key: &str) -> String {
+        format!("hold:{hold_key}")
+    }
+
+    pub fn capture_of_a_hold(
+        hold_key: &str,
+        held: &Account,
+        amount: i64,
+        credited: &[Line],
+    ) -> Option<Self> {
+        Self::found(
+            &Self::key_of_a_capture(hold_key),
+            debit(held.clone(), amount)
+                .into_iter()
+                .chain(
+                    credited
+                        .iter()
+                        .filter_map(|line| credit(line.account.clone(), line.amount)),
+                )
+                .collect(),
+        )
+    }
+
     pub fn found(key: &str, lines: Vec<Line>) -> Option<Self> {
-        let balanced = lines
-            .iter()
-            .try_fold(0_i64, |sum, line| sum.checked_add(line.amount))
-            == Some(0);
-        let well_formed = lines.iter().all(|line| {
-            line.amount != 0 && Account::new(line.account.kind, &line.account.owner).is_some()
-        });
-        (!key.trim().is_empty() && lines.len() >= 2 && balanced && well_formed).then(|| Self {
+        let entry = Self {
             key: key.to_owned(),
             lines,
-        })
+        };
+        entry.postable().is_ok().then_some(entry)
     }
 
     fn of(key: &str, lines: impl IntoIterator<Item = Option<Line>>) -> Self {
@@ -485,7 +711,7 @@ impl Entry {
 
     pub fn recharge_held(request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-held"),
+            &format!("{request_id}{HELD_SUFFIX}"),
             [
                 debit(Account::bank(), amount),
                 credit(Account::recharge_suspense(request_id), amount),
@@ -494,8 +720,24 @@ impl Entry {
     }
 
     pub fn recharge_released(request_id: &str, amount: i64) -> Self {
+        Self::released_under(
+            &format!("{request_id}{RELEASED_SUFFIX}"),
+            request_id,
+            amount,
+        )
+    }
+
+    pub fn recharge_released_under_the_prefix(request_id: &str, amount: i64) -> Self {
+        Self::released_under(
+            &format!("{RELEASED_PREFIX}{request_id}"),
+            request_id,
+            amount,
+        )
+    }
+
+    fn released_under(key: &str, request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-released"),
+            key,
             [
                 debit(Account::recharge_suspense(request_id), amount),
                 credit(Account::bank(), amount),
@@ -820,12 +1062,21 @@ pub struct WalletMismatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservedMismatch {
+    pub membership_id: String,
+    pub reserved: i64,
+    pub open_holds: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountBalanceMismatch {
     pub account_type: AccountType,
     pub account_owner: String,
     pub currency: String,
     pub booked: i64,
     pub ledger_balance: i64,
+    pub reserved: i64,
+    pub open_holds: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -863,6 +1114,8 @@ pub struct Reconciliation {
     pub mismatched_wallets: Vec<WalletMismatch>,
     pub mismatched_account_balance_count: i64,
     pub mismatched_account_balances: Vec<AccountBalanceMismatch>,
+    pub mismatched_reserved_count: i64,
+    pub mismatched_reserved: Vec<ReservedMismatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -955,7 +1208,16 @@ impl Reconciliation {
             mismatched_wallets,
             mismatched_account_balance_count: 0,
             mismatched_account_balances: Vec::new(),
+            mismatched_reserved_count: 0,
+            mismatched_reserved: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_reserved(mut self, mismatched: i64, shown: Vec<ReservedMismatch>) -> Self {
+        self.mismatched_reserved_count = mismatched;
+        self.mismatched_reserved = shown;
+        self
     }
 
     #[must_use]
@@ -1006,6 +1268,10 @@ pub enum WalletEvent {
         merchant_id: String,
         amount: i64,
     },
+    HoldCaptured {
+        hold_key: String,
+        amount: i64,
+    },
 }
 
 impl WalletEvent {
@@ -1020,6 +1286,7 @@ impl WalletEvent {
             Self::Withdrawn { .. } => "wallet-withdrawn",
             Self::TransferredToBank { .. } => "wallet-transferred-to-bank",
             Self::Paid { .. } => "wallet-paid",
+            Self::HoldCaptured { .. } => "wallet-hold-captured",
         }
     }
 
@@ -1033,6 +1300,7 @@ impl WalletEvent {
             | Self::Withdrawn { request_id, .. }
             | Self::TransferredToBank { request_id, .. }
             | Self::Paid { request_id, .. } => Some(request_id),
+            Self::HoldCaptured { hold_key, .. } => Some(hold_key),
         }
     }
 
@@ -1045,7 +1313,8 @@ impl WalletEvent {
             | Self::Refunded { amount, .. } => *amount,
             Self::Withdrawn { amount, .. }
             | Self::TransferredToBank { amount, .. }
-            | Self::Paid { amount, .. } => -*amount,
+            | Self::Paid { amount, .. }
+            | Self::HoldCaptured { amount, .. } => -*amount,
         }
     }
 
@@ -2040,6 +2309,176 @@ mod tests {
         assert_eq!(
             Entry::payment("p", "7", 1000, &payee("5", 0)).backs_the_payout("5", 1000, Some(0)),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn a_new_hold_is_on_a_wallet_for_a_time_and_names_where_its_capture_goes() {
+        let to = |merchant: i64, fee: i64| {
+            vec![
+                (Account::merchant_payables("9"), merchant),
+                (Account::fee_revenue(), fee),
+            ]
+        };
+        let hold = NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(2970, 30)).unwrap();
+        let in_another_order = vec![
+            (Account::fee_revenue(), 30),
+            (Account::merchant_payables("9"), 2970),
+        ];
+        assert_eq!(
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, in_another_order),
+            Some(hold.clone())
+        );
+        let capture = hold.capture().unwrap();
+        assert_eq!(capture.key(), "hold:h-1");
+        assert_eq!(
+            capture
+                .lines()
+                .iter()
+                .map(|line| (line.account.kind, line.amount))
+                .collect::<Vec<_>>(),
+            [
+                (AccountType::Wallet, 3000),
+                (AccountType::FeeRevenue, -30),
+                (AccountType::MerchantPayables, -2970)
+            ]
+        );
+        for refused in [
+            NewHold::new("h 1", Account::wallet("7"), 3000, 600, to(2970, 30)),
+            NewHold::new(
+                "h-1",
+                Account::merchant_payables("7"),
+                3000,
+                600,
+                to(2970, 30),
+            ),
+            NewHold::new("h-1", Account::wallet("x"), 3000, 600, to(2970, 30)),
+            NewHold::new("h-1", Account::wallet("7"), 0, 600, vec![]),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 0, to(2970, 30)),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                LONGEST_HOLD_SECONDS + 1,
+                to(2970, 30),
+            ),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(2970, 29)),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(3000, 0)),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(3030, -30)),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![(Account::wallet("9"), 3000)],
+            ),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![(Account::bank(), 3000)],
+            ),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![(Account::merchant_payables(" 9 "), 3000)],
+            ),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![
+                    (Account::merchant_payables("9"), 2970),
+                    (Account::of(AccountType::FeeRevenue, " "), 30),
+                ],
+            ),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![
+                    (Account::merchant_payables("9"), 1500),
+                    (Account::merchant_payables("9"), 1500),
+                ],
+            ),
+        ] {
+            assert_eq!(refused, None);
+        }
+    }
+
+    #[test]
+    fn an_entry_is_postable_only_with_a_key_two_lines_none_of_zero_real_accounts_and_a_sum_of_zero()
+    {
+        let line = |account: Account, amount: i64| Line { account, amount };
+        let entry = |key: &str, lines: Vec<Line>| Entry {
+            key: key.to_owned(),
+            lines,
+        };
+        let balanced = vec![line(Account::bank(), 500), line(Account::wallet("7"), -500)];
+
+        assert_eq!(entry("k", balanced.clone()).postable(), Ok(()));
+        assert_eq!(
+            entry(" ", balanced).postable(),
+            Err(NotPostable::WithoutAKey)
+        );
+        assert_eq!(
+            Entry::bank_to_wallet("k", "7", 0).posting(),
+            Err(NotPostable::FewerThanTwoLines)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::merchant_payables("5"), i64::MIN),
+                    line(Account::bank(), i64::MAX),
+                    line(Account::bank(), 1)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::ALineOutOfRange)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![line(Account::bank(), 0), line(Account::wallet("7"), 0)]
+            )
+            .postable(),
+            Err(NotPostable::ALineOfZero)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::bank(), 500),
+                    line(Account::of(AccountType::Wallet, ""), -500)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::AnAccountThatIsNotOne)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![line(Account::bank(), 500), line(Account::wallet("7"), -499)]
+            )
+            .postable(),
+            Err(NotPostable::NotBalanced)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::bank(), i64::MAX),
+                    line(Account::wallet("7"), i64::MAX)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::NotBalanced)
         );
     }
 

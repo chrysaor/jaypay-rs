@@ -299,6 +299,40 @@ impl Money {
         Self::start_with(postgres, members, membership).await
     }
 
+    pub async fn start_without_holds() -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: false,
+            top_ups_open: true,
+            failpoints: Arc::default(),
+        };
+        Self::start_wired(Postgres::start().await, members, settings).await
+    }
+
+    pub async fn start_with_top_ups_closed() -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: false,
+            failpoints: Arc::default(),
+        };
+        Self::start_wired(Postgres::start().await, members, settings).await
+    }
+
     pub async fn start_with(postgres: Postgres, members: Members, membership: Url) -> Self {
         let settings = Settings {
             membership,
@@ -308,6 +342,8 @@ impl Money {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
@@ -323,6 +359,8 @@ impl Money {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -345,6 +383,8 @@ impl Money {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         let (money, steps) = Self::start_woken(
@@ -399,7 +439,7 @@ impl Money {
         ));
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
-            money_service::router(money, approvals.clone(), settings.tiers),
+            money_service::router(money, approvals.clone(), &settings),
             metrics,
             database.clone(),
         );

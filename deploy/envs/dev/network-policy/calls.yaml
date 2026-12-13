@@ -33,15 +33,17 @@ calls:
   money-query-service:
     management: [platform/prometheus]
   money-service:
-    http: [money-aggregation-service, payment-service, remittance-service]
+    http: [money-aggregation-service, payment-service, remittance-service, wallet-service]
     management: [platform/prometheus]
   payment-service:
     management: [platform/prometheus]
   postgres:
-    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-query-service, money-service, payment-service, remittance-service, settlement-clickhouse]
+    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-query-service, money-service, payment-service, remittance-service, settlement-clickhouse, wallet-service]
   remittance-service:
     management: [platform/prometheus]
   settlement-clickhouse:
     http: [payment-service]
   vault:
     http: [membership-service]
+  wallet-service:
+    management: [platform/prometheus]

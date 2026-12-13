@@ -45,18 +45,22 @@ async fn a_member_is_answered_with_the_email_opened_and_only_to_that_member_on_t
 }
 
 #[tokio::test]
-async fn an_id_that_names_no_member_is_a_404_without_a_body() {
+async fn an_id_that_names_no_member_is_a_404_that_says_so() {
     let service = Membership::start().await;
 
-    for id in ["1", "x", "99999999999999999999", "%20"] {
-        let response = service
-            .client()
-            .get(format!("{}/memberships/{id}", service.service))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{id}");
-        assert_eq!(response.text().await.unwrap(), "", "{id}");
+    for (id, named) in [
+        ("1", "1"),
+        ("x", "x"),
+        ("99999999999999999999", "99999999999999999999"),
+        ("%20", " "),
+    ] {
+        let (status, answer) = service.get(&format!("/memberships/{id}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+        assert_refused(
+            &answer,
+            "MEMBERSHIP_NOT_FOUND",
+            &format!("No membership has the id {named}."),
+        );
     }
 }
 

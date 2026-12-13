@@ -91,6 +91,12 @@ impl Collector for LedgerGauges {
         )?;
         gauge(
             &mut encoder,
+            "jaypay_ledger_mismatched_reserved",
+            "Wallets that reserve another amount than their open holds set aside",
+            reconciliation.mismatched_reserved_count as f64,
+        )?;
+        gauge(
+            &mut encoder,
             "jaypay_ledger_paid_ahead_of_bank",
             "Won refunded to members before the bank answered their transfer, open to claim from the bank or to recover",
             reconciliation.paid_ahead_of_bank as f64,
@@ -183,6 +189,9 @@ struct GaveUp {
     notices: NoticesBehind,
     outbox: Waiting,
     deadlines: Overdue,
+    holds_past_their_time: i64,
+    oldest_hold_past_its_time: f64,
+    entries_not_posted: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -233,7 +242,21 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
+        let (holds_past_their_time, oldest_hold_past_its_time) = sqlx::query_as(
+            "SELECT count(*), \
+             coalesce(extract(epoch FROM now() - min(expires_at)), 0)::float8 \
+             FROM ledger_hold WHERE status = 'OPEN' AND expires_at <= now()",
+        )
+        .fetch_one(pool)
+        .await?;
+        let entries_not_posted =
+            sqlx::query_scalar("SELECT count(*) FROM entry_not_posted WHERE closed_at IS NULL")
+                .fetch_one(pool)
+                .await?;
         let found = GaveUp {
+            entries_not_posted,
+            holds_past_their_time,
+            oldest_hold_past_its_time,
             rollbacks_unconfirmed,
             needing_review,
             set_aside,
@@ -321,6 +344,24 @@ impl Collector for GaveUpGauges {
             "jaypay_deadline_oldest_overdue_seconds",
             "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
             seconds(found.deadlines.oldest),
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_holds_past_their_time",
+            "Open holds past their time that no round has expired yet, whose money stays reserved",
+            found.holds_past_their_time as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_hold_oldest_past_its_time_seconds",
+            "Time since the oldest open hold passed its time, 0 when no open hold is past its time",
+            found.oldest_hold_past_its_time,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_entries_not_posted",
+            "Entries the code built that cannot be posted and that no staff member closed, each a defect of the service",
+            found.entries_not_posted as f64,
         )
     }
 }

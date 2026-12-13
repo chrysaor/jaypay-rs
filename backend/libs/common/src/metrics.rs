@@ -42,6 +42,12 @@ struct Partition {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Subscribed {
+    group: String,
+    topic: String,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct Topic {
     topic: String,
 }
@@ -72,6 +78,7 @@ pub struct Metrics {
     client: Timings,
     handled: Family<Partition, Counter>,
     behind: Family<Partition, Gauge>,
+    partitions_read: Family<Subscribed, Gauge>,
     parked: Family<Partition, Counter>,
     produced: Family<Topic, Counter>,
     dropped: Family<Reason, Counter>,
@@ -145,6 +152,7 @@ impl Default for Metrics {
         let client = Timings::new_with_constructor(timing as fn() -> Histogram);
         let handled = Family::<Partition, Counter>::default();
         let behind = Family::<Partition, Gauge>::default();
+        let partitions_read = Family::<Subscribed, Gauge>::default();
         let parked = Family::<Partition, Counter>::default();
         let produced = Family::<Topic, Counter>::default();
         let dropped = Family::<Reason, Counter>::default();
@@ -177,6 +185,11 @@ impl Default for Metrics {
             "kafka_consumer_records_behind",
             "Records of a Kafka partition this service has not handled yet",
             behind.clone(),
+        );
+        registry.register(
+            "kafka_consumer_partitions_read",
+            "Partitions of a Kafka topic the group gave this service to read",
+            partitions_read.clone(),
         );
         registry.register(
             "kafka_consumer_records_parked",
@@ -234,6 +247,7 @@ impl Default for Metrics {
             client,
             handled,
             behind,
+            partitions_read,
             parked,
             produced,
             dropped,
@@ -318,6 +332,15 @@ impl Metrics {
         self.behind
             .get_or_create(&of(group, topic, partition))
             .set(records.max(0));
+    }
+
+    pub(crate) fn partitions_read(&self, group: &str, topic: &str, partitions: usize) {
+        self.partitions_read
+            .get_or_create(&Subscribed {
+                group: group.to_owned(),
+                topic: topic.to_owned(),
+            })
+            .set(i64::try_from(partitions).unwrap_or(i64::MAX));
     }
 
     pub(crate) fn produced(&self, topic: &str) {

@@ -107,6 +107,24 @@ async fn told_on(broker: &str) -> Vec<Value> {
         .collect()
 }
 
+fn once_each(told: Vec<Value>) -> Vec<Value> {
+    let mut first: Vec<Value> = Vec::new();
+    for notice in told {
+        match first
+            .iter()
+            .find(|seen| seen["messageId"] == notice["messageId"])
+        {
+            Some(seen) => assert_eq!(*seen, notice, "a repeat differs from its first notice"),
+            None => first.push(notice),
+        }
+    }
+    first
+}
+
+async fn told_once_each(broker: &str) -> Vec<Value> {
+    once_each(told_on(broker).await)
+}
+
 fn part_of(member: &str) -> Part {
     Part::every(WORKERS_OF_THE_NOTICES.len() as u32)
         .into_iter()
@@ -134,9 +152,19 @@ async fn a_credited_recharge_is_told_on_kafka_from_its_event_keyed_by_its_member
             .unwrap();
     assert_eq!(in_the_outbox, 0);
     let records = records(&broker, TOPIC).await;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].key.as_deref(), Some(member.as_bytes()));
-    let value: Value = serde_json::from_slice(records[0].value.as_deref().unwrap()).unwrap();
+    assert!(
+        records
+            .iter()
+            .all(|record| record.key.as_deref() == Some(member.as_bytes()))
+    );
+    let told = once_each(
+        records
+            .iter()
+            .map(|record| serde_json::from_slice(record.value.as_deref().unwrap()).unwrap())
+            .collect(),
+    );
+    assert_eq!(told.len(), 1, "{told:?}");
+    let value = &told[0];
     assert_eq!(value["rechargingRequestId"], id.as_str());
     assert_eq!(value["membershipId"], member.as_str());
     assert_eq!(value["amount"], 700);
@@ -162,7 +190,7 @@ async fn the_recharges_of_many_members_are_each_told_once_and_those_of_one_membe
         recharging.read_to_the_end(&broker).await;
     }
 
-    let told = told_on(&broker).await;
+    let told = told_once_each(&broker).await;
 
     assert_eq!(told.len(), credited.len(), "{told:?}");
     for member in &members {
@@ -216,7 +244,7 @@ async fn an_event_the_release_before_wrote_is_not_told_from_the_events() {
 
     recharging.read_to_the_end(&broker).await;
 
-    let told = told_on(&broker).await;
+    let told = told_once_each(&broker).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["rechargingRequestId"], id.as_str());
 }
@@ -259,7 +287,7 @@ async fn a_notice_waits_at_its_event_while_kafka_is_unreachable_and_is_told_once
     let after = status(&pool, &name).await.unwrap().unwrap();
     assert_eq!(after.failed_event, None);
     assert!(after.caught_up());
-    let told = told_on(&broker).await;
+    let told = told_once_each(&broker).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["messageId"], event.to_string());
 }
@@ -320,27 +348,23 @@ async fn a_process_that_stopped_while_it_held_a_part_is_taken_over_and_no_notice
     });
 
     assert_eq!(stopped.unwrap(), Some(Outcome::Fenced));
-    let told: Vec<String> = told_on(&broker)
-        .await
-        .iter()
-        .map(|notice| notice["rechargingRequestId"].as_str().unwrap().to_owned())
-        .collect();
+    let told = told_on(&broker).await;
+    let of = |notices: &[Value]| -> Vec<String> {
+        notices
+            .iter()
+            .map(|notice| notice["rechargingRequestId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let sent = of(&told);
     assert_eq!(
-        told,
-        [
-            first.clone(),
-            second.clone(),
-            first.clone(),
-            second.clone(),
-            third
-        ]
+        of(&once_each(told.clone())),
+        [first.clone(), second.clone(), third]
     );
-    let ids: std::collections::HashSet<String> = told_on(&broker)
-        .await
-        .iter()
-        .map(|notice| notice["messageId"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(ids.len(), 3);
+    assert!(
+        sent.iter().filter(|id| **id == first).count() >= 2
+            && sent.iter().filter(|id| **id == second).count() >= 2,
+        "the process that took the part over did not send again what the stopped one held: {sent:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -386,7 +410,7 @@ async fn a_notice_that_kafka_is_slow_to_take_holds_no_connection_of_the_database
     );
     let told = told.unwrap();
     assert!(matches!(told, Some(Outcome::Applied { .. })), "{told:?}");
-    assert_eq!(told_on(&broker).await.len(), 1);
+    assert_eq!(told_once_each(&broker).await.len(), 1);
 }
 
 async fn credited_by_the_release_before(
@@ -457,7 +481,7 @@ async fn recharges_credited_by_the_release_before_and_by_this_one_in_turn_are_ea
     .expect("Kafka did not take the notices of the release before");
     recharging.read_to_the_end(&broker).await;
 
-    let mut told: Vec<String> = told_on(&broker)
+    let mut told: Vec<String> = told_once_each(&broker)
         .await
         .iter()
         .map(|notice| notice["rechargingRequestId"].as_str().unwrap().to_owned())

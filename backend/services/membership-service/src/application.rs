@@ -34,7 +34,7 @@ pub enum Failed {
     Accounts(AccountsFailed),
     StoreFailed,
     EmailUnreadable,
-    NothingToChange,
+    NoMember(MembershipId),
     CorporateByStaff,
     NotPending,
     SignUpInProgress,
@@ -455,18 +455,14 @@ where
     }
 
     pub async fn modify(&self, edit: Edit, by: ChangedBy) -> Result<(Edit, bool), Failed> {
-        let id = MembershipId::parse(&edit.membership_id);
-        if by == ChangedBy::Member
-            && let Some(id) = id
-            && let Some(stored) = self.members.find(id).await?
-            && stored.corp != edit.corp
-        {
+        let id = edit.membership_id;
+        let stored = self.members.find(id).await?.ok_or(Failed::NoMember(id))?;
+        if by == ChangedBy::Member && stored.corp != edit.corp {
             return Err(Failed::CorporateByStaff);
         }
         self.accounts
-            .change(&edit.membership_id, &edit.email, &edit.name)
+            .change(&id.to_string(), &edit.email, &edit.name)
             .await?;
-        let id = id.ok_or(Failed::NothingToChange)?;
         let member = StoredMember {
             name: edit.name.clone(),
             sealed_email: self.encryption.seal(&edit.email),
@@ -479,7 +475,7 @@ where
             .members
             .change(id, &member, changes_from, &by)
             .await?
-            .ok_or(Failed::NothingToChange)?;
+            .ok_or(Failed::NoMember(id))?;
         Ok((edit, valid))
     }
 

@@ -30,3 +30,4 @@ ENV GF_PATHS_PLUGINS=/usr/share/grafana/plugins \
     GF_ANALYTICS_REPORTING_ENABLED=false \
     GF_ANALYTICS_CHECK_FOR_UPDATES=false \
     GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+HEALTHCHECK --interval=5s --timeout=5s --start-period=20s --retries=12 CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]

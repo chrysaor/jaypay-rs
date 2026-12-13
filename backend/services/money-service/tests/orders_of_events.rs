@@ -660,6 +660,8 @@ impl Stack {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         let failpoints = settings.failpoints.clone();
@@ -679,7 +681,7 @@ impl Stack {
         self.money
             .execute(
                 "DELETE FROM review_action; DELETE FROM ledger_command; DELETE FROM account_balance; DELETE FROM account_balance_recount; DELETE FROM ledger_line; \
-                 DELETE FROM ledger_entry; \
+                 DELETE FROM ledger_fact; DELETE FROM ledger_entry; \
                  DELETE FROM outlast_outbox; DELETE FROM outlast_inbox; \
                  DELETE FROM outlast_deadline; DELETE FROM outlast_saga; \
                  DELETE FROM outlast_event; DELETE FROM wallet_change; DELETE FROM wallet",
@@ -788,7 +790,7 @@ impl Stack {
             self.money.new_steps_are_due().await;
             let next: Option<String> = sqlx::query_scalar(
                 "SELECT h.kind FROM outlast_outbox h \
-                 WHERE h.kind <> 'wallet-recharged' AND h.available_at <= now() \
+                 WHERE h.kind NOT IN ('wallet-recharged', 'ledger-entry-posted') AND h.available_at <= now() \
                    AND (h.lease_until IS NULL OR h.lease_until <= now()) \
                    AND NOT EXISTS ( \
                        SELECT 1 FROM outlast_outbox e WHERE e.key = h.key AND e.id < h.id) \
@@ -869,7 +871,7 @@ impl Stack {
     async fn sagas_wait(&self) -> bool {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE ended_at IS NULL) \
-             OR EXISTS (SELECT 1 FROM outlast_outbox WHERE kind <> 'wallet-recharged')",
+             OR EXISTS (SELECT 1 FROM outlast_outbox WHERE kind NOT IN ('wallet-recharged', 'ledger-entry-posted'))",
         )
         .fetch_one(self.pool())
         .await
@@ -1239,7 +1241,7 @@ impl Run<'_> {
                  WHERE ended_at IS NULL \
                  UNION ALL \
                  SELECT format('the step %s of %s was never sent: %s', kind, key, last_error) \
-                 FROM outlast_outbox WHERE kind <> 'wallet-recharged'",
+                 FROM outlast_outbox WHERE kind NOT IN ('wallet-recharged', 'ledger-entry-posted')",
             )
             .await;
         holds(EVERY_SAGA_ENDS, waiting.is_empty(), || waiting.join("\n"))?;

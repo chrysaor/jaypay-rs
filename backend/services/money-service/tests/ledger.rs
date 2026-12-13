@@ -827,7 +827,7 @@ async fn a_refund_of_a_decrease_the_ledger_does_not_hold_brings_the_money_from_t
         .await;
     money
         .execute(&format!(
-            "DELETE FROM ledger_line WHERE entry_key = '{decrease}'; DELETE FROM ledger_entry WHERE entry_key = '{decrease}'"
+            "DELETE FROM ledger_line WHERE entry_key = '{decrease}'; DELETE FROM ledger_fact WHERE entry_key = '{decrease}'; DELETE FROM ledger_entry WHERE entry_key = '{decrease}'"
         ))
         .await;
     let before = money.reconciliation().await;
@@ -1028,9 +1028,21 @@ async fn a_top_up_that_commits_while_the_reconciliation_is_read_shows_no_differe
         money.service
     )));
     waiting(2).await;
-    money_service::application::finish_recharging(&mut *top_up, &request_id)
-        .await
-        .unwrap();
+    let credited = money_service::application::carry_top_up(
+        &mut *top_up,
+        &money_service::application::TopUpCommand::new(
+            money_service::application::TopUpStep::Credit,
+            &request_id,
+            &member,
+            10000,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        credited,
+        money_service::application::TopUpAnswer::Now(_)
+    ));
     top_up.commit().await.unwrap();
     let during: Value = reading.await.unwrap().unwrap().json().await.unwrap();
 
@@ -1086,7 +1098,7 @@ async fn an_entry_whose_lines_do_not_add_up_is_counted() {
 }
 
 #[tokio::test]
-async fn the_reconciliation_answers_the_fields_of_the_java_record_in_its_order_and_then_its_own() {
+async fn the_reconciliation_answers_its_fields_in_one_order() {
     let money = Money::start().await;
     let response = money
         .client()
@@ -1100,6 +1112,6 @@ async fn the_reconciliation_answers_the_fields_of_the_java_record_in_its_order_a
 
     assert_eq!(
         response,
-        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[]}"#
+        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[],"mismatchedReservedCount":0,"mismatchedReserved":[]}"#
     );
 }

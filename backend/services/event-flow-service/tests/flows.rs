@@ -706,8 +706,7 @@ async fn forgets_the_flows_whose_last_step_is_older_than_the_retention_period_wi
 }
 
 #[tokio::test]
-async fn answers_every_field_in_the_order_the_java_service_wrote_them_and_its_instants_to_the_microsecond()
- {
+async fn answers_every_field_in_one_order_and_its_instants_to_the_microsecond() {
     let flows = EventFlow::start().await;
     let id = flow_id();
     let base = start();

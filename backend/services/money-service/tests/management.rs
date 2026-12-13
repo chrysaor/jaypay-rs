@@ -57,6 +57,8 @@ fn reconciliation(
         mismatched_wallets,
         mismatched_account_balance_count: 0,
         mismatched_account_balances: Vec::new(),
+        mismatched_reserved_count: 0,
+        mismatched_reserved: Vec::new(),
     }
 }
 

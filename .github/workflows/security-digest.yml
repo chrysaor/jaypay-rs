@@ -1,0 +1,33 @@
+name: Security digest
+
+on:
+  schedule:
+    - cron: "30 22 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      security-events: read
+      vulnerability-alerts: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
+          SECURITY_DIGEST_WEBHOOK_URL: ${{ secrets.SECURITY_DIGEST_WEBHOOK_URL }}
+          SECURITY_SECRET_ALERTS_TOKEN: ${{ secrets.SECURITY_SECRET_ALERTS_TOKEN }}
+        run: python3 scripts/verify/security_notice.py digest

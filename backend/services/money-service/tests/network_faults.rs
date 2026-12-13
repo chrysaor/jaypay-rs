@@ -132,6 +132,8 @@ impl Stack {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;
@@ -139,9 +141,7 @@ impl Stack {
         let member = money.member_with_balance(0).await;
         let registered = money
             .client()
-            .post(format!(
-                "http://127.0.0.1:{port}/banking/account/register-eda"
-            ))
+            .post(format!("http://127.0.0.1:{port}/banking/account/register"))
             .header("x-jaypay-service", "money-service-tests")
             .json(&json!({
                 "membershipId": member,

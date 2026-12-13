@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ledger-entry-posted.v1.json",
+  "title": "ledger.entry-posted, version 1",
+  "description": "The ledger posted one entry. The lines add up to zero",
+  "type": "object",
+  "required": [
+    "entryKey",
+    "postedAt",
+    "lines"
+  ],
+  "properties": {
+    "entryKey": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The key of the entry, unique in the ledger"
+    },
+    "postedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "description": "When the transaction that posted the entry began, in UTC"
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 2,
+      "description": "The lines of the entry, in the order they were posted",
+      "items": {
+        "type": "object",
+        "required": [
+          "accountType",
+          "accountOwner",
+          "currency",
+          "amount"
+        ],
+        "properties": {
+          "accountType": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The kind of account, such as WALLET or MERCHANT_PAYABLES"
+          },
+          "accountOwner": {
+            "type": "string",
+            "description": "The owner of the account, empty for an account of JayPay itself"
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$",
+            "description": "The currency of the amount"
+          },
+          "amount": {
+            "type": "integer",
+            "not": {
+              "const": 0
+            },
+            "description": "The amount in the smallest unit of the currency, in the sign of the ledger"
+          }
+        }
+      }
+    }
+  }
+}

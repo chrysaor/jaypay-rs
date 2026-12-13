@@ -148,7 +148,7 @@ async fn a_member_reads_what_they_sent_and_what_reached_them_newest_first() {
 }
 
 #[tokio::test]
-async fn writes_every_field_of_a_remittance_the_way_the_java_service_did() {
+async fn answers_the_history_with_every_field_in_its_order() {
     let remittance = Remittance::start().await;
     let (member, other) = (
         remittance.jaypay.new_member_id(),

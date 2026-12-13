@@ -186,6 +186,29 @@ tests:
         alertname: AccountBalanceRowDiffersFromItsLines
         exp_alerts: []
 
+  - name: a wallet that reserves other than its open holds for ten minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_mismatched_reserved{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x40 0x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled holds 2 wallets that reserve another amount than their open holds set aside, so money is held without a hold or a hold holds nothing
+      - eval_time: 50m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts: []
+
   - name: a ledger that reconciles every minute raises no alert
     interval: 1m
     input_series:
@@ -639,6 +662,42 @@ tests:
             exp_annotations:
               summary: A deadline of money-service was first due 6m 0s ago and has not completed, because no worker ran it or it keeps failing
 
+  - name: a hold that stays open long past its time raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_hold_oldest_past_its_time_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HoldNotExpired
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HoldNotExpired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A hold of money-service passed its time 6m 0s ago and is still open, so its money stays reserved
+
+  - name: an entry that could not be posted raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_entries_not_posted{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: EntryNotPosted
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: EntryNotPosted
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: 2 entries of money-service could not be posted because the code built them wrongly, and what they stand for is not in the ledger
+
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
     input_series:
@@ -859,6 +918,30 @@ tests:
       - eval_time: 18m
         alertname: KafkaRecordParked
         exp_alerts: []
+
+  - name: a Kafka group whose members read no partition raises the alert
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '2x5 0x20'
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '1x10 0x15'
+      - series: 'kafka_consumer_partitions_read{instance="money-query-service:9080", job="jaypay", service="money-query-service", group="money-query", topic="wallet.events"}'
+        values: '3x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: KafkaGroupReadsNoPartition
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: KafkaGroupReadsNoPartition
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: event-flow-service
+              group: event-flow
+              topic: wallet.events
+            exp_annotations:
+              summary: No member of the Kafka group event-flow of event-flow-service reads a partition of wallet.events, so its records wait unread. Restart the service and check the warnings of its Kafka reader
 
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m

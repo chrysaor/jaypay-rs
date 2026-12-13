@@ -126,6 +126,20 @@ pub fn reason_of(reason: &StaffReason) -> Option<Reason> {
     })
 }
 
+pub async fn takes_held_money(
+    connection: &mut PgConnection,
+    adjustment: &Adjustment,
+) -> Result<bool, sqlx::Error> {
+    let Some(entry) =
+        ledger_lines(&adjustment.lines).and_then(|lines| Entry::adjustment("adjustment:", lines))
+    else {
+        return Ok(false);
+    };
+    crate::application::takes_what_a_hold_set_aside(connection, &entry)
+        .await
+        .map_err(|_| sqlx::Error::Protocol("the balance row of an account was not read".to_owned()))
+}
+
 pub async fn adjust(
     connection: &mut PgConnection,
     adjustment: &Adjustment,
@@ -157,9 +171,14 @@ async fn adjust_under(
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
-    Books::record(&mut *connection, &entry).await.map_err(|_| {
-        sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
-    })?;
+    let posting = entry
+        .posting()
+        .map_err(|_| sqlx::Error::Protocol("an adjustment that cannot be posted".to_owned()))?;
+    Books::record(&mut *connection, posting)
+        .await
+        .map_err(|_| {
+            sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
+        })?;
     let lines = serde_json::to_string(&adjustment.lines)
         .map_err(|_| sqlx::Error::Protocol("the lines of an adjustment are not read".to_owned()))?;
     Books::record_command(
@@ -273,7 +292,7 @@ pub async fn open_items(
     sqlx::query_as(
         "SELECT item.account_type, item.account_owner, item.currency, item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
          FROM ( \
              SELECT line.account_type, line.account_owner, line.currency, \
                     sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
@@ -282,7 +301,7 @@ pub async fn open_items(
              GROUP BY line.account_type, line.account_owner, line.currency \
              HAVING sum(line.amount) <> 0 \
          ) item \
-         WHERE item.opened_at <= now() - make_interval(secs => $2) \
+         WHERE $2 = 0 OR item.opened_at <= now() - make_interval(secs => $2) \
          ORDER BY item.opened_at, item.account_owner LIMIT $3",
     )
     .bind(account.name())
@@ -311,7 +330,7 @@ pub async fn open_direct_top_ups(
         "SELECT item.account_owner AS request_id, change.membership_id::text AS membership_id, \
                 item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
          FROM ( \
              SELECT line.account_owner, sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
              FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
@@ -319,7 +338,7 @@ pub async fn open_direct_top_ups(
              GROUP BY line.account_owner HAVING sum(line.amount) <> 0 \
          ) item \
          LEFT JOIN wallet_change change ON change.request_id = item.account_owner \
-         WHERE item.opened_at <= now() - make_interval(secs => $1) \
+         WHERE $1 = 0 OR item.opened_at <= now() - make_interval(secs => $1) \
          ORDER BY item.opened_at, item.account_owner LIMIT $2",
     )
     .bind(older_than_seconds as f64)
@@ -516,6 +535,9 @@ impl MoneyCarry {
             .fetch_optional(&mut *transaction)
             .await?;
             if earlier.is_none() {
+                if takes_held_money(&mut transaction, &adjustment).await? {
+                    return Ok(false);
+                }
                 adjust(
                     &mut transaction,
                     &adjustment,
@@ -525,10 +547,15 @@ impl MoneyCarry {
                 .await?;
             }
             carried_out_in(&mut transaction, request.id, "ADJUSTED").await?;
-            transaction.commit().await
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(true)
         };
         match written.await {
-            Ok(()) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Ok(true) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Ok(false) => CarriedOut::NotYet(
+                "MERCHANT_MONEY_HELD: the adjustment takes what an open hold set aside of what a merchant is owed"
+                    .to_owned(),
+            ),
             Err(error) => CarriedOut::NotYet(error.to_string()),
         }
     }
@@ -590,6 +617,16 @@ impl MoneyCarry {
         {
             Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
             Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
+            Err(ReviewFailed::NotPosted(defect)) => {
+                crate::adapter::defects::note(&self.pool, &defect, "approval: resolve a review")
+                    .await;
+                CarriedOut::NotYet(format!(
+                    "{}: the entry {} cannot be posted, {}",
+                    crate::domain::ENTRY_NOT_POSTABLE,
+                    defect.entry_key,
+                    defect.reason.name()
+                ))
+            }
             Err(ReviewFailed::StoreFailed) => {
                 CarriedOut::NotYet("the store failed to resolve the review".to_owned())
             }

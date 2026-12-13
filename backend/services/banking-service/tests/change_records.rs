@@ -95,16 +95,10 @@ async fn a_registration_writes_a_row_that_names_the_account_before_and_after_and
     let (by_the_network, _) = banking
         .send(register(&banking, account("1", "100-3")))
         .await;
-    let (unchecked, _) = banking
-        .post_json(
-            "/banking/account/register-eda",
-            &registration("1", "100-4", true),
-        )
-        .await;
 
     assert_eq!(
-        [by_member, by_staff, by_the_network, unchecked],
-        [StatusCode::OK; 4],
+        [by_member, by_staff, by_the_network],
+        [StatusCode::OK; 3],
         "{answer}"
     );
     assert_eq!(
@@ -124,15 +118,6 @@ async fn a_registration_writes_a_row_that_names_the_account_before_and_after_and
                 "1",
                 Some(2),
                 3,
-                "SYSTEM",
-                None,
-                Some("INSIDE_THE_NETWORK"),
-                Some(INSIDE),
-            ),
-            row(
-                "1",
-                Some(3),
-                4,
                 "SYSTEM",
                 None,
                 Some("INSIDE_THE_NETWORK"),
@@ -199,20 +184,18 @@ async fn a_registration_from_inside_the_network_that_names_no_service_is_refused
     let unnamed = reqwest::Client::new();
 
     let mut answers = Vec::new();
-    for path in ["/banking/account/register", "/banking/account/register-eda"] {
-        for caller in [None, Some("  ")] {
-            let mut request = unnamed
-                .post(format!("{}{path}", banking.service))
-                .json(&account("1", "100-1"));
-            if let Some(caller) = caller {
-                request = request.header("x-jaypay-service", caller);
-            }
-            let (status, body) = banking.send(request).await;
-            answers.push((status.as_u16(), body["error"].clone()));
+    for caller in [None, Some("  ")] {
+        let mut request = unnamed
+            .post(format!("{}/banking/account/register", banking.service))
+            .json(&account("1", "100-1"));
+        if let Some(caller) = caller {
+            request = request.header("x-jaypay-service", caller);
         }
+        let (status, body) = banking.send(request).await;
+        answers.push((status.as_u16(), body["error"].clone()));
     }
 
-    assert_eq!(answers, vec![(403, json!("SERVICE_NOT_NAMED")); 4]);
+    assert_eq!(answers, vec![(403, json!("SERVICE_NOT_NAMED")); 2]);
     assert_eq!(rows(&banking).await, []);
     let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM registered_bank_account")
         .fetch_one(banking.database.pool())
@@ -238,15 +221,8 @@ async fn a_registration_whose_row_cannot_be_written_registers_nothing() {
             &registration("1", "100-1", true),
         )
         .await;
-    let (unchecked, _) = banking
-        .post_json(
-            "/banking/account/register-eda",
-            &registration("1", "100-2", true),
-        )
-        .await;
 
     assert_eq!(checked, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(unchecked, StatusCode::INTERNAL_SERVER_ERROR);
     let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM registered_bank_account")
         .fetch_one(banking.database.pool())
         .await
@@ -421,7 +397,6 @@ async fn the_account_history_shows_only_the_last_four_characters_of_an_account_n
 
 const RECORDED: &[(&str, &str)] = &[
     ("POST", "/banking/account/register"),
-    ("POST", "/banking/account/register-eda"),
     ("POST", "/banking/firmbanking/void"),
     ("POST", "/banking/firmbanking/close-as-not-paid"),
     (

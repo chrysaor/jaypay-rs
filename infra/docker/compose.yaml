@@ -608,6 +608,18 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     depends_on: *kafka-depends-on
 
+  wallet-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: wallet-service
+    environment:
+      <<: *service-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+      SERVICE_MONEY_URL: http://money-service:8080
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+    depends_on: *database-depends-on
+
   frontend-web:
     labels:
       jaypay.logs: component

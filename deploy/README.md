@@ -1,6 +1,6 @@
 # Kubernetes packaging
 
-This directory packages every workload as Helm charts: the eight services and the three nginx sites. Every service runs the image this repository builds. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/local` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
+This directory packages every workload as Helm charts: the nine services and the three nginx sites. Every service runs the image this repository builds. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/local` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
 
 ## Environments
 
@@ -11,7 +11,7 @@ The environments are `local`, `dev`, `staging` and `prod`, decision [0043](../do
 ```
 deploy/
   charts/
-    service/                 one chart for all eight services
+    service/                 one chart for all nine services
     frontend/                one chart for frontend-web and frontend-admin
     dependency/              one chart for the dependencies of the local cluster
       files/                 links to the Compose and Terraform files that configure them
@@ -144,7 +144,7 @@ KUBECONFIG=build/k8s/kubeconfig kubectl --namespace platform port-forward servic
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace platform port-forward service/alertmanager 9093
 ```
 
-Grafana shows `local`, `dev` and `prod` together. The variable Environment at the top of each dashboard picks one: the service overview filters the metrics by their label `namespace`, and the logs and traces by the resource attribute `deployment.environment.name`. All shows every environment. In Compose the metrics have no `namespace`, so the service overview offers only All, and the logs and traces offer `compose`. `make verify STEPS=charts` fails when a dashboard query does not filter by the variable.
+Grafana shows every environment that runs together. The variable Environment at the top of each dashboard picks one: the service overview filters the metrics by their label `namespace`, and the logs and traces by the resource attribute `deployment.environment.name`. All shows every environment. In Compose the metrics have no `namespace`, so the service overview offers only All, and the logs and traces offer `compose`. `make verify STEPS=charts` fails when a dashboard query does not filter by the variable.
 
 ### A database outside the cluster
 
@@ -230,7 +230,7 @@ Each route of `customerSite.merchantRoutes` becomes a match of an `HTTPRoute` of
 
 A `ClientTrafficPolicy` on the listener `web` removes the member header, the service header and the staff header that a client sent and sets the header of `customerSite.siteHeader` before routing and before the token check, so a service tells a request of the customer site from a call of another service, and a token without the claim reaches no service with a member id. `scripts/verify/check-deploy.py` fails when a listener with such a policy lets the staff header or the service header through. The Keycloak paths of both listeners have a `BackendTrafficPolicy` of their own with `connectTimeout`, and the one of `web` also has the limit `all`. They do not share the policy of the API routes, whose 401 override would replace a 401 that Keycloak answers. Decision [0045](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0045-customer-requests-marked-by-the-gateway.md).
 
-The route of each site sets the headers `Content-Security-Policy`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` on every answer of the site. The policy lets a page load and call only its own origin, refuses `<object>`, a `<base>` and a form that posts elsewhere, and forbids every other page to frame it. The partner site may also call the origin of `customerSite.issuer`, where it fetches the tokens of its OIDC sign-in. The Keycloak paths keep the headers that Keycloak sends.
+The route of each site sets the headers `Content-Security-Policy`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Resource-Policy: same-origin` on every answer of the site, and removes the `Server` header of nginx, which named its version. The policy lets a page load and call only its own origin, refuses `<object>`, a `<base>` and a form that posts elsewhere, and forbids every other page to frame it. `Permissions-Policy` turns off the camera, the microphone, the location, the Payment Request API and USB, which no site uses. The OWASP ZAP baseline scan of `make zap` reports a site that loses one of these headers, see [SECURITY.md](../SECURITY.md#stack-findings). The partner site may also call the origin of `customerSite.issuer`, where it fetches the tokens of its OIDC sign-in. The Keycloak paths keep the headers that Keycloak sends.
 
 Each route of `adminConsole.routes` becomes a match of an `HTTPRoute` on the regular expression `/api/<name><path>`. The routes of one role and one service share an `HTTPRoute`, which a `SecurityPolicy` of that role covers: it accepts a token of the staff realm with the audience `jaypay-admin-console` and one of the role's realm roles in `realm_access.roles`, and denies everything else. A `BackendTrafficPolicy` turns the 401 and the 403 of the proxy into the JSON errors the console reads. A path or method without a route falls to the site, whose nginx answers 404 under `/api/` and `/realms/`.
 
@@ -330,16 +330,16 @@ make k8s-admission-check
 make k8s-down
 ```
 
-- `make k8s-up` builds the images with `make images`, runs `make verify STEPS=charts`, and starts the kind cluster `jaypay`, one node that runs in the container `jaypay-control-plane`. Before it creates the cluster it stops when Docker has less than 12 GiB of disk left, because a cluster takes about 10 and kind tells the kubelet not to report a full disk. It writes the cluster's credentials to `build/k8s/kubeconfig`, so the current context of `~/.kube/config` stays as it is. It creates the namespace and the Secret `jaypay` from `infra/docker/.env` of every environment, installs Argo CD and Envoy Gateway, publishes the working tree to the Git repository that Argo CD reads, imports the working tree images into the containerd of the node and applies the `gitops` render. From then on Argo CD deploys everything in `deploy/envs`: `local`, `dev` and `prod`, each in the namespace of its name, and `platform`. The script only waits until every Application is synced to the published commit and healthy, and reports when the dependencies got there. Run it again at any time. It publishes a commit only when the working tree changed, loads only the images that changed and restarts only the workloads that run them.
-- With `K8S_ENV_REPO` and `K8S_ENV_REPO_KEY` set, `dev` and `prod` read the [environment repository](#the-environment-repository) instead of the local mirror.
-- `make k8s-smoke` runs the smoke test against `local`, `dev` and `prod` in turn, or against the environments that `K8S_SMOKE_ENVS` names, such as `K8S_SMOKE_ENVS=dev`. The three use the same ports, so only one is forwarded at a time. For each it forwards `127.0.0.1:8090` and `127.0.0.1:8091` to the gateway of that environment, and runs `scripts/stack/smoke.sh` against `http://localhost:8090` and `http://localhost:8091`. Its last step signs in until the gateway answers 429, and then expects 429 for a sign-up with a query string too. Before and after those sign-ups it reads `envoy_cluster_ratelimit_failure_mode_allowed` of the sign-up route from every proxy through the API server, and passes a run that let more sign-ups through than the limit only when that many calls to the rate limit service failed in between. It also checks that Prometheus scrapes every proxy of the gateway. It also forwards a free local port to the `clickhouse` and `prometheus` Services, so the log, trace and scrape checks run as in Compose, and to `banking-service` and `money-service`, because the saga and Kafka top-ups that the smoke test drives are not on the customer site. It forwards `127.0.0.1:8092` to `keycloak` for the Keycloak admin API. With `SMOKE_STACK=kubernetes` the smoke test counts the log lines of a service since its container in the pod started.
+- `make k8s-up` builds the images with `make images`, runs `make verify STEPS=charts`, and starts the kind cluster `jaypay`, one node that runs in the container `jaypay-control-plane`. Before it creates the cluster it stops when Docker has less than 12 GiB of disk left, because a cluster takes about 10 and kind tells the kubelet not to report a full disk. It writes the cluster's credentials to `build/k8s/kubeconfig`, so the current context of `~/.kube/config` stays as it is. It creates the namespace and the Secret `jaypay` from `infra/docker/.env` of every environment, installs Argo CD and Envoy Gateway, publishes the working tree to the Git repository that Argo CD reads, imports the working tree images into the containerd of the node and applies the `gitops` render. From then on Argo CD deploys `platform` and `local` from `deploy/envs`, each in the namespace of its name. `dev` and `prod` come up only with `K8S_ENV_REPO`, because about 90 pods of three environments passed the CPUs of the Docker VM, [#574](https://github.com/chrysaor/jaypay-rs/issues/574). Without it, `make k8s-up` removes `dev` and `prod` from a cluster that still runs them. `make verify STEPS=charts` renders and checks the values of every environment either way. The script only waits until every Application is synced to the published commit and healthy, and reports when the dependencies got there. Run it again at any time. It publishes a commit only when the working tree changed, loads only the images that changed and restarts only the workloads that run them.
+- With `K8S_ENV_REPO` and `K8S_ENV_REPO_KEY` set, `dev` and `prod` also come up, and read the [environment repository](#the-environment-repository) instead of the local mirror.
+- `make k8s-smoke` runs the smoke test against each environment that runs, `local`, and with `K8S_ENV_REPO` also `dev` and `prod` in turn, or against the environments that `K8S_SMOKE_ENVS` names, such as `K8S_SMOKE_ENVS=dev`. They use the same ports, so only one is forwarded at a time. For each it forwards `127.0.0.1:8090` and `127.0.0.1:8091` to the gateway of that environment, and runs `scripts/stack/smoke.sh` against `http://localhost:8090` and `http://localhost:8091`. Its last step signs in until the gateway answers 429, and then expects 429 for a sign-up with a query string too. Before and after those sign-ups it reads `envoy_cluster_ratelimit_failure_mode_allowed` of the sign-up route from every proxy through the API server, and passes a run that let more sign-ups through than the limit only when that many calls to the rate limit service failed in between. It also checks that Prometheus scrapes every proxy of the gateway. It also forwards a free local port to the `clickhouse` and `prometheus` Services, so the log, trace and scrape checks run as in Compose, and to `banking-service` and `money-service`, because the saga and Kafka top-ups that the smoke test drives are not on the customer site. It forwards `127.0.0.1:8092` to `keycloak` for the Keycloak admin API. With `SMOKE_STACK=kubernetes` the smoke test counts the log lines of a service since its container in the pod started.
 - `make k8s-up` and `make k8s-smoke` end with a line `RESTARTED` for every container that restarted, with the reason and the exit code of its last run and the last five lines of its log, or with `no container restarted`. `scripts/cluster/k8s.sh restarts` prints the same at any time. The Collector restarts while ClickHouse refuses connections, see [Order of the dependencies](#order-of-the-dependencies).
 - `make k8s-gitops-check` proves the GitOps loop on the running cluster. It commits `replicas: 2` for `frontend-web` of `local` to the repository that Argo CD reads and waits until the Deployment runs two pods, without applying anything. It commits the original file back and waits for one pod again. Then it scales `frontend-web` by hand and waits until Argo CD scales it back.
 - `make k8s-policy-check` proves the NetworkPolicies of every environment on the running cluster, one environment after the other. It starts a pod labelled `policy-probe` in the namespace and a pod labelled `frontend-admin` in the namespace `jaypay-policy-probe`, and opens a TCP connection to every port of every Service in the namespace, and to the Valkey of the rate limit service, from those two pods and from one pod of every workload and dependency. It expects a connection to open exactly when a rendered NetworkPolicy admits that caller on that port, and fails on any difference, so every workload but Prometheus must find every `management` port closed. A pod that has neither `nc` nor `bash`, such as the Collector and the Envoy proxy of the gateway, takes an ephemeral container with the BusyBox image of the probe pods, which opens the connections from the network namespace of that pod. The container ends when the connections are done and stays in the pod spec until the pod is recreated. The two probe pods, the gateway and every site in `frontend/apps` must run the check, and it fails when one of them has no running pod, or has no shell and takes no ephemeral container. It deletes the probe pods when it ends.
 - `make k8s-admission-check` proves the [admission policies](#admission-policy) of every environment on the running cluster, and `make k8s-smoke` runs it at its end. It fails when the API server reports a type error in an expression of a policy. Then it sends four pods to the API server with `kubectl apply --dry-run=server`, which runs admission and creates nothing: one that keeps the three rules, one with an image tag and no digest, one that runs as root and one without a memory limit. The first must pass without a warning. Each of the others must set off its own policy and no other: a warning that names the policy while the binding says `Warn`, a refusal once it says `Deny`. It reads the actions from the bindings of the cluster. An environment that reads an environment repository without `admission-policy/` has no policies and is skipped with a line that says so.
 - `make k8s-down` deletes the cluster, everything in it and the published repository.
 
-The node is a container without a CPU or memory limit, so it can take the whole Docker VM. `make k8s-up` limits the containerd of the node to 1048576 open files, because kind sets no limit and a process in a pod would get 1073741816, at which the busybox `nc` of the Prometheus image crashes. The memory limits of the workloads and the dependencies equal their Compose `mem_limit`, and their requests are lower, near what each used after `make smoke`. Each of `local`, `dev` and `prod` requests 5.75 GiB of memory and `platform` 1 GiB. The services and the dependencies of the three environments request 50m of CPU each, because the node idled at about 0.7 of 6 CPUs while the requests of 100m added up to 5.9 CPUs and left a pod unscheduled. Envoy Gateway adds 544 MiB of requests and one proxy per environment. With the node's own pods and kindnet the requests on the node add up to about 17.8 GiB of memory and 4 CPUs. Argo CD sets no requests. Right after `make k8s-up` the node used 6.3 GiB and right after `make k8s-smoke` 6.8 GiB, measured once on 2026-12-02 with every service on its Rust image. The node reports the memory of the whole Docker VM as allocatable, so the scheduler would admit more requests than the node can hold. Check the sum before adding a workload. Do not run the Compose stack at the same time.
+The node is a container without a CPU or memory limit, so it can take the whole Docker VM. `make k8s-up` limits the containerd of the node to 1048576 open files, because kind sets no limit and a process in a pod would get 1073741816, at which the busybox `nc` of the Prometheus image crashes. The memory limits of the workloads and the dependencies equal their Compose `mem_limit`, and their requests are lower, near what each used after `make smoke`. Each of `local`, `dev` and `prod` requests 5.8 GiB of memory and `platform` 1 GiB. The services and the dependencies of the three environments request 50m of CPU each, because the node idled at about 0.7 of 6 CPUs while the requests of 100m added up to 5.9 CPUs and left a pod unscheduled. Envoy Gateway adds 544 MiB of requests and one proxy per environment. With the node's own pods and kindnet the requests on the node add up to about 18 GiB of memory and 4 CPUs. Argo CD sets no requests. Right after `make k8s-up` the node used 6.3 GiB and right after `make k8s-smoke` 6.8 GiB, measured once on 2026-12-02 with every service on its Rust image. The node reports the memory of the whole Docker VM as allocatable, so the scheduler would admit more requests than the node can hold. Check the sum before adding a workload. Do not run the Compose stack at the same time.
 
 A new node pulls eight dependency images from their registries and is loaded with the Grafana image that `make images` built. The node keeps its images in its own containerd and does not see those of the host's Docker, and an image that is saved and imported loses the digest that the dependency images are pinned by. `make k8s-up` starts all eight pulls at once and logs how long each took. The waits time out after `K8S_TIMEOUT` seconds, 1200 by default.
 
@@ -465,7 +465,7 @@ The repository has a directory per environment with the files of `deploy/envs/<e
 dev/
   charts.yaml              chartRevision: the full commit of this repository whose charts dev runs
                            chartVersion: the version under which the registry holds those charts
-  service.yaml             image.tag and image.digests of the eight services
+  service.yaml             image.tag and image.digests of the nine services
   frontend.yaml            image.tag and image.digests of the six sites
   dependency.yaml, gateway.yaml, network-policy.yaml, admission-policy.yaml
   service/, frontend/, dependency/, gateway/, network-policy/, admission-policy/
@@ -481,7 +481,7 @@ The version of an environment is `chartRevision` in `charts.yaml` and the `image
 
 ```yaml
 image:
-  tag: 0.9.0-rc.1a2b3c4
+  tag: 0.18.0-rc.1a2b3c4
   digests:
     banking-service: sha256:6bcf69b6...
     membership-service: sha256:f4a27a88...
@@ -514,16 +514,16 @@ Deploy a release candidate to `dev`:
 
 ```sh
 git clone git@github.com:<owner>/<environment-repository>.git ../environments
-git -C ../environments switch -c dev-0.9.0-rc.1a2b3c4
-make deploy-dev ENV_REPO_DIR=../environments FROM=0.9.0-rc.1a2b3c4
+git -C ../environments switch -c dev-0.18.0-rc.1a2b3c4
+make deploy-dev ENV_REPO_DIR=../environments FROM=0.18.0-rc.1a2b3c4
 git -C ../environments diff
-git -C ../environments commit -am "Deploy 0.9.0-rc.1a2b3c4 to dev"
+git -C ../environments commit -am "Deploy 0.18.0-rc.1a2b3c4 to dev"
 git -C ../environments push -u origin HEAD
-(cd ../environments && gh pr create --title "Deploy 0.9.0-rc.1a2b3c4 to dev" --body-file "$OLDPWD/build/promotion/dev.md")
+(cd ../environments && gh pr create --title "Deploy 0.18.0-rc.1a2b3c4 to dev" --body-file "$OLDPWD/build/promotion/dev.md")
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make deploy-dev` reads the digest of the image list of every workload of `dev` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `dev/service.yaml` and `dev/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It sets `chartVersion` to the candidate when the registry holds a chart of that version for every directory of `dev`, and removes it otherwise and with `CHART_REVISION`. It then writes `build/promotion/dev.md`, which lists each image with its digest and platforms, each chart with its version and digest, and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e`, `make push-manifest` or `make push-charts`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, the registry lacks a chart of the candidate, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
+`make deploy-dev` reads the digest of the image list of every workload of `dev` from the registry, anonymously, and fails before it writes anything when one is missing or has no attestation of its provenance from `release.yml` of this repository, which it checks with `gh attestation verify`. It sets `image.tag` and `image.digests` in `dev/service.yaml` and `dev/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It sets `chartVersion` to the candidate when the registry holds a chart of that version for every directory of `dev`, and removes it otherwise and with `CHART_REVISION`. It then writes `build/promotion/dev.md`, which lists each image with its digest and platforms, each chart with its version and digest, and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e`, `make push-manifest` or `make push-charts`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, the registry lacks a chart of the candidate, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
 
 After the merge, in this repository with the two variables set, wait until `dev` runs it and test it:
 
@@ -537,22 +537,22 @@ Promote what `dev` runs to `prod` with a pull request that copies the chart revi
 
 ```sh
 git -C ../environments switch main && git -C ../environments pull --ff-only
-git -C ../environments switch -c prod-0.9.0-rc.1a2b3c4
+git -C ../environments switch -c prod-0.18.0-rc.1a2b3c4
 make promote-prod ENV_REPO_DIR=../environments
 git -C ../environments diff --stat
-git -C ../environments commit -am "Promote 0.9.0-rc.1a2b3c4 to prod"
+git -C ../environments commit -am "Promote 0.18.0-rc.1a2b3c4 to prod"
 git -C ../environments push -u origin HEAD
-(cd ../environments && gh pr create --title "Promote 0.9.0-rc.1a2b3c4 to prod" --body-file "$OLDPWD/build/promotion/prod.md")
+(cd ../environments && gh pr create --title "Promote 0.18.0-rc.1a2b3c4 to prod" --body-file "$OLDPWD/build/promotion/prod.md")
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make promote-prod` fails when `dev` pins no digest for a workload of `prod`, and writes `build/promotion/prod.md` from the same release run. It copies from `dev` while `staging` is empty. Once `staging` runs, it becomes the step between the two.
+`make promote-prod` fails when `dev` pins no digest for a workload of `prod` or a digest has no attestation of its provenance, and writes `build/promotion/prod.md` from the same release run. It copies from `dev` while `staging` is empty. Once `staging` runs, it becomes the step between the two.
 
 Roll back with a pull request that reverts the merge commit of the deployment:
 
 ```sh
 git -C ../environments switch main && git -C ../environments pull --ff-only
-git -C ../environments switch -c revert-dev-0.9.0-rc.1a2b3c4
+git -C ../environments switch -c revert-dev-0.18.0-rc.1a2b3c4
 git -C ../environments revert --no-edit -m 1 <merge commit of the deployment>
 git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr create --fill)

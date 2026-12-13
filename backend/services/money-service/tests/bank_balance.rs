@@ -116,6 +116,8 @@ impl Books {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         let metrics = Metrics::default();
@@ -642,6 +644,44 @@ async fn a_comparison_adds_what_came_since_the_sum_of_the_one_before_and_does_no
             ("2026-01-09 15:00:00+00".to_owned(), 1300, 300)
         ]
     );
+}
+
+#[tokio::test]
+async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_whatever_its_key() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 700, [0, 0, 700], [0, 0]));
+    books
+        .booked_into_the_bank("order-1-held", "2026-01-05T10:00:00Z", 500)
+        .await;
+    books
+        .entry(
+            "adjustment:0f8b",
+            "2026-01-05T11:00:00Z",
+            &[("BANK", "", 200), ("RECHARGE_SUSPENSE", "recharge-1", -200)],
+        )
+        .await;
+    books
+        .entry(
+            "held:recharge-3",
+            "2026-01-06T10:00:00Z",
+            &[("BANK", "", 300), ("RECHARGE_SUSPENSE", "recharge-3", -300)],
+        )
+        .await;
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "EXPLAINED", "{compared:?}");
+    assert_eq!(compared[0]["ledgerBalance"], 1000);
+    let held: Vec<i64> = sqlx::query_scalar(
+        "SELECT recharges_held_summed FROM bank_balance_comparison WHERE summed_until IS NOT NULL",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(held, [300]);
 }
 
 #[tokio::test]

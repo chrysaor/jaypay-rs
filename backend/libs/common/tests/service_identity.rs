@@ -744,6 +744,7 @@ fn every_listed_caller_is_a_service_that_calls_and_no_route_lists_the_gateway() 
         "money-query-service",
         "payment-service",
         "remittance-service",
+        "wallet-service",
     ];
 
     assert!(!callers.is_empty());

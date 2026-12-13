@@ -12,7 +12,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | --- | --- | --- | --- | --- |
 | `ACCOUNTS_NOT_AVAILABLE` | 503 | membership-service | The sign-in service could not be reached, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `ACCOUNTS_REFUSE_THE_SERVICE` | 500 | membership-service | The sign-in service refused membership-service, so nothing changed. An operator has to fix the client of membership-service in Keycloak first. | Report it. The request fails until an operator changes the service. |
-| `ACCOUNT_BALANCE_NOT_DIFFERENT` | 409 | money-service | The balance row of that account is equal to the sum of its lines. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
+| `ACCOUNT_BALANCE_NOT_DIFFERENT` | 409 | money-service | The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
 | `ACCOUNT_NOT_CONFIRMED` | 503 | membership-service | The sign-in service did not answer in time, so it is not known whether it took the request. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `ACCOUNT_REFUSED` | 400 | membership-service | The account was refused. Check the email address. | Change the request. The same request gets the same answer. |
 | `ACTION_DOES_NOT_FIT` | 409 | remittance-service | This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is. Only a transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid. A refunded remittance the bank paid after a person closed it is only acknowledged. Only a refund that money-service refuses is closed as a refused refund. | Read the record again before another attempt. Nothing changed. |
@@ -26,6 +26,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `APPROVAL_NOT_WAITING` | 409 | every service | This request no longer waits for approval, so nothing changed. Read it again to see how it ended. | Read the record again before another attempt. Nothing changed. |
 | `APPROVAL_OF_OWN_REQUEST` | 403 | every service | Nobody approves or refuses their own request. Ask another staff member, or cancel it. | Do not send it again as the same caller. |
 | `BANK_ACCOUNT_NOT_CONFIRMED` | 503 | remittance-service | The bank account could not be checked, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `BANK_ACCOUNT_NOT_FOUND` | 404 | banking-service | No bank account is registered for the member …. | Check the id. |
+| `BANK_ACCOUNT_REFUSED` | 400 | banking-service | The bank does not know this account, so nothing was registered. | Change the request. The same request gets the same answer. |
 | `BANK_ANSWERED` | 409 | payment-service | The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed. | Read the record again before another attempt. Nothing changed. |
 | `BANK_ANSWER_UNKNOWN` | 409 | remittance-service | The bank still processes the transfer, or the inquiry did not reach it, so the sender is not refunded. The sweep asks the bank again, and the review list says what it answered. | Read the record again before another attempt. Nothing changed. |
 | `BANK_CLAIM_ANSWERED_OTHERWISE` | 409 | money-service | The claim was already answered as …, so nothing changed. | Read the record again before another attempt. Nothing changed. |
@@ -35,6 +37,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CANCEL_BY_ANOTHER` | 403 | every service | Only the staff member who made the request cancels it. Refuse it instead. | Do not send it again as the same caller. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
 | `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
+| `COMMANDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that sends commands to the ledger asks for their results. | Do not send it again as the same caller. |
+| `COMMAND_OF_ANOTHER_CALLER` | 403 | money-service | Another caller sent this command. A service asks only for the results of its own commands. | Do not send it again as the same caller. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -47,9 +51,20 @@ Send a request that moves money again under the same request id. A repeat then m
 | `EMAIL_MALFORMED` | 400 | membership-service | Send an email address of the form name@example.com. | Change the request. The same request gets the same answer. |
 | `EMAIL_REQUIRED` | 400 | membership-service | Send an email address that is not blank. | Change the request. The same request gets the same answer. |
 | `EMAIL_TAKEN` | 409 | membership-service | An account with this email address exists. Sign in with it. | Read the record again before another attempt. Nothing changed. |
+| `ENTRY_NOT_POSTABLE` | 500, 503 | money-service, remittance-service | money-service with 500: the entry … cannot be posted: …. Nothing was recorded, and the same request fails the same way. The answer carries `entryKey`, when the entry has one, and `reason`. remittance-service with 503: closing a refused refund met the same answer from money-service, so nothing changed. | Do not send it again. It is a defect of the service, or with `KEY_OF_ANOTHER_ENTRY` an entry under the same key that another request posted: report the entry key. A debit or a credit of payment-service or remittance-service is voided under its request id and the void decides how it ends. A payout, a refund of a payment and a refund of a remittance wait for a person, see [flow-states](flow-states.md). Close the refused refund again once the defect is fixed. |
+| `ENTRY_NOT_POSTED_CLOSED` | 409 | money-service | A staff member closed it before. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
+| `ENTRY_NOT_POSTED_NOT_FOUND` | 404 | money-service | No entry that was not posted has that id. | Check the id. |
 | `EVIDENCE_REQUIRED` | 400 | banking-service, money-service | Send in reference where the evidence of this resolution is kept, 1 to 200 characters. | Change the request. The same request gets the same answer. |
 | `EXPORT_TOO_LARGE` | 400 | payment-service | The filter selects … rows and an export holds at most …. Narrow the filter and export again. | Change the request. The same request gets the same answer. |
 | `FLOW_NOT_FOUND` | 404 | event-flow-service | No flow has this type and id. | Check the id. |
+| `HOLDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that may hold money opens, captures or releases a hold. | Do not send it again as the same caller. |
+| `HOLDS_NOT_OPEN` | 409 | money-service | This service does not open holds yet. Every instance must first run a release that leaves held money alone. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_KEY_REUSED` | 409 | money-service | This holdKey was already used for a different hold. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_NOT_CAPTURABLE` | 409 | money-service | A hold on … is released or expires and is not captured. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_NOT_FOUND` | 404 | money-service | No hold has that key. | Check the id. |
+| `HOLD_NOT_OPEN` | 409 | money-service | The hold is … and is not …. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_NOT_PAST_ITS_TIME` | 409 | money-service | The hold expires at … and its service can still capture it. It is not released. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_PAST_ITS_TIME` | 409 | money-service | The hold expired at … and is not captured. Hold the money again. | Read the record again before another attempt. Nothing changed. |
 | `IDEMPOTENCY_KEY_REQUIRED` | 400 | payment-service | Send an Idempotency-Key header of 1 to 255 visible characters, the same for each try of one refund. | Change the request. The same request gets the same answer. |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | payment-service | This Idempotency-Key was sent with another refund. Send a new key for a new refund. | Read the record again before another attempt. Nothing changed. |
 | `INVALID_ACCOUNT_OF_OPEN_ITEMS` | 400 | money-service | Send account once, as BANK_TRANSFER_CLEARING, DIRECT_TOP_UP_CLEARING or RECHARGE_SUSPENSE. | Change the request. The same request gets the same answer. |
@@ -62,13 +77,15 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_APPROVAL_STATUS` | 400 | every service, payment-service | Send the status WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED or OVERTAKEN, or none for the open requests. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ACCOUNT` | 400 | banking-service, remittance-service | Send the bank name and account number of the … account. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ANSWER` | 400 | money-service | Send bankPaid true when the bank paid the transfer, false when it did not. | Change the request. The same request gets the same answer. |
+| `INVALID_COMMAND_IDENTITY` | 400 | money-service | Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to … letters, digits, '-', '_' or ':'. | Change the request. The same request gets the same answer. |
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
 | `INVALID_EXPECTED_REFUNDABLE_AMOUNT` | 400 | payment-service | Send the expectedRefundableAmount as a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE` | 400 | money-service | Send a fee that is a whole number from 0 to …, or no fee. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE_RATE` | 400 | payment-service | Send a feeRateBasisPoints that is a whole number from 0 to 1000. | Change the request. The same request gets the same answer. |
 | `INVALID_FLOW_TYPE` | 400 | event-flow-service | Ask for one of the flow types [RECHARGE, REMITTANCE, PAYMENT, SETTLEMENT], or for none. | Change the request. The same request gets the same answer. |
-| `INVALID_MEMBERSHIP_ID` | 400 | money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
+| `INVALID_HOLD` | 400 | money-service | Send a holdKey of 1 to … letters, digits, '-' or '_', the accountType WALLET with the member number or MERCHANT_PAYABLES with the merchant number as accountOwner, without leading zeros, an amount from 1 to …, expiresInSeconds from 1 to …, and for a WALLET counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. A hold on MERCHANT_PAYABLES has no counterLines. | Change the request. The same request gets the same answer. |
+| `INVALID_MEMBERSHIP_ID` | 400 | banking-service, money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMO` | 400 | payment-service | Send a memo of at most 500 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT` | 400 | payment-service | merchantId is the whole member number of a merchant. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT_ID` | 400 | payment-service | Send the merchantId as the member number of a corporate member. | Change the request. The same request gets the same answer. |
@@ -77,6 +94,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_ORDER` | 400 | shop-server | An order holds products of the shop, each once, in a quantity from 1 to 20. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_ID` | 400 | payment-service | Send an orderId of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_NAME` | 400 | payment-service | Send an orderName of 1 to 100 characters. | Change the request. The same request gets the same answer. |
+| `INVALID_OWNER_OF_HOLDS` | 400 | money-service | Send accountOwner once, as the number of a member or of a merchant, or not at all. / Send accountType once, as WALLET or MERCHANT_PAYABLES, or not at all. | Change the request. The same request gets the same answer. |
 | `INVALID_PAGE` | 400 | every service, money-service, payment-service | Send size as a whole number from 1 to 200 and before as the nextBefore of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYER` | 400 | payment-service | Send the membershipId as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYMENT_ID` | 400 | money-service, payment-service | Send the paymentId as a payment number. | Change the request. The same request gets the same answer. |
@@ -94,13 +112,18 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_SENDER` | 400 | remittance-service | The sending member does not exist or is not valid. | Change the request. The same request gets the same answer. |
 | `INVALID_STATE` | 400 | banking-service, money-service | Send state as unresolved, the default, or all. | Change the request. The same request gets the same answer. |
 | `INVALID_STATUS` | 400 | event-flow-service | Ask for the status IN_PROGRESS, SUCCEEDED or FAILED, or for none. | Change the request. The same request gets the same answer. |
+| `INVALID_TOP_UP_STEP` | 400 | money-service | Send held as REFUSED_CHARGE or REFUND_UNCONFIRMED to hold, to release, or to credit from a hold, and no held to credit or to void a pending top-up. | Fix the body and send it again. |
+| `INVALID_WALLET_TO_RECOUNT` | 400 | money-service | Send the membershipId of the wallet, as a string of digits without leading zeros. | Change the request. The same request gets the same answer. |
 | `INVALID_WEBHOOK_URL` | 400 | payment-service | Send url as an https URL of at most 2048 characters without a user name or password. | Change the request. The same request gets the same answer. |
 | `LEDGER_NOT_CONFIRMED` | 503 | remittance-service | The ledger did not confirm the transfer, so the remittance is not closed as paid. Close it again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `LEDGER_NOT_READ` | 503 | payment-service | The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `MEMBERSHIP_ID_MISMATCH` | 400 | membership-service | The body names another membership than the path. Send the id of the path, or none. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_ID_REQUIRED` | 400 | membership-service | Send the id of the membership to change. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_MUST_STAY_VALID` | 400 | membership-service | A membership cannot be made invalid, so nothing changed. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_NOT_CONFIRMED` | 503 | banking-service, money-service, payment-service, remittance-service | The member could not be checked, so nothing was registered. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
-| `MEMBERSHIP_NOT_FOUND` | 404 | membership-service | No membership has the id …. | Check the id. |
+| `MEMBERSHIP_NOT_FOUND` | 404 | banking-service, membership-service | No membership has the id …. | Check the id. |
+| `MEMBERSHIP_NOT_VALID` | 409 | banking-service | The member is not valid, so nothing was registered. | Read the record again before another attempt. Nothing changed. |
+| `MERCHANT_MONEY_HELD` | 409 | money-service | The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded. / The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded. / The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `MERCHANT_NOT_FOUND` | 404 | payment-service | The merchantId names no merchant. | Check the id. |
 | `MERCHANT_SUSPENDED` | 400 | payment-service | The merchant is switched off and takes no payments. | Change the request. The same request gets the same answer. |
 | `MESSAGE_BEING_SENT` | 409 | money-service | A sender has this message right now, so it was not cancelled. Send the request again in a minute. | Read the record again before another attempt. Nothing changed. |
@@ -111,6 +134,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MONEY_SUM_NOT_CONFIRMED` | 503 | money-aggregation-service | A service the sum is read from did not answer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `NAME_REQUIRED` | 400 | membership-service | Send a name that is not blank. | Change the request. The same request gets the same answer. |
 | `NAME_TOO_LONG` | 400 | membership-service | Send a name of at most 255 characters. | Change the request. The same request gets the same answer. |
+| `NOT_ENOUGH_AVAILABLE` | 409 | money-service | The account has less available than the amount: its balance less what its open holds set aside. | Read the record again before another attempt. Nothing changed. |
 | `NOT_IN_REVIEW` | 409 | money-service, payment-service, remittance-service | No top-up with this requestId waits for review, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_REFUNDABLE` | 409 | money-service | The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_THE_AMOUNT_OF_THE_PAYOUT` | 409 | money-service | The amount is not what the payout of this payment sent to the bank. | Read the record again before another attempt. Nothing changed. |
@@ -172,6 +196,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REMITTANCE_ARRIVED` | 409 | remittance-service | The money already arrived at the receiver, so the sender is not refunded. The remittance is completed now. | Read the record again before another attempt. Nothing changed. |
 | `REMITTANCE_NOT_CONFIRMED` | 503 | remittance-service | The wallet did not confirm the remittance. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `REQUEST_ID_REUSED` | 409 | banking-service, money-service, payment-service, remittance-service | This requestId was already used for a different transfer. | Read the record again before another attempt. Nothing changed. |
+| `RESERVED_LESS_THAN_THE_HOLD` | 409 | money-service | The wallet reserves … and the hold sets aside …. Count what the wallet reserves again, then release the hold. / The account reserves … and the hold sets aside …. Count the balance row of the account again, then release the hold. | Read the record again before another attempt. Nothing changed. |
+| `RESERVED_NOT_DIFFERENT` | 409 | money-service | The wallet reserves what its open holds set aside. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
 | `REVIEW_OUTCOME_UNKNOWN` | 400 | money-service | Send the outcome REFUNDED, when the bank refunded the charge or never made it, or CHARGED, when the bank kept it. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_CODE_UNKNOWN` | 400 | every service | Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_REQUIRED` | 400 | every service | Send the reason for this action, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
@@ -200,14 +226,22 @@ Send a request that moves money again under the same request id. A repeat then m
 | `STATISTICS_UNIT_UNKNOWN` | 400 | payment-service | Send unit once, as DAY, WEEK or MONTH. | Change the request. The same request gets the same answer. |
 | `TIME_ZONE_UNKNOWN` | 400 | payment-service | Send timeZone once, as an IANA time zone name such as Asia/Seoul or UTC. | Change the request. The same request gets the same answer. |
 | `TOO_MANY_WEBHOOK_ENDPOINTS` | 409 | payment-service | A merchant has at most … enabled webhook endpoints. Disable one first. | Read the record again before another attempt. Nothing changed. |
+| `TOP_UPS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only the service that runs top-ups moves the ledger for one or asks for one. | Do not send it again as the same caller. |
+| `TOP_UPS_NOT_OPEN` | 409 | money-service | This service does not take the steps of a top-up from another service yet. Its own saga runs every top-up until the saga moves to wallet-service. | Do not send it again until the operator opens the steps. |
 | `TOP_UP_HAS_NO_DEADLINE` | 409 | money-service | The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `TOP_UP_IN_REVIEW` | 409 | money-service | The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged. | Do not send it again. A person settles it through the review of the recharge. |
+| `TOP_UP_NOT_FOUND` | 404 | money-service | The ledger has no top-up with that requestId. | Check the id. A credit, a void or the hold of a refused charge takes a top-up the ledger has not seen. |
+| `TOP_UP_OPENED_ELSEWHERE` | 409 | money-service | Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged. | Do not send it again with this requestId. |
+| `TOP_UP_STEP_REFUSED` | 409 | money-service | The top-up is in a state this step does not follow, and the ledger is unchanged. | Read the status in the answer and take the step that follows it. |
 | `TRANSFER_NEVER_SENT` | 409 | remittance-service | banking-service has no record of the transfer, so it never reached the bank and the remittance is not closed as paid. The sweep sends the transfer under the same request id. | Read the record again before another attempt. Nothing changed. |
 | `TRANSFER_NOT_CANCELLED` | 503 | payment-service | banking-service could not cancel the transfer of the payout or close it as not paid, so nothing was closed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `TRANSFER_NOT_CONFIRMED` | 503 | banking-service | The bank did not confirm the transfer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `UNPAID_REASON_UNKNOWN` | 400 | payment-service | Send reason as one of the reasons the list of the unpaid payments answers, or leave it out for every reason. | Change the request. The same request gets the same answer. |
+| `VALID_REQUIRED` | 400 | banking-service | Send valid as true or false. | Change the request. The same request gets the same answer. |
 | `VIEW_NOT_OPEN` | 403 | payment-service | Your settlement role or your groups do not open this view of the settlement site. | Do not send it again as the same caller. |
 | `VIEW_NOT_REGISTERED` | 403 | payment-service | No view of the settlement site holds this route, so nobody may call it. | Do not send it again as the same caller. |
 | `VOID_NOT_CONFIRMED` | 503 | payment-service, remittance-service | money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `WALLET_NOT_FOUND` | 404 | money-service | That member has no wallet. | Check the id. |
 | `WEBHOOK_DELIVERY_NOT_FOUND` | 404 | payment-service | No webhook delivery of the merchant has this id. | Check the id. |
 | `WEBHOOK_DELIVERY_PENDING` | 409 | payment-service | The delivery is still tried. Resend it after it succeeds or fails. | Read the record again before another attempt. Nothing changed. |
 | `WEBHOOK_ENDPOINT_DISABLED` | 409 | payment-service | The webhook endpoint is disabled. Add a new endpoint instead. | Read the record again before another attempt. Nothing changed. |
@@ -227,4 +261,4 @@ The gateway answers these itself, before a request reaches a service.
 ## Answers without a code of this page
 
 - A refund that was refused answers 409 with the reason of the refusal as `error` and the refund in the body. [Refund](flow-states.md#refund) lists the reasons.
-- A path no route holds, a content type that is not JSON and a failure nobody expected answer 404, 415 and 500 in the error body of the Java version 0.9.0, with `timestamp`, `status`, `error` and `path`.
+- A path no route holds, a content type that is not JSON and a failure nobody expected answer 404, 415 and 500 in an error body of their own, with `timestamp`, `status`, `error` and `path`.

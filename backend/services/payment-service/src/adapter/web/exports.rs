@@ -184,6 +184,7 @@ const REFUNDS: Export = Export {
         "ledgerEntryKey",
         "requestedAt",
         "concludedAt",
+        "ledgerDefectAt",
         "orderId",
     ],
 };

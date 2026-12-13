@@ -1,0 +1,28 @@
+name: Closed issues
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [develop, 'release/**']
+
+permissions:
+  contents: read
+
+jobs:
+  close:
+    if: github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - if: hashFiles('scripts/verify/closed_issues.py') != ''
+        run: python3 scripts/verify/closed_issues.py "$GITHUB_REPOSITORY" "$NUMBER"
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}

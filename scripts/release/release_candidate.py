@@ -50,23 +50,79 @@ def resolve(ref_type, ref_name):
     return {"version": version, "image-tag": ref_name, "candidate-tag": candidate_tag(version, tested_commit(head))}
 
 
+def platforms_of(ref, manifest):
+    found = {
+        entry["platform"]["architecture"]: entry["digest"]
+        for entry in manifest.get("manifests", [])
+        if entry.get("platform", {}).get("os") == "linux"
+    }
+    if not found:
+        raise ReleaseError(f"{ref} is no list of images for platforms")
+    return found
+
+
 class Buildx:
-    def digest(self, ref):
+    def manifest(self, ref):
         result = subprocess.run(
             ["docker", "buildx", "imagetools", "inspect", "--format", "{{json .Manifest}}", ref],
             capture_output=True, text=True,
         )
         if result.returncode != 0:
             raise ReleaseError(f"cannot read {ref}: {result.stderr.strip()}")
-        return json.loads(result.stdout)["digest"]
+        return json.loads(result.stdout)
+
+    def digest(self, ref):
+        return self.manifest(ref)["digest"]
+
+    def platforms(self, ref):
+        return platforms_of(ref, self.manifest(ref))
 
     def tag(self, source, target):
         subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", target, source], check=True)
 
 
-def promote(registry, candidate, tag, names, images):
-    digests = {f"{registry}/jaypay-rs-{name}": images.digest(f"{registry}/jaypay-rs-{name}:{candidate}") for name in names}
-    for repository, digest in digests.items():
+class Attestations:
+    PROVENANCE = "https://slsa.dev/provenance/v1"
+    WORKFLOW = ".github/workflows/release.yml"
+
+    def __init__(self, source):
+        self.source = source
+
+    def verify(self, repository, digest):
+        result = subprocess.run(
+            [
+                "gh", "attestation", "verify", f"oci://{repository}@{digest}",
+                "--repo", self.source,
+                "--signer-workflow", f"{self.source}/{self.WORKFLOW}",
+                "--predicate-type", self.PROVENANCE,
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise ReleaseError(
+                f"{repository}@{digest} has no provenance from {self.WORKFLOW} of {self.source}: {result.stderr.strip()}"
+            )
+
+
+def digests(registry, tag, names, images):
+    return {name: images.digest(f"{registry}/jaypay-rs-{name}:{tag}") for name in names}
+
+
+def subjects(registry, tag, names, images):
+    return [
+        {
+            "image": name, "name": f"{registry}/jaypay-rs-{name}", "digest": digest,
+            "platforms": images.platforms(f"{registry}/jaypay-rs-{name}@{digest}"),
+        }
+        for name, digest in digests(registry, tag, names, images).items()
+    ]
+
+
+def promote(registry, candidate, tag, names, images, provenance):
+    candidates = {f"{registry}/jaypay-rs-{name}": digest for name, digest in digests(registry, candidate, names, images).items()}
+    for repository, digest in candidates.items():
+        provenance.verify(repository, digest)
+    for repository, digest in candidates.items():
         images.tag(f"{repository}@{digest}", f"{repository}:{tag}")
         published = images.digest(f"{repository}:{tag}")
         if published != digest:
@@ -79,12 +135,15 @@ def main(argv):
         if argv[:1] == ["resolve"] and len(argv) == 3:
             for key, value in resolve(argv[1], argv[2]).items():
                 print(f"{key}={value}")
-        elif argv[:1] == ["promote"] and len(argv) >= 5:
-            promote(argv[1], argv[2], argv[3], argv[4:], Buildx())
+        elif argv[:1] == ["subjects"] and len(argv) >= 4:
+            print(f"subjects={json.dumps(subjects(argv[1], argv[2], argv[3:], Buildx()))}")
+        elif argv[:1] == ["promote"] and len(argv) >= 6:
+            promote(argv[1], argv[3], argv[4], argv[5:], Buildx(), Attestations(argv[2]))
         else:
             print(
                 "usage: release_candidate.py resolve <ref type> <ref name>\n"
-                "       release_candidate.py promote <registry> <candidate tag> <tag> <image>...",
+                "       release_candidate.py subjects <registry> <tag> <image>...\n"
+                "       release_candidate.py promote <registry> <source repository> <candidate tag> <tag> <image>...",
                 file=sys.stderr,
             )
             return 2

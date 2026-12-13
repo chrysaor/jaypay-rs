@@ -7,10 +7,10 @@ Everything runs from the repository root through `make`. You need Docker, rustup
 One maintainer develops JayPay with coding agents. The agents follow the rules in [CLAUDE.md](CLAUDE.md), and the maintainer decides what to build, answers the open decisions and confirms every release.
 
 - Every change starts from an issue. An agent branches from `develop`, writes the failing test first, and opens a pull request that names the issue.
-- `make verify` is the one gate. Agents run it before they report work as done, and CI runs the same target on every pull request.
+- `make verify` is the one gate, and CI runs every step of it on every pull request. Work is done once every step passed in CI. An agent runs the affected scope before a push and leaves the whole gate to CI, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs).
 - On every push to `develop` and to a release branch, CI also starts the Compose stack and runs `make smoke`, and `release.yml` publishes images only after that smoke passed.
 - An agent merges its pull request into `develop` once CI passes. Merging into `master` and tagging a release need the maintainer's confirmation every time.
-- A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `develop` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records of the Java version are in its [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
+- A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `develop` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records from before this repository are in the [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
 
 ## Commands and layout
 
@@ -19,9 +19,10 @@ Every command runs from the repository root. Run `make` to list all of them.
 | Command | What it does |
 | --- | --- |
 | `make build`, `make test` | Builds and tests the Cargo workspace in `backend/` and the frontend |
-| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
+| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend`. `make verify STEPS="docs backend"` runs only the named steps. Out of CI the `backend` step tests only the affected crates, `VERIFY_BACKEND=all` all of them |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
+| `make zap` | Runs the OWASP ZAP baseline scan on the six sites of the running stack and fails on a finding that `zap-baseline.json` does not accept, see [SECURITY.md](SECURITY.md#stack-findings) |
 | `make coverage` | Prints the line coverage of the frontend tests |
 | `make scan`, `make scan-images`, `make scan-third-party-images` | Runs the Trivy and gitleaks scans, the Trivy image scan of the images this repository builds, or of the third-party images the stacks run, see [SECURITY.md](SECURITY.md#image-findings) |
 | `make lock` | Refreshes `backend/Cargo.lock` and `frontend/package-lock.json` after a version change |
@@ -33,7 +34,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the nine services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |
@@ -76,17 +77,17 @@ Who merges:
 ## Making a change
 
 1. Open an issue, or pick one. A new issue gets at least one label (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`) and the milestone of the release it targets.
-2. `git switch -c feature/<issue>-<short-name> origin/develop`
+2. `gh issue develop <issue> --name feature/<issue>-<short-name> --base develop`, which makes the branch and shows it on the issue, then `git fetch` and `git switch feature/<issue>-<short-name>`
 3. Write a failing test, then make it pass.
-4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the Java version's records](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
-5. `make verify`. It runs every check CI runs and prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
-6. Open a PR against `develop` with the template filled in and `Closes #<issue>`.
-7. Merge after CI passes.
-8. Close the issue. `Closes` only fires on `master`, so merging into `develop` leaves it open.
+4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the records of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
+5. Run the affected scope, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs). `make verify` prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
+6. Open a PR against `develop` as a draft with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
+7. Once every check passes, mark the PR ready, which starts the Codex review, answer the review and merge.
+8. `.github/workflows/closed-issues.yml` closes the issue the PR names with `Closes #<issue>`, `Fixes #<issue>` or `Resolves #<issue>` and says in a comment which PR closed it, because GitHub closes an issue only for a PR into `master`. A PR that is one of several for an issue says `Part of #<issue>`, which closes nothing. Closed means that the code is merged, and the milestone says which release holds it.
 
 ## Schema changes
 
-A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md).
+A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md).
 
 The application goes back, the database only goes forward. A change that reached a database is never reverted: dropped data does not return, and data written since would be lost. When a release fails, the previous application version runs again on the schema as it is. A wrong schema change is corrected by a new change.
 
@@ -109,7 +110,7 @@ Restoring a database to an earlier state is a matter of backup and recovery. The
 
 ### Migrations
 
-A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. The crate `outlast` holds the SQL of its tables as `MIGRATIONS`, and the migration files of a service hold the same text, which tests compare.
+A service changes its schema with numbered migration files that it runs when it starts. A service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. The first migration of a service creates its whole schema. In seven services it is named `0001_schema_of_java_0_9_0.sql`, and it keeps that name because a released migration does not change. The crate `outlast` holds the SQL of its tables as `MIGRATIONS`, and the migration files of a service hold the same text, which tests compare.
 
 The rules per stage:
 
@@ -162,17 +163,6 @@ A change that needs no entry, such as a typo, a CI internal or a test-only chang
 
 The `changelog` step of `make verify` checks the format. On a PR into `develop`, CI also sets `CHANGELOG_BASE=origin/develop`, and the step then fails unless the branch adds a line to Unreleased, adds a version section (a release merged back), or has a commit with that trailer. Run `CHANGELOG_BASE=origin/develop make verify STEPS=changelog` to check a branch before you push it. Dependabot PRs and PRs into `master` skip this check.
 
-## Releasing
-
-1. `make release-branch VERSION=X.Y.Z`, then `git push -u origin release/X.Y.Z`. It stops before it does anything when the working tree or the index holds uncommitted changes, which would end up in the release commit, and it fails when Unreleased is empty. Otherwise the branch starts with one commit, `chore: release X.Y.Z`, that turns Unreleased into `## [X.Y.Z] - <today>` with an empty Unreleased above it.
-2. On the release branch, drop `(unreleased)` from the decision records of the release and from the index in `docs/decisions/README.md`. `make release-branch` does not change these files. Commit and push.
-3. Each push to the release branch runs `release.yml`. It runs the smoke of `smoke.yml` against the Compose stack, verifies, builds every image of this repository for `linux/amd64` and `linux/arm64` on a runner of each architecture, fails on HIGH or CRITICAL findings in either, and only once the smoke passed publishes `ghcr.io/chrysaor/jaypay-rs-<name>:X.Y.Z-rc.<sha>` as an image list of the two. The images of one architecture stay in the registry as `X.Y.Z-rc.<sha>-amd64` and `X.Y.Z-rc.<sha>-arm64`. Deploy the candidate and check it.
-4. Open a PR from `release/X.Y.Z` into `master`, and merge it once the owner confirms.
-5. After the merge, and with the owner's confirmation, tag the merge commit and push the tag:
-   `git tag vX.Y.Z <merge-commit> && git push origin vX.Y.Z`
-   `release.yml` builds nothing. `scripts/release/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks. `make promote` then gives `ghcr.io/chrysaor/jaypay-rs-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
-6. Merge `release/X.Y.Z` back into `develop`.
-
 ## Running locally
 
 ```
@@ -184,7 +174,7 @@ make down
 
 | Command | What it does |
 | --- | --- |
-| `make images` | Builds the eight services, the three sites and the gateway |
+| `make images` | Builds the nine services, the three sites and the gateway |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy. `make up STACK=top-up` starts only the workloads the top-ups of `make load` use, see [docs/load.md](docs/load.md) |
 | `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/stack/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
 | `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure |
@@ -192,13 +182,25 @@ make down
 
 You need Docker and Python 3. Building and testing the backend needs rustup, which installs the toolchain that `backend/rust-toolchain.toml` pins. Node 24 or newer is needed only to build and test the frontend outside Docker. The admin console asks for a staff account. The first `make up` creates an admin, an operator and a viewer in the Keycloak realm `staff` from `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in `infra/docker/.env`. The customer site asks for a customer account. Sign in with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. [infra/docker/README.md](infra/docker/README.md) lists every other address, every key of that file, what the seed holds and what the smoke test checks step by step.
 
-The first `make up` writes `infra/docker/.env` with random secrets. `make smoke` drives the running stack end to end, and `make e2e` drives the three sites of the running stack in a browser and deletes the accounts it signed up from the Keycloak realms `customer` and `partner` when it ends. CI runs the same targets in `smoke.yml` on every push to `develop` and in `release.yml` on every push to a release branch, but not on pull requests, and uploads the service logs with the values of `.env` redacted when the smoke fails.
+The first `make up` writes `infra/docker/.env` with random secrets. `make smoke` drives the running stack end to end, and `make e2e` drives the three sites of the running stack in a browser and deletes the accounts it signed up from the Keycloak realms `customer` and `partner` when it ends. CI runs the same targets in `smoke.yml` on every push to `develop` and in `release.yml` on every push to a release branch, but not on pull requests, and uploads the service logs with the values of `.env` redacted when the smoke fails. After `make smoke` they run `make zap` and upload its reports as `zap-reports`.
 
 `make scan` runs the Trivy filesystem scan and the gitleaks history scan from `SECURITY.md`.
 
 ## The gate
 
-`make verify` runs the `CHANGELOG.md` format check, the check that no migration of the last release changed, the check of `docs/diagrams/`, `docs/services.md`, the README Service table and the volumes of `docs/cluster-state.md` against their sources, the check of `docs/events/` against the topics of the code, the English-only check, the check of `infra/docker/.env.example` and the site environment against `compose.yaml`, the unit tests of `scripts/` and the check of the exceptions in `image-exceptions.json`, terraform fmt, validate and test with the check that every variable and output of a module has a description and that the table in the `README.md` of each module matches the code, actionlint, the Helm lint and render of every workload with the Kubernetes schema check and the comparison with `compose.yaml`, cargo-deny on `backend/Cargo.lock` with the rules of `backend/deny.toml`, `npm audit` on `frontend/package-lock.json`, the frontend lint, tests and build, and `cargo fmt --check`, `cargo clippy` with every warning an error and `cargo test` in `backend/`. `cargo test` is stopped and the step fails when it is still running after `VERIFY_TEST_DEADLINE` seconds, 2700 when unset and counted after the tests are built, so a test that hangs fails the gate. Before the tests, the step removes the containers of Testcontainers that a killed run left behind, unless `cargo test` or a binary that cargo built is still running on the host. It exits non-zero when any step fails and prints `FAILED: <steps>`. `make verify STEPS="docs backend"` runs a subset. The backend tests of a service with a database start PostgreSQL through Testcontainers, so Docker must be running, and `make verify` and `make test` take the Docker socket from the current `docker context` when `DOCKER_HOST` is unset. CI calls the same target. On a push to `develop`, `.github/workflows/smoke.yml` also runs `make images`, `make up`, `make smoke` and `make down`, and `release.yml` calls it on a push to `release/*` and publishes a release candidate only after it passes. It does not run on pull requests.
+`make verify` runs the `CHANGELOG.md` format check, the check that no migration of the last release changed, the check of `docs/diagrams/`, `docs/services.md`, the README Service table and the volumes of `docs/cluster-state.md` against their sources, the check of `docs/events/` against the topics of the code, the English-only check, the check of `infra/docker/.env.example` and the site environment against `compose.yaml`, the unit tests of `scripts/` and the check of the exceptions in `image-exceptions.json`, terraform fmt, validate and test with the check that every variable and output of a module has a description and that the table in the `README.md` of each module matches the code, actionlint, the Helm lint and render of every workload with the Kubernetes schema check and the comparison with `compose.yaml`, cargo-deny on `backend/Cargo.lock` with the rules of `backend/deny.toml`, `npm audit` and the check of install scripts and licences on `frontend/package-lock.json`, the frontend lint, tests and build, and `cargo fmt --check`, `cargo clippy` with every warning an error and `cargo test` in `backend/`. `cargo test` is stopped and the step fails when it is still running after `VERIFY_TEST_DEADLINE` seconds, 2700 when unset and counted after the tests are built, so a test that hangs fails the gate. Before the tests, the step removes the containers of Testcontainers that a killed run left behind, unless `cargo test` or a binary that cargo built is still running on the host. It exits non-zero when any step fails and prints `FAILED: <steps>`, and it prints how long each step took. `make verify STEPS="docs backend"` runs a subset. Out of CI, the `backend` step tests only the crates that changed against `VERIFY_BACKEND_BASE`, `origin/develop` when unset, in the branch, the working tree or untracked files, and the crates that depend on them, and the crates whose sources name a changed file or a folder above it, outside `backend/` such as `docs/events/schemas/envelope.json` or `infra/docker/settlement-clickhouse`, or in another crate through a relative path such as `../money-service/migrations`. `scripts/verify/affected_crates.py` finds them with `cargo metadata` and the sources. A crate that only reads a changed file is tested without the crates that depend on it, and a path that is only `../` segments is a base to join to and is not counted. A path a test builds from pieces is not found, so run `VERIFY_BACKEND=all` after changing a file a test reads that way. A changed file under `backend/` outside every crate, such as `Cargo.lock`, tests every crate, and a branch that changes no crate tests none. `VERIFY_BACKEND=all` tests every crate, and CI, where `CI` is set, always does. The backend tests of a service with a database start PostgreSQL through Testcontainers, so Docker must be running, and `make verify` and `make test` take the Docker socket from the current `docker context` when `DOCKER_HOST` is unset. CI calls the same target. On a push to `develop`, `.github/workflows/smoke.yml` also runs `make images`, `make up`, `make smoke` and `make down`, and `release.yml` calls it on a push to `release/*` and publishes a release candidate only after it passes. It does not run on pull requests.
+
+### Before a push and while CI runs
+
+CI runs every step on every pull request, the backend tests in three jobs, whatever files the pull request changes. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
+
+- the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
+- a new test five times when it waits on a processor, Kafka, a scheduler or polling;
+- `CHANGELOG_BASE=origin/develop make verify STEPS=changelog`.
+
+Then open the pull request as a draft, which CI checks and Codex does not review, and work on something else while CI runs. When a check fails, reproduce the step or the test that failed locally, fix it, run that part again, or everything when the fix is wide, and push. Once every check passes, mark the pull request ready. See [decision 0151](docs/decisions/0151-ci-runs-the-whole-gate-on-every-pull-request-and-an-agent-runs-the-affected-scope.md).
+
+The `docs` step also checks `docs/architecture/`: the eight views and their index exist in English, in `ko/` and in `ja/`, a view has its five sections, a translation names the same states in its assessment and links to the same files as the English view, and every link leads to a file. It cannot tell whether a translation says the same as the original. A PR that changes what a view describes changes the view and both translations, see [decision 0134](docs/decisions/0134-the-architecture-is-eight-views-of-five-sections-in-three-languages.md). The `english` step leaves out `docs/architecture/ko/` and nothing else.
 
 ## Service images
 
@@ -208,7 +210,14 @@ The bar for a service is the smoke and end-to-end tests, `make smoke`, `make k8s
 
 ## Release and hotfix, step by step
 
-Release: `make release-branch VERSION=X.Y.Z` cuts `release/X.Y.Z` from `develop` with one commit that turns Unreleased in `CHANGELOG.md` into `## [X.Y.Z] - <today>`. It fails when Unreleased is empty. Each push to it builds, scans and publishes `X.Y.Z-rc.<sha>` images of the workloads this repository builds. On the release branch, drop `(unreleased)` from the decision records it brings and from the index in `docs/decisions/README.md`. Open the release PR into `master`. After the user confirms, merge it and tag the merge commit `vX.Y.Z`, which gives `vX.Y.Z` to the digests of the candidate built from the head of the release branch, without building again, and publishes the GitHub Release with that changelog section as its notes. The tag fails when that candidate is missing or the merge commit holds a change it was not built with, see [decision 0065 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0065-release-tag-publishes-the-tested-candidate.md). Then merge the release branch back into `develop`.
+1. `make release-branch VERSION=X.Y.Z`, then `git push -u origin release/X.Y.Z`. It stops before it does anything when the working tree or the index holds uncommitted changes, which would end up in the release commit, and it fails when Unreleased is empty. Otherwise the branch starts with one commit, `chore: release X.Y.Z`, that turns Unreleased into `## [X.Y.Z] - <today>` with an empty Unreleased above it.
+2. On the release branch, drop `(unreleased)` from the decision records of the release and from the index in `docs/decisions/README.md`. `make release-branch` does not change these files. Commit and push.
+3. Each push to the release branch runs `release.yml`. It runs the smoke of `smoke.yml` against the Compose stack, verifies, builds every image of this repository for `linux/amd64` and `linux/arm64` on a runner of each architecture, fails on HIGH or CRITICAL findings in either, and only once the smoke passed publishes `ghcr.io/chrysaor/jaypay-rs-<name>:X.Y.Z-rc.<sha>` as an image list of the two. The images of one architecture stay in the registry as `X.Y.Z-rc.<sha>-amd64` and `X.Y.Z-rc.<sha>-arm64`. Deploy the candidate and check it.
+4. Open a PR from `release/X.Y.Z` into `master`, and merge it once the owner confirms.
+5. After the merge, and with the owner's confirmation, tag the merge commit and push the tag:
+   `git tag vX.Y.Z <merge-commit> && git push origin vX.Y.Z`
+   `release.yml` builds nothing. `scripts/release/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks, see [decision 0065 of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0065-release-tag-publishes-the-tested-candidate.md). `make promote` then gives `ghcr.io/chrysaor/jaypay-rs-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
+6. Merge `release/X.Y.Z` back into `develop`.
 
 Hotfix: cut `release/X.Y.Z` from `master`, set the `CHANGELOG.md` section in it by hand, because `make release-branch` starts from `develop`, and bring the fix in through a PR from `hotfix/<issue>-<short-name>` into that branch. From there it is a release: each push builds a candidate, the PR into `master` and the tag need the same confirmation, and the branch merges back into `develop`. A tag on a commit that no release branch built fails, because the tag publishes a candidate and builds nothing.
 
@@ -252,9 +261,24 @@ Changed an HTTP endpoint, or a field of its request or response? Change `docs/ap
 
 Add it to the JayPay project and keep its Status current: Backlog without a milestone or while it waits for a decision, Ready, In Progress when work starts, Review when the PR is open, Verify while it is checked on a running stack, Done after the merge.
 
+## Labels of a pull request
+
+A pull request carries the milestone of its issue and two labels of it: the kind (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra` or `architecture`) and `release: X.Y.Z`. `gh pr create --milestone X.Y.Z --label "release: X.Y.Z" --label <kind>` sets them.
+
+`.github/workflows/pull-request-labels.yml` adds four more by the files a pull request changes, and removes one when no file names it any longer. `scripts/verify/pull_request_labels.py` holds the paths.
+
+| Label | The pull request changes | What it tells |
+| --- | --- | --- |
+| `schema` | a migration of a service | The change is not reverted, and the previous release must run on it |
+| `contract` | `docs/api-contract.md` or a file under `docs/events/` | A frontend, a merchant or a reader of an event is affected |
+| `workload` | `infra/docker/compose.yaml`, a chart or a value of an environment | `make k8s-up` and `make k8s-smoke` may be due before the merge |
+| `gate` | `scripts/verify/` or a workflow | The checks themselves changed |
+
+The workflow checks out the base of the pull request, not its head, so it runs no code of the pull request, and its token may write pull requests and nothing else. A pull request from a fork gets no label. There is no label for a status, a size or a priority, and none for release notes, which come from `CHANGELOG.md`.
+
 ## Dependencies
 
-After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json` under `frontend/`, run `make lock` and commit the changed `backend/Cargo.lock` and `package-lock.json`. `make verify STEPS=dependencies` fails on a crate with an advisory, a yanked or unmaintained crate, a licence that `backend/deny.toml` does not allow, and a source other than crates.io. Fix the dependency. An `ignore` in `backend/deny.toml` needs a reason and an issue.
+After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json` under `frontend/`, run `make lock` and commit the changed `backend/Cargo.lock` and `package-lock.json`. `make verify STEPS=dependencies` fails on a crate with an advisory, a yanked or unmaintained crate, a licence that `backend/deny.toml` does not allow, and a source other than crates.io. Fix the dependency. An `ignore` in `backend/deny.toml` needs a reason and an issue. `make verify STEPS=npm` fails on an npm package with an advisory, with an install script that `frontend/npm-packages.json` does not list with a reason, or with a licence that file does not allow. `frontend/.npmrc` keeps npm from running install scripts and from resolving a release younger than 5 days.
 
 ## Decision records
 
