@@ -36,7 +36,7 @@ Current.
 | A pod that breaks a rule is refused | Partial | A warning today, [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | A secret does not reach git | Implemented | gitleaks on the commits of every pull request, and names that read like a secret get no literal |
 | A known vulnerability fails a build or a daily scan | Implemented | The checks of [SECURITY](../../SECURITY.md#automated-checks). One finding in the images of others is open, [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| An image names what built it | Implemented | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
+| An image names what built it | Implemented | `make deploy-dev` and `make promote-prod` refuse a digest without it. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | Staff sign in with a second factor | Partial | Offered and not required |
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -47,7 +47,7 @@ Current.
 ## Target Architecture
 
 - The environments on AWS enforce the NetworkPolicy and refuse a pod that breaks a rule, [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
-- Each image carries its provenance and two lists of its contents, and a deployment checks them, [#492](https://github.com/chrysaor/jaypay-rs/issues/492).
+- The cluster refuses an image without an attestation of its provenance, [#588](https://github.com/chrysaor/jaypay-rs/issues/588).
 - Proposed, not decided: mutual TLS between the services with a service mesh, [#306](https://github.com/chrysaor/jaypay-rs/issues/306), a database role for each service and authentication at Kafka, [#19](https://github.com/chrysaor/jaypay-rs/issues/19), and a card environment under PCI DSS, [#237](https://github.com/chrysaor/jaypay-rs/issues/237).
 
 ## Architecture Evolution
@@ -64,7 +64,7 @@ Current.
 
 ## Next Steps
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492) and [#30](https://github.com/chrysaor/jaypay-rs/issues/30): the supply chain, and a scan that attacks a running stack.
+- [#588](https://github.com/chrysaor/jaypay-rs/issues/588) and [#30](https://github.com/chrysaor/jaypay-rs/issues/30): the supply chain, and a scan that attacks a running stack.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202) and [#386](https://github.com/chrysaor/jaypay-rs/issues/386): the network and the pod rules on AWS.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): the open finding of the daily scan.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19) and [#306](https://github.com/chrysaor/jaypay-rs/issues/306): trust between the services.
