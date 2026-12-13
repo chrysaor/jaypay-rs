@@ -36,6 +36,18 @@ def paths_read(source, top_folders):
     return found
 
 
+def relative_reads(source, file_folder, crate_folder, root):
+    found = set()
+    for literal in re.findall(r'"(\.\./[^"\s]*)"', source):
+        if re.fullmatch(r"(?:\.\./?)+", literal):
+            continue
+        for base in (file_folder, crate_folder):
+            target = os.path.normpath(os.path.join(base, literal))
+            if target.startswith(root + os.sep) and os.path.exists(target):
+                found.add(os.path.relpath(target, root))
+    return found
+
+
 def reads_of_crates(root, folders):
     top_folders = {
         name for name in os.listdir(root) if name != "backend" and not name.startswith(".") and os.path.isdir(os.path.join(root, name))
@@ -49,7 +61,8 @@ def reads_of_crates(root, folders):
             for file in files:
                 if file.endswith(".rs"):
                     with open(os.path.join(walked, file), encoding="utf-8") as source:
-                        found |= paths_read(source.read(), top_folders)
+                        text = source.read()
+                    found |= paths_read(text, top_folders) | relative_reads(text, walked, folder, root)
         reads[name] = found
     return reads
 
@@ -61,11 +74,11 @@ def read_by(reads, path):
 def affected(metadata, root, changed, reads):
     folders = crate_folders(metadata)
     backend = os.path.join(root, "backend")
-    hit = set()
+    hit, readers = set(), set()
     for path in changed:
         full = os.path.join(root, path)
+        readers |= read_by(reads, path)
         if not full.startswith(backend + os.sep):
-            hit |= read_by(reads, path)
             continue
         owner = next((name for name, folder in folders.items() if full.startswith(folder + os.sep)), None)
         if owner is None:
@@ -78,7 +91,7 @@ def affected(metadata, root, changed, reads):
             if user not in hit:
                 hit.add(user)
                 pending.append(user)
-    return sorted(hit)
+    return sorted(hit | readers)
 
 
 def changed_files(root, base):

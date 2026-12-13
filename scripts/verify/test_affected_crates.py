@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 
 import affected_crates
@@ -26,7 +28,11 @@ METADATA = {
 }
 
 
-READS = {"banking": {"infra/docker/settlement-clickhouse", "docs/events/schemas/envelope.json"}}
+READS = {
+    "banking": {"infra/docker/settlement-clickhouse", "docs/events/schemas/envelope.json"},
+    "payment": {"backend/services/money/migrations"},
+    "common": {"backend/services"},
+}
 
 
 def affected(*changed):
@@ -38,7 +44,13 @@ class AffectedCratesTest(unittest.TestCase):
         self.assertEqual(affected("docs/errors.md", "frontend/apps/web/src/main.tsx"), [])
 
     def test_a_service_that_changed_is_tested_alone(self):
-        self.assertEqual(affected("backend/services/money/src/lib.rs"), ["money"])
+        self.assertEqual(affected("backend/services/money/src/lib.rs"), ["common", "money"])
+
+    def test_a_file_of_one_crate_that_another_crate_reads_tests_both(self):
+        self.assertEqual(affected("backend/services/money/migrations/0009_new.sql"), ["common", "money", "payment"])
+
+    def test_a_crate_that_reads_a_changed_file_is_tested_without_the_crates_that_depend_on_it(self):
+        self.assertEqual(affected("backend/services/banking/src/lib.rs"), ["banking", "common"])
 
     def test_a_library_that_changed_is_tested_with_the_crates_that_depend_on_it(self):
         self.assertEqual(affected("backend/libs/id/src/lib.rs"), ["id", "payment"])
@@ -62,6 +74,17 @@ class AffectedCratesTest(unittest.TestCase):
         self.assertEqual(
             affected_crates.paths_read(source, {"docs", "infra"}),
             {"docs/events/schemas/envelope.json", "infra/docker/compose.yaml"},
+        )
+
+    def test_a_relative_path_counts_where_it_leads_to_a_file_that_exists(self):
+        root = tempfile.mkdtemp()
+        for folder in ("backend/services/payment/tests", "backend/services/money/migrations", "docs/events"):
+            os.makedirs(os.path.join(root, folder))
+        crate = os.path.join(root, "backend/services/payment")
+        source = 'include_str!("../../../../docs/events");\nlet m = crate.join("../money/migrations");\nlet n = "../nowhere";\nlet root = "../../..";\n'
+        self.assertEqual(
+            affected_crates.relative_reads(source, os.path.join(crate, "tests"), crate, root),
+            {"docs/events", "backend/services/money/migrations"},
         )
 
 
