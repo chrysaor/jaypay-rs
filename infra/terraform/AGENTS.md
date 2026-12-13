@@ -27,3 +27,27 @@ This folder holds modules and examples only. [README.md](README.md) is the map, 
 6. Run `make verify STEPS=terraform`, and `make verify-selftest` when you changed a file it plants an error in.
 
 A change of a module reaches an environment only when the Terraform repository names a release that holds it, see [Daily use](README.md#daily-use).
+
+## Code Review Rules
+
+### Loss of data
+
+- A change that makes Terraform replace or destroy a database, a volume, a key, a bucket or a cluster is a finding unless the PR says so and how the data survives. Look for renamed resources and modules, a changed key of `for_each` and arguments that force a replacement. Safe path: a `moved` block for a new address.
+- A default keeps data: deletion protection, a final snapshot and backups are turned off only by a variable whose description says what is lost.
+
+### Access
+
+- A policy names the actions and the resources it needs. Report `*` in an action, a resource or a principal, unless the statement is a `Deny`, a condition narrows it, AWS offers no narrower resource, or it is the resource of a key policy, where `*` means the key itself.
+- A trust policy names who may take the role: the service account, or the repository with the branch or environment of the workflow. Report a wildcard that lets another repository, branch or pod take it.
+- People and pipelines use roles with temporary credentials. Report an IAM user and an access key.
+- Nothing is open to `0.0.0.0/0` except the public load balancer. A database and a node have no public address.
+
+### Secrets and state
+
+- The state holds every value Terraform reads or writes, and `sensitive` only hides it from the output. Report a secret value in a variable, a resource or a data source. Safe path: create the secret without its value, let AWS keep the password, or use an ephemeral value or a write-only argument.
+- What stores data is encrypted at rest, and the state, the database and the secrets are reached over TLS only.
+
+### Cost and use by others
+
+- Say in the finding when a change adds a cost that runs by the hour, such as a NAT gateway, a load balancer, a larger node or a minimum capacity above 0, and the PR does not name it.
+- Another repository uses these modules. Report a removed or renamed variable or output, a new variable without a default, and a default that changes what exists, when `CHANGELOG.md` does not tell the operator.

@@ -32,6 +32,29 @@ In `security.yml` a job that has nothing to check is skipped, never the workflow
 
 The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
 
+## Review of a change
+
+The checks above find known patterns. A person or an agent that reviews a change asks the questions below, for the parts the change touches. The sections further down name what is not covered yet, so a finding is a change that opens a new gap or widens a known one. Environment variables and secrets are in [AGENTS.md](AGENTS.md#code-review-rules), money and concurrency in [backend/AGENTS.md](backend/AGENTS.md#code-review-rules), the cluster in [deploy/AGENTS.md](deploy/AGENTS.md#code-review-rules) and AWS in [infra/terraform/AGENTS.md](infra/terraform/AGENTS.md#code-review-rules).
+
+| Part | Ask |
+| --- | --- |
+| Who calls | Does every new route check a customer token, a staff token, an API key or a service identity, and is it refused when the proof is missing? Is a new caller of another service in `callers.json`, for that route only? |
+| What the caller may do | Does the code check that the member, payment, refund or merchant belongs to the caller, and not only that the caller is signed in? Does a staff route name the role or group it needs? |
+| Identity from the request | Is a member, a merchant, a staff member, a price or a fee taken from a body or a header where the server could know it itself? |
+| Actions of staff | Is an action on money stored with the person, the reason and the evidence in the transaction of the action, and does it wait for a second person above the limit? |
+| Input | Is every field limited in length, range and form before it is used? Is a list limited in length, and a page in size? |
+| Queries | Are values bound and never formatted into SQL? Where `AssertSqlSafe` is used, does only a constant of the code reach the text, never input? |
+| Calls to an address a user chose | Does the call refuse private, loopback and link-local addresses after the name is resolved, follow no redirect and end after a time limit? The webhooks of merchants do this. |
+| Keys, tokens and signatures | Does the value come from a cryptographic random source, is it stored as a digest or sealed, shown once and compared in constant time? Does a token have an end, and can it be revoked? |
+| Personal data | Does a log, a trace, an event, an export or an error hold an email, an address, an account number or a token? Does an answer hold a field its reader does not need? |
+| Errors | Does an answer to a caller leave out SQL, addresses of services, file paths and whether another account exists? |
+| Limits | Can one caller make the service work without a bound, by many requests, a large body, a slow query or an attempt that never counts? |
+| The sites | Is HTML from outside never set as markup, and is a link or a redirect limited to known addresses? Does the `Content-Security-Policy` stay as narrow as before? |
+| Dependencies and workflows | Is a new package needed, maintained and from its usual registry? Does a workflow keep the smallest `permissions`, pin each action by commit and run no text of a pull request as a script? |
+| A check that is turned off | Does a new exception name one finding, its reason and its end? |
+
+A report of a finding says who the attacker is, what they send and what they gain. A finding that can be used on a released version goes through [Reporting a vulnerability](#reporting-a-vulnerability) and not into a public comment.
+
 ## Notices
 
 Two Discord channels receive what the checks find, each through a webhook that is a secret of the repository. Without the secret nothing is sent and the rest of the run goes on. The repository is public, so a message holds counts, names of images and jobs, and links, never a value that was found and never the detail of a finding that is not fixed.
