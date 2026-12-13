@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-13
+
 ### Added
 
 - The ledger takes the steps of a top-up from wallet-service under the identity of the top-up, `POST /ledger/top-ups/{requestId}/credit`, `/void`, `/hold` and `/release`, and answers a top-up on `GET /ledger/top-ups/{requestId}`. A step sent again answers what it did before, a top-up another flow recorded or one that waits for review is refused, and the steps answer only where `LEDGER_TOP_UPS_OPEN` is `true`, which no environment sets until a flow sends them ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
