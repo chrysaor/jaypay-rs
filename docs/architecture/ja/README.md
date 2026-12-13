@@ -27,6 +27,54 @@ JayPay を見る八つの視点です。視点の文書は、一つの関心事�
 | [品質](quality.md) | 何をどう試験し、どの主張にどんな根拠があるか。 |
 | [リスク](risks.md) | 既知の制限、未解決のもの、そしてそれぞれを閉じる issue。 |
 
+## 開発の目標アーキテクチャ
+
+2026-12-09 にオーナーが JayPay の目標を決めました。元帳を中心に置いたイベント駆動の金融プラットフォームです。そのレビューから、[0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) の上に決定 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) から [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md) までが生まれました。開発はこの目標に向かいます。新しい設計と新しい issue はこれに従い、ここから外れる選択はその issue か決定記録に理由を書きます。各視点の目標アーキテクチャの節はその視点が扱う部分を持ち、評価の節はコードがどこまで来たかを示します。
+
+```mermaid
+flowchart LR
+  subgraph flows[業務フロー]
+    topup[チャージ]
+    payment[決済]
+    remittance[送金]
+    settlement[精算]
+    card[カード]
+    refund[返金]
+  end
+  subgraph ledger[元帳サービス]
+    journal[仕訳、残高、保留、outbox]
+  end
+  kafka[(Kafka: 元帳の事実)]
+  subgraph readers[独立した購読者]
+    reporting[読み取りモデルとレポート]
+    reconciliation[照合]
+    risk[リスク]
+    webhook[Webhook]
+    notification[通知]
+    assistant[運用アシスタント]
+  end
+  flows -->|冪等な HTTP コマンド| ledger
+  ledger -->|記帳された事実| kafka
+  kafka --> readers
+```
+
+目標であり、現在の姿ではありません。
+
+- **業務フロー**は業務の手順を実行し、その状態を持ちます。残高を自分で変えることはありません。
+- **元帳**は強い一貫性の唯一の境界です。仕訳が動いたお金の基準であり、残高の行と保留はその仕訳のトランザクションで変わります。同じコマンドはその識別子で同じ結果を受け取り、識別子と結果は金融の記録がある限り保管します。
+- **Kafka** は元帳が確定した事実を outbox を通して運びます。メッセージが引き落としを承認することはありません。
+- **購読者**は事実をそれぞれ追います。元帳が発行した id と各購読者が反映した id を一つの検査が比べます。
+
+## 大きな変更の検証
+
+目標に向かう大きな一歩は、残す前に一つずつ確かめます。大きな変更、つまり利用者や運用者が一つのものとして見る新しい機能、新しいサービスや構成要素、目標アーキテクチャの節が描くものの変更は、[0155](../../decisions/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md) で決めた三つの段階を経ます。
+
+- **1. 意図どおりに作ったか**: issue が求めたことをするかを、テストと実行で示します。
+- **2. 世に出す価値があるか**: 置き換えるものや目標と比べて測り、出すかを決めます。
+- **3. そうでなければやめる**: 出す価値がなければ閉じて別の方法を探します。学んだことは issue に残します。
+
+オーナーが機能を求めたとき、それを作るエージェントが大きな変更に当たるかを伝え、違っていればオーナーが正します。PR は三つの段階を説明し、オーナーがそれを読んでマージを確認します。確認がなければ開いたままにします。
+
 ## 視点の文書の五つの節
 
 1. **現在のアーキテクチャ**: いま読んでいるブランチに実際にあるもの。図を一つ置きます。
