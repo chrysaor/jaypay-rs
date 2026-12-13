@@ -427,6 +427,14 @@ dir=$(copy_repo security-notice)
 python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); head, tail = text.rsplit("  notice:", 1); open(path, "w").write(head + "  notice:" + tail.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
 expect actionlint fail "$dir" "the job notice does not need the jobs that security needs"
 
+dir=$(copy_repo security-filter)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("            backend:\n              - '"'"'backend/**'"'"'\n", "            backend:\n              - '"'"'backend/**'"'"'\n              - '"'"'frontend/**'"'"'\n", 1))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "a pull request that changes only frontend/apps/partner/src/keycloak.ts runs the filter backend"
+
+dir=$(copy_repo security-everything)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("EVERYTHING: ${{ github.event_name != '"'"'pull_request'"'"' }}", "EVERYTHING: false"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the languages are not all analysed on a push and on the weekly run"
+
 dir=$(copy_repo charts-schema)
 perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
 expect_later charts fail "$dir" containerPorts
