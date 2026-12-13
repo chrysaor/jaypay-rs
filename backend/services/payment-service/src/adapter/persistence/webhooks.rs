@@ -325,6 +325,8 @@ fn short(error: &str) -> String {
     error.chars().take(LONGEST_ERROR).collect()
 }
 
+const EXHAUSTED_PER_CLAIM: i64 = 100;
+
 fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
@@ -618,48 +620,84 @@ impl WebhookStore for PgStore {
     ) -> Result<Vec<ClaimedDelivery>, StoreFailed> {
         let pool = self.database.pool();
         sqlx::query(
-            "UPDATE webhook_delivery SET delivery_status = 'FAILED', failed_at = now(), \
+            "WITH exhausted AS MATERIALIZED ( \
+                 SELECT delivery_id FROM webhook_delivery \
+                 WHERE delivery_status = 'PENDING' AND attempts >= $1 AND lease_until < now() \
+                 ORDER BY lease_until, delivery_id LIMIT $2 \
+                 FOR NO KEY UPDATE SKIP LOCKED \
+             ) \
+             UPDATE webhook_delivery d SET delivery_status = 'FAILED', failed_at = now(), \
              lease_token = NULL, lease_until = NULL, \
              last_error = 'The last attempt ended without a recorded answer' \
-             WHERE delivery_status = 'PENDING' AND attempts >= $1 AND lease_until < now()",
+             FROM exhausted x WHERE d.delivery_id = x.delivery_id",
         )
         .bind(attempts)
+        .bind(EXHAUSTED_PER_CLAIM)
         .execute(pool)
         .await
         .map_err(failed)?;
-        let lease_token = Uuid::new_v4();
-        let claimed: Vec<i64> = sqlx::query_scalar(
-            "UPDATE webhook_delivery SET lease_token = $2, \
-             lease_until = now() + make_interval(secs => $3), \
-             attempts = attempts + 1, last_tried_at = now() \
-             WHERE delivery_id IN ( \
-                 SELECT delivery_id FROM ( \
-                     SELECT DISTINCT ON (endpoint_id) delivery_id, next_attempt_at FROM ( \
-                         SELECT d.delivery_id, d.endpoint_id, d.next_attempt_at \
-                         FROM webhook_delivery d \
-                         JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \
-                         WHERE d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
-                           AND d.attempts < $4 AND e.endpoint_status = 'ENABLED' \
-                           AND (d.lease_until IS NULL OR d.lease_until < now()) \
-                           AND NOT EXISTS (SELECT 1 FROM webhook_delivery busy \
-                                           WHERE busy.endpoint_id = d.endpoint_id \
-                                             AND busy.delivery_status = 'PENDING' \
-                                             AND busy.lease_until >= now()) \
-                         FOR NO KEY UPDATE OF e SKIP LOCKED \
-                     ) free \
-                     ORDER BY endpoint_id, next_attempt_at, delivery_id \
-                 ) one_per_endpoint ORDER BY next_attempt_at, delivery_id LIMIT $1) \
-               AND delivery_status = 'PENDING' AND attempts < $4 \
-               AND (lease_until IS NULL OR lease_until < now()) \
-             RETURNING delivery_id",
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let heads: Vec<i64> = sqlx::query_scalar(
+            "WITH head AS ( \
+                 SELECT DISTINCT ON (d.endpoint_id) d.endpoint_id, d.delivery_id, d.next_attempt_at \
+                 FROM webhook_delivery d \
+                 WHERE d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
+                   AND d.attempts < $2 \
+                   AND (d.lease_until IS NULL OR d.lease_until < now()) \
+                 ORDER BY d.endpoint_id, d.next_attempt_at, d.delivery_id \
+             ) \
+             SELECT h.delivery_id FROM head h \
+             JOIN webhook_endpoint e ON e.endpoint_id = h.endpoint_id \
+             WHERE e.endpoint_status = 'ENABLED' \
+               AND NOT EXISTS (SELECT 1 FROM webhook_delivery busy \
+                               WHERE busy.endpoint_id = e.endpoint_id \
+                                 AND busy.delivery_status = 'PENDING' \
+                                 AND busy.lease_until >= now()) \
+             ORDER BY h.next_attempt_at, h.delivery_id \
+             LIMIT $1 \
+             FOR NO KEY UPDATE OF e SKIP LOCKED",
         )
         .bind(limit)
-        .bind(lease_token)
-        .bind(seconds(lease))
         .bind(attempts)
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(failed)?;
+        let lease_token = Uuid::new_v4();
+        let claimed: Vec<i64> = if heads.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_scalar(
+                "WITH locked AS MATERIALIZED ( \
+                     SELECT d.delivery_id FROM webhook_delivery d \
+                     WHERE d.delivery_id = ANY($1) \
+                       AND d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
+                       AND d.attempts < $4 \
+                       AND (d.lease_until IS NULL OR d.lease_until < now()) \
+                       AND NOT EXISTS (SELECT 1 FROM webhook_delivery busy \
+                                       WHERE busy.endpoint_id = d.endpoint_id \
+                                         AND busy.delivery_status = 'PENDING' \
+                                         AND busy.lease_until >= now()) \
+                     FOR NO KEY UPDATE OF d SKIP LOCKED \
+                 ) \
+                 UPDATE webhook_delivery d SET lease_token = $2, \
+                 lease_until = now() + make_interval(secs => $3), \
+                 attempts = d.attempts + 1, last_tried_at = now() \
+                 FROM locked l \
+                 WHERE d.delivery_id = l.delivery_id \
+                   AND d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
+                   AND d.attempts < $4 \
+                   AND (d.lease_until IS NULL OR d.lease_until < now()) \
+                 RETURNING d.delivery_id",
+            )
+            .bind(&heads)
+            .bind(lease_token)
+            .bind(seconds(lease))
+            .bind(attempts)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?
+        };
+        transaction.commit().await.map_err(failed)?;
         if claimed.is_empty() {
             return Ok(Vec::new());
         }

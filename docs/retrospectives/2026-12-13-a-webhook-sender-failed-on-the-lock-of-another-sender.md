@@ -12,9 +12,12 @@ No delivery was lost or sent twice. The loop skipped that tick and claimed again
 
 ## Fix
 
-- The claim locks the endpoints of its candidates with `FOR NO KEY UPDATE OF e SKIP LOCKED`, so a second sender skips an endpoint that another sender is claiming and answers at once.
-- It locks the endpoint and not the delivery alone: a sender that skipped only the locked delivery could take the next delivery of the same endpoint before the first lease is committed, and two deliveries of one endpoint would be in flight.
-- `a_sender_skips_a_delivery_another_sender_holds_and_answers_at_once` holds the delivery and its endpoint as a claiming sender does, and checks that a claim answers within half a second with nothing, and takes the delivery once the hold ends. It failed with `StoreFailed` before the fix and passed 5 of 5 runs after it.
+- The claim runs two commands in one short transaction. The first chooses the first due delivery of each endpoint and locks the endpoints of the first `limit` of them with `FOR NO KEY UPDATE OF e SKIP LOCKED`, so a second sender skips an endpoint another sender is claiming and takes the next one. The second command, with a new snapshot, checks again that no lease of the endpoint is active, locks the chosen deliveries with `SKIP LOCKED` and leases them. The transaction commits before any request is sent.
+- The two commands are not one: a single statement keeps the snapshot it took before it locked the endpoint, and can lease a second delivery of an endpoint whose first delivery another sender leased and committed in between.
+- The update of the claim checks `next_attempt_at` again. A claim that waited on a delivery whose attempt was being recorded took it as soon as the recorder committed a retry thirty seconds later, before that time.
+- The cleanup of exhausted leases before the claim fails at most 100 deliveries a claim and skips the ones another session holds.
+- A first version locked the endpoint of every due delivery inside one statement. A local review found that it locked far more endpoints than it claimed, so two senders took no more than one, and a rotation of a signing secret could wait on it. A review of the SQL by the owner showed the snapshot and the early retry, and its harness reproduced each case on PostgreSQL 18.7.
+- `a_sender_skips_a_delivery_another_sender_holds_and_answers_at_once` holds a delivery and its endpoint as a claiming sender does and checks that a claim answers within half a second with nothing, then takes it once the hold ends. `a_sender_that_meets_a_retry_being_recorded_leaves_it_to_its_next_attempt` commits a retry while a claim waits and checks that the claim leaves it. Both failed before the fix and passed 5 of 5 runs after it.
 
 ## Why the checks missed it
 
@@ -22,7 +25,7 @@ The test of two senders runs both claims at once, and on an idle machine the fir
 
 ## What changed so it is caught next time
 
-The new test holds the lock for as long as it needs, so the wait no longer depends on the load. The test of two senders stays, for the rule that a delivery is taken once.
+The new tests hold the lock for as long as they need, so the wait no longer depends on the load. The case of two snapshots needs a pause inside a statement and has no test in the suite; it was checked with the harness of the review. The test of two senders stays, for the rule that a delivery is taken once.
 
 ## What an operator does with a cluster that ran the code
 
