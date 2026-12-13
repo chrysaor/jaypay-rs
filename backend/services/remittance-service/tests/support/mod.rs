@@ -133,6 +133,7 @@ pub struct Remittance {
     pub approvals: Arc<RemittanceApprovals>,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
+    one_move_of_the_requests: tokio::sync::Mutex<()>,
 }
 
 impl Remittance {
@@ -211,6 +212,7 @@ impl Remittance {
             approvals,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
+            one_move_of_the_requests: tokio::sync::Mutex::default(),
         }
     }
 
@@ -287,6 +289,7 @@ impl Remittance {
     }
 
     async fn requested(&self, shift: &'static str) {
+        let _one_at_a_time = self.one_move_of_the_requests.lock().await;
         let mut waiting = self.database.begin().await.unwrap();
         sqlx::query("SET LOCAL lock_timeout = 0")
             .execute(&mut *waiting)
