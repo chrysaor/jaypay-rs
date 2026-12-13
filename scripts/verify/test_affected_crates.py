@@ -1,0 +1,53 @@
+import unittest
+
+import affected_crates
+
+ROOT = "/repo/backend"
+
+METADATA = {
+    "workspace_members": ["common 0.1.0", "id 0.1.0", "money 0.1.0", "payment 0.1.0", "banking 0.1.0"],
+    "packages": [
+        {"id": "common 0.1.0", "name": "common", "manifest_path": f"{ROOT}/libs/common/Cargo.toml", "dependencies": []},
+        {"id": "id 0.1.0", "name": "id", "manifest_path": f"{ROOT}/libs/id/Cargo.toml", "dependencies": []},
+        {
+            "id": "money 0.1.0",
+            "name": "money",
+            "manifest_path": f"{ROOT}/services/money/Cargo.toml",
+            "dependencies": [{"name": "common", "path": f"{ROOT}/libs/common"}, {"name": "serde"}],
+        },
+        {
+            "id": "payment 0.1.0",
+            "name": "payment",
+            "manifest_path": f"{ROOT}/services/payment/Cargo.toml",
+            "dependencies": [{"name": "common", "path": f"{ROOT}/libs/common"}, {"name": "id", "path": f"{ROOT}/libs/id"}],
+        },
+        {"id": "banking 0.1.0", "name": "banking", "manifest_path": f"{ROOT}/services/banking/Cargo.toml", "dependencies": []},
+    ],
+}
+
+
+def affected(*changed):
+    return affected_crates.affected(METADATA, "/repo", list(changed))
+
+
+class AffectedCratesTest(unittest.TestCase):
+    def test_a_change_outside_the_backend_tests_no_crate(self):
+        self.assertEqual(affected("docs/errors.md", "frontend/apps/web/src/main.tsx"), [])
+
+    def test_a_service_that_changed_is_tested_alone(self):
+        self.assertEqual(affected("backend/services/money/src/lib.rs"), ["money"])
+
+    def test_a_library_that_changed_is_tested_with_the_crates_that_depend_on_it(self):
+        self.assertEqual(affected("backend/libs/id/src/lib.rs"), ["id", "payment"])
+        self.assertEqual(affected("backend/libs/common/src/lib.rs"), ["common", "money", "payment"])
+
+    def test_a_file_of_the_workspace_itself_tests_every_crate(self):
+        self.assertIsNone(affected("backend/Cargo.lock"))
+        self.assertIsNone(affected("backend/services/money/src/lib.rs", "backend/rust-toolchain.toml"))
+
+    def test_a_crate_whose_folder_starts_like_another_is_not_mixed_up(self):
+        self.assertEqual(affected("backend/services/moneyx/src/lib.rs"), None)
+
+
+if __name__ == "__main__":
+    unittest.main()

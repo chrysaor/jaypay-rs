@@ -19,7 +19,7 @@ Current.
 | Stage | What runs | What it stops |
 | --- | --- | --- |
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
-| Pull request | `ci.yml` runs the steps of the gate for the parts that changed, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
+| Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
 | Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
 | Push to `release/**` | `release.yml` runs the smoke test, builds for amd64 and arm64, runs the gate, scans and publishes the images and the charts as a candidate | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
@@ -34,7 +34,7 @@ Current.
 
 | Capability | State | Evidence and scope |
 | --- | --- | --- |
-| CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` |
+| CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` with every step, and a machine runs the same target with the backend tests of the affected crates |
 | The gate catches what it claims to catch | Verified | `make verify-selftest` plants a fault for each check, and CI runs it when a check can change, [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image, and the tag refuses a candidate without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |

@@ -19,7 +19,7 @@ flowchart LR
 | 段階 | 実行されるもの | 防ぐもの |
 | --- | --- | --- |
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
-| Pull request | `ci.yml` が変わった部分に当たる gate のステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
+| Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
 | `release/**` への push | `release.yml` が smoke 試験、amd64 と arm64 のビルド、gate、スキャンを経て、イメージとチャートを候補として公開 | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
@@ -34,7 +34,7 @@ flowchart LR
 
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
-| CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` が `make verify` を呼びます |
+| CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` がすべてのステップで `make verify` を呼び、開発者のマシンは同じ target を影響を受ける crate のバックエンドテストで実行します |
 | gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | リリースは検査を通ったその候補である | Implemented | `scripts/release/release_candidate.py` とそのテスト。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
 | イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付き、証明のない候補はタグが拒否します。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
