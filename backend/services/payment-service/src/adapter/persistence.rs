@@ -3042,7 +3042,7 @@ impl Refunds for PgStore {
                     &mut transaction,
                     sqlx::query(concat!(
                         "UPDATE refund SET refund_status = 'SUCCEEDED', ledger_entry_key = $2, \
-                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
+                         concluded_at = now(), ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id)
@@ -3056,7 +3056,7 @@ impl Refunds for PgStore {
                     &mut transaction,
                     sqlx::query(concat!(
                         "UPDATE refund SET refund_status = 'REFUSED', refusal_reason = $2, \
-                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
+                         concluded_at = now(), ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id)
@@ -3068,8 +3068,8 @@ impl Refunds for PgStore {
                 refund_moved(
                     &mut transaction,
                     sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE' \
-                         WHERE refund_id = $1 RETURNING ",
+                        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE', \
+                         ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
                         refund_columns!()
                     ))
                     .bind(id),

@@ -960,6 +960,51 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
 }
 
 #[tokio::test]
+async fn a_refund_sent_again_by_the_merchant_once_the_entry_can_be_posted_keeps_no_mark_of_the_defect()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = true);
+    let key = idempotency();
+    let body = json!({"amount": 2000, "reason": "DUPLICATE"});
+
+    refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    )
+    .await;
+    let (_, marked) = service.get("/settlement/refunds?status=REQUESTED").await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = false);
+    let (status, answer) = refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body,
+    )
+    .await;
+    let (_, succeeded) = service.get("/settlement/refunds?status=SUCCEEDED").await;
+
+    assert!(
+        marked["refunds"][0]["ledgerDefectAt"].is_string(),
+        "{marked}"
+    );
+    assert!(status.is_success(), "{answer}");
+    assert_eq!(answer["refundStatus"], "SUCCEEDED", "{answer}");
+    assert!(
+        succeeded["refunds"][0]["ledgerDefectAt"].is_null(),
+        "{succeeded}"
+    );
+}
+
+#[tokio::test]
 async fn a_refund_that_meets_an_entry_the_ledger_cannot_post_is_not_swept_again_until_staff_ask_again()
  {
     let service = Payment::start().await;
