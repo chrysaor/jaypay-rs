@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Fixed
+
+- A Kafka reader no longer stops taking new assignments while it retries a seek: the queue of a partition is split before the group gives it, so its records no longer reach the main queue, a record that still does starts the reading of that partition again from the lowest record it has not handled, every 10 seconds the reader starts the partitions the client holds and it does not read and stops the others, a failed rebalance no longer stops the partitions the group still gives it, and `KafkaReaderLoopStopped` fires when the loop has not turned for two minutes ([#576](https://github.com/chrysaor/jaypay-rs/issues/576))
+
 ## [0.19.0] - 2026-12-13
 
 ### Added

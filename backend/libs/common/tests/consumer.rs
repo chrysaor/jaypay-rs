@@ -472,6 +472,94 @@ async fn counts_the_partitions_each_member_reads_as_the_group_shares_them() {
     assert!(reads(&first_metrics, 0));
 }
 
+fn loop_turned_at(metrics: &Metrics) -> Option<f64> {
+    let prefix =
+        format!("kafka_consumer_loop_turned_seconds{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} ");
+    metrics
+        .encode()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+        .and_then(|value| value.parse().ok())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_loop_of_a_reader_keeps_turning_while_kafka_cannot_be_reached() {
+    let (kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    let metrics = Metrics::default();
+    let collected = Collected::default();
+    let consumer = counted(&broker, &database, &metrics, &collected);
+    produce(&broker, TOPIC, 0, &["before"]).await;
+    eventually(
+        "the consumer read the record before Kafka went away",
+        || collected.values().len() == 1,
+    )
+    .await;
+
+    kafka.stop_with_timeout(Some(0)).await.unwrap();
+    let away = loop_turned_at(&metrics).expect("the loop serves the time of its last turn");
+    sleep(Duration::from_secs(25)).await;
+    let later = loop_turned_at(&metrics).expect("the loop serves the time of its last turn");
+    assert!(
+        later - away >= 10.0,
+        "the loop turned at {away} and then at {later} while Kafka was away"
+    );
+    kafka.start().await.unwrap();
+    produce(&broker, TOPIC, 0, &["after"]).await;
+    eventually("the consumer read the record after Kafka came back", || {
+        collected.values().iter().any(|value| value == "after")
+    })
+    .await;
+    consumer.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_members_read_every_partition_again_after_kafka_was_away_longer_than_a_session() {
+    let (kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 2).await;
+    let first_metrics = Metrics::default();
+    let second_metrics = Metrics::default();
+    let read_by = |metrics: &Metrics| {
+        let prefix =
+            format!("kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} ");
+        metrics
+            .encode()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    let collected = Collected::default();
+    let first = counted(&broker, &database, &first_metrics, &collected);
+    let second = counted(&broker, &database, &second_metrics, &collected);
+    eventually("each member reads one partition", || {
+        read_by(&first_metrics) == 1 && read_by(&second_metrics) == 1
+    })
+    .await;
+
+    kafka.stop_with_timeout(Some(0)).await.unwrap();
+    sleep(Duration::from_secs(15)).await;
+    kafka.start().await.unwrap();
+    produce(&broker, TOPIC, 0, &["zero"]).await;
+    produce(&broker, TOPIC, 1, &["one"]).await;
+    eventually(
+        "the members read a record of each partition after Kafka came back",
+        || {
+            let values = collected.values();
+            values.iter().any(|value| value == "zero") && values.iter().any(|value| value == "one")
+        },
+    )
+    .await;
+    eventually("the members read both partitions between them", || {
+        read_by(&first_metrics) + read_by(&second_metrics) == 2
+    })
+    .await;
+    second.stop();
+    first.stop();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_that_got_no_partition_counts_none() {
     let (_kafka, broker) = kafka().await;

@@ -57,4 +57,5 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-13 | [The memory probe of a load measurement kept running after the measurement ended](2026-12-13-the-memory-probe-of-a-load-measurement-kept-running.md) | [#573](https://github.com/chrysaor/jaypay-rs/issues/573) |
 | 2026-12-13 | [A webhook sender failed on the lock of another sender](2026-12-13-a-webhook-sender-failed-on-the-lock-of-another-sender.md) | [#590](https://github.com/chrysaor/jaypay-rs/issues/590) |
 | 2026-12-13 | [Sweep tests failed when the VM clock stepped back by two seconds](2026-12-13-sweep-tests-failed-when-the-vm-clock-stepped-back-by-two-seconds.md) | [#592](https://github.com/chrysaor/jaypay-rs/issues/592) |
+| 2026-12-13 | [A Kafka reader held its loop on a seek](2026-12-13-a-kafka-reader-held-its-loop-on-a-seek.md) | [#576](https://github.com/chrysaor/jaypay-rs/issues/576) |
 | 2026-12-13 | [A sweep test deadlocked on the helper that moves requests back](2026-12-13-a-sweep-test-deadlocked-on-the-helper-that-moves-requests-back.md) | [#605](https://github.com/chrysaor/jaypay-rs/issues/605) |
