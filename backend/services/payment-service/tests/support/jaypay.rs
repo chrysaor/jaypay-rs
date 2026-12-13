@@ -15,7 +15,7 @@ use axum::{
 use jaypay_common::http_client::Url;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::time::sleep;
+use tokio::{sync::Notify, time::sleep};
 
 use super::{serve, url};
 
@@ -90,6 +90,7 @@ pub struct Ledger {
     pub refunds_lost: i32,
     pub refund_refusing_with: Option<String>,
     pub refunds_not_postable: bool,
+    pub refund_answer_held: Option<Arc<Notify>>,
     pub payers_without_wallet: HashSet<String>,
     pub alone_actions: Vec<(String, String, i64)>,
     pub alone_book_down: bool,
@@ -587,7 +588,8 @@ async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let record = read(&body);
     let payment_id = text(&record["paymentId"]);
     let entry_key = format!("refund:{payment_id}:{}", text(&record["refundId"]));
-    jaypay.with(|ledger| {
+    let held = jaypay.with(|ledger| ledger.refund_answer_held.take());
+    let answer = jaypay.with(|ledger| {
         ledger.refund_calls.push(entry_key.clone());
         if ledger.refunds_lost > 0 {
             ledger.refunds_lost -= 1;
@@ -620,7 +622,11 @@ async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             200,
             json!({"paymentId": payment_id, "refundId": text(&record["refundId"]), "entryKey": entry_key, "amount": record["amount"], "fee": record["fee"]}).to_string(),
         )
-    })
+    });
+    if let Some(held) = held {
+        held.notified().await;
+    }
+    answer
 }
 
 async fn reconciliation(State(jaypay): State<JayPay>) -> Response {

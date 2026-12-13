@@ -659,6 +659,22 @@ async fn give_back(transaction: &mut Transaction<'_>, held: &Refund) -> Result<(
     Ok(())
 }
 
+async fn of_the_latest_attempt(
+    mut transaction: Transaction<'_>,
+    held: Refund,
+    query: SqlQuery<'_>,
+) -> Result<Option<(Refund, bool)>, StoreFailed> {
+    let Some(changed) = query
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+    else {
+        return Ok(Some((held, false)));
+    };
+    transaction.commit().await.map_err(failed)?;
+    Ok(Some((refund(&changed)?, false)))
+}
+
 async fn refund_moved(
     transaction: &mut Transaction<'_>,
     query: SqlQuery<'_>,
@@ -3010,9 +3026,22 @@ impl Refunds for PgStore {
         })
     }
 
+    async fn begin_refund_attempt(&self, id: i64) -> Result<i32, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "UPDATE refund SET ledger_attempts = ledger_attempts + 1 WHERE refund_id = $1 \
+             RETURNING ledger_attempts",
+        )
+        .bind(id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn conclude_refund(
         &self,
         id: i64,
+        attempt: i32,
         answer: &RefundLedgerAnswer,
     ) -> Result<Option<(Refund, bool)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
@@ -3027,29 +3056,32 @@ impl Refunds for PgStore {
                 return Ok(Some((held, false)));
             }
             RefundLedgerAnswer::NotAnswered => {
-                let unmarked = sqlx::query(concat!(
-                    "UPDATE refund SET ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
-                    refund_columns!()
-                ))
-                .bind(id)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(failed)?;
-                transaction.commit().await.map_err(failed)?;
-                return Ok(Some((refund(&unmarked)?, false)));
+                return of_the_latest_attempt(
+                    transaction,
+                    held,
+                    sqlx::query(concat!(
+                        "UPDATE refund SET ledger_defect_at = NULL \
+                         WHERE refund_id = $1 AND ledger_attempts = $2 RETURNING ",
+                        refund_columns!()
+                    ))
+                    .bind(id)
+                    .bind(attempt),
+                )
+                .await;
             }
             RefundLedgerAnswer::NotPostable => {
-                let marked = sqlx::query(concat!(
-                    "UPDATE refund SET ledger_defect_at = COALESCE(ledger_defect_at, now()) \
-                     WHERE refund_id = $1 RETURNING ",
-                    refund_columns!()
-                ))
-                .bind(id)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(failed)?;
-                transaction.commit().await.map_err(failed)?;
-                return Ok(Some((refund(&marked)?, false)));
+                return of_the_latest_attempt(
+                    transaction,
+                    held,
+                    sqlx::query(concat!(
+                        "UPDATE refund SET ledger_defect_at = COALESCE(ledger_defect_at, now()) \
+                         WHERE refund_id = $1 AND ledger_attempts = $2 RETURNING ",
+                        refund_columns!()
+                    ))
+                    .bind(id)
+                    .bind(attempt),
+                )
+                .await;
             }
             RefundLedgerAnswer::Recorded(entry_key) => {
                 refund_moved(

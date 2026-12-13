@@ -1,12 +1,12 @@
 mod support;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use payment_service::failpoints::{OF_A_REFUND, OF_A_REFUND_SWEEP};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, payment, request_id};
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 use uuid::Uuid;
 
 const PRICE: i64 = 10_000;
@@ -1046,6 +1046,61 @@ async fn a_marked_refund_sent_again_without_an_answer_goes_back_to_the_sweep() {
     assert_eq!(
         succeeded["refunds"].as_array().map(Vec::len),
         Some(1),
+        "{succeeded}"
+    );
+    assert_eq!(service.jaypay.refund_calls().len(), 3);
+}
+
+#[tokio::test]
+async fn a_late_answer_that_the_ledger_cannot_post_leaves_a_newer_unanswered_attempt_to_the_sweep()
+{
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    let released = Arc::new(Notify::new());
+    service.jaypay.with(|ledger| {
+        ledger.refunds_not_postable = true;
+        ledger.refund_answer_held = Some(released.clone());
+    });
+    let key = idempotency();
+    let body = json!({"amount": 2000, "reason": "DUPLICATE"});
+
+    let first = refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    );
+    let repeat = async {
+        while service.jaypay.refund_calls().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        service.jaypay.with(|ledger| {
+            ledger.refunds_not_postable = false;
+            ledger.refunds_lost = 1;
+        });
+        refund(
+            &service,
+            By::Key(&paid.credential),
+            paid.payment_id,
+            Some(&key),
+            body.clone(),
+        )
+        .await;
+        released.notify_one();
+    };
+    tokio::join!(first, repeat);
+    service.refund_tries_grow_a_minute_older().await;
+    service.sweep_refunds().await;
+    let (_, succeeded) = service.get("/settlement/refunds?status=SUCCEEDED").await;
+
+    assert_eq!(
+        succeeded["refunds"].as_array().map(Vec::len),
+        Some(1),
+        "{succeeded}"
+    );
+    assert!(
+        succeeded["refunds"][0]["ledgerDefectAt"].is_null(),
         "{succeeded}"
     );
     assert_eq!(service.jaypay.refund_calls().len(), 3);

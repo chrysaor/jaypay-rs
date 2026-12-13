@@ -609,9 +609,15 @@ pub trait Refunds {
         policy: RefundPolicy,
     ) -> impl Future<Output = Result<RefundAsked, StoreFailed>> + Send;
 
+    fn begin_refund_attempt(
+        &self,
+        id: i64,
+    ) -> impl Future<Output = Result<i32, StoreFailed>> + Send;
+
     fn conclude_refund(
         &self,
         id: i64,
+        attempt: i32,
         answer: &RefundLedgerAnswer,
     ) -> impl Future<Output = Result<Option<(Refund, bool)>, StoreFailed>> + Send;
 
@@ -1412,11 +1418,15 @@ where
     }
 
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
+        let attempt = self.store.begin_refund_attempt(refund.id).await?;
         failpoint!(self, REFUND_BEFORE_LEDGER);
         let answer = self.wallet.record_refund(&refund).await;
         failpoint!(self, REFUND_AFTER_LEDGER);
         failpoint!(self, REFUND_BEFORE_CONCLUDE);
-        let concluded = self.store.conclude_refund(refund.id, &answer).await?;
+        let concluded = self
+            .store
+            .conclude_refund(refund.id, attempt, &answer)
+            .await?;
         failpoint!(self, REFUND_AFTER_CONCLUDE);
         let Some((concluded, moved)) = concluded else {
             return Err(StoreFailed);
