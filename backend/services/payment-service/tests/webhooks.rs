@@ -3,7 +3,7 @@ mod support;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -780,6 +780,82 @@ async fn two_senders_that_pick_at_once_take_a_delivery_only_once() {
 
     assert_eq!(taken.len(), 1);
     assert!(receiver.received().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_skips_a_delivery_another_sender_holds_and_answers_at_once() {
+    let service = Payment::start().await;
+    let shop = shop(&service).await;
+    let (receiver, url) = Receiver::start().await;
+    registered(&service, &shop, &url).await;
+    refunded(&service, &shop, 1_000).await;
+    dispatched(&service).await;
+    let mut other_sender = service.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT d.delivery_id FROM webhook_delivery d \
+         JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \
+         FOR NO KEY UPDATE OF d, e",
+    )
+    .fetch_all(&mut *other_sender)
+    .await
+    .unwrap();
+
+    let started = Instant::now();
+    let taken = service.payments.claim_webhooks(4).await.unwrap();
+    let waited = started.elapsed();
+    other_sender.rollback().await.unwrap();
+
+    assert!(taken.is_empty());
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+    assert_eq!(service.payments.claim_webhooks(4).await.unwrap().len(), 1);
+    assert!(receiver.received().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_that_meets_a_retry_being_recorded_leaves_it_to_its_next_attempt() {
+    let service = Payment::start().await;
+    let shop = shop(&service).await;
+    let (_receiver, url) = Receiver::start().await;
+    registered(&service, &shop, &url).await;
+    refunded(&service, &shop, 1_000).await;
+    dispatched(&service).await;
+    let first = service.payments.claim_webhooks(4).await.unwrap();
+    assert_eq!(first.len(), 1);
+    let retried = first[0].delivery.id;
+    let pool = service.database.pool();
+    sqlx::query(
+        "UPDATE webhook_delivery SET lease_until = now() - interval '1 minute' \
+         WHERE delivery_id = $1",
+    )
+    .bind(retried)
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut recorder = pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE webhook_delivery SET next_attempt_at = now() + interval '30 seconds', \
+         lease_token = NULL, lease_until = NULL WHERE delivery_id = $1",
+    )
+    .bind(retried)
+    .execute(&mut *recorder)
+    .await
+    .unwrap();
+
+    let payments = service.payments.clone();
+    let pick = tokio::spawn(async move { payments.claim_webhooks(4).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    recorder.commit().await.unwrap();
+    let taken = pick.await.unwrap().unwrap();
+    let (attempts, leased): (i32, bool) = sqlx::query_as(
+        "SELECT attempts, lease_token IS NOT NULL FROM webhook_delivery WHERE delivery_id = $1",
+    )
+    .bind(retried)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    assert!(taken.iter().all(|claimed| claimed.delivery.id != retried));
+    assert_eq!((attempts, leased), (1, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]
