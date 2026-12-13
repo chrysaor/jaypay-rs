@@ -250,13 +250,22 @@ impl<H: Handler> Reading<H> {
             }
         }
         for &partition in assigned {
-            let missing = held(&self.partitions.read)
-                .get(&partition)
-                .is_none_or(JoinHandle::is_finished);
-            if missing {
-                self.start_reading(partition);
+            let ended = match held(&self.partitions.read).get(&partition) {
+                None => false,
+                Some(read) if read.is_finished() => true,
+                Some(_) => continue,
+            };
+            if ended && let Some(at) = held(&self.partitions.at).get(&partition).copied() {
+                self.goes_back_to(partition, at);
             }
+            self.start_reading(partition);
         }
+    }
+
+    fn handled(&self, partition: i32, offset: i64) -> bool {
+        held(&self.partitions.at)
+            .get(&partition)
+            .is_some_and(|&at| offset < at)
     }
 
     fn goes_back_to(&self, partition: i32, offset: i64) -> bool {
@@ -652,7 +661,7 @@ fn read_again_from<H: Handler>(reader: &Arc<Reader<H>>, partition: i32, offset: 
     let assigned = reader
         .assignment()
         .map(|assigned| reading.of_the_topic(&assigned).contains(&partition));
-    if !matches!(assigned, Ok(true)) {
+    if matches!(assigned, Ok(false)) || reading.handled(partition, offset) {
         return;
     }
     if !reading.goes_back_to(partition, offset) {
