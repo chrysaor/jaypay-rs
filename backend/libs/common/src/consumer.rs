@@ -211,7 +211,7 @@ impl<H: Handler> ConsumerContext for Reading<H> {
                     return;
                 };
                 for partition in self.of_the_topic(given) {
-                    if self.reads(partition) {
+                    if self.partitions.stopped.load(Ordering::SeqCst) || self.reads(partition) {
                         continue;
                     }
                     if let Some(queue) = reader.split_partition_queue(self.topic, partition) {
@@ -327,6 +327,7 @@ impl<H: Handler> Reading<H> {
     }
 
     fn start_reading(&self, partition: i32) {
+        let split = held(&self.split).remove(&partition);
         let Some(reader) = self.reader.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -343,7 +344,6 @@ impl<H: Handler> Reading<H> {
         }
         let read = match reading.remove(&partition) {
             None => {
-                let split = held(&self.split).remove(&partition);
                 let Some(queue) = split.or_else(|| reader.split_partition_queue(topic, partition))
                 else {
                     warn!(
