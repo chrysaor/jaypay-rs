@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Fixed
+
+- A Kafka reader no longer stops taking new assignments while it retries a seek: the queue of a partition is split before the group gives it, so its records no longer reach the main queue, a record that still does starts the reading of that partition again from the lowest record it has not handled, every 10 seconds the reader starts the partitions the client holds and it does not read and stops the others, a failed rebalance no longer stops the partitions the group still gives it, and `KafkaReaderLoopStopped` fires when the loop has not turned for two minutes ([#576](https://github.com/chrysaor/jaypay-rs/issues/576))
+
 ## [0.19.0] - 2026-12-13
 
 ### Added
@@ -43,7 +47,6 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
-- A Kafka reader no longer stops taking new assignments while it retries a seek: a record that came outside the queue of its partition starts the reading of that partition again from the lowest record it has not handled, every 10 seconds the reader starts the partitions the client holds and it does not read and stops the others, a failed rebalance no longer stops the partitions the group still gives it, and `KafkaReaderLoopStopped` fires when the loop has not turned for two minutes ([#576](https://github.com/chrysaor/jaypay-rs/issues/576))
 - The memory probe of `make load` no longer keeps running after a measurement: the tool names its container and removes it with `docker rm -f` when a step ends, fails or is interrupted. A probe left by an earlier run is a container of the PostgreSQL image that runs `sh -c` with `/sys/fs/cgroup` mounted at `/cg`, and `docker rm -f` stops it ([#573](https://github.com/chrysaor/jaypay-rs/issues/573))
 - A webhook sender of payment-service that picks while another sender is claiming the deliveries of the same endpoint skips that endpoint and takes the next one. It waited on the row and, past the lock timeout of one second, logged a store failure and counted a lock timeout. A sender also no longer takes a delivery before the time of its retry when it met the delivery while its attempt was recorded, and no longer leases a second delivery of an endpoint whose lease another sender committed while it chose ([#590](https://github.com/chrysaor/jaypay-rs/issues/590))
 - A Kafka reader takes its partitions back after Kafka restarts or reloads its group. It waited after each error the client answered with while the broker could not be reached, and the assignment of the next rejoin never reached it, so the service read nothing until it restarted ([#570](https://github.com/chrysaor/jaypay-rs/issues/570))
