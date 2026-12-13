@@ -243,6 +243,7 @@ impl<H: Handler> Reading<H> {
     }
 
     fn follow(&self, assigned: &[i32]) {
+        held(&self.partitions.back_to).retain(|partition, _| assigned.contains(partition));
         let read: Vec<i32> = held(&self.partitions.read).keys().copied().collect();
         for partition in read {
             if !assigned.contains(&partition) {
@@ -659,15 +660,19 @@ fn read_again_from<H: Handler>(reader: &Arc<Reader<H>>, partition: i32, offset: 
     let assigned = reader
         .assignment()
         .map(|assigned| reading.of_the_topic(&assigned).contains(&partition));
-    let ours = match assigned {
-        Ok(assigned) => assigned,
-        Err(_) => reading.reads(partition),
-    };
-    if !ours {
-        return;
-    }
-    if !reading.goes_back_to(partition, offset) {
-        reading.start_reading(partition);
+    match assigned {
+        Ok(false) => {}
+        Ok(true) => {
+            if !reading.goes_back_to(partition, offset) {
+                reading.start_reading(partition);
+            }
+        }
+        Err(_) => {
+            let waiting = reading.goes_back_to(partition, offset);
+            if !waiting && reading.reads(partition) {
+                reading.start_reading(partition);
+            }
+        }
     }
 }
 
