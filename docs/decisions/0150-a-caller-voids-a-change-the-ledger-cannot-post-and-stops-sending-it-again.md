@@ -37,7 +37,7 @@ Option 2.
 
 ## What we gave up
 
-- A refund and a payout have no void, so they wait for a person, and the defect is fixed in the code of the ledger before the person acts.
+- A refund and a payout have no void, so they wait for a person, and the defect is fixed in the code of the ledger before the person acts. A refund of a payment cannot be closed meanwhile, so its payment, and for a refund after the payout every payout of its merchant, waits for the fix.
 - A void that does not answer leaves the step to the sweep, which sends the change again and meets the same answer until the sweep gives up.
 - The steps of the recharge saga still try a step that meets such an entry again by its message, until [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
 - While the release before runs beside this one, it reads a refund of a remittance refused with `ENTRY_NOT_POSTABLE` as `NOT_REFUNDABLE`, and its runs and its sweep still send a held payout and a marked refund of a payment again, which meet the same answer.

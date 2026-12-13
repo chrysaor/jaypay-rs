@@ -2409,7 +2409,8 @@ mod tests {
                 "PAYMENT_DEBIT_NOT_IN_LEDGER",
                 "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
                 "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
-                "PAYMENT_DEBIT_OF_ANOTHER_FEE"
+                "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+                "ENTRY_NOT_POSTABLE"
             ]
         );
     }

@@ -996,7 +996,7 @@ async fn a_refund_that_meets_an_entry_the_ledger_cannot_post_is_not_swept_again_
 
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     assert_eq!(answer["refundStatus"], "REQUESTED", "{answer}");
-    assert!(answer["ledgerDefectAt"].is_string(), "{answer}");
+    assert!(answer["ledgerDefectAt"].is_null(), "{answer}");
     assert_eq!(service.jaypay.refund_calls().len(), 2);
     assert_eq!(waiting["refunds"][0]["refundId"], refund_id, "{waiting}");
     assert!(
