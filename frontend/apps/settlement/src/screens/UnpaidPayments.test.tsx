@@ -81,6 +81,18 @@ describe('unpaid payments', () => {
     const sent = received.find((request) => `${request.method} ${request.url}` === settleAgainRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The ledger entry was corrected' })
   })
+  test('offers to settle again a payout the ledger cannot post', async () => {
+    const defect = { ...unpaid, paymentId: 45, reason: 'ENTRY_NOT_POSTABLE' }
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [unpaidRoute]: { body: [defect] },
+    })
+    renderApp('/unpaid-payments')
+
+    const row = within(await screen.findByRole('row', { name: /#45/ }))
+    expect(row.getByText('The ledger cannot post the entry of the payout until its defect is fixed')).toBeInTheDocument()
+    expect(row.getByRole('button', { name: 'Settle again' })).toBeInTheDocument()
+  })
   test('names a payout the bank paid after a close without the bank', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),

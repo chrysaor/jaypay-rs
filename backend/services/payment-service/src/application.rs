@@ -609,9 +609,15 @@ pub trait Refunds {
         policy: RefundPolicy,
     ) -> impl Future<Output = Result<RefundAsked, StoreFailed>> + Send;
 
+    fn begin_refund_attempt(
+        &self,
+        id: i64,
+    ) -> impl Future<Output = Result<i32, StoreFailed>> + Send;
+
     fn conclude_refund(
         &self,
         id: i64,
+        attempt: i32,
         answer: &RefundLedgerAnswer,
     ) -> impl Future<Output = Result<Option<(Refund, bool)>, StoreFailed>> + Send;
 
@@ -1368,6 +1374,13 @@ where
             };
             swept.push(refund.id);
             match self.send_refund(refund).await {
+                Ok(sent) if sent.ledger_defect_at.is_some() => error!(
+                    refund_id = sent.id,
+                    payment_id = sent.payment_id,
+                    "Refund {} of payment {} stays REQUESTED and is not swept again: the ledger cannot post its entry, so it waits for staff to ask again once the defect is fixed",
+                    sent.id,
+                    sent.payment_id
+                ),
                 Ok(sent) if sent.status == RefundStatus::Requested => warn!(
                     refund_id = sent.id,
                     payment_id = sent.payment_id,
@@ -1405,11 +1418,15 @@ where
     }
 
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
+        let attempt = self.store.begin_refund_attempt(refund.id).await?;
         failpoint!(self, REFUND_BEFORE_LEDGER);
         let answer = self.wallet.record_refund(&refund).await;
         failpoint!(self, REFUND_AFTER_LEDGER);
         failpoint!(self, REFUND_BEFORE_CONCLUDE);
-        let concluded = self.store.conclude_refund(refund.id, &answer).await?;
+        let concluded = self
+            .store
+            .conclude_refund(refund.id, attempt, &answer)
+            .await?;
         failpoint!(self, REFUND_AFTER_CONCLUDE);
         let Some((concluded, moved)) = concluded else {
             return Err(StoreFailed);
@@ -1903,7 +1920,11 @@ where
         failpoint!(self, PAYMENT_BEFORE_DEBIT);
         let debit = self.wallet.debit(payment).await;
         failpoint!(self, PAYMENT_AFTER_DEBIT);
-        let Some(outcome) = debit.concludes() else {
+        let concluded = match debit {
+            Debit::NotPostable => self.void_debit_not_postable(payment).await,
+            debit => debit.concludes(),
+        };
+        let Some(outcome) = concluded else {
             return Ok(None);
         };
         failpoint!(self, PAYMENT_BEFORE_CONCLUDE);
@@ -1914,6 +1935,18 @@ where
             self.flow.concluded(&concluded);
         }
         Ok(Some(concluded))
+    }
+
+    async fn void_debit_not_postable(&self, payment: &Payment) -> Option<PaymentStatus> {
+        let voiding = self.wallet.void_debit(payment).await;
+        error!(
+            payment_id = payment.id,
+            debit_request_id = payment.debit_request_id(),
+            outcome = voiding.as_str(),
+            "The ledger cannot post the debit of payment {}, so its debit was voided and the answer of the void concludes the payment",
+            payment.id
+        );
+        voiding.concludes()
     }
 
     async fn claim(&self, requested: &NewPayment) -> Result<(Payment, bool), PaymentRefused> {

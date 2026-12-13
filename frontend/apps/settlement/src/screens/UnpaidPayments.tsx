@@ -20,6 +20,7 @@ const reasons: Record<string, string> = {
   PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the debit of the payment for another merchant',
   PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'The ledger holds the debit of the payment with another amount',
   PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds the debit of the payment with another fee',
+  ENTRY_NOT_POSTABLE: 'The ledger cannot post the entry of the payout until its defect is fixed',
   PAYOUT_UNCONFIRMED: 'The bank has not answered the payout',
   PAYOUT_PROCESSING: 'The bank still processes the payout',
   PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
@@ -40,6 +41,7 @@ const ledgerReasons = new Set([
   'PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT',
   'PAYMENT_DEBIT_OF_ANOTHER_AMOUNT',
   'PAYMENT_DEBIT_OF_ANOTHER_FEE',
+  'ENTRY_NOT_POSTABLE',
 ])
 
 function SettleAgain({ payment }: { payment: UnpaidPayment }) {

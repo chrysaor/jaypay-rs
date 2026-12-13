@@ -8,6 +8,7 @@ const reasons: Record<string, string> = {
   PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the payment for another merchant',
   PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'The ledger holds another amount',
   PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds another fee',
+  ENTRY_NOT_POSTABLE: 'The ledger could not record the payout, and an operator settles it again',
   PAYOUT_UNCONFIRMED: 'The bank has not confirmed the payout',
   PAYOUT_PROCESSING: 'The bank is processing the payout',
   PAYOUT_NEEDS_REVIEW: 'An operator reviews the payout',

@@ -1,13 +1,13 @@
 use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::{
     application::{LedgerPage, Wallet},
     domain::{
-        Debit, DebitVoiding, LedgerAnswer, MerchantLedger, PaidTwice, Payment, Reason,
-        Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold,
+        Debit, DebitVoiding, ENTRY_NOT_POSTABLE, LedgerAnswer, MerchantLedger, PaidTwice, Payment,
+        Reason, Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold,
     },
 };
 
@@ -127,12 +127,53 @@ struct PayoutAnswer {
     entry_key: Option<String>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 impl PayoutAnswer {
     fn of_payment(&self, payment_id: &str) -> bool {
         self.payment_id.as_deref() == Some(payment_id)
     }
+
+    fn not_postable(status: StatusCode, answer: Option<&Self>, request: &str) -> bool {
+        let defect = answer.filter(|answer| {
+            status == StatusCode::INTERNAL_SERVER_ERROR
+                && answer.error.as_deref() == Some(ENTRY_NOT_POSTABLE)
+        });
+        if let Some(defect) = defect {
+            error!(
+                request,
+                entry_key = defect.entry_key.as_deref(),
+                reason = defect.reason.as_deref(),
+                "money-service cannot post the entry of {}, so it is not sent again by itself",
+                request
+            );
+        }
+        defect.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Defect {
+    error: String,
+    #[serde(default)]
+    entry_key: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
+    let answer = serde_json::from_slice::<Defect>(body)
+        .ok()
+        .map(|defect| PayoutAnswer {
+            payment_id: None,
+            entry_key: defect.entry_key,
+            error: Some(defect.error),
+            reason: defect.reason,
+        });
+    PayoutAnswer::not_postable(status, answer.as_ref(), request)
 }
 
 const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
@@ -246,6 +287,9 @@ impl MoneyService {
             status = status.as_u16(),
             "money-service did not record the payout of a payment in the ledger"
         );
+        if PayoutAnswer::not_postable(status, answer.as_ref(), payment_id) {
+            return LedgerAnswer::Refused(SettlementHold::EntryNotPostable);
+        }
         let error = answer.and_then(|answer| answer.error);
         if status == StatusCode::CONFLICT && error.as_deref() == Some(MERCHANT_MONEY_HELD) {
             return LedgerAnswer::NotAnswered;
@@ -302,11 +346,21 @@ impl Wallet for MoneyService {
         };
         match self
             .client
-            .post::<_, MoneyChangingResult>(&self.base, "/money/decrease", &[], &request)
+            .exchange(
+                Method::POST,
+                &self.base,
+                "/money/decrease",
+                &[],
+                |builder| builder.json(&request),
+            )
             .await
         {
             Ok(reply) => {
-                if let Some(result) = &reply.body
+                if not_postable(reply.status, &reply.body, &request_id) {
+                    return Debit::NotPostable;
+                }
+                if reply.status.is_success()
+                    && let Ok(result) = serde_json::from_slice::<MoneyChangingResult>(&reply.body)
                     && result.money_changing_request_id.as_deref() == Some(request_id.as_str())
                 {
                     match result.money_changing_result_status {
@@ -402,6 +456,9 @@ impl Wallet for MoneyService {
             }) = answer
         {
             return RefundLedgerAnswer::Recorded(entry_key);
+        }
+        if PayoutAnswer::not_postable(status, answer.as_ref(), &refund_id) {
+            return RefundLedgerAnswer::NotPostable;
         }
         let error = answer.and_then(|answer| answer.error);
         warn!(
@@ -525,6 +582,38 @@ impl Wallet for MoneyService {
                 warn!(error = %unanswered, "money-service did not answer the ledger of each merchant");
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_500_that_names_entry_not_postable_is_a_defect_of_the_ledger() {
+        let defect = br#"{"error":"ENTRY_NOT_POSTABLE","message":"m","entryKey":"k","reason":"NOT_BALANCED"}"#;
+        let without_fields = br#"{"error":"ENTRY_NOT_POSTABLE","message":"m"}"#;
+
+        assert!(not_postable(StatusCode::INTERNAL_SERVER_ERROR, defect, "r"));
+        assert!(not_postable(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            without_fields,
+            "r"
+        ));
+        for (status, body) in [
+            (StatusCode::INTERNAL_SERVER_ERROR, &br#"{"status":500}"#[..]),
+            (StatusCode::INTERNAL_SERVER_ERROR, b""),
+            (StatusCode::INTERNAL_SERVER_ERROR, b"not json"),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                br#"{"error":"STORE_FAILED"}"#,
+            ),
+            (StatusCode::SERVICE_UNAVAILABLE, &defect[..]),
+            (StatusCode::CONFLICT, &defect[..]),
+            (StatusCode::OK, &defect[..]),
+        ] {
+            assert!(!not_postable(status, body, "r"), "{status}");
         }
     }
 }

@@ -56,6 +56,22 @@ describe('refunds of the settlement site', () => {
     expect(screen.queryByRole('button', { name: 'Ask the ledger again' })).not.toBeInTheDocument()
   })
 
+  test('a refund the ledger cannot post says so and that it waits to be asked again', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [requestedRoute]: {
+        body: { refunds: [{ ...refund, ledgerDefectAt: '2026-12-07T01:00:05.000Z' }, { ...refund, refundId: 32 }], nextBefore: null },
+      },
+      [negativeRoute]: { body: { merchants: [] } },
+    })
+    renderApp('/refunds')
+
+    const marked = within(await screen.findByRole('row', { name: /#31 of payment #42/ }))
+    expect(marked.getByText(/The ledger cannot post it since/)).toBeInTheDocument()
+    expect(marked.getByRole('button', { name: 'Ask the ledger again' })).toBeInTheDocument()
+    const waiting = within(screen.getByRole('row', { name: /#32 of payment #42/ }))
+    expect(waiting.queryByText(/The ledger cannot post it since/)).not.toBeInTheDocument()
+  })
   test('a settlement manager approves a refund over the limit of a day with a reason', async () => {
     const awaiting = { ...refund, refundStatus: 'AWAITING_APPROVAL', approvalReason: 'DAILY_AMOUNT_LIMIT' }
     const received = fakeRoutes({
