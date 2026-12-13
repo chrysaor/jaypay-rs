@@ -152,7 +152,7 @@ services:
     post_start:
       - command: ["sh", "/usr/local/bin/create-databases.sh"]
     healthcheck:
-      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1 / has_database_privilege('wallet', 'wallet', 'CONNECT')::int"]
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1 / (not has_database_privilege('public', 'wallet', 'CONNECT'))::int"]
       interval: 5s
       timeout: 5s
       start_period: 30s

@@ -19,18 +19,20 @@ psql -d postgres -q -v ON_ERROR_STOP=1 -v password="${SETTLEMENT_COPY_PASSWORD:?
 SELECT format('CREATE ROLE %I NOLOGIN', account)
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
-SELECT format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD %L', account, :'password')
+SELECT format('ALTER ROLE %I LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', account, :'password')
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account \gexec
 SQL
 
-psql -d postgres -q -v ON_ERROR_STOP=1 -v password="${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}" >/dev/null <<'SQL'
-SELECT 'CREATE ROLE wallet NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'wallet') \gexec
-ALTER ROLE wallet LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD :'password';
-SELECT 'GRANT wallet TO CURRENT_USER' WHERE NOT pg_has_role(current_user, 'wallet', 'MEMBER') \gexec
+psql -d postgres -1 -q -v ON_ERROR_STOP=1 -v password="${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}" >/dev/null <<'SQL'
+SELECT format('CREATE ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', :'password')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'wallet') \gexec
+ALTER ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'password';
+SELECT 'GRANT wallet TO CURRENT_USER WITH INHERIT TRUE, SET TRUE'
+WHERE NOT (pg_has_role(current_user, 'wallet', 'USAGE') AND pg_has_role(current_user, 'wallet', 'SET')) \gexec
 ALTER DATABASE wallet OWNER TO wallet;
 SQL
 
-psql -d wallet -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+psql -d wallet -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 SELECT format('ALTER TABLE %I.%I OWNER TO wallet', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relowner <> 'wallet'::regrole \gexec

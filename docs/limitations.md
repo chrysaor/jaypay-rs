@@ -11,6 +11,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 
 **Services trust the machine and the network**
 
+- wallet-service signs in as the user `wallet`, which may not read the sessions of another role, so its `db_oldest_transaction_seconds` leaves out a transaction that a person or another role keeps open on the database `wallet`. Granting it `pg_read_all_stats` would show it the statements of every database, which the user of its own is there to stop ([#579](https://github.com/chrysaor/jaypay-rs/issues/579)).
 - Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. On Compose a service takes the name a caller declares and checks no proof of it.
 - Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
 - On the local cluster a pod of an image of this repository without provenance runs with a warning, and in no cluster is an image of another registry checked for a signature, see [Image provenance](../deploy/README.md#image-provenance).
