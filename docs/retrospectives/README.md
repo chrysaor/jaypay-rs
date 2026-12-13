@@ -56,3 +56,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-13 | [A Kafka reader never took its partition back after a run of errors](2026-12-13-a-kafka-reader-never-took-its-partition-back-after-a-run-of-errors.md) | [#570](https://github.com/chrysaor/jaypay-rs/issues/570) |
 | 2026-12-13 | [The memory probe of a load measurement kept running after the measurement ended](2026-12-13-the-memory-probe-of-a-load-measurement-kept-running.md) | [#573](https://github.com/chrysaor/jaypay-rs/issues/573) |
 | 2026-12-13 | [A webhook sender failed on the lock of another sender](2026-12-13-a-webhook-sender-failed-on-the-lock-of-another-sender.md) | [#590](https://github.com/chrysaor/jaypay-rs/issues/590) |
+| 2026-12-13 | [Sweep tests failed when the VM clock stepped back by two seconds](2026-12-13-sweep-tests-failed-when-the-vm-clock-stepped-back-by-two-seconds.md) | [#592](https://github.com/chrysaor/jaypay-rs/issues/592) |

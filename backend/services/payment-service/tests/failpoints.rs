@@ -196,7 +196,7 @@ impl Stack {
     }
 
     async fn the_sweep_dies_at(&self, point: &str) {
-        self.payment.requests_grow_a_second_older().await;
+        self.payment.requests_grow_half_a_minute_older().await;
         let payments = self.payment.payments.clone();
         let died = self
             .dying_at(point, DIES, async move {
@@ -1013,7 +1013,7 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
         .payment
         .jaypay
         .with(|ledger| ledger.money_silent.remove(&asked.payer));
-    stack.payment.requests_grow_a_second_older().await;
+    stack.payment.requests_grow_half_a_minute_older().await;
     let merchant = stack
         .payment
         .jaypay
