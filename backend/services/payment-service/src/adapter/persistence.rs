@@ -3023,7 +3023,21 @@ impl Refunds for PgStore {
             return Ok(Some((held, false)));
         }
         let moved = match answer {
-            RefundLedgerAnswer::NotAnswered => return Ok(Some((held, false))),
+            RefundLedgerAnswer::NotAnswered if held.ledger_defect_at.is_none() => {
+                return Ok(Some((held, false)));
+            }
+            RefundLedgerAnswer::NotAnswered => {
+                let unmarked = sqlx::query(concat!(
+                    "UPDATE refund SET ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
+                    refund_columns!()
+                ))
+                .bind(id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
+                transaction.commit().await.map_err(failed)?;
+                return Ok(Some((refund(&unmarked)?, false)));
+            }
             RefundLedgerAnswer::NotPostable => {
                 let marked = sqlx::query(concat!(
                     "UPDATE refund SET ledger_defect_at = COALESCE(ledger_defect_at, now()) \

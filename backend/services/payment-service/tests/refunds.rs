@@ -1005,6 +1005,53 @@ async fn a_refund_sent_again_by_the_merchant_once_the_entry_can_be_posted_keeps_
 }
 
 #[tokio::test]
+async fn a_marked_refund_sent_again_without_an_answer_goes_back_to_the_sweep() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = true);
+    let key = idempotency();
+    let body = json!({"amount": 2000, "reason": "DUPLICATE"});
+
+    refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    )
+    .await;
+    service.jaypay.with(|ledger| {
+        ledger.refunds_not_postable = false;
+        ledger.refunds_lost = 1;
+    });
+    refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body,
+    )
+    .await;
+    let (_, unmarked) = service.get("/settlement/refunds?status=REQUESTED").await;
+    service.refund_tries_grow_a_minute_older().await;
+    service.sweep_refunds().await;
+    let (_, succeeded) = service.get("/settlement/refunds?status=SUCCEEDED").await;
+
+    assert!(
+        unmarked["refunds"][0]["ledgerDefectAt"].is_null(),
+        "{unmarked}"
+    );
+    assert_eq!(
+        succeeded["refunds"].as_array().map(Vec::len),
+        Some(1),
+        "{succeeded}"
+    );
+    assert_eq!(service.jaypay.refund_calls().len(), 3);
+}
+
+#[tokio::test]
 async fn a_refund_that_meets_an_entry_the_ledger_cannot_post_is_not_swept_again_until_staff_ask_again()
  {
     let service = Payment::start().await;
