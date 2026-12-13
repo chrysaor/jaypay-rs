@@ -22,6 +22,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- CI runs every step of `make verify` on every pull request, whatever files it changes, and out of CI the `backend` step tests only the crates that changed and the crates that depend on them, unless `VERIFY_BACKEND=all`. `make verify` prints how long each step took ([#584](https://github.com/chrysaor/jaypay-rs/issues/584))
 - `make deploy-dev` and `make promote-prod` check that every digest they write into the environment repository carries an attestation of its provenance from `release.yml` of this repository, and write nothing when one does not ([#492](https://github.com/chrysaor/jaypay-rs/issues/492))
 - Each service and dependency of the `local`, `dev` and `prod` clusters requests 50m of CPU instead of 100m, as `deploy/README.md` counts them, so the node schedules every pod ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
 - Every step of a top-up moves the ledger through one rule: a credit after a void is refused, a hold, a release or a credit of a hold acts only from the state of the hold it names, and Resolve or Ask again on a recharge the rule refuses answers 409 `NOT_IN_REVIEW`. A balance change, a refund, a top-up or a claim whose ledger key another entry holds moves nothing and answers 500 `ENTRY_NOT_POSTABLE` where its entry was skipped, and is listed by `GET /ledger/entries-not-posted` with the reason `KEY_OF_ANOTHER_ENTRY` ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
