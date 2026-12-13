@@ -19,6 +19,7 @@ spec:
           - UPDATE
         resources:
           - pods
+          - pods/ephemeralcontainers
     namespaceSelector:
       matchLabels:
         jaypay/image-provenance: deny
@@ -30,7 +31,7 @@ spec:
         keyless:
           identities:
             - issuer: https://token.actions.githubusercontent.com
-              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/(tags/v|heads/release/)[0-9]+\.[0-9]+\.[0-9]+$
         ctlog:
           url: https://rekor.sigstore.dev
   attestations:
@@ -38,7 +39,7 @@ spec:
       intoto:
         type: https://slsa.dev/provenance/v1
   validations:
-    - expression: images.containers.map(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release])).all(count, count > 0)
+    - expression: images.all(kind, images[kind].all(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release]) > 0))
       message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed
 ---
 apiVersion: policies.kyverno.io/v1
@@ -62,6 +63,7 @@ spec:
           - UPDATE
         resources:
           - pods
+          - pods/ephemeralcontainers
     namespaceSelector:
       matchLabels:
         jaypay/image-provenance: warn
@@ -73,7 +75,7 @@ spec:
         keyless:
           identities:
             - issuer: https://token.actions.githubusercontent.com
-              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/(tags/v|heads/release/)[0-9]+\.[0-9]+\.[0-9]+$
         ctlog:
           url: https://rekor.sigstore.dev
   attestations:
@@ -81,5 +83,5 @@ spec:
       intoto:
         type: https://slsa.dev/provenance/v1
   validations:
-    - expression: images.containers.map(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release])).all(count, count > 0)
+    - expression: images.all(kind, images[kind].all(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release]) > 0))
       message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed

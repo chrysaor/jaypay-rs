@@ -163,6 +163,7 @@ hand_over() {
   log "installing Kyverno"
   with_retries install_kyverno
   wait_for_kyverno
+  wait_for_image_policies
   log "Kyverno ready after $((SECONDS - started))s"
   namespaces_and_secrets
   log "installing Argo CD on $context"
@@ -186,9 +187,9 @@ hand_over() {
 
 remove_kyverno() {
   cluster delete imagevalidatingpolicy --all --ignore-not-found >/dev/null 2>&1 || true
-  cluster --namespace kyverno delete deployment kyverno-admission-controller --ignore-not-found --wait >/dev/null
+  cluster --namespace kyverno delete deployment kyverno-admission-controller --ignore-not-found --cascade=foreground --wait >/dev/null
   cluster delete validatingwebhookconfiguration,mutatingwebhookconfiguration --selector webhook.kyverno.io/managed-by=kyverno --ignore-not-found >/dev/null
-  cluster delete --filename "$kyverno_install" --ignore-not-found --wait >/dev/null
+  cluster delete namespace kyverno --ignore-not-found --wait >/dev/null
 }
 
 up() {

@@ -255,7 +255,7 @@ class AClusterThatExists(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         kyverno = calls.index("--filename build/charts/kyverno-cluster/kyverno.yaml")
-        ready = calls.index("--namespace kyverno rollout status deployment/kyverno-admission-controller")
+        ready = calls.index("wait imagevalidatingpolicy --all --for=jsonpath={.status.conditionStatus.ready}=true")
         platform = calls.index("label namespace platform jaypay/image-provenance=warn --overwrite")
         dev = calls.index("label namespace dev jaypay/image-provenance=deny --overwrite")
         first_set = calls.index("--filename build/cluster/platform.yaml")
@@ -392,7 +392,7 @@ class AClusterThatExists(unittest.TestCase):
         operator = calls.index("delete namespace external-secrets")
         controller = calls.index("--namespace kyverno delete deployment kyverno-admission-controller")
         webhooks = calls.index("delete validatingwebhookconfiguration,mutatingwebhookconfiguration --selector webhook.kyverno.io/managed-by=kyverno")
-        kyverno = calls.index("delete --filename build/charts/kyverno-cluster/kyverno.yaml")
+        kyverno = calls.index("delete namespace kyverno")
         gateway = calls.index("delete namespace envoy-gateway-system")
         argocd = calls.index("delete namespace argocd")
         staging = calls.index("delete namespace staging")
@@ -405,6 +405,16 @@ class AClusterThatExists(unittest.TestCase):
         self.assertLess(kyverno, gateway)
         self.assertLess(gateway, argocd)
         self.assertEqual([line for line in calls.splitlines() if f"--context {CONTEXT} " not in line], [])
+
+    def test_down_needs_no_rendered_install(self):
+        shutil.rmtree(self.root / "build")
+
+        result, calls = self.run_command("down", K8S_CONTEXT=CONTEXT, K8S_CONFIRM=f"down {CONTEXT}")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("delete namespace kyverno", calls)
+        self.assertIn("safe to destroy", result.stdout)
+        self.assertNotIn("build/charts", calls)
 
 
 if __name__ == "__main__":

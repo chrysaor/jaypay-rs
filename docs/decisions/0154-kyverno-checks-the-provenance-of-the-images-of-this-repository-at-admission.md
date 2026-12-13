@@ -33,8 +33,8 @@ The owner chose 4. It runs released images that Dependabot and the scans follow,
 ## Decision
 
 - `deploy/kyverno` installs chart 3.10.0 of Kyverno, pinned by its SHA-256, with the images pinned by digest. The background, cleanup and reports controllers are off, and so are the admission reports that only the reports controller removes.
-- Two `ImageValidatingPolicy` check every pod in a namespace by its label `jaypay/image-provenance`: `jaypay-provenance-deny` refuses and `jaypay-provenance-warn` warns. Both check only the images `ghcr.io/chrysaor/jaypay-rs-*`, and both require an attestation of the predicate type `https://slsa.dev/provenance/v1` signed by `release.yml` of `chrysaor/jaypay-rs` through GitHub Actions.
-- `make k8s-up` labels every namespace `warn`. `make cluster-up` labels `platform` `warn` and every other environment `deny`, runs two replicas of the controller, and refuses a pod when the controller does not answer.
+- Two `ImageValidatingPolicy` check every container, init container and ephemeral container of a pod in a namespace by its label `jaypay/image-provenance`: `jaypay-provenance-deny` refuses and `jaypay-provenance-warn` warns. Both check only the images `ghcr.io/chrysaor/jaypay-rs-*`, and both require an attestation of the predicate type `https://slsa.dev/provenance/v1` signed by `release.yml` of `chrysaor/jaypay-rs` through GitHub Actions at a tag `vX.Y.Z` or a branch `release/X.Y.Z`. A run of `release.yml` from any other ref does not pass.
+- `make k8s-up` labels every namespace `warn`. `make cluster-up` labels `platform` `warn` and every other environment `deny`, runs two replicas of the controller spread over nodes with a PodDisruptionBudget that keeps one, labels the namespaces once the policies have their webhooks, and refuses a pod when the controller does not answer.
 - The `charts` step checks the policies, the controllers and the overlays, and `make k8s-admission-check` sends a pod with and without provenance to the API server of each namespace.
 - The two findings of the Kyverno images are accepted in `image-exceptions.json` until 2027-01-31.
 

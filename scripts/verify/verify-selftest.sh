@@ -649,6 +649,18 @@ dir=$(copy_repo charts-image-policy-subject)
 perl -pi -e 's/subjectRegExp: \^/subjectRegExp: /' "$dir/deploy/kyverno/policy.yaml"
 expect_later charts fail "$dir" "accepts https://example.com/https://github.com/"
 
+dir=$(copy_repo charts-image-policy-ref)
+perl -pi -e 's{release\\\.yml\@refs/.*\$$}{release\\.yml\@}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "release.yml@refs/heads/develop, which is not"
+
+dir=$(copy_repo charts-image-policy-containers)
+perl -pi -e 's{expression: images\.all\(kind, images\[kind\]\.all\(image, (.*) > 0\)\)$}{expression: images.containers.map(image, $1).all(count, count > 0)}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "checks the image of every container, init container and ephemeral container"
+
+dir=$(copy_repo charts-kyverno-disruption)
+perl -ni -e 'print unless /^  - disruption\.yaml$/' "$dir/deploy/kyverno/cluster/kustomization.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/cluster: kyverno-admission-controller runs 2 replicas and needs one PodDisruptionBudget"
+
 dir=$(copy_repo charts-image-policy-images)
 perl -pi -e 's{glob: (\S+)/jaypay-rs-\*}{glob: $1/*}' "$dir/deploy/kyverno/policy.yaml"
 expect_later charts fail "$dir" "it must match the images"

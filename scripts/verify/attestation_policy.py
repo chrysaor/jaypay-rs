@@ -13,7 +13,7 @@ ISSUER = "https://token.actions.githubusercontent.com"
 CONTROLLER = "kyverno-admission-controller"
 MODES = {"deny": ("jaypay-provenance-deny", "Deny"), "warn": ("jaypay-provenance-warn", "Warn")}
 OVERLAYS = {"local": ({"deny": "Ignore", "warn": "Ignore"}, 1), "cluster": ({"deny": "Fail", "warn": "Ignore"}, 2)}
-PODS = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": ["pods"]}
+PODS = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": ["pods", "pods/ephemeralcontainers"]}
 WITH_PROVENANCE = "jaypay-rs-banking-service:v0.19.0@sha256:9d7134b75b71899b6cd252bcc27d0da97538d305f6e93cccb4bd692daa15eedd"
 WITHOUT_PROVENANCE = "jaypay-rs-banking-service:v0.18.0@sha256:dfe9b5a2eed9449ffeb6fd5958ecd830f74b7828f20809c6babeeb3d9a4b4205"
 
@@ -40,9 +40,13 @@ def subject_problems(root, pattern):
     signer = f"https://github.com/{source(root)}/{release_candidate.Attestations.WORKFLOW}"
     accepted = [f"{signer}@refs/tags/v1.2.3", f"{signer}@refs/heads/release/1.2.3"]
     refused = [
-        f"https://github.com/{source(root)}/.github/workflows/ci.yml@refs/heads/develop",
-        f"https://github.com/{source(root)}-fork/{release_candidate.Attestations.WORKFLOW}@refs/heads/develop",
-        f"https://example.com/{signer}@refs/heads/develop",
+        f"https://github.com/{source(root)}/.github/workflows/ci.yml@refs/tags/v1.2.3",
+        f"https://github.com/{source(root)}-fork/{release_candidate.Attestations.WORKFLOW}@refs/tags/v1.2.3",
+        f"https://example.com/{signer}@refs/tags/v1.2.3",
+        f"{signer}@refs/heads/develop",
+        f"{signer}@refs/heads/feature/1-release",
+        f"{signer}@refs/pull/1/merge",
+        f"{signer}@refs/tags/v1.2.3-unreviewed",
     ]
     try:
         expression = re.compile(pattern)
@@ -72,8 +76,9 @@ def verification_problems(root, spec):
         return problems + [f"it must require one attestation of the predicate type {release_candidate.Attestations.PROVENANCE}"]
     call = f"verifyAttestationSignatures(image, attestations.{attestations[0]['name']}, [attestors.{attestor['name']}])"
     expressions = [validation.get("expression", "") for validation in spec.get("validations") or []]
-    if len(expressions) != 1 or call not in expressions[0] or not expressions[0].startswith("images.containers.map("):
-        problems.append(f"it must have one validation that calls {call} for every container image")
+    every = f"images.all(kind, images[kind].all(image, {call} > 0))"
+    if expressions != [every]:
+        problems.append(f"it must have one validation, {every}, that checks the image of every container, init container and ephemeral container")
     return problems
 
 
@@ -89,7 +94,7 @@ def policy_problems(root, mode, failure, policy):
     if constraints.get("namespaceSelector") != {"matchLabels": {LABEL: mode}}:
         problems.append(f"it must select the namespaces labelled {LABEL}={mode} and no other")
     if constraints.get("resourceRules") != [PODS]:
-        problems.append("it must check the creation and the update of every pod and nothing else")
+        problems.append("it must check the creation and the update of every pod and of its ephemeral containers and nothing else")
     return problems + verification_problems(root, spec)
 
 
@@ -101,6 +106,20 @@ def check_of(policy):
 
 def is_policy(manifest):
     return manifest.get("kind", "").endswith("Policy") and manifest.get("apiVersion", "").split("/")[0] in ("policies.kyverno.io", "kyverno.io")
+
+
+def disruption_problems(manifests, deployment, replicas):
+    pods = deployment["spec"]["selector"]["matchLabels"]
+    budgets = [manifest for manifest in manifests if manifest.get("kind") == "PodDisruptionBudget" and manifest["spec"].get("selector") == {"matchLabels": pods}]
+    if replicas == 1:
+        return [f"a PodDisruptionBudget covers the one replica of {CONTROLLER} and blocks the drain of its node"] if budgets else []
+    found = []
+    if [budget["spec"].get("minAvailable") for budget in budgets] != [replicas - 1] or any("maxUnavailable" in budget["spec"] for budget in budgets):
+        found.append(f"{CONTROLLER} runs {replicas} replicas and needs one PodDisruptionBudget of its pods with minAvailable {replicas - 1}, so that a drain never takes every replica")
+    spread = deployment["spec"]["template"]["spec"].get("topologySpreadConstraints") or []
+    if not any(constraint.get("topologyKey") == "kubernetes.io/hostname" and constraint.get("labelSelector") == {"matchLabels": pods} for constraint in spread):
+        found.append(f"{CONTROLLER} runs {replicas} replicas and needs a topologySpreadConstraint over kubernetes.io/hostname for its pods")
+    return found
 
 
 def problems(root, overlay, manifests):
@@ -127,6 +146,7 @@ def problems(root, overlay, manifests):
         if deployment["spec"].get("replicas") != replicas:
             found.append(f"runs {deployment['spec'].get('replicas')} replicas of {CONTROLLER}, not {replicas}")
         args = deployment["spec"]["template"]["spec"]["containers"][0].get("args") or []
+        found += disruption_problems(manifests, deployment, replicas)
         if "--admissionReports=false" not in args:
             found.append(f"{CONTROLLER} writes admission reports, and without the reports controller nothing removes them: set features.admissionReports.enabled false")
     return found

@@ -278,6 +278,7 @@ up() {
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
   wait_for_kyverno
+  wait_for_image_policies
   log "Kyverno ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
     cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
