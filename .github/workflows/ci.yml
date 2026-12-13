@@ -104,8 +104,10 @@ jobs:
             packages: payment-service
           - part: transfers
             packages: remittance-service banking-service event-flow-service
+          - part: money
+            packages: money-service
           - part: rest
-            exclude: payment-service remittance-service banking-service event-flow-service
+            exclude: payment-service remittance-service banking-service event-flow-service money-service
     env:
       VERIFY_BACKEND_PACKAGES: ${{ matrix.packages }}
       VERIFY_BACKEND_EXCLUDE: ${{ matrix.exclude }}
@@ -115,6 +117,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
         working-directory: backend
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+          key: ${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/develop' }}
       - run: make verify STEPS=backend
 
   backend:

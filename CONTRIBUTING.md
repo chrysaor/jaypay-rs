@@ -192,7 +192,7 @@ The first `make up` writes `infra/docker/.env` with random secrets. `make smoke`
 
 ### Before a push and while CI runs
 
-CI runs every step on every pull request, the backend tests in three jobs, whatever files the pull request changes. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
+CI runs every step on every pull request, the backend tests in four jobs, whatever files the pull request changes. Each of them restores the Cargo registry and the build of its part that the last run on `develop` saved, see decision 0153. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
 
 - the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
 - a new test five times when it waits on a processor, Kafka, a scheduler or polling;
