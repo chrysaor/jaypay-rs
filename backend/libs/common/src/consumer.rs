@@ -262,10 +262,8 @@ impl<H: Handler> Reading<H> {
         }
     }
 
-    fn handled(&self, partition: i32, offset: i64) -> bool {
-        held(&self.partitions.at)
-            .get(&partition)
-            .is_some_and(|&at| offset < at)
+    fn reads(&self, partition: i32) -> bool {
+        held(&self.partitions.read).contains_key(&partition)
     }
 
     fn goes_back_to(&self, partition: i32, offset: i64) -> bool {
@@ -661,7 +659,11 @@ fn read_again_from<H: Handler>(reader: &Arc<Reader<H>>, partition: i32, offset: 
     let assigned = reader
         .assignment()
         .map(|assigned| reading.of_the_topic(&assigned).contains(&partition));
-    if matches!(assigned, Ok(false)) || reading.handled(partition, offset) {
+    let ours = match assigned {
+        Ok(assigned) => assigned,
+        Err(_) => reading.reads(partition),
+    };
+    if !ours {
         return;
     }
     if !reading.goes_back_to(partition, offset) {
