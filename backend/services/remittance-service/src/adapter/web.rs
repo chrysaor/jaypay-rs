@@ -627,6 +627,11 @@ fn reviewed(
             message: "money-service did not answer whether it still refuses the refund, so the refused refund is not closed. Close it again.",
         }
         .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(ReviewRefused::EntryNotPostable) => Answer {
+            error: "ENTRY_NOT_POSTABLE",
+            message: "money-service still cannot post the entry of the refund, so the refused refund is not closed. Close it again once the defect is fixed.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::BankClaimNotRecovered) => Answer {
             error: "BANK_CLAIM_NOT_RECOVERED",
             message: "The ledger did not record the claim for the transfer the bank paid after the refund as recovered, so the remittance is not acknowledged. Send the same request again.",

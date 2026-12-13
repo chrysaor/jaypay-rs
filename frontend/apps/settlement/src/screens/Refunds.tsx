@@ -171,6 +171,12 @@ export function Refunds() {
                 <td>
                   #{refund.refundId} of payment #{refund.paymentId}
                   {refund.afterPayout ? ', after the payout' : ''}
+                  {refund.ledgerDefectAt ? (
+                    <p>
+                      The ledger cannot post it since {formatDateTime(refund.ledgerDefectAt)}, and it is not asked again by
+                      itself. Ask the ledger again once the defect is fixed.
+                    </p>
+                  ) : null}
                 </td>
                 <td>{memberId(refund.merchantId)}</td>
                 <td>{memberId(refund.payerId)}</td>

@@ -1,6 +1,51 @@
 import unittest
+from unittest import mock
 
-from samples import activity, activity_samples, around, busiest, difference, falls, gaps, highest, machine_samples, probed, told
+import samples
+from samples import activity, activity_samples, around, busiest, difference, falls, gaps, highest, machine_samples, probed, told, watched_machine
+
+
+class FakeProcess:
+    def __init__(self, command, calls):
+        self.command = command
+        self.calls = calls
+        self.stdin = mock.Mock()
+        self.stdout = iter(())
+        calls.append(("started", command))
+
+    def kill(self):
+        self.calls.append(("killed", self.command))
+
+    def wait(self, timeout=None):
+        return -9
+
+
+class FakeDocker:
+    def __init__(self):
+        self.calls = []
+
+    def popen(self, command, **_):
+        return FakeProcess(command, self.calls)
+
+    def run(self, command, **_):
+        self.calls.append(("ran", command))
+        return mock.Mock(returncode=0)
+
+    def __enter__(self):
+        self.patches = [mock.patch.object(samples.subprocess, "Popen", self.popen), mock.patch.object(samples.subprocess, "run", self.run)]
+        for patch in self.patches:
+            patch.start()
+        return self
+
+    def __exit__(self, *_):
+        for patch in self.patches:
+            patch.stop()
+
+    def probe_names(self):
+        return [command[command.index("--name") + 1] for kind, command in self.calls if kind == "started" and "--name" in command]
+
+    def removed(self):
+        return [command[3] for kind, command in self.calls if kind == "ran" and command[:3] == ["docker", "rm", "-f"]]
 
 
 class SamplesTest(unittest.TestCase):
@@ -69,6 +114,36 @@ class SamplesTest(unittest.TestCase):
         self.assertIn("the memory of jaypay-money-service-1 reached its limit 3 times and the kernel killed 1, peak 64.0 MiB, of it anon 50.0", found[2])
         self.assertEqual(len(found), 3)
         self.assertEqual(told({"rate": 5}), [])
+
+
+class ProbeContainerTest(unittest.TestCase):
+    def test_the_probe_container_is_named_and_removed_after_its_client_is_killed(self):
+        with FakeDocker() as docker:
+            with watched_machine("postgres:18", ["abc"]):
+                pass
+        names = docker.probe_names()
+        self.assertEqual(len(names), 1)
+        self.assertEqual(docker.removed(), names)
+        kinds = [kind for kind, _ in docker.calls]
+        self.assertLess(kinds.index("killed"), kinds.index("ran"))
+
+    def test_the_probe_container_is_removed_when_the_measurement_fails_or_is_stopped(self):
+        for stopped in (RuntimeError("the step failed"), KeyboardInterrupt()):
+            with self.subTest(stopped=type(stopped).__name__), FakeDocker() as docker:
+                with self.assertRaises(type(stopped)):
+                    with watched_machine("postgres:18", ["abc"]):
+                        raise stopped
+                names = docker.probe_names()
+                self.assertEqual(len(names), 1)
+                self.assertEqual(docker.removed(), names)
+
+    def test_two_probes_running_at_once_get_different_names(self):
+        with FakeDocker() as docker:
+            with watched_machine("postgres:18", ["abc"]), watched_machine("postgres:18", ["abc"]):
+                pass
+        names = docker.probe_names()
+        self.assertEqual(len(set(names)), 2)
+        self.assertEqual(sorted(docker.removed()), sorted(names))
 
 
 if __name__ == "__main__":

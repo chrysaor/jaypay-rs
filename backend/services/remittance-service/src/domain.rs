@@ -348,16 +348,18 @@ pub enum RefundRefusal {
     RefundedInPart,
     NotWaitingForTheBank,
     NotRefundable,
+    EntryNotPostable,
 }
 
 impl RefundRefusal {
-    pub const ALL: [RefundRefusal; 6] = [
+    pub const ALL: [RefundRefusal; 7] = [
         RefundRefusal::NoDecrease,
         RefundRefusal::DecreaseNotApplied,
         RefundRefusal::AlreadyRefunded,
         RefundRefusal::RefundedInPart,
         RefundRefusal::NotWaitingForTheBank,
         RefundRefusal::NotRefundable,
+        RefundRefusal::EntryNotPostable,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -368,6 +370,7 @@ impl RefundRefusal {
             Self::RefundedInPart => "REFUNDED_IN_PART",
             Self::NotWaitingForTheBank => "NOT_WAITING_FOR_THE_BANK",
             Self::NotRefundable => "NOT_REFUNDABLE",
+            Self::EntryNotPostable => "ENTRY_NOT_POSTABLE",
         }
     }
 
@@ -390,6 +393,9 @@ impl RefundRefusal {
                 "the refund was asked ahead of the bank and the debit of this remittance does not wait for the bank"
             }
             Self::NotRefundable => "the ledger gave no reason that this version reads",
+            Self::EntryNotPostable => {
+                "the ledger cannot post the entry of the refund, so it is asked again only once the defect is fixed"
+            }
         }
     }
 
@@ -540,6 +546,9 @@ impl ReviewOutcome {
             RefundAnswer::Refunded => Self::LedgerRefunded,
             RefundAnswer::Refused(refused) if refused.why.leaves_nothing_to_refund() => {
                 Self::AlreadyRefunded
+            }
+            RefundAnswer::Refused(refused) if refused.why == RefundRefusal::EntryNotPostable => {
+                Self::RefundNotConfirmed
             }
             RefundAnswer::Refused(_) => Self::RefundClosed,
             RefundAnswer::Unconfirmed => Self::RefundNotConfirmed,
@@ -716,6 +725,19 @@ pub enum Outcome {
     Succeeded,
     Failed,
     Unconfirmed,
+    NotPostable,
+}
+
+impl Outcome {
+    pub fn of_the_void(voiding: Voiding) -> Self {
+        match voiding {
+            Voiding::Voided => Self::Failed,
+            Voiding::Applied => Self::Succeeded,
+            Voiding::BankAnswerUnknown | Voiding::ClosedByHand | Voiding::Unconfirmed => {
+                Self::Unconfirmed
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -731,7 +753,7 @@ impl Step<'_> {
     pub fn after(self, outcome: Outcome) -> Option<Status> {
         match (self, outcome) {
             (Step::StartTransfer, _) => Some(Status::Transferring),
-            (_, Outcome::Unconfirmed) => None,
+            (_, Outcome::Unconfirmed | Outcome::NotPostable) => None,
             (Step::Debit, Outcome::Succeeded) => Some(Status::Debited),
             (Step::Debit, Outcome::Failed) => Some(Status::Failed),
             (Step::Credit(_) | Step::Transfer(_), Outcome::Succeeded) => Some(Status::Completed),
@@ -937,6 +959,7 @@ mod tests {
         let receiver = MembershipId::parse("2").unwrap();
         for step in [Step::Debit, Step::Credit(&receiver), Step::Refund] {
             assert_eq!(step.after(Outcome::Unconfirmed), None, "{step:?}");
+            assert_eq!(step.after(Outcome::NotPostable), None, "{step:?}");
         }
         assert_eq!(Step::Refund.after(Outcome::Failed), None);
         for finished in [
@@ -1273,10 +1296,10 @@ mod tests {
             );
             assert_eq!(
                 ReviewOutcome::of_closing_a_refused_refund(&answer),
-                if ends {
-                    ReviewOutcome::AlreadyRefunded
-                } else {
-                    ReviewOutcome::RefundClosed
+                match why {
+                    RefundRefusal::AlreadyRefunded => ReviewOutcome::AlreadyRefunded,
+                    RefundRefusal::EntryNotPostable => ReviewOutcome::RefundNotConfirmed,
+                    _ => ReviewOutcome::RefundClosed,
                 }
             );
         }

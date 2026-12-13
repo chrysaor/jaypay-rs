@@ -1,6 +1,8 @@
+import os
 import subprocess
 import threading
 import time
+import uuid
 
 SAMPLE_INTERVAL = 0.25
 GAP_SECONDS = 1.0
@@ -122,9 +124,10 @@ def told(step):
 
 
 class Stream:
-    def __init__(self, command, given=None):
+    def __init__(self, command, given=None, removed=None):
         self.command = command
         self.given = given
+        self.removed = removed
         self.lines = []
         self.process = None
         self.thread = threading.Thread(target=self.read, daemon=True)
@@ -142,17 +145,26 @@ class Stream:
         return self
 
     def __exit__(self, *_):
-        self.process.kill()
-        self.process.wait(timeout=10)
-        self.thread.join(timeout=10)
+        try:
+            self.process.kill()
+            self.process.wait(timeout=10)
+            self.thread.join(timeout=10)
+        finally:
+            if self.removed is not None:
+                subprocess.run(self.removed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
 
 
 def watched_activity(postgres):
     return Stream(["docker", "exec", "-i", postgres, "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"], f"{ACTIVITY} \\watch {SAMPLE_INTERVAL}\n")
 
 
+def probe_name():
+    return f"jaypay-probe-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+
+
 def watched_machine(image, ids):
-    return Stream(["docker", "run", "--rm", "-i", "--volume", "/sys/fs/cgroup:/cg:ro", "--entrypoint", "sh", image, "-c", PROBE, "probe", *ids])
+    name = probe_name()
+    return Stream(["docker", "run", "--rm", "-i", "--name", name, "--volume", "/sys/fs/cgroup:/cg:ro", "--entrypoint", "sh", image, "-c", PROBE, "probe", *ids], removed=["docker", "rm", "-f", name])
 
 
 def activity_samples(lines, begun):
