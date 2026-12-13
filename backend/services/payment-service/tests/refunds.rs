@@ -1099,6 +1099,61 @@ async fn a_marked_refund_whose_repeat_dies_after_the_ledger_goes_back_to_the_swe
     assert_eq!(service.jaypay.recorded_refunds(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_leaves_a_marked_refund_whose_repeat_is_waiting_on_the_ledger() {
+    let service = Payment::start_with(
+        support::Postgres::start().await,
+        payment_service::Policy {
+            sweep: payment_service::application::SweepPolicy {
+                retry_after: Duration::from_secs(30),
+                ..support::TEST_SWEEP
+            },
+            ..support::test_policy()
+        },
+    )
+    .await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = true);
+    let key = idempotency();
+    let body = json!({"amount": 2000, "reason": "DUPLICATE"});
+    refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    )
+    .await;
+    service.refund_tries_grow_a_minute_older().await;
+    let released = Arc::new(Notify::new());
+    service.jaypay.with(|ledger| {
+        ledger.refunds_not_postable = false;
+        ledger.refund_answer_held = Some(released.clone());
+    });
+
+    let repeat = refund(
+        &service,
+        By::Key(&paid.credential),
+        paid.payment_id,
+        Some(&key),
+        body.clone(),
+    );
+    let sweep = async {
+        while service.jaypay.refund_calls().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ =
+            tokio::time::timeout(Duration::from_secs(5), service.payments.sweep_refunds()).await;
+        released.notify_one();
+    };
+    tokio::join!(repeat, sweep);
+
+    assert_eq!(service.jaypay.refund_calls().len(), 2);
+    assert_eq!(service.jaypay.recorded_refunds(), 1);
+}
+
 #[tokio::test]
 async fn a_late_answer_that_the_ledger_cannot_post_leaves_a_newer_unanswered_attempt_to_the_sweep()
 {

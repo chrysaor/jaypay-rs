@@ -3029,7 +3029,8 @@ impl Refunds for PgStore {
     async fn begin_refund_attempt(&self, id: i64) -> Result<i32, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query_scalar(
-            "UPDATE refund SET ledger_attempts = ledger_attempts + 1, ledger_defect_at = NULL \
+            "UPDATE refund SET ledger_attempts = ledger_attempts + 1, ledger_defect_at = NULL, \
+             last_tried_at = now() \
              WHERE refund_id = $1 RETURNING ledger_attempts",
         )
         .bind(id)
