@@ -4,7 +4,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use opentelemetry::{global, propagation::Extractor};
@@ -129,6 +129,7 @@ impl Consumer {
 struct Partitions {
     read: Mutex<HashMap<i32, AbortHandle>>,
     at: Mutex<HashMap<i32, i64>>,
+    back_to: Mutex<HashMap<i32, i64>>,
     ends: Mutex<HashMap<i32, i64>>,
     stopped: AtomicBool,
     counted: AtomicBool,
@@ -210,22 +211,24 @@ impl<H: Handler> ConsumerContext for Reading<H> {
                 }
             }
             Rebalance::Error(failure) => {
-                warn!(topic = self.topic, error = %failure, "The group could not share the partitions, and every partition stops until it does");
-                let read: Vec<i32> = held(&self.partitions.read).keys().copied().collect();
-                for partition in read {
-                    self.stop_reading(partition);
-                }
+                warn!(topic = self.topic, error = %failure, "The group could not share the partitions, and the partitions it still gives this member are read on");
             }
         }
     }
 
-    fn post_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
+    fn post_rebalance(&self, consumer: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
         if let Rebalance::Assign(given) = rebalance {
             for partition in self.of_the_topic(given) {
-                self.start_reading(partition);
+                self.start_reading(partition, None);
             }
-            self.count_partitions_read();
         }
+        match consumer.assignment() {
+            Ok(assigned) => self.follow(&self.of_the_topic(&assigned)),
+            Err(failure) => {
+                warn!(topic = self.topic, error = %failure, "Could not read which partitions the group gives this member");
+            }
+        }
+        self.count_partitions_read();
     }
 }
 
@@ -238,10 +241,44 @@ impl<H: Handler> Reading<H> {
             .collect()
     }
 
+    fn follow(&self, assigned: &[i32]) {
+        let read: Vec<i32> = held(&self.partitions.read).keys().copied().collect();
+        for partition in read {
+            if !assigned.contains(&partition) {
+                self.stop_reading(partition);
+            }
+        }
+        for &partition in assigned {
+            if !held(&self.partitions.read).contains_key(&partition) {
+                self.start_reading(partition, None);
+            }
+        }
+    }
+
+    fn lowest_unread(&self, partition: i32, offset: i64) -> i64 {
+        let at = held(&self.partitions.at).get(&partition).copied();
+        let mut back_to = held(&self.partitions.back_to);
+        let lowest = [Some(offset), at, back_to.get(&partition).copied()]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(offset);
+        back_to.insert(partition, lowest);
+        lowest
+    }
+
+    fn went_back(&self, partition: i32, offset: i64) {
+        let mut back_to = held(&self.partitions.back_to);
+        if back_to.get(&partition) == Some(&offset) {
+            back_to.remove(&partition);
+        }
+    }
+
     fn stop_reading(&self, partition: i32) {
         if let Some(read) = held(&self.partitions.read).remove(&partition) {
             read.abort();
         }
+        held(&self.partitions.back_to).remove(&partition);
         self.count_partitions_read();
         held(&self.partitions.at).remove(&partition);
         held(&self.partitions.ends).remove(&partition);
@@ -252,7 +289,7 @@ impl<H: Handler> Reading<H> {
         );
     }
 
-    fn start_reading(&self, partition: i32) {
+    fn start_reading(&self, partition: i32, from: Option<i64>) {
         if self.partitions.stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -270,8 +307,18 @@ impl<H: Handler> Reading<H> {
             topic = self.topic,
             partition, "The group gave a partition to this member"
         );
-        let read = self.runtime.spawn(read_partition(reader, queue, partition));
-        if let Some(before) = held(&self.partitions.read).insert(partition, read.abort_handle()) {
+        let read = self
+            .runtime
+            .spawn(read_partition(reader, queue, partition, from))
+            .abort_handle();
+        let mut reading = held(&self.partitions.read);
+        if self.partitions.stopped.load(Ordering::SeqCst) {
+            read.abort();
+            return;
+        }
+        let before = reading.insert(partition, read);
+        drop(reading);
+        if let Some(before) = before {
             before.abort();
         }
         self.count_partitions_read();
@@ -354,7 +401,7 @@ impl<H: Handler> Reading<H> {
         &self,
         reader: &Arc<Reader<H>>,
         partition: i32,
-    ) {
+    ) -> bool {
         let topic = self.topic;
         let committed =
             until_kafka_answers(topic, partition, "read the committed offset of", || {
@@ -374,7 +421,7 @@ impl<H: Handler> Reading<H> {
             })
             .await;
         if committed {
-            return;
+            return false;
         }
         let Some(next) = until_done(
             || self.left_by_the_release_before(partition),
@@ -382,7 +429,7 @@ impl<H: Handler> Reading<H> {
         )
         .await
         else {
-            return;
+            return false;
         };
         until_kafka_answers(topic, partition, "move to the stored offset of", || {
             let reader = reader.clone();
@@ -395,6 +442,7 @@ impl<H: Handler> Reading<H> {
             offset = next,
             "The group had no offset of a partition, and reading starts at the offset that the release before stored"
         );
+        true
     }
 
     async fn take(&self, reader: &Reader<H>, record: &OwnedMessage) {
@@ -530,9 +578,11 @@ async fn read_the_topic<H: Handler>(
     }
     let mut errors = Errors::default();
     loop {
+        metrics.loop_turned(subscription.group, topic, unix_seconds());
         let outside = match timeout(ERRORS_TOLD_EVERY, reader.recv()).await {
             Err(_) => {
                 errors.settled(topic);
+                follow_the_assignment(&reader);
                 continue;
             }
             Ok(Ok(record)) => (record.partition(), record.offset()),
@@ -543,25 +593,42 @@ async fn read_the_topic<H: Handler>(
             }
         };
         let (partition, offset) = outside;
-        until_kafka_answers(topic, partition, "go back to a record of", || {
-            let reader = reader.clone();
-            move || {
-                reader.seek(
-                    topic,
-                    partition,
-                    Offset::Offset(offset),
-                    KAFKA_ANSWERS_WITHIN,
-                )
-            }
-        })
-        .await;
         warn!(
             topic,
             partition,
             offset,
             "A record came outside the queue of its partition, and the partition is read again from that record"
         );
+        read_again_from(&reader, partition, offset);
     }
+}
+
+fn unix_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
+
+fn follow_the_assignment<H: Handler>(reader: &Arc<Reader<H>>) {
+    let reading = reader.context();
+    match reader.assignment() {
+        Ok(assigned) => reading.follow(&reading.of_the_topic(&assigned)),
+        Err(failure) => {
+            warn!(topic = reading.topic, error = %failure, "Could not read which partitions the group gives this member");
+        }
+    }
+}
+
+fn read_again_from<H: Handler>(reader: &Arc<Reader<H>>, partition: i32, offset: i64) {
+    let reading = reader.context();
+    let assigned = reader
+        .assignment()
+        .map(|assigned| reading.of_the_topic(&assigned).contains(&partition));
+    if !matches!(assigned, Ok(true)) {
+        return;
+    }
+    let lowest = reading.lowest_unread(partition, offset);
+    reading.start_reading(partition, Some(lowest));
 }
 
 #[derive(Default)]
@@ -637,11 +704,30 @@ async fn read_partition<H: Handler>(
     reader: Arc<Reader<H>>,
     queue: StreamPartitionQueue<Reading<H>>,
     partition: i32,
+    from: Option<i64>,
 ) {
     let reading = reader.context().clone();
-    reading
+    let moved = reading
         .starts_where_the_release_before_stopped(&reader, partition)
         .await;
+    if let Some(offset) = from {
+        if !moved {
+            let topic = reading.topic;
+            until_kafka_answers(topic, partition, "go back to a record of", || {
+                let reader = reader.clone();
+                move || {
+                    reader.seek(
+                        topic,
+                        partition,
+                        Offset::Offset(offset),
+                        KAFKA_ANSWERS_WITHIN,
+                    )
+                }
+            })
+            .await;
+        }
+        reading.went_back(partition, offset);
+    }
     loop {
         let record = match timeout(QUEUE_ASKED_EVERY, queue.recv()).await {
             Err(_) => continue,

@@ -329,6 +329,13 @@ groups:
         for: 10m
         annotations:
           summary: 'No member of the Kafka group {{ $labels.group }} of {{ $labels.service }} reads a partition of {{ $labels.topic }}, so its records wait unread. Restart the service and check the warnings of its Kafka reader'
+      - alert: KafkaReaderLoopStopped
+        labels:
+          severity: critical
+        expr: time() - max by (namespace, service, instance, group, topic) (kafka_consumer_loop_turned_seconds{job="jaypay"}) > 120
+        for: 2m
+        annotations:
+          summary: 'The Kafka reader of {{ $labels.topic }} in {{ $labels.instance }} of {{ $labels.service }} has not turned its loop for two minutes, so it takes no new assignment. Restart the instance and check the warnings of its Kafka reader'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning

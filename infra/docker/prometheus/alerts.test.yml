@@ -943,6 +943,29 @@ tests:
             exp_annotations:
               summary: No member of the Kafka group event-flow of event-flow-service reads a partition of wallet.events, so its records wait unread. Restart the service and check the warnings of its Kafka reader
 
+  - name: a Kafka reader whose loop stopped turning raises the alert
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_loop_turned_seconds{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '0+60x5 300x15'
+      - series: 'kafka_consumer_loop_turned_seconds{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KafkaReaderLoopStopped
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: KafkaReaderLoopStopped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: event-flow-service
+              instance: event-flow-service-a:9080
+              group: event-flow
+              topic: wallet.events
+            exp_annotations:
+              summary: The Kafka reader of wallet.events in event-flow-service-a:9080 of event-flow-service has not turned its loop for two minutes, so it takes no new assignment. Restart the instance and check the warnings of its Kafka reader
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:
