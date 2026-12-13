@@ -10,6 +10,7 @@ state=build/cluster
 environments=$root/$state/environments
 argocd_install=build/charts/argocd/cluster.yaml
 operator_install=build/charts/external-secrets/cluster.yaml
+kyverno_install=build/charts/kyverno-cluster/kyverno.yaml
 candidates=(platform dev staging prod)
 envs=()
 helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)
@@ -107,6 +108,7 @@ namespaces_and_secrets() {
   for env in "${envs[@]}"; do
     namespace=$(env_namespace "$env")
     cluster create namespace "$namespace" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+    if [ "$env" = platform ]; then checks_provenance "$namespace" warn; else checks_provenance "$namespace" deny; fi
     stores_secrets "$env" && continue
     cluster --namespace "$namespace" create secret generic jaypay --from-env-file="$K8S_SECRETS" --dry-run=client --output yaml |
       cluster --namespace "$namespace" apply --server-side --filename - >/dev/null
@@ -150,7 +152,7 @@ hand_over() {
   local started=$SECONDS env
   require_inputs
   mkdir -p "$state"
-  [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] && [ -f "$operator_install" ] ||
+  [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] && [ -f "$operator_install" ] && [ -f "$kyverno_install" ] ||
     fail "the installs are not rendered, run make cluster-up"
   read_repository
   require_secrets
@@ -158,6 +160,10 @@ hand_over() {
   render_application_sets
   python3 scripts/cluster/enforcement.py "$root" "$context"
   storage_class
+  log "installing Kyverno"
+  with_retries install_kyverno
+  wait_for_kyverno
+  log "Kyverno ready after $((SECONDS - started))s"
   namespaces_and_secrets
   log "installing Argo CD on $context"
   with_retries install_argocd
@@ -176,6 +182,13 @@ hand_over() {
   log "$(cat "$state/last") after $((SECONDS - started))s"
   report_restarts
   load_balancers | sed 's/^/cluster: load balancer /'
+}
+
+remove_kyverno() {
+  cluster delete imagevalidatingpolicy --all --ignore-not-found >/dev/null 2>&1 || true
+  cluster --namespace kyverno delete deployment kyverno-admission-controller --ignore-not-found --wait >/dev/null
+  cluster delete validatingwebhookconfiguration,mutatingwebhookconfiguration --selector webhook.kyverno.io/managed-by=kyverno --ignore-not-found >/dev/null
+  cluster delete --filename "$kyverno_install" --ignore-not-found --wait >/dev/null
 }
 
 up() {
@@ -207,6 +220,7 @@ down() {
   done
   until_true "the load balancers and the volumes of $context are gone" nothing_left_outside
   cluster delete namespace external-secrets --ignore-not-found --wait >/dev/null
+  remove_kyverno
   cluster delete namespace envoy-gateway-system --ignore-not-found --wait >/dev/null
   cluster delete namespace argocd --ignore-not-found --wait >/dev/null
   log "$context runs nothing of JayPay and holds no load balancer and no volume. It is safe to destroy"

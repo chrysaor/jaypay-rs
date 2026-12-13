@@ -1,0 +1,85 @@
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: jaypay-provenance-deny
+spec:
+  validationActions:
+    - Deny
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 20
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+    namespaceSelector:
+      matchLabels:
+        jaypay/image-provenance: deny
+  matchImageReferences:
+    - glob: ghcr.io/chrysaor/jaypay-rs-*
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: provenance
+      intoto:
+        type: https://slsa.dev/provenance/v1
+  validations:
+    - expression: images.containers.map(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release])).all(count, count > 0)
+      message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed
+---
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: jaypay-provenance-warn
+spec:
+  validationActions:
+    - Warn
+  failurePolicy: Ignore
+  webhookConfiguration:
+    timeoutSeconds: 20
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+    namespaceSelector:
+      matchLabels:
+        jaypay/image-provenance: warn
+  matchImageReferences:
+    - glob: ghcr.io/chrysaor/jaypay-rs-*
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: provenance
+      intoto:
+        type: https://slsa.dev/provenance/v1
+  validations:
+    - expression: images.containers.map(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release])).all(count, count > 0)
+      message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed

@@ -24,6 +24,7 @@ Current.
 - **Data**: the email of a member is sealed with a key from Vault. A database outside the cluster is reached over TLS with a checked certificate.
 - **Secrets**: from environment variables only, never from git. On AWS, External Secrets Operator fills them from Secrets Manager.
 - **Pods**: a numeric user that is not root, no privilege escalation, an image pinned by digest and a memory limit. The API server checks the three rules and warns.
+- **Images**: Kyverno checks that an image of this repository carries the provenance that `release.yml` signed. It refuses a pod without it in the environments on AWS and warns on the local cluster.
 - **Supply chain**: CodeQL, Trivy on files and images, gitleaks, dependency review, cargo-deny, the rules for npm packages and zizmor on the workflows. Dependabot waits 5 days for a new release. The released images are scanned again every day.
 
 ## Assessment
@@ -37,6 +38,7 @@ Current.
 | A secret does not reach git | Implemented | gitleaks on the commits of every pull request, and names that read like a secret get no literal |
 | A known vulnerability fails a build or a daily scan | Implemented | The checks of [SECURITY](../../SECURITY.md#automated-checks). One finding in the images of others is open, [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
 | An image names what built it | Implemented | `make deploy-dev` and `make promote-prod` refuse a digest without it. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
+| The cluster refuses an image without provenance | Implemented | Kyverno refuses it on AWS and warns on the local cluster, and `make k8s-admission-check` sends a pod with and without it, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
 | Staff sign in with a second factor | Partial | Offered and not required |
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -47,7 +49,6 @@ Current.
 ## Target Architecture
 
 - The environments on AWS enforce the NetworkPolicy and refuse a pod that breaks a rule, [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
-- The cluster refuses an image without an attestation of its provenance, [#588](https://github.com/chrysaor/jaypay-rs/issues/588).
 - Proposed, not decided: mutual TLS between the services with a service mesh, [#306](https://github.com/chrysaor/jaypay-rs/issues/306), a database role for each service and authentication at Kafka, [#19](https://github.com/chrysaor/jaypay-rs/issues/19), and a card environment under PCI DSS, [#237](https://github.com/chrysaor/jaypay-rs/issues/237).
 
 ## Architecture Evolution
@@ -61,10 +62,11 @@ Current.
 | 0.15.0 | A service proves its name with a service account token | [0076](../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | Actions on money wait for approval by amount, and the API server checks every pod | [0077](../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
 | 0.19.0 (unreleased) | npm runs no install script, an image carries its provenance, and ZAP scans the sites of a running stack | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
+| 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md) |
 
 ## Next Steps
 
-- [#588](https://github.com/chrysaor/jaypay-rs/issues/588) and [#30](https://github.com/chrysaor/jaypay-rs/issues/30): the supply chain, and a scan that attacks a running stack.
+- [#30](https://github.com/chrysaor/jaypay-rs/issues/30): a scan that attacks a running stack.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202) and [#386](https://github.com/chrysaor/jaypay-rs/issues/386): the network and the pod rules on AWS.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): the open finding of the daily scan.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19) and [#306](https://github.com/chrysaor/jaypay-rs/issues/306): trust between the services.

@@ -637,6 +637,38 @@ dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect_later charts fail "$dir" "argocd: core-install.yaml of"
 
+dir=$(copy_repo charts-kyverno-version)
+perl -pi -e 's/^KYVERNO_CHART_SHA256=.*/KYVERNO_CHART_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
+expect_later charts fail "$dir" "kyverno: the chart of"
+
+dir=$(copy_repo charts-image-policy-action)
+perl -pi -e 's/^    - Warn$/    - Deny/' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/local: the ImageValidatingPolicy jaypay-provenance-warn: its validationActions are"
+
+dir=$(copy_repo charts-image-policy-subject)
+perl -pi -e 's/subjectRegExp: \^/subjectRegExp: /' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "accepts https://example.com/https://github.com/"
+
+dir=$(copy_repo charts-image-policy-images)
+perl -pi -e 's{glob: (\S+)/jaypay-rs-\*}{glob: $1/*}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "it must match the images"
+
+dir=$(copy_repo charts-image-policy-same-check)
+perl -0pi -e 's/(.*)rekor\.sigstore\.dev/${1}rekor.example.com/s' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "must check the same images in the same way"
+
+dir=$(copy_repo charts-image-policy-failure)
+perl -pi -e 's/value: Ignore$/value: Fail/' "$dir/deploy/kyverno/local/kustomization.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/local: the ImageValidatingPolicy jaypay-provenance-deny: it sets failurePolicy Fail, not Ignore"
+
+dir=$(copy_repo charts-kyverno-controllers)
+perl -0pi -e 's/backgroundController:\n  enabled: false/backgroundController:\n  enabled: true/' "$dir/deploy/kyverno/values.yaml"
+expect_later charts fail "$dir" "turn the background, cleanup and reports controllers off"
+
+dir=$(copy_repo charts-kyverno-admission-reports)
+perl -0pi -e 's/admissionReports:\n    enabled: false/admissionReports:\n    enabled: true/' "$dir/deploy/kyverno/values.yaml"
+expect_later charts fail "$dir" "writes admission reports"
+
 dir=$(copy_repo charts-argocd-patch)
 perl -pi -e 's/name: argocd-repo-server$/name: argocd-repo-servers/' "$dir/deploy/argocd/local/kustomization.yaml"
 expect_later charts fail "$dir" "argocd-repo-server does not mount jaypay-git"

@@ -60,7 +60,7 @@ class AClusterThatExists(unittest.TestCase):
         for path in copied:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
-        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml", "external-secrets/cluster.yaml"):
+        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml", "external-secrets/cluster.yaml", "kyverno-cluster/kyverno.yaml"):
             rendered = self.root / "build/charts" / name
             rendered.parent.mkdir(parents=True, exist_ok=True)
             rendered.write_text("kind: Installed\n")
@@ -250,6 +250,21 @@ class AClusterThatExists(unittest.TestCase):
         self.assertLess(gateway, first_set)
         self.assertNotIn("argocd/local.yaml", calls)
 
+    def test_kyverno_checks_every_environment_but_platform_by_refusal_before_the_application_sets(self):
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kyverno = calls.index("--filename build/charts/kyverno-cluster/kyverno.yaml")
+        ready = calls.index("--namespace kyverno rollout status deployment/kyverno-admission-controller")
+        platform = calls.index("label namespace platform jaypay/image-provenance=warn --overwrite")
+        dev = calls.index("label namespace dev jaypay/image-provenance=deny --overwrite")
+        first_set = calls.index("--filename build/cluster/platform.yaml")
+        self.assertLess(kyverno, ready)
+        self.assertLess(ready, platform)
+        self.assertLess(platform, first_set)
+        self.assertLess(dev, first_set)
+        self.assertNotIn("kyverno-local", calls)
+
     def test_a_cluster_that_enforces_no_network_policy_is_refused_before_anything_is_installed(self):
         (self.work / "unenforced").write_text("")
 
@@ -375,13 +390,19 @@ class AClusterThatExists(unittest.TestCase):
         sets = calls.index("delete applicationsets")
         dev = calls.index("delete namespace dev")
         operator = calls.index("delete namespace external-secrets")
+        controller = calls.index("--namespace kyverno delete deployment kyverno-admission-controller")
+        webhooks = calls.index("delete validatingwebhookconfiguration,mutatingwebhookconfiguration --selector webhook.kyverno.io/managed-by=kyverno")
+        kyverno = calls.index("delete --filename build/charts/kyverno-cluster/kyverno.yaml")
         gateway = calls.index("delete namespace envoy-gateway-system")
         argocd = calls.index("delete namespace argocd")
         staging = calls.index("delete namespace staging")
         self.assertLess(sets, dev)
         self.assertLess(staging, operator)
         self.assertLess(dev, operator)
-        self.assertLess(operator, gateway)
+        self.assertLess(operator, controller)
+        self.assertLess(controller, webhooks)
+        self.assertLess(webhooks, kyverno)
+        self.assertLess(kyverno, gateway)
         self.assertLess(gateway, argocd)
         self.assertEqual([line for line in calls.splitlines() if f"--context {CONTEXT} " not in line], [])
 

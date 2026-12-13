@@ -24,6 +24,7 @@ flowchart LR
 - **데이터**: 회원의 이메일은 Vault의 키로 봉인합니다. 클러스터 밖의 데이터베이스에는 인증서를 확인하는 TLS로 연결합니다.
 - **비밀 값**: 환경 변수로만 받고 git에는 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다.
 - **Pod**: root가 아닌 숫자 사용자, 권한 상승 없음, digest로 고정한 이미지, 메모리 한도. API 서버가 세 규칙을 확인하고 경고합니다.
+- **이미지**: 이 저장소의 이미지가 `release.yml`이 서명한 출처 증명을 가졌는지 Kyverno가 확인합니다. AWS의 환경에서는 증명 없는 pod를 거절하고, 로컬 클러스터에서는 경고합니다.
 - **공급망**: CodeQL, 파일과 이미지에 대한 Trivy, gitleaks, 의존성 검토, cargo-deny, npm 패키지 규칙, workflow에 대한 zizmor. Dependabot은 새 릴리스를 5일 기다립니다. 릴리스된 이미지는 매일 다시 스캔합니다.
 
 ## 평가
@@ -37,6 +38,7 @@ flowchart LR
 | 비밀 값이 git에 들어가지 않는다 | Implemented | 모든 pull request의 commit에 gitleaks를 돌리고, 비밀처럼 읽히는 이름에는 literal을 넣지 않습니다 |
 | 알려진 취약점이 빌드나 매일의 스캔을 실패시킨다 | Implemented | [SECURITY](../../../SECURITY.md#automated-checks)의 검사들. 외부 이미지에 열린 발견이 하나 있습니다. [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
 | 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 출처 증명 없는 이미지를 클러스터가 거절한다 | Implemented | AWS에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고하며, `make k8s-admission-check`가 증명이 있는 pod와 없는 pod를 보냅니다. [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
 | 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -47,7 +49,6 @@ flowchart LR
 ## 목표 구조
 
 - AWS의 환경이 NetworkPolicy를 실제로 적용하고, 규칙을 어긴 pod를 거절합니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386)
-- 출처 증명이 없는 이미지를 클러스터가 거절합니다. [#588](https://github.com/chrysaor/jaypay-rs/issues/588)
 - 제안 단계이고 결정되지 않은 것: service mesh로 서비스 사이에 상호 TLS([#306](https://github.com/chrysaor/jaypay-rs/issues/306)), 서비스별 데이터베이스 역할과 Kafka 인증([#19](https://github.com/chrysaor/jaypay-rs/issues/19)), PCI DSS를 따르는 카드 환경([#237](https://github.com/chrysaor/jaypay-rs/issues/237)).
 
 ## 변화 이력
@@ -61,10 +62,11 @@ flowchart LR
 | 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
 | 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가지며, ZAP이 실행 중인 스택의 사이트를 스캔 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
+| 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md) |
 
 ## 다음 단계
 
-- [#588](https://github.com/chrysaor/jaypay-rs/issues/588), [#30](https://github.com/chrysaor/jaypay-rs/issues/30): 공급망과, 실행 중인 스택을 공격하는 스캔.
+- [#30](https://github.com/chrysaor/jaypay-rs/issues/30): 실행 중인 스택을 공격하는 스캔.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS의 네트워크와 pod 규칙.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 매일 스캔의 열린 발견.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19), [#306](https://github.com/chrysaor/jaypay-rs/issues/306): 서비스 사이의 신뢰.

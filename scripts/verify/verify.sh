@@ -18,6 +18,8 @@ ENVOY_GATEWAY_VERSION=v1.10.1
 ENVOY_GATEWAY_INSTALL_SHA256=fee298f4b50aecf1e61a356ca89df7efa12b07e897ed1e1a86f57e9fbe0ffb70
 ESO_VERSION=v2.15.0
 ESO_INSTALL_SHA256=34cf25e951da2aeefe465e6767036272a1db1f713b9be6a1b7bc811ae9a739c2
+KYVERNO_CHART_VERSION=3.10.0
+KYVERNO_CHART_SHA256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301
 RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
@@ -104,19 +106,25 @@ step_actionlint() {
   docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows
 }
 
-pinned_install() {
-  local name=$1 file=$2 version=$3 sha256=$4 url=$5 out=$6 cache overlay stage status image
-  cache=${INSTALL_CACHE:-$root/build/install}
-  local install=$cache/$name-$version.yaml
-  mkdir -p "$cache" "$out" build/install || return
-  if [ ! -f "$install" ]; then
-    curl -fsSL --retry 3 --retry-all-errors -o "$install.part.$$" "$url" && mv "$install.part.$$" "$install" || return
+pinned_download() {
+  local name=$1 file=$2 version=$3 sha256=$4 url=$5 path=$6
+  mkdir -p "$(dirname "$path")" || return
+  if [ ! -f "$path" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o "$path.part.$$" "$url" && mv "$path.part.$$" "$path" || return
   fi
-  scripts/verify/pull-image.sh "$KUBECTL_IMAGE" || return
-  echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
+  echo "$sha256  $path" | shasum -a 256 -c --quiet - ||
     { echo "$name: $file of $version does not match its pinned SHA-256" >&2; return 1; }
+}
+
+overlays() {
+  local name=$1 file=$2 version=$3 install=$4 out=$5 overlay stage status image shared
+  mkdir -p "$out" build/install || return
+  scripts/verify/pull-image.sh "$KUBECTL_IMAGE" || return
   for overlay in deploy/"$name"/*/; do
     stage=$(mktemp -d build/install/stage.XXXXXX) || return
+    for shared in deploy/"$name"/*.yaml; do
+      [ -e "$shared" ] && [ "$(basename "$shared")" != values.yaml ] && { cp "$shared" "$stage/" || return; }
+    done
     cp "$overlay"* "$stage/" && cp "$install" "$stage/$file" &&
       docker run --rm -v "$root/$stage:/overlay:ro" "$KUBECTL_IMAGE" kustomize /overlay >"$out/$(basename "$overlay").yaml"
     status=$?
@@ -129,6 +137,27 @@ pinned_install() {
   done
 }
 
+pinned_install() {
+  local name=$1 file=$2 version=$3 sha256=$4 url=$5 out=$6
+  local install=${INSTALL_CACHE:-$root/build/install}/$name-$version.yaml
+  pinned_download "$name" "$file" "$version" "$sha256" "$url" "$install" &&
+    overlays "$name" "$file" "$version" "$install" "$out"
+}
+
+pinned_chart() {
+  local name=$1 version=$2 sha256=$3 url=$4 out=$5 namespace=$6 rendered
+  local chart=${INSTALL_CACHE:-$root/build/install}/$name-$version.tgz install=build/install/$name-$version.yaml
+  local overlaid=build/install/$name-overlays
+  pinned_download "$name" "the chart" "$version" "$sha256" "$url" "$chart" &&
+    scripts/verify/pull-image.sh "$HELM_IMAGE" &&
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$chart:/chart.tgz:ro" -v "$root/deploy/$name:/values:ro" \
+      "$HELM_IMAGE" template "$name" /chart.tgz --namespace "$namespace" --no-hooks --values /values/values.yaml >"$install" &&
+    rm -rf "$overlaid" && overlays "$name" "$name.yaml" "$version" "$install" "$overlaid" || return
+  for rendered in "$overlaid"/*.yaml; do
+    mkdir -p "$out/$name-$(basename "$rendered" .yaml)" && mv "$rendered" "$out/$name-$(basename "$rendered" .yaml)/$name.yaml" || return
+  done
+}
+
 step_render() {
   local out=build/charts
   rm -rf "$out" && mkdir -p "$out" &&
@@ -138,6 +167,8 @@ step_render() {
       "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
     pinned_install external-secrets external-secrets.yaml "$ESO_VERSION" "$ESO_INSTALL_SHA256" \
       "https://github.com/external-secrets/external-secrets/releases/download/$ESO_VERSION/external-secrets.yaml" "$out/external-secrets" &&
+    pinned_chart kyverno "$KYVERNO_CHART_VERSION" "$KYVERNO_CHART_SHA256" \
+      "https://kyverno.github.io/kyverno/kyverno-$KYVERNO_CHART_VERSION.tgz" "$out" kyverno &&
     scripts/verify/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
       --entrypoint sh "$HELM_IMAGE" scripts/verify/render-charts.sh "$out" &&
@@ -150,6 +181,7 @@ step_charts() {
     python3 scripts/verify/crd-schemas.py "$out/argocd.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
+    python3 scripts/verify/crd-schemas.py "$out/kyverno-cluster.json" "$schemas" &&
     scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" &&
     docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
       -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \

@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import admission_policy
+import attestation_policy
 import collector_start
 import database_connections
 import image_scan
@@ -336,6 +337,14 @@ def admission_policies(root, rendered_dir):
     return problems
 
 
+def attestation_policies(root, rendered_dir):
+    problems = []
+    for overlay in sorted(attestation_policy.OVERLAYS):
+        manifests = attestation_policy.load(os.path.join(rendered_dir, f"kyverno-{overlay}.json"))
+        problems += [f"deploy/kyverno/{overlay}: {problem}" for problem in attestation_policy.problems(root, overlay, manifests)]
+    return problems
+
+
 def gateway_config(root, rendered_dir, write):
     rendered = "".join(line for line in read(os.path.join(rendered_dir, "compose", "gateway.yaml")).splitlines(keepends=True) if not line.startswith("# Source: "))
     path = os.path.join(root, "infra", "docker", "gateway", "config", "gateway.yaml")
@@ -576,6 +585,7 @@ def main():
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
     problems += admission_policies(root, rendered_dir)
+    problems += attestation_policies(root, rendered_dir)
     problems += gateway_config(root, rendered_dir, write=False)
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
@@ -585,7 +595,7 @@ def main():
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
-    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, every environment binds the three pod rules to its namespace, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
+    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, every environment binds the three pod rules to its namespace, the image policies check the provenance of the images of this repository, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
 
 
 if __name__ == "__main__":

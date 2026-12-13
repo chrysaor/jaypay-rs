@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- A cluster checks that an image of this repository carries the provenance that `release.yml` signed when a pod is created: Kyverno refuses a pod without it in the environments that `make cluster-up` hands over and warns on the local cluster, and `make k8s-admission-check` proves both ([#588](https://github.com/chrysaor/jaypay-rs/issues/588))
+
 ### Changed
 
 - CI caches the Cargo build of the backend and runs the backend tests in four jobs, with money-service in one of its own, so a pull request waits less for them ([#606](https://github.com/chrysaor/jaypay-rs/issues/606))
