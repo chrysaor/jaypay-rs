@@ -202,7 +202,7 @@ The StatefulSet starts Keycloak with `--import-realm`, which creates a realm fro
 - The Application is healthy only when the Job completed, so `make k8s-up`, which waits for every Application to be synced and healthy, fails when a file cannot be applied. `kubectl -n jaypay logs job/keycloak-config-<hash>` says why.
 - A new value of a key in the Secret `jaypay`, such as `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, does not change the hash. Delete the Job, and Argo CD creates it again.
 
-The `postgres` release runs `create-databases.sh` as a `postStart` hook, as Compose does, so a data volume from before gains the `keycloak` database, and its readiness probe connects to `keycloak`. The chart assumes the default cluster domain `cluster.local`, which kind and EKS use.
+The `postgres` release runs `create-databases.sh` as a `postStart` hook, as Compose does, so a data volume from before gains the `keycloak` database, and its readiness probe connects to `keycloak` and asks whether the user `wallet` may sign in to `wallet`, so wallet-service does not start before the script made its user. The chart assumes the default cluster domain `cluster.local`, which kind and EKS use.
 
 ## Gateway
 

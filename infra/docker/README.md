@@ -160,7 +160,7 @@ Grafana provisions the Prometheus, Alertmanager and ClickHouse data sources and 
 
 | Key | Purpose | Required | Example |
 | --- | --- | --- | --- |
-| `POSTGRES_PASSWORD` | Password of the PostgreSQL user `jaypay`, used by every service that has a database | yes | 48 hex characters |
+| `POSTGRES_PASSWORD` | Password of the PostgreSQL user `jaypay`, used by every service that has a database except wallet-service | yes | 48 hex characters |
 | `VAULT_TOKEN` | Root token of the Vault dev server, used only by `vault/encryption-key.sh` inside the Vault container | yes | 48 hex characters |
 | `VAULT_MEMBERSHIP_TOKEN` | Vault token of membership-service, which may only read `kv-v1/data/encrypt/dbkey`. `vault/encryption-key.sh` creates it when Vault starts | yes | 48 hex characters |
 | `ENCRYPTION_KEY` | AES key written to Vault at `kv-v1/data/encrypt/dbkey` when Vault starts; membership-service encrypts member data with it and refuses to start without it | yes | 32 hex characters |
@@ -169,6 +169,7 @@ Grafana provisions the Prometheus, Alertmanager and ClickHouse data sources and 
 | `CLICKHOUSE_PASSWORD` | Password of the ClickHouse user `otel`, used by the Collector and `make smoke` | yes | 48 hex characters |
 | `CLICKHOUSE_GRAFANA_PASSWORD` | Password of the ClickHouse user `grafana`, which may only read the `otel` database, used by the Grafana datasource | yes | 48 hex characters |
 | `SETTLEMENT_COPY_PASSWORD` | Password of the PostgreSQL roles `clickhouse_payment` and `clickhouse_money`, which may only `SELECT` what the reports of the settlement site need. `postgres/create-databases.sh` sets it when PostgreSQL starts, and `settlement-clickhouse` copies the tables with it | yes | 48 hex characters |
+| `WALLET_DATABASE_PASSWORD` | Password of the PostgreSQL user `wallet`, which owns the database `wallet` and may sign in to no other, used by wallet-service. `postgres/create-databases.sh` sets it when PostgreSQL starts | yes | 48 hex characters |
 | `SETTLEMENT_READ_MODEL_PASSWORD` | Password of the user `settlement_site` of `settlement-clickhouse`, which may only read the copies, used by payment-service | yes | 48 hex characters |
 | `GRAFANA_ADMIN_PASSWORD` | Password of the Grafana `admin` account, the only one that may change dashboards or datasources; anonymous visitors are viewers | yes | 48 hex characters |
 | `KEYCLOAK_ADMIN_PASSWORD` | Password of the Keycloak `admin` account in the master realm, which Keycloak creates on its first start | yes | 24 random characters |

@@ -312,6 +312,25 @@ postgres_number() {
   fi
 }
 
+sign_in_to_postgres() {
+  if [ "$stack" = kubernetes ]; then
+    cluster exec postgres-0 -- psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
+  else
+    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
+  fi
+}
+
+wallet_reaches_only_its_database() {
+  [ "$(sign_in_to_postgres wallet wallet)" = 1 ] || fail "the user wallet cannot sign in to the database wallet: $(sign_in_to_postgres wallet wallet)"
+  for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' "$root/infra/docker/postgres/initdb.d/01-databases.sql"); do
+    [ "$database" = wallet ] && continue
+    case "$(sign_in_to_postgres wallet "$database")" in
+      *"permission denied for database"*) ;;
+      *) fail "the user wallet signed in to the database $database, which belongs to another service" ;;
+    esac
+  done
+}
+
 copies_are_current() {
   call GET "$settlement/api/payment/settlement/reports/copies" "$(hex 16)"
   observed "HTTP $http_status $(response)"
@@ -674,6 +693,9 @@ eventually 60 "the bank account never got an aggregate" bank_account_registered 
 
 log "open a wallet"
 open_wallet "$membership_id"
+
+log "wallet-service signs in to PostgreSQL as a user that reaches only its own database"
+wallet_reaches_only_its_database
 
 log "top up 10000 through the saga"
 saga_trace=$(hex 16)

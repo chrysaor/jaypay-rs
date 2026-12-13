@@ -207,7 +207,7 @@ The service that will own the top-up saga, its deadlines, its calls to banking-s
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `wallet`, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
+| Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no other database, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
 | Calls | `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}`, which no flow sends yet |
 | Called by | none |
 | Kafka | none |

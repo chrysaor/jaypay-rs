@@ -144,6 +144,7 @@ services:
       POSTGRES_USER: jaypay
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/stack/init-env.py}
+      WALLET_DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -151,7 +152,7 @@ services:
     post_start:
       - command: ["sh", "/usr/local/bin/create-databases.sh"]
     healthcheck:
-      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1"]
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1 / has_database_privilege('wallet', 'wallet', 'CONNECT')::int"]
       interval: 5s
       timeout: 5s
       start_period: 30s
@@ -615,9 +616,9 @@ services:
       service: wallet-service
     environment:
       <<: *service-env
-      DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+      DATABASE_URL: postgres://wallet@postgres:5432/wallet
       SERVICE_MONEY_URL: http://money-service:8080
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
     depends_on: *database-depends-on
 
   frontend-web:

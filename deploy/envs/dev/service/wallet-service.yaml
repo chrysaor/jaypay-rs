@@ -1,8 +1,8 @@
 env:
-  DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+  DATABASE_URL: postgres://wallet@postgres:5432/wallet
   SERVICE_MONEY_URL: http://money-service:8080
 secretEnv:
-  DATABASE_PASSWORD: POSTGRES_PASSWORD
+  DATABASE_PASSWORD: WALLET_DATABASE_PASSWORD
 resources:
   requests:
     memory: 64Mi

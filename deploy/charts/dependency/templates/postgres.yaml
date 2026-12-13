@@ -19,7 +19,7 @@
                 command: [sh, /scripts/create-databases.sh]
           readinessProbe:
             exec:
-              command: [psql, -h, 127.0.0.1, -U, jaypay, -d, keycloak, -tAc, select 1]
+              command: [psql, -h, 127.0.0.1, -U, jaypay, -d, keycloak, -tAc, "select 1 / has_database_privilege('wallet', 'wallet', 'CONNECT')::int"]
             periodSeconds: 5
             timeoutSeconds: 5
           volumeMounts:

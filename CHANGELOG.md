@@ -10,6 +10,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- wallet-service signs in to PostgreSQL as the user `wallet`, which owns the database `wallet` and may sign in to no other service's database, with the new secret `WALLET_DATABASE_PASSWORD`. `make up` generates it; the secrets file of a cluster needs it before `make cluster-up`. No role but its owner and the roles granted it may sign in to a service's database any more ([#579](https://github.com/chrysaor/jaypay-rs/issues/579))
 - CI caches the Cargo build of the backend and runs the backend tests in four jobs, with money-service in one of its own, so a pull request waits less for them ([#606](https://github.com/chrysaor/jaypay-rs/issues/606))
 
 ### Fixed
