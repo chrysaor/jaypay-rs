@@ -442,7 +442,7 @@
     {
       "image": "public.ecr.aws/docker/library/redis",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.4, the newest 3.x release, installs this Redis image in core-install.yaml, which verify.sh pins by its SHA-256, so it moves with the next Argo CD release.",
+      "reason": "Argo CD v3.6.6, the newest 3.x release, installs this Redis image in core-install.yaml, which verify.sh pins by its SHA-256, so it moves with the next Argo CD release.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -491,7 +491,7 @@
     {
       "image": "quay.io/argoproj/argocd",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.4 is the newest 3.x release, so the Go modules and the Go runtime of its binaries stay until upstream publishes a release.",
+      "reason": "Argo CD v3.6.6 is the newest 3.x release, so the Go modules and the Go runtime of its binaries stay until upstream publishes a release.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -594,6 +594,65 @@
         {
           "id": "CVE-2026-78661",
           "package": "golang.org/x/net"
+        }
+      ]
+    },
+    {
+      "image": "quay.io/argoproj/argocd",
+      "severity": "HIGH",
+      "reason": "Argo CD v3.6.6, the newest 3.x release, still builds with klauspost/compress 1.19.1, so it stays until upstream publishes a release built with 1.20.2. Argo CD runs only in the clusters.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/479",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-116591",
+          "package": "github.com/klauspost/compress"
+        }
+      ]
+    },
+    {
+      "image": "quay.io/keycloak/keycloak",
+      "severity": "HIGH",
+      "reason": "quay.io/keycloak/keycloak 26.8.2 is the newest Keycloak 26 release, and its newest build still ships glibc 2.34-290.el9_9, so it stays until upstream rebuilds it with 2.34-290.el9_9.2.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/479",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-136270",
+          "package": "glibc"
+        },
+        {
+          "id": "CVE-2026-136270",
+          "package": "glibc-common"
+        },
+        {
+          "id": "CVE-2026-136270",
+          "package": "glibc-langpack-en"
+        }
+      ]
+    },
+    {
+      "image": "adorsys/keycloak-config-cli",
+      "severity": "HIGH",
+      "reason": "keycloak-config-cli 6.6.0-26.8.1 is the newest release for Keycloak 26.8 and ships glibc 2.43-2ubuntu2.7, so it stays until upstream rebuilds it with 2.43-2ubuntu2.8. It runs once when the stack starts and imports the realm.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/479",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-136270",
+          "package": "libc-bin"
+        },
+        {
+          "id": "CVE-2026-136270",
+          "package": "libc-gconv-modules-extra"
+        },
+        {
+          "id": "CVE-2026-136270",
+          "package": "libc6"
+        },
+        {
+          "id": "CVE-2026-136270",
+          "package": "locales"
         }
       ]
     }
