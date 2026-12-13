@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- CI caches the Cargo build of the backend and runs the backend tests in four jobs, with money-service in one of its own, so a pull request waits less for them ([#606](https://github.com/chrysaor/jaypay-rs/issues/606))
+
 ## [0.19.0] - 2026-12-13
 
 ### Added
