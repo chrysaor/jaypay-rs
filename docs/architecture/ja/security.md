@@ -36,7 +36,7 @@ flowchart LR
 | 規則に反した pod を拒否する | Partial | 今は警告です。[#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | 秘密の値が git に入らない | Implemented | すべての pull request の commit に gitleaks を実行し、秘密のように読める名前には literal を入れません |
 | 既知の脆弱性がビルドか毎日のスキャンを失敗させる | Implemented | [SECURITY](../../../SECURITY.md#automated-checks) の検査。外部のイメージに開いている検出が一つあります。[#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| イメージが自分をビルドしたものを示す | Implemented | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
+| イメージが自分をビルドしたものを示す | Implemented | 証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | スタッフが二つ目の認証手段でログインする | Partial | 提供していますが、強制していません |
 | サービス間のトラフィックを暗号化する | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | サービスごとにデータベースのロールが分かれ、Kafka が接続者を確認する | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -47,7 +47,7 @@ flowchart LR
 ## 目標アーキテクチャ
 
 - AWS の環境が NetworkPolicy を実際に適用し、規則に反した pod を拒否します。[#202](https://github.com/chrysaor/jaypay-rs/issues/202)、[#386](https://github.com/chrysaor/jaypay-rs/issues/386)
-- イメージごとに出所の証明と中身の一覧二種類を持ち、デプロイがこれを確認します。[#492](https://github.com/chrysaor/jaypay-rs/issues/492)
+- 出所の証明のないイメージをクラスターが拒否します。[#588](https://github.com/chrysaor/jaypay-rs/issues/588)
 - 提案の段階で、決まっていないもの: service mesh によるサービス間の相互 TLS([#306](https://github.com/chrysaor/jaypay-rs/issues/306))、サービス別のデータベースのロールと Kafka の認証([#19](https://github.com/chrysaor/jaypay-rs/issues/19))、PCI DSS に従うカードの環境([#237](https://github.com/chrysaor/jaypay-rs/issues/237))。
 
 ## 変遷
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 次のステップ
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492)、[#30](https://github.com/chrysaor/jaypay-rs/issues/30): サプライチェーンと、動いているスタックを攻撃するスキャン。
+- [#588](https://github.com/chrysaor/jaypay-rs/issues/588)、[#30](https://github.com/chrysaor/jaypay-rs/issues/30): サプライチェーンと、動いているスタックを攻撃するスキャン。
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202)、[#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS のネットワークと pod の規則。
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 毎日のスキャンの開いている検出。
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19)、[#306](https://github.com/chrysaor/jaypay-rs/issues/306): サービス間の信頼。
