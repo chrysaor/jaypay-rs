@@ -65,6 +65,16 @@ Target, not current.
 - **Kafka** carries the facts that the ledger committed, through its outbox. A message never approves a debit.
 - **Readers** follow the facts on their own. A check compares the ids the ledger published with the ids each reader applied.
 
+## How a large change is validated
+
+Each large step toward the target is checked before it stays. A large change, which is a new feature that a user or an operator sees as a whole, a new service or component, or a change of what a Target Architecture section describes, goes through three steps, decided in [0155](../decisions/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md):
+
+- **1. Built as meant**: it does what its issue asked, shown by its tests and a run.
+- **2. Worth releasing**: it is measured against what it replaces or against the aim, and it is decided whether it goes out.
+- **3. Dropped when not**: when it is not worth releasing, it is closed and another way is looked for. The issue records what was learned.
+
+When the owner asks for a feature, the agent that builds it says whether it counts as a large change, and the owner corrects that when it is wrong. The pull request describes the three steps, and the owner reads them and confirms the merge. Without that confirmation it stays open.
+
 ## The five sections of a view
 
 1. **Current Architecture**: what exists on the branch you read, with one diagram.
