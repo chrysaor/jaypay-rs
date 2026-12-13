@@ -32,6 +32,8 @@ pub struct Ledger {
     pub balances: HashMap<String, i64>,
     pub money_silent: HashSet<String>,
     pub fail_next_debit: HashSet<String>,
+    pub debits_not_postable: HashSet<String>,
+    pub debits_applied_then_not_postable: HashSet<String>,
     pub lose_next_debit_answer: HashSet<String>,
     pub money_results: HashMap<String, String>,
     pub money_calls: Vec<String>,
@@ -41,6 +43,7 @@ pub struct Ledger {
     pub ledger_silent: HashSet<String>,
     pub ledger_refusing: HashSet<String>,
     pub ledger_refusing_with: HashMap<String, String>,
+    pub payouts_not_postable: HashSet<String>,
     pub records_lost: i32,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
@@ -86,6 +89,7 @@ pub struct Ledger {
     pub recorded_refunds: HashMap<String, Value>,
     pub refunds_lost: i32,
     pub refund_refusing_with: Option<String>,
+    pub refunds_not_postable: bool,
     pub payers_without_wallet: HashSet<String>,
     pub alone_actions: Vec<(String, String, i64)>,
     pub alone_book_down: bool,
@@ -318,6 +322,13 @@ fn respond(status: u16, body: impl Into<String>) -> Response {
         .into_response()
 }
 
+fn not_postable(entry_key: &str) -> Response {
+    respond(
+        500,
+        json!({"error": "ENTRY_NOT_POSTABLE", "message": "The entry cannot be posted.", "entryKey": entry_key, "reason": "NOT_BALANCED"}).to_string(),
+    )
+}
+
 fn read(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap()
 }
@@ -356,6 +367,11 @@ async fn decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         if ledger.money_silent.contains(&member) || ledger.fail_next_debit.remove(&member) {
             return respond(500, r#"{"status":500}"#);
         }
+        if ledger.debits_not_postable.contains(&member)
+            && !ledger.money_results.contains_key(&request_id)
+        {
+            return not_postable(&request_id);
+        }
         let result = match ledger.money_results.get(&request_id) {
             Some(result) => result.clone(),
             None => {
@@ -375,6 +391,9 @@ async fn decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         };
         if ledger.lose_next_debit_answer.remove(&member) {
             return respond(503, "{}");
+        }
+        if ledger.debits_applied_then_not_postable.remove(&member) {
+            return not_postable(&request_id);
         }
         respond(200, result)
     })
@@ -435,6 +454,12 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             .get(&text(&record["merchantId"]))
         {
             return (respond(409, json!({ "error": error }).to_string()), false);
+        }
+        if ledger
+            .payouts_not_postable
+            .contains(&text(&record["merchantId"]))
+        {
+            return (not_postable(&format!("payout:{payment_id}")), false);
         }
         if ledger.records_lost > 0 {
             ledger.records_lost -= 1;
@@ -567,6 +592,9 @@ async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         if ledger.refunds_lost > 0 {
             ledger.refunds_lost -= 1;
             return respond(503, r#"{"status":503}"#);
+        }
+        if ledger.refunds_not_postable {
+            return not_postable(&entry_key);
         }
         if let Some(error) = &ledger.refund_refusing_with {
             return respond(409, json!({ "error": error }).to_string());

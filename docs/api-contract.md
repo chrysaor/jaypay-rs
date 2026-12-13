@@ -2331,9 +2331,9 @@ Response body: `object`
 
 ### POST `/money/decrease/void`
 
-`POST /money/decrease/void` makes the request id of a decrease void before it was applied, and says whether it could. Only payment-service calls it.
+`POST /money/decrease/void` makes the request id of a decrease void before it was applied, and says whether it could. payment-service and remittance-service call it.
 
-`POST /money/decrease/void` does the same for a decrease, decision [0091](decisions/0091-a-payment-in-review-is-closed-by-voiding-its-debit-first.md): it takes `requestId`, `targetMembershipId` and `amount`, stores the `VOIDED` row when no change holds the id, and answers `VOIDED`, `FAILED` for a decrease that was refused, or `APPLIED`. A decrease under a voided id, with or without a merchant, answers with the status `4` and moves no money, and a refund of it is refused with `DECREASE_NOT_APPLIED`. payment-service calls it when a person closes a payment in review, and the gateway does not route it.
+`POST /money/decrease/void` does the same for a decrease, decision [0091](decisions/0091-a-payment-in-review-is-closed-by-voiding-its-debit-first.md): it takes `requestId`, `targetMembershipId` and `amount`, stores the `VOIDED` row when no change holds the id, and answers `VOIDED`, `FAILED` for a decrease that was refused, or `APPLIED`. A decrease under a voided id, with or without a merchant, answers with the status `4` and moves no money, and a refund of it is refused with `DECREASE_NOT_APPLIED`. payment-service calls it when a person closes a payment in review, payment-service and remittance-service call it after their decrease answered 500 `ENTRY_NOT_POSTABLE`, and the gateway does not route it.
 
 Request body: `object`
 
@@ -2819,7 +2819,7 @@ Response body: `object`
 | `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -3274,6 +3274,7 @@ Response body: `object`
 | `refunds[].amount` | `int64` |
 | `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `refunds[].concludedAt` | `instant` |
+| `refunds[].ledgerDefectAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
 | `refunds[].ledgerEntryKey` | `string` |
 | `refunds[].memo` | `string` |
@@ -3589,6 +3590,7 @@ Response body: `object`
 | `refunds[].amount` | `int64` |
 | `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `refunds[].concludedAt` | `instant` |
+| `refunds[].ledgerDefectAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
 | `refunds[].ledgerEntryKey` | `string` |
 | `refunds[].memo` | `string` |
@@ -3634,7 +3636,7 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
@@ -4019,6 +4021,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
+| `ledgerDefectAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
 | `memo` | `string` |
@@ -4516,6 +4519,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
+| `ledgerDefectAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
 | `memo` | `string` |
@@ -4551,6 +4555,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
+| `ledgerDefectAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
 | `memo` | `string` |
@@ -4586,6 +4591,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
+| `ledgerDefectAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
 | `memo` | `string` |
@@ -4621,6 +4627,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
+| `ledgerDefectAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
 | `memo` | `string` |
@@ -4796,7 +4803,7 @@ Response body: `list of object`
 | `[].bankUnreachedSince` | `instant` |
 | `[].fromMembershipId` | `string` |
 | `[].lastError` | `string` |
-| `[].refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE` |
+| `[].refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE, ENTRY_NOT_POSTABLE` |
 | `[].refundRefusedAt` | `instant` |
 | `[].refusalCode` | `string` |
 | `[].refusalMessage` | `string` |
@@ -5122,7 +5129,7 @@ Response body: `object`
 | `decidedBy` | `one of STAFF, LEDGER` |
 | `fromMembershipId` | `string` |
 | `outcome` | `one of REFUND_CLOSED, LEDGER_REFUNDED, ALREADY_REFUNDED` |
-| `refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE` |
+| `refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE, ENTRY_NOT_POSTABLE` |
 | `refundedBy` | `string` |
 | `remittanceId` | `string` |
 | `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |

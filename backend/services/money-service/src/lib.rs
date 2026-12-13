@@ -39,6 +39,13 @@ pub mod failpoints {
             .push(part_of_the_key.to_owned());
     }
 
+    pub fn entries_holding_are_postable_again(part_of_the_key: &str) {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|part| part != part_of_the_key);
+    }
+
     pub fn not_postable(entry_key: &str) -> bool {
         NOT_POSTABLE
             .lock()

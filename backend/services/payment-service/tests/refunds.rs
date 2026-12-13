@@ -960,6 +960,62 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
 }
 
 #[tokio::test]
+async fn a_refund_that_meets_an_entry_the_ledger_cannot_post_is_not_swept_again_until_staff_ask_again()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = true);
+
+    let (status, answer) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    let refund_id = answer["refundId"].as_i64().unwrap();
+    service.refund_tries_grow_a_minute_older().await;
+    service.sweep_refunds().await;
+    let (_, waiting) = service.get("/settlement/refunds?status=REQUESTED").await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refunds_not_postable = false);
+    let (asked, concluded) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{refund_id}/ask-again",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "SYSTEM_FAULT", "reason": "the builder of the entry is fixed", "reference": "INC-546"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["refundStatus"], "REQUESTED", "{answer}");
+    assert!(answer["ledgerDefectAt"].is_string(), "{answer}");
+    assert_eq!(service.jaypay.refund_calls().len(), 2);
+    assert_eq!(waiting["refunds"][0]["refundId"], refund_id, "{waiting}");
+    assert!(
+        waiting["refunds"][0]["ledgerDefectAt"].is_string(),
+        "{waiting}"
+    );
+    assert_eq!(asked, StatusCode::OK, "{concluded}");
+    assert_eq!(concluded["refundStatus"], "SUCCEEDED", "{concluded}");
+    assert!(concluded["ledgerDefectAt"].is_null(), "{concluded}");
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM review_action WHERE action = 'REFUND_ASK_AGAIN' AND refund_id IS NOT NULL")
+            .await,
+        1
+    );
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
 async fn the_sweep_of_these_tests_takes_a_refund_that_was_tried_after_the_clock_of_the_database() {
     let service = Payment::start().await;
     let paid = paid(&service).await;
