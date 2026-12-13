@@ -254,15 +254,12 @@ impl<H: Handler> Reading<H> {
             }
         }
         for &partition in assigned {
-            let ended = match held(&self.partitions.read).get(&partition) {
-                None => false,
-                Some(read) if read.is_finished() => true,
-                Some(_) => continue,
-            };
-            if ended && let Some(at) = held(&self.partitions.at).get(&partition).copied() {
-                self.goes_back_to(partition, at);
+            let running = held(&self.partitions.read)
+                .get(&partition)
+                .is_some_and(|read| !read.is_finished());
+            if !running {
+                self.start_reading(partition);
             }
-            self.start_reading(partition);
         }
     }
 
@@ -324,6 +321,12 @@ impl<H: Handler> Reading<H> {
         if self.partitions.stopped.load(Ordering::SeqCst) {
             return;
         }
+        let at = held(&self.partitions.at).get(&partition).copied();
+        if reading.contains_key(&partition)
+            && let Some(at) = at
+        {
+            self.goes_back_to(partition, at);
+        }
         let read = match reading.remove(&partition) {
             None => {
                 let Some(queue) = reader.split_partition_queue(topic, partition) else {
@@ -376,8 +379,15 @@ impl<H: Handler> Reading<H> {
     }
 
     fn is_at(&self, partition: i32, offset: i64) {
-        if held(&self.partitions.read).contains_key(&partition) {
-            held(&self.partitions.at).insert(partition, offset);
+        let read = {
+            let reading = held(&self.partitions.read);
+            let read = reading.contains_key(&partition);
+            if read {
+                held(&self.partitions.at).insert(partition, offset);
+            }
+            read
+        };
+        if read {
             self.count_behind(partition);
         }
     }
