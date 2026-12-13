@@ -45,6 +45,42 @@ class Channel:
         return [message["content"] for message in self.received]
 
 
+class Api:
+    def __init__(self, pages, link_host=None):
+        asked = self.asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                if "page=" in self.path.replace("per_page=", ""):
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                cursor = self.path.split("after=")[1] if "after=" in self.path else "0"
+                index = int(cursor)
+                body = json.dumps(pages[index]).encode()
+                self.send_response(200)
+                if index + 1 < len(pages):
+                    base = self.path.split("&after=")[0]
+                    host = link_host or self.headers["Host"]
+                    self.send_header("Link", f'<http://{host}{base}&after={index + 1}>; rel="next", '
+                                             f'<http://{host}{base}>; rel="first"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *arguments):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.root = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class Repository:
     repository = REPOSITORY
 
@@ -273,6 +309,31 @@ class RunTest(unittest.TestCase):
         self.assertTrue(security_notice.run_jobs_failed(repository, "Security", {"trivy": {"result": "success"}}, RUN, self.alerts.address))
         self.assertEqual(self.alerts.texts(), [f"The scheduled run of Security failed: trivy.\n{RUN}"])
         self.assertEqual([title for title, _ in repository.opened], ["The scheduled run of Security fails"])
+
+
+class GitHubListsTest(unittest.TestCase):
+    def test_a_list_follows_the_next_link_and_never_asks_for_a_page_number(self):
+        api = Api([[{"n": 1}, {"n": 2}], [{"n": 3}], [{"n": 4}]])
+        self.addCleanup(api.close)
+        github = security_notice.GitHub(REPOSITORY, "credential-" + str(id(api)), root=api.root)
+        self.assertEqual([item["n"] for item in github.every("dependabot/alerts?state=open")], [1, 2, 3, 4])
+        self.assertEqual(len(api.asked), 3)
+        self.assertTrue(all("per_page=100" in path for path in api.asked))
+
+    def test_a_next_link_to_another_host_is_not_followed(self):
+        api = Api([[{"n": 1}], [{"n": 2}]], link_host="elsewhere.example")
+        self.addCleanup(api.close)
+        github = security_notice.GitHub(REPOSITORY, "credential-" + str(id(api)), root=api.root)
+        with self.assertRaises(ValueError):
+            github.every("dependabot/alerts?state=open")
+        self.assertEqual(len(api.asked), 1)
+
+    def test_a_list_of_one_page_asks_once(self):
+        api = Api([[{"n": 1}]])
+        self.addCleanup(api.close)
+        github = security_notice.GitHub(REPOSITORY, "credential-" + str(id(api)), root=api.root)
+        self.assertEqual(github.every("issues?state=open"), [{"n": 1}])
+        self.assertEqual(len(api.asked), 1)
 
 
 if __name__ == "__main__":

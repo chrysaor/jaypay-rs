@@ -179,6 +179,14 @@ def send(webhook, text, name):
     return False
 
 
+def next_link(header):
+    for part in header.split(","):
+        target, _, relation = part.partition(";")
+        if relation.strip() == 'rel="next"':
+            return target.strip()[1:-1]
+    return None
+
+
 class GitHub:
     def __init__(self, repository, credential, root="https://api.github.com"):
         self.repository = repository
@@ -186,23 +194,25 @@ class GitHub:
         self.root = root
 
     def call(self, path, body=None, credential=None):
+        return self.request(f"{self.root}/repos/{self.repository}/{path}", body, credential)[0]
+
+    def request(self, url, body=None, credential=None):
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
                    "Authorization": f"Bearer {credential or self.credential}", "User-Agent": "security-notice/1"}
         data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(f"{self.root}/repos/{self.repository}/{path}", data=data, headers=headers,
-                                         method="GET" if body is None else "POST")
+        request = urllib.request.Request(url, data=data, headers=headers, method="GET" if body is None else "POST")
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+            return json.load(response), next_link(response.headers.get("Link", ""))
 
     def every(self, path, credential=None):
-        found, page = [], 1
-        while True:
-            join = "&" if "?" in path else "?"
-            batch = self.call(f"{path}{join}per_page=100&page={page}", credential=credential)
+        join = "&" if "?" in path else "?"
+        found, url = [], f"{self.root}/repos/{self.repository}/{path}{join}per_page=100"
+        while url:
+            if not url.startswith(f"{self.root}/"):
+                raise ValueError(f"the next page of {path} is outside {self.root}")
+            batch, url = self.request(url, credential=credential)
             found += batch
-            if len(batch) < 100:
-                return found
-            page += 1
+        return found
 
     def code_scanning(self):
         return [code_scanning_alert(raw) for raw in self.every("code-scanning/alerts?state=open")]
