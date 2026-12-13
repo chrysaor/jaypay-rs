@@ -46,3 +46,9 @@ GRANT CONNECT ON DATABASE payment TO clickhouse_payment;
 GRANT CONNECT ON DATABASE money TO clickhouse_money;
 GRANT CONNECT ON DATABASE wallet TO wallet;
 SQL
+
+psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+SELECT format('ALTER ROLE %I NOSUPERUSER NOREPLICATION NOBYPASSRLS', account)
+FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money', 'wallet']) AS account
+WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
+SQL
