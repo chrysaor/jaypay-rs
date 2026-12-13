@@ -39,7 +39,7 @@ Current.
 | A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image. The tag refuses a candidate without one, and `make deploy-dev` and `make promote-prod` a digest without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
-| The cluster refuses an image without a valid attestation | Not Implemented | [#588](https://github.com/chrysaor/jaypay-rs/issues/588) |
+| The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
 | A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
@@ -66,10 +66,10 @@ Current.
 | 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md) |
 
 ## Next Steps
 
-- [#588](https://github.com/chrysaor/jaypay-rs/issues/588): the cluster refuses an image without an attestation.
 - [#493](https://github.com/chrysaor/jaypay-rs/issues/493): a scan of the gateway of a running stack for each candidate.
 - [#396](https://github.com/chrysaor/jaypay-rs/issues/396): a faster candidate.
 - [#194](https://github.com/chrysaor/jaypay-rs/issues/194) and [#129](https://github.com/chrysaor/jaypay-rs/issues/129): the environment repository.

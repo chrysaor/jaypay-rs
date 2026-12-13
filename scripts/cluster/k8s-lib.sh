@@ -56,6 +56,24 @@ install_envoy_gateway() {
 
 gateway_system() { cluster --namespace envoy-gateway-system "$@"; }
 
+install_kyverno() {
+  cluster apply --server-side --force-conflicts --filename "$kyverno_install" >/dev/null 2>&1 && return
+  wait_for_kyverno
+  cluster apply --server-side --force-conflicts --filename "$kyverno_install" >/dev/null
+}
+
+wait_for_kyverno() {
+  cluster --namespace kyverno rollout status deployment/kyverno-admission-controller --timeout=600s >/dev/null
+}
+
+wait_for_image_policies() {
+  cluster wait imagevalidatingpolicy --all --for=jsonpath={.status.conditionStatus.ready}=true --timeout=300s >/dev/null
+}
+
+checks_provenance() {
+  cluster label namespace "$1" "jaypay/image-provenance=$2" --overwrite >/dev/null
+}
+
 gateway_certificates() {
   local job=eg-gateway-helm-certgen deadline=$((SECONDS + 600))
   until gateway_system get secret envoy-gateway >/dev/null 2>&1; do

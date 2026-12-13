@@ -1,0 +1,95 @@
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: jaypay-provenance-deny
+spec:
+  validationActions:
+    - Deny
+  failurePolicy: Fail
+  webhookConfiguration:
+    timeoutSeconds: 20
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+          - pods/ephemeralcontainers
+    namespaceSelector:
+      matchLabels:
+        jaypay/image-provenance: deny
+  matchConditions:
+    - name: images-change
+      expression: >-
+        request.operation == 'CREATE' || (has(request.subResource) && request.subResource == 'ephemeralcontainers') || object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) || (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) != (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
+  matchImageReferences:
+    - glob: ghcr.io/chrysaor/jaypay-rs-*
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+$
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: provenance
+      intoto:
+        type: https://slsa.dev/provenance/v1
+  validations:
+    - expression: images.all(kind, images[kind].all(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release]) > 0))
+      message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed
+---
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: jaypay-provenance-warn
+spec:
+  validationActions:
+    - Warn
+  failurePolicy: Ignore
+  webhookConfiguration:
+    timeoutSeconds: 20
+  matchConstraints:
+    resourceRules:
+      - apiGroups:
+          - ""
+        apiVersions:
+          - v1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - pods
+          - pods/ephemeralcontainers
+    namespaceSelector:
+      matchLabels:
+        jaypay/image-provenance: warn
+  matchConditions:
+    - name: images-change
+      expression: >-
+        request.operation == 'CREATE' || (has(request.subResource) && request.subResource == 'ephemeralcontainers') || object.spec.containers.map(c, c.image) != oldObject.spec.containers.map(c, c.image) || (has(object.spec.initContainers) ? object.spec.initContainers.map(c, c.image) : []) != (has(oldObject.spec.initContainers) ? oldObject.spec.initContainers.map(c, c.image) : [])
+  matchImageReferences:
+    - glob: ghcr.io/chrysaor/jaypay-rs-*
+  attestors:
+    - name: release
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: ^https://github\.com/chrysaor/jaypay-rs/\.github/workflows/release\.yml@refs/heads/release/[0-9]+\.[0-9]+\.[0-9]+$
+        ctlog:
+          url: https://rekor.sigstore.dev
+  attestations:
+    - name: provenance
+      intoto:
+        type: https://slsa.dev/provenance/v1
+  validations:
+    - expression: images.all(kind, images[kind].all(image, verifyAttestationSignatures(image, attestations.provenance, [attestors.release]) > 0))
+      message: the image has no provenance that release.yml of chrysaor/jaypay-rs signed

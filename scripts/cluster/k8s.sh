@@ -46,6 +46,7 @@ repository_envs=()
 
 state=build/k8s
 argocd_install=build/charts/argocd/local.yaml
+kyverno_install=build/charts/kyverno-local/kyverno.yaml
 . scripts/cluster/k8s-lib.sh
 
 rendered_containers() {
@@ -257,12 +258,15 @@ up() {
     cluster create namespace "$(env_namespace "$env")" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
     cluster --namespace "$(env_namespace "$env")" create secret generic jaypay --from-env-file=infra/docker/.env --dry-run=client --output yaml |
       cluster --namespace "$(env_namespace "$env")" apply --server-side --filename - >/dev/null
+    checks_provenance "$(env_namespace "$env")" warn
   done
   log "installing Argo CD"
   with_retries install_argocd
   connect_environment_repository
   log "installing Envoy Gateway"
   with_retries install_envoy_gateway
+  log "installing Kyverno"
+  with_retries install_kyverno
   trap stop_pulls EXIT
   pull_images
   publish_working_tree
@@ -273,6 +277,9 @@ up() {
   remove_repository_only_envs
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
+  wait_for_kyverno
+  wait_for_image_policies
+  log "Kyverno ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
     cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
   done
@@ -531,6 +538,19 @@ admission_check() {
     fi
     python3 scripts/cluster/admission-check.py "$root" "$(env_namespace "$env")" "$context"
   done
+  for env in "${envs[@]}"; do
+    python3 scripts/cluster/attestation-check.py "$root" "$(env_namespace "$env")" "$context"
+  done
+  refusal_check
+}
+
+refusal_check() {
+  local status=0
+  cluster create namespace provenance-refusal --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+  checks_provenance provenance-refusal deny
+  python3 scripts/cluster/attestation-check.py "$root" provenance-refusal "$context" || status=$?
+  cluster delete namespace provenance-refusal --wait=false >/dev/null
+  return "$status"
 }
 
 down() {

@@ -19,7 +19,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts Makefile README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
       printf '%s\n' "$path"
@@ -636,6 +636,58 @@ expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not a
 dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect_later charts fail "$dir" "argocd: core-install.yaml of"
+
+dir=$(copy_repo charts-kyverno-version)
+perl -pi -e 's/^KYVERNO_CHART_SHA256=.*/KYVERNO_CHART_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
+expect_later charts fail "$dir" "kyverno: the chart of"
+
+dir=$(copy_repo charts-image-policy-action)
+perl -pi -e 's/^    - Warn$/    - Deny/' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/local: the ImageValidatingPolicy jaypay-provenance-warn: its validationActions are"
+
+dir=$(copy_repo charts-image-policy-subject)
+perl -pi -e 's/subjectRegExp: \^/subjectRegExp: /' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "accepts https://example.com/https://github.com/"
+
+dir=$(copy_repo charts-image-policy-ref)
+perl -pi -e 's{release\\\.yml\@refs/.*\$$}{release\\.yml\@}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "release.yml@refs/heads/develop, which is not"
+
+dir=$(copy_repo charts-image-policy-containers)
+perl -pi -e 's{expression: images\.all\(kind, images\[kind\]\.all\(image, (.*) > 0\)\)$}{expression: images.containers.map(image, $1).all(count, count > 0)}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "checks the image of every container, init container and ephemeral container"
+
+dir=$(copy_repo charts-image-policy-tlog)
+perl -pi -e 's{^(\s+)ctlog:$}{$1ctlog:\n$1  insecureIgnoreTlog: true}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "its attestor must be cosign keyless with the transparency log"
+
+dir=$(copy_repo charts-image-policy-updates)
+perl -0pi -e 's/  matchConditions:\n    - name: images-change\n      expression: >-\n        [^\n]*\n//g' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "it must skip an update that changes no image"
+
+dir=$(copy_repo charts-kyverno-disruption)
+perl -ni -e 'print unless /^  - disruption\.yaml$/' "$dir/deploy/kyverno/cluster/kustomization.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/cluster: kyverno-admission-controller runs 2 replicas and needs one PodDisruptionBudget"
+
+dir=$(copy_repo charts-image-policy-images)
+perl -pi -e 's{glob: (\S+)/jaypay-rs-\*}{glob: $1/*}' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "it must match the images"
+
+dir=$(copy_repo charts-image-policy-same-check)
+perl -0pi -e 's/(.*)rekor\.sigstore\.dev/${1}rekor.example.com/s' "$dir/deploy/kyverno/policy.yaml"
+expect_later charts fail "$dir" "must check the same images in the same way"
+
+dir=$(copy_repo charts-image-policy-failure)
+perl -pi -e 's/value: Ignore$/value: Fail/' "$dir/deploy/kyverno/local/kustomization.yaml"
+expect_later charts fail "$dir" "deploy/kyverno/local: the ImageValidatingPolicy jaypay-provenance-deny: it sets failurePolicy Fail, not Ignore"
+
+dir=$(copy_repo charts-kyverno-controllers)
+perl -0pi -e 's/backgroundController:\n  enabled: false/backgroundController:\n  enabled: true/' "$dir/deploy/kyverno/values.yaml"
+expect_later charts fail "$dir" "turn the background, cleanup and reports controllers off"
+
+dir=$(copy_repo charts-kyverno-admission-reports)
+perl -0pi -e 's/admissionReports:\n    enabled: false/admissionReports:\n    enabled: true/' "$dir/deploy/kyverno/values.yaml"
+expect_later charts fail "$dir" "writes admission reports"
 
 dir=$(copy_repo charts-argocd-patch)
 perl -pi -e 's/name: argocd-repo-server$/name: argocd-repo-servers/' "$dir/deploy/argocd/local/kustomization.yaml"

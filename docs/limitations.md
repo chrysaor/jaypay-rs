@@ -13,6 +13,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 
 - Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. On Compose a service takes the name a caller declares and checks no proof of it.
 - Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
+- On the local cluster a pod of an image of this repository without provenance runs with a warning, and in no cluster is an image of another registry checked for a signature, see [Image provenance](../deploy/README.md#image-provenance).
 
 **Staff sign-in**
 

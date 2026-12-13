@@ -562,6 +562,40 @@
           "package": "ssl_client"
         }
       ]
+    },
+    {
+      "image": "reg.kyverno.io/kyverno/kyverno",
+      "severity": "HIGH",
+      "reason": "Kyverno v1.20.0, the newest release on 2026-12-14, is built with go-jose v4.1.5 and golang.org/x/net v0.60.0. The main branch of kyverno/kyverno already takes go-jose v4.1.6 and x/net v0.64.0, and the release-1.20 branch takes x/net v0.62.0, so the next patch release removes them.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/588",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-116587",
+          "package": "github.com/go-jose/go-jose/v4"
+        },
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        }
+      ]
+    },
+    {
+      "image": "reg.kyverno.io/kyverno/kyvernopre",
+      "severity": "HIGH",
+      "reason": "Kyverno v1.20.0, the newest release on 2026-12-14, is built with go-jose v4.1.5 and golang.org/x/net v0.60.0. The main branch of kyverno/kyverno already takes go-jose v4.1.6 and x/net v0.64.0, and the release-1.20 branch takes x/net v0.62.0, so the next patch release removes them.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/588",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-116587",
+          "package": "github.com/go-jose/go-jose/v4"
+        },
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        }
+      ]
     }
   ]
 }
