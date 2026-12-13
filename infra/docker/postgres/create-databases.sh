@@ -15,7 +15,9 @@ for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypo
   fi
 done
 
-psql -d postgres -q -v ON_ERROR_STOP=1 -v password="${SETTLEMENT_COPY_PASSWORD:?the password with which settlement-clickhouse reads PostgreSQL}" >/dev/null <<'SQL'
+: "${SETTLEMENT_COPY_PASSWORD:?the password with which settlement-clickhouse reads PostgreSQL}"
+psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\getenv password SETTLEMENT_COPY_PASSWORD
 SELECT format('CREATE ROLE %I NOLOGIN', account)
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
@@ -23,7 +25,9 @@ SELECT format('ALTER ROLE %I LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account \gexec
 SQL
 
-psql -d postgres -1 -q -v ON_ERROR_STOP=1 -v password="${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}" >/dev/null <<'SQL'
+: "${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}"
+psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\getenv password WALLET_DATABASE_PASSWORD
 SELECT format('CREATE ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', :'password')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'wallet') \gexec
 ALTER ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'password';
