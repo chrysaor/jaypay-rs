@@ -634,17 +634,20 @@ impl WebhookStore for PgStore {
              attempts = attempts + 1, last_tried_at = now() \
              WHERE delivery_id IN ( \
                  SELECT delivery_id FROM ( \
-                     SELECT DISTINCT ON (d.endpoint_id) d.delivery_id, d.next_attempt_at \
-                     FROM webhook_delivery d \
-                     JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \
-                     WHERE d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
-                       AND d.attempts < $4 AND e.endpoint_status = 'ENABLED' \
-                       AND (d.lease_until IS NULL OR d.lease_until < now()) \
-                       AND NOT EXISTS (SELECT 1 FROM webhook_delivery busy \
-                                       WHERE busy.endpoint_id = d.endpoint_id \
-                                         AND busy.delivery_status = 'PENDING' \
-                                         AND busy.lease_until >= now()) \
-                     ORDER BY d.endpoint_id, d.next_attempt_at, d.delivery_id \
+                     SELECT DISTINCT ON (endpoint_id) delivery_id, next_attempt_at FROM ( \
+                         SELECT d.delivery_id, d.endpoint_id, d.next_attempt_at \
+                         FROM webhook_delivery d \
+                         JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \
+                         WHERE d.delivery_status = 'PENDING' AND d.next_attempt_at <= now() \
+                           AND d.attempts < $4 AND e.endpoint_status = 'ENABLED' \
+                           AND (d.lease_until IS NULL OR d.lease_until < now()) \
+                           AND NOT EXISTS (SELECT 1 FROM webhook_delivery busy \
+                                           WHERE busy.endpoint_id = d.endpoint_id \
+                                             AND busy.delivery_status = 'PENDING' \
+                                             AND busy.lease_until >= now()) \
+                         FOR NO KEY UPDATE OF e SKIP LOCKED \
+                     ) free \
+                     ORDER BY endpoint_id, next_attempt_at, delivery_id \
                  ) one_per_endpoint ORDER BY next_attempt_at, delivery_id LIMIT $1) \
                AND delivery_status = 'PENDING' AND attempts < $4 \
                AND (lease_until IS NULL OR lease_until < now()) \

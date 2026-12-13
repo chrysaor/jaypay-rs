@@ -3,7 +3,7 @@ mod support;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -779,6 +779,35 @@ async fn two_senders_that_pick_at_once_take_a_delivery_only_once() {
     }
 
     assert_eq!(taken.len(), 1);
+    assert!(receiver.received().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_skips_a_delivery_another_sender_holds_and_answers_at_once() {
+    let service = Payment::start().await;
+    let shop = shop(&service).await;
+    let (receiver, url) = Receiver::start().await;
+    registered(&service, &shop, &url).await;
+    refunded(&service, &shop, 1_000).await;
+    dispatched(&service).await;
+    let mut other_sender = service.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT d.delivery_id FROM webhook_delivery d \
+         JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \
+         FOR NO KEY UPDATE OF d, e",
+    )
+    .fetch_all(&mut *other_sender)
+    .await
+    .unwrap();
+
+    let started = Instant::now();
+    let taken = service.payments.claim_webhooks(4).await.unwrap();
+    let waited = started.elapsed();
+    other_sender.rollback().await.unwrap();
+
+    assert!(taken.is_empty());
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+    assert_eq!(service.payments.claim_webhooks(4).await.unwrap().len(), 1);
     assert!(receiver.received().is_empty());
 }
 
