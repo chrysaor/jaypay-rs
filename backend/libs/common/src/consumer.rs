@@ -220,6 +220,7 @@ impl<H: Handler> ConsumerContext for Reading<H> {
     fn post_rebalance(&self, consumer: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
         if let Rebalance::Assign(given) = rebalance {
             for partition in self.of_the_topic(given) {
+                self.goes_back_nowhere(partition);
                 self.start_reading(partition);
             }
         }
