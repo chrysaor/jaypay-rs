@@ -1,6 +1,8 @@
 mod support;
 
-use money_service::failpoints::entries_holding_are_not_postable;
+use money_service::failpoints::{
+    entries_holding_are_not_postable, entries_holding_are_postable_again,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, TEST_TIMEOUT, banking::Banking, change_body, new_request_id};
@@ -150,6 +152,62 @@ async fn a_request_that_meets_an_entry_that_cannot_be_posted_answers_the_defect_
             (1, None, None, None)
         ]
     );
+}
+
+#[tokio::test]
+async fn a_change_voided_after_such_an_entry_stays_void_once_the_entry_can_be_posted() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    for change in ["/money/decrease", "/money/increase"] {
+        let id = new_request_id();
+        let body = change_body(&id, &member, "300");
+        let void = format!("{change}/void");
+        entries_holding_are_not_postable(&id);
+
+        let (met, defect) = money.post_json(change, &body).await;
+        let (_, voided) = money.post_json(&void, &body).await;
+        entries_holding_are_postable_again(&id);
+        let (late, refused) = money.post_json(change, &body).await;
+
+        assert_eq!(met, StatusCode::INTERNAL_SERVER_ERROR, "{defect}");
+        assert_eq!(defect["error"], "ENTRY_NOT_POSTABLE", "{defect}");
+        assert_eq!(defect["entryKey"], id.as_str(), "{defect}");
+        assert_eq!(defect["reason"], "NOT_BALANCED", "{defect}");
+        assert_eq!(voided, json!({ "requestId": id, "outcome": "VOIDED" }));
+        assert_eq!(late, StatusCode::OK, "{refused}");
+        assert_eq!(refused["moneyChangingResultStatus"], 4, "{refused}");
+        assert_eq!(money.balance_of(&member).await, 1000);
+        assert_eq!(
+            money
+                .count(
+                    "SELECT count(*) FROM ledger_entry WHERE entry_key = $1",
+                    &id
+                )
+                .await,
+            0
+        );
+    }
+    assert_eq!(money.reconciliation().await["mismatchedWalletCount"], 0);
+}
+
+#[tokio::test]
+async fn a_change_applied_once_the_entry_can_be_posted_answers_its_void_as_applied() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    let id = new_request_id();
+    let body = change_body(&id, &member, "300");
+    entries_holding_are_not_postable(&id);
+
+    let (met, _) = money.post_json("/money/decrease", &body).await;
+    entries_holding_are_postable_again(&id);
+    let (late, applied) = money.post_json("/money/decrease", &body).await;
+    let (_, voided) = money.post_json("/money/decrease/void", &body).await;
+
+    assert_eq!(met, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(late, StatusCode::OK, "{applied}");
+    assert_eq!(applied["moneyChangingResultStatus"], 1, "{applied}");
+    assert_eq!(voided, json!({ "requestId": id, "outcome": "APPLIED" }));
+    assert_eq!(money.balance_of(&member).await, 700);
 }
 
 async fn closed_by(

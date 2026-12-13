@@ -24,6 +24,9 @@ pub struct Ledger {
     pub membership_failing: HashSet<String>,
     pub credit_refused: HashSet<String>,
     pub money_silent: HashSet<String>,
+    pub not_postable: HashSet<String>,
+    pub applied_then_not_postable: HashSet<String>,
+    pub refunds_not_postable: bool,
     pub refund_unknown: HashSet<String>,
     pub refund_refused: Option<Value>,
     pub refund_silent: bool,
@@ -162,6 +165,7 @@ impl JayPay {
             .route("/money/decrease", post(decrease))
             .route("/money/increase", post(increase))
             .route("/money/increase/void", post(void_increase))
+            .route("/money/decrease/void", post(void_decrease))
             .route("/money/refund", post(refund))
             .route("/ledger/transfers/confirm", post(confirm))
             .route("/ledger/staff-alone-actions", post(alone_action))
@@ -239,9 +243,18 @@ fn change_money(jaypay: &JayPay, change: &Value, sign: i64) -> Response {
             ledger.money_calls.push(request_id);
             return respond(500, r#"{"status":500}"#);
         }
-        answer(ledger, &request_id, |ledger, id| {
+        if ledger.not_postable.contains(&member) && !ledger.money_results.contains_key(&request_id)
+        {
+            ledger.money_calls.push(request_id.clone());
+            return not_postable(&request_id);
+        }
+        let answered = answer(ledger, &request_id, |ledger, id| {
             apply(ledger, id, &member, sign, amount)
-        })
+        });
+        if ledger.applied_then_not_postable.remove(&member) {
+            return not_postable(&request_id);
+        }
+        answered
     })
 }
 
@@ -252,8 +265,22 @@ fn voiding(id: &str, outcome: &str) -> Response {
     )
 }
 
+fn not_postable(entry_key: &str) -> Response {
+    respond(
+        500,
+        json!({"error": "ENTRY_NOT_POSTABLE", "message": "The entry cannot be posted.", "entryKey": entry_key, "reason": "NOT_BALANCED"}).to_string(),
+    )
+}
+
+async fn void_decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    void_change(&jaypay, &read(&body), 2)
+}
+
 async fn void_increase(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    let asked = read(&body);
+    void_change(&jaypay, &read(&body), 1)
+}
+
+fn void_change(jaypay: &JayPay, asked: &Value, change_type: i64) -> Response {
     jaypay.with(|ledger| {
         let id = text(&asked["requestId"]);
         ledger.void_calls.push(id.clone());
@@ -271,7 +298,7 @@ async fn void_increase(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             None => {
                 ledger.money_results.insert(
                     id.clone(),
-                    json!({"moneyChangingRequestId": id, "moneyChangingType": 1, "moneyChangingResultStatus": 4, "amount": asked["amount"]}).to_string(),
+                    json!({"moneyChangingRequestId": id, "moneyChangingType": change_type, "moneyChangingResultStatus": 4, "amount": asked["amount"]}).to_string(),
                 );
                 "VOIDED"
             }
@@ -443,6 +470,10 @@ async fn refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         let request_id = text(&refund["requestId"]);
         if refund["aheadOfBank"] == json!(true) {
             ledger.refunds_ahead_of_bank.push(request_id.clone());
+        }
+        if ledger.refunds_not_postable {
+            ledger.money_calls.push(request_id.clone());
+            return not_postable(&request_id);
         }
         if ledger.refund_silent {
             ledger.money_calls.push(request_id);

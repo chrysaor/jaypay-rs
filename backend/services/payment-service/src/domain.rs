@@ -382,6 +382,7 @@ pub enum UnpaidReason {
     DebitForAnotherMerchant,
     DebitOfAnotherAmount,
     DebitOfAnotherFee,
+    EntryNotPostable,
     PayoutUnconfirmed,
     PayoutProcessing,
     PayoutNeedsReview,
@@ -404,7 +405,7 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 20] = [
+    pub const ALL: [UnpaidReason; 21] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
@@ -417,6 +418,7 @@ impl UnpaidReason {
         UnpaidReason::DebitForAnotherMerchant,
         UnpaidReason::DebitOfAnotherAmount,
         UnpaidReason::DebitOfAnotherFee,
+        UnpaidReason::EntryNotPostable,
         UnpaidReason::PayoutUnconfirmed,
         UnpaidReason::PayoutProcessing,
         UnpaidReason::PayoutNeedsReview,
@@ -437,6 +439,7 @@ impl UnpaidReason {
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
             Self::DebitOfAnotherAmount => "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
             Self::DebitOfAnotherFee => "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+            Self::EntryNotPostable => ENTRY_NOT_POSTABLE,
             Self::PayoutUnconfirmed => "PAYOUT_UNCONFIRMED",
             Self::PayoutProcessing => "PAYOUT_PROCESSING",
             Self::PayoutNeedsReview => "PAYOUT_NEEDS_REVIEW",
@@ -499,6 +502,8 @@ impl UnpaidReason {
     }
 }
 
+pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
     NoBankAccount,
@@ -508,10 +513,11 @@ pub enum SettlementHold {
     DebitForAnotherMerchant,
     DebitOfAnotherAmount,
     DebitOfAnotherFee,
+    EntryNotPostable,
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 7] = [
+    pub const ALL: [SettlementHold; 8] = [
         SettlementHold::NoBankAccount,
         SettlementHold::BankAccountNotValid,
         SettlementHold::LedgerRefused,
@@ -519,6 +525,7 @@ impl SettlementHold {
         SettlementHold::DebitForAnotherMerchant,
         SettlementHold::DebitOfAnotherAmount,
         SettlementHold::DebitOfAnotherFee,
+        SettlementHold::EntryNotPostable,
     ];
 
     pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
@@ -535,6 +542,7 @@ impl SettlementHold {
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
             Self::DebitOfAnotherAmount => UnpaidReason::DebitOfAnotherAmount,
             Self::DebitOfAnotherFee => UnpaidReason::DebitOfAnotherFee,
+            Self::EntryNotPostable => UnpaidReason::EntryNotPostable,
         }
     }
 
@@ -1406,6 +1414,7 @@ pub struct Refund {
     pub requested_at: OffsetDateTime,
     pub concluded_at: Option<OffsetDateTime>,
     pub sweep_attempts: i32,
+    pub ledger_defect_at: Option<OffsetDateTime>,
     pub order_id: Option<OrderId>,
 }
 
@@ -1437,6 +1446,7 @@ pub enum RefundLedgerAnswer {
     Recorded(String),
     Refused(RefundRefusal),
     NoWalletToReceive,
+    NotPostable,
     NotAnswered,
 }
 
@@ -1470,6 +1480,7 @@ pub enum Debit {
     Succeeded,
     Failed,
     Unconfirmed,
+    NotPostable,
 }
 
 impl Debit {
@@ -1477,7 +1488,7 @@ impl Debit {
         match self {
             Debit::Succeeded => Some(PaymentStatus::Paid),
             Debit::Failed => Some(PaymentStatus::Failed),
-            Debit::Unconfirmed => None,
+            Debit::Unconfirmed | Debit::NotPostable => None,
         }
     }
 }
@@ -2398,7 +2409,8 @@ mod tests {
                 "PAYMENT_DEBIT_NOT_IN_LEDGER",
                 "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
                 "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
-                "PAYMENT_DEBIT_OF_ANOTHER_FEE"
+                "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+                "ENTRY_NOT_POSTABLE"
             ]
         );
     }

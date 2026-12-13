@@ -74,7 +74,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id, and `ledger_command` keeps the service that sent it |
-| money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id, and payment-service records who asked in `review_action` |
+| money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id. payment-service records who asked in `review_action`, and payment-service and remittance-service void a debit by themselves after 500 `ENTRY_NOT_POSTABLE`, which their logs keep with the request id |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
