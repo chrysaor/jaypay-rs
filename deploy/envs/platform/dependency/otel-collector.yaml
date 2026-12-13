@@ -12,7 +12,7 @@ resources:
 waitFor:
   - host: clickhouse
     port: 9000
-    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    image: clickhouse/clickhouse-server:26.11.13.2-alpine@sha256:cbcd0cfbb82d7760d6fa7c152d622c81af3a2de0b8aa19dccc186601d57a05a2
     resources:
       requests:
         cpu: 10m

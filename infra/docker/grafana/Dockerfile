@@ -1,4 +1,4 @@
-FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101 AS plugins
+FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2 AS plugins
 ARG CLICKHOUSE_PLUGIN=grafana-clickhouse-datasource
 ARG CLICKHOUSE_PLUGIN_VERSION=4.23.5
 ARG CLICKHOUSE_PLUGIN_SHA256_AMD64=c1d661a92f49fb360ce08091bbdcba8f1c47fca578ceb55289028e6f57a2088b
@@ -17,7 +17,7 @@ RUN set -eu; \
     grep -q "\"version\": \"$CLICKHOUSE_PLUGIN_VERSION\"" "/plugins/$CLICKHOUSE_PLUGIN/plugin.json"; \
     test -x "/plugins/$CLICKHOUSE_PLUGIN/gpx_clickhouse_linux_$arch"
 
-FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
 USER root
 RUN apk upgrade --no-cache && \
     find /usr/share/grafana/data/plugins-bundled -mindepth 1 -maxdepth 1 ! -name prometheus ! -name canvas -exec rm -rf {} +
