@@ -35,6 +35,7 @@ pub const OFFSETS_COMMITTED_EVERY_MS: &str = "1000";
 pub const BEHIND_COUNTED_EVERY_MS: &str = "1000";
 pub const MEMBER_MISSED_AFTER_MS: &str = "10000";
 pub const QUEUE_ASKED_EVERY: Duration = Duration::from_secs(1);
+pub const ASSIGNMENT_FOLLOWED_EVERY: Duration = Duration::from_secs(10);
 pub const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 pub const FIRST_RETRY: Duration = Duration::from_millis(500);
 const ERRORS_TOLD_EVERY: Duration = Duration::from_secs(10);
@@ -127,7 +128,7 @@ impl Consumer {
 
 #[derive(Default)]
 struct Partitions {
-    read: Mutex<HashMap<i32, AbortHandle>>,
+    read: Mutex<HashMap<i32, JoinHandle<()>>>,
     at: Mutex<HashMap<i32, i64>>,
     back_to: Mutex<HashMap<i32, i64>>,
     ends: Mutex<HashMap<i32, i64>>,
@@ -219,7 +220,7 @@ impl<H: Handler> ConsumerContext for Reading<H> {
     fn post_rebalance(&self, consumer: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
         if let Rebalance::Assign(given) = rebalance {
             for partition in self.of_the_topic(given) {
-                self.start_reading(partition, None);
+                self.start_reading(partition);
             }
         }
         match consumer.assignment() {
@@ -249,29 +250,43 @@ impl<H: Handler> Reading<H> {
             }
         }
         for &partition in assigned {
-            if !held(&self.partitions.read).contains_key(&partition) {
-                self.start_reading(partition, None);
+            let missing = held(&self.partitions.read)
+                .get(&partition)
+                .is_none_or(JoinHandle::is_finished);
+            if missing {
+                self.start_reading(partition);
             }
         }
     }
 
-    fn lowest_unread(&self, partition: i32, offset: i64) -> i64 {
+    fn goes_back_to(&self, partition: i32, offset: i64) -> bool {
         let at = held(&self.partitions.at).get(&partition).copied();
         let mut back_to = held(&self.partitions.back_to);
-        let lowest = [Some(offset), at, back_to.get(&partition).copied()]
+        let waiting = back_to.get(&partition).copied();
+        let lowest = [Some(offset), at, waiting]
             .into_iter()
             .flatten()
             .min()
             .unwrap_or(offset);
         back_to.insert(partition, lowest);
-        lowest
+        waiting.is_some()
     }
 
-    fn went_back(&self, partition: i32, offset: i64) {
+    fn going_back_to(&self, partition: i32) -> Option<i64> {
+        held(&self.partitions.back_to).get(&partition).copied()
+    }
+
+    fn went_back(&self, partition: i32, offset: i64) -> bool {
         let mut back_to = held(&self.partitions.back_to);
         if back_to.get(&partition) == Some(&offset) {
             back_to.remove(&partition);
+            return true;
         }
+        false
+    }
+
+    fn goes_back_nowhere(&self, partition: i32) {
+        held(&self.partitions.back_to).remove(&partition);
     }
 
     fn stop_reading(&self, partition: i32) {
@@ -289,38 +304,47 @@ impl<H: Handler> Reading<H> {
         );
     }
 
-    fn start_reading(&self, partition: i32, from: Option<i64>) {
-        if self.partitions.stopped.load(Ordering::SeqCst) {
-            return;
-        }
+    fn start_reading(&self, partition: i32) {
         let Some(reader) = self.reader.get().and_then(Weak::upgrade) else {
             return;
         };
-        let Some(queue) = reader.split_partition_queue(self.topic, partition) else {
-            warn!(
-                topic = self.topic,
-                partition, "The group gave a partition that the client does not know"
-            );
-            return;
-        };
-        info!(
-            topic = self.topic,
-            partition, "The group gave a partition to this member"
-        );
-        let read = self
-            .runtime
-            .spawn(read_partition(reader, queue, partition, from))
-            .abort_handle();
+        let topic = self.topic;
         let mut reading = held(&self.partitions.read);
         if self.partitions.stopped.load(Ordering::SeqCst) {
-            read.abort();
             return;
         }
-        let before = reading.insert(partition, read);
+        let read = match reading.remove(&partition) {
+            None => {
+                let Some(queue) = reader.split_partition_queue(topic, partition) else {
+                    warn!(
+                        topic,
+                        partition, "The group gave a partition that the client does not know"
+                    );
+                    return;
+                };
+                self.runtime.spawn(read_partition(reader, queue, partition))
+            }
+            Some(before) => {
+                before.abort();
+                self.runtime.spawn(async move {
+                    let _ = before.await;
+                    let Some(queue) = reader.split_partition_queue(topic, partition) else {
+                        warn!(
+                            topic,
+                            partition, "The client no longer knows a partition the group gave"
+                        );
+                        return;
+                    };
+                    read_partition(reader, queue, partition).await;
+                })
+            }
+        };
+        reading.insert(partition, read);
         drop(reading);
-        if let Some(before) = before {
-            before.abort();
-        }
+        info!(
+            topic,
+            partition, "The group gave a partition to this member"
+        );
         self.count_partitions_read();
     }
 
@@ -577,12 +601,16 @@ async fn read_the_topic<H: Handler>(
         sleep(FIRST_RETRY).await;
     }
     let mut errors = Errors::default();
+    let mut followed = Instant::now();
     loop {
         metrics.loop_turned(subscription.group, topic, unix_seconds());
+        if followed.elapsed() >= ASSIGNMENT_FOLLOWED_EVERY {
+            follow_the_assignment(&reader);
+            followed = Instant::now();
+        }
         let outside = match timeout(ERRORS_TOLD_EVERY, reader.recv()).await {
             Err(_) => {
                 errors.settled(topic);
-                follow_the_assignment(&reader);
                 continue;
             }
             Ok(Ok(record)) => (record.partition(), record.offset()),
@@ -627,8 +655,9 @@ fn read_again_from<H: Handler>(reader: &Arc<Reader<H>>, partition: i32, offset: 
     if !matches!(assigned, Ok(true)) {
         return;
     }
-    let lowest = reading.lowest_unread(partition, offset);
-    reading.start_reading(partition, Some(lowest));
+    if !reading.goes_back_to(partition, offset) {
+        reading.start_reading(partition);
+    }
 }
 
 #[derive(Default)]
@@ -704,29 +733,31 @@ async fn read_partition<H: Handler>(
     reader: Arc<Reader<H>>,
     queue: StreamPartitionQueue<Reading<H>>,
     partition: i32,
-    from: Option<i64>,
 ) {
     let reading = reader.context().clone();
-    let moved = reading
+    if reading
         .starts_where_the_release_before_stopped(&reader, partition)
+        .await
+    {
+        reading.goes_back_nowhere(partition);
+    }
+    let topic = reading.topic;
+    while let Some(offset) = reading.going_back_to(partition) {
+        until_kafka_answers(topic, partition, "go back to a record of", || {
+            let reader = reader.clone();
+            move || {
+                reader.seek(
+                    topic,
+                    partition,
+                    Offset::Offset(offset),
+                    KAFKA_ANSWERS_WITHIN,
+                )
+            }
+        })
         .await;
-    if let Some(offset) = from {
-        if !moved {
-            let topic = reading.topic;
-            until_kafka_answers(topic, partition, "go back to a record of", || {
-                let reader = reader.clone();
-                move || {
-                    reader.seek(
-                        topic,
-                        partition,
-                        Offset::Offset(offset),
-                        KAFKA_ANSWERS_WITHIN,
-                    )
-                }
-            })
-            .await;
+        if reading.went_back(partition, offset) {
+            break;
         }
-        reading.went_back(partition, offset);
     }
     loop {
         let record = match timeout(QUEUE_ASKED_EVERY, queue.recv()).await {
