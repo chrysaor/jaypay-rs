@@ -541,6 +541,16 @@ admission_check() {
   for env in "${envs[@]}"; do
     python3 scripts/cluster/attestation-check.py "$root" "$(env_namespace "$env")" "$context"
   done
+  refusal_check
+}
+
+refusal_check() {
+  local status=0
+  cluster create namespace provenance-refusal --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+  checks_provenance provenance-refusal deny
+  python3 scripts/cluster/attestation-check.py "$root" provenance-refusal "$context" || status=$?
+  cluster delete namespace provenance-refusal --wait=false >/dev/null
+  return "$status"
 }
 
 down() {

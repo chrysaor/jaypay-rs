@@ -44,9 +44,11 @@ The owner chose 4. It runs released images that Dependabot and the scans follow,
 - An image of another registry is not checked.
 - The local cluster only warns, so an image without provenance runs there.
 - On AWS a pod waits for the controller. When both replicas are down, no pod of `dev`, `staging` or `prod` starts.
+- The policy trusts any run of `release.yml` at a branch `release/X.Y.Z`. No ruleset protects those branches, and today only the owner can push to the repository. Whoever can push a release branch can change `release.yml` on it and sign an image that passes.
 
 ## When to decide again
 
+- When someone other than the owner gets write access to the repository: a ruleset then limits who creates and pushes `release/**`, or the policy asks for more of the certificate.
 - When Kyverno has no release that clears the findings before the exceptions end.
 - When an image of another registry needs a signature of its own.
 
