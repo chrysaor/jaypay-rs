@@ -301,6 +301,7 @@ impl<H: Handler> Reading<H> {
         let mut back_to = held(&self.partitions.back_to);
         if back_to.get(&partition) == Some(&offset) {
             back_to.remove(&partition);
+            held(&self.partitions.at).insert(partition, offset);
             return true;
         }
         false
