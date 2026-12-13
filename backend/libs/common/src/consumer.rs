@@ -152,6 +152,7 @@ struct Reading<H: Handler> {
     partitions: Arc<Partitions>,
     runtime: Handle,
     reader: OnceLock<Weak<Reader<H>>>,
+    split: Mutex<HashMap<i32, StreamPartitionQueue<Reading<H>>>>,
 }
 
 impl<H: Handler> ClientContext for Reading<H> {
@@ -205,7 +206,19 @@ impl<H: Handler> ClientContext for Reading<H> {
 impl<H: Handler> ConsumerContext for Reading<H> {
     fn pre_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
         match rebalance {
-            Rebalance::Assign(_) => {}
+            Rebalance::Assign(given) => {
+                let Some(reader) = self.reader.get().and_then(Weak::upgrade) else {
+                    return;
+                };
+                for partition in self.of_the_topic(given) {
+                    if self.reads(partition) {
+                        continue;
+                    }
+                    if let Some(queue) = reader.split_partition_queue(self.topic, partition) {
+                        held(&self.split).insert(partition, queue);
+                    }
+                }
+            }
             Rebalance::Revoke(taken) => {
                 for partition in self.of_the_topic(taken) {
                     self.stop_reading(partition);
@@ -302,6 +315,7 @@ impl<H: Handler> Reading<H> {
             read.abort();
         }
         held(&self.partitions.back_to).remove(&partition);
+        held(&self.split).remove(&partition);
         self.count_partitions_read();
         held(&self.partitions.at).remove(&partition);
         held(&self.partitions.ends).remove(&partition);
@@ -329,7 +343,9 @@ impl<H: Handler> Reading<H> {
         }
         let read = match reading.remove(&partition) {
             None => {
-                let Some(queue) = reader.split_partition_queue(topic, partition) else {
+                let split = held(&self.split).remove(&partition);
+                let Some(queue) = split.or_else(|| reader.split_partition_queue(topic, partition))
+                else {
                     warn!(
                         topic,
                         partition, "The group gave a partition that the client does not know"
@@ -607,6 +623,7 @@ async fn read_the_topic<H: Handler>(
             partitions: partitions.clone(),
             runtime: Handle::current(),
             reader: OnceLock::new(),
+            split: Mutex::default(),
         };
         match client(&subscription).create_with_context::<_, Reader<H>>(reading) {
             Ok(created) => break Arc::new(created),
