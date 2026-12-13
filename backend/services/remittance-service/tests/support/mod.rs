@@ -278,12 +278,12 @@ impl Remittance {
     }
 
     pub async fn sweep(&self) {
-        self.requested("- interval '1 second'").await;
+        self.requested("- interval '30 seconds'").await;
         self.remittances.sweep().await.unwrap();
     }
 
     pub async fn clock_steps_back(&self) {
-        self.requested("+ interval '500 milliseconds'").await;
+        self.requested("+ interval '2 seconds'").await;
     }
 
     async fn requested(&self, shift: &'static str) {

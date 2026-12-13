@@ -458,7 +458,7 @@ impl Payment {
     }
 
     pub async fn sweep(&self) {
-        self.requests_grow_a_second_older().await;
+        self.requests_grow_half_a_minute_older().await;
         self.payments.sweep().await.unwrap();
     }
 
@@ -495,12 +495,12 @@ impl Payment {
         self.payments.sweep_refunds().await.unwrap();
     }
 
-    pub async fn requests_grow_a_second_older(&self) {
-        self.requested("- interval '1 second'").await;
+    pub async fn requests_grow_half_a_minute_older(&self) {
+        self.requested("- interval '30 seconds'").await;
     }
 
     pub async fn clock_steps_back(&self) {
-        self.requested("+ interval '500 milliseconds'").await;
+        self.requested("+ interval '2 seconds'").await;
     }
 
     async fn requested(&self, shift: &'static str) {
