@@ -22,6 +22,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The top of the README says what is worth a look in JayPay, with links to the code and the documents behind each point, and states which services have a database and the machine it is developed on right ([#595](https://github.com/chrysaor/jaypay-rs/issues/595))
 - CI runs every step of `make verify` on every pull request, whatever files it changes, and out of CI the `backend` step tests only the crates that changed and the crates that depend on them, unless `VERIFY_BACKEND=all`. `make verify` prints how long each step took ([#584](https://github.com/chrysaor/jaypay-rs/issues/584))
 - `make deploy-dev` and `make promote-prod` check that every digest they write into the environment repository carries an attestation of its provenance from `release.yml` of this repository, and write nothing when one does not ([#492](https://github.com/chrysaor/jaypay-rs/issues/492))
 - Each service and dependency of the `local`, `dev` and `prod` clusters requests 50m of CPU instead of 100m, as `deploy/README.md` counts them, so the node schedules every pod ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))

@@ -15,12 +15,20 @@ JayPay builds what a payment service does, for a member, a merchant, an operator
 | An operator | Follows every money flow step by step in the admin console, closes a remittance or a payment that waits for review with a reason and its evidence, and needs a second person for an action on money above an amount. Alerts reach Slack and Discord. See [the admin console](frontend/apps/admin/README.md), [approval by amount](docs/runbooks/approval-by-amount.md) and [alerts](docs/alerts.md) |
 | Settlement staff | Run settlement on a site of its own, with views that open by role and group: payouts, unpaid payments, the reconciliation of each merchant, the payout stop, refunds and their controls, approvals, reports and CSV exports. See [the runbooks](docs/runbooks/README.md) |
 
-- Nine Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
+- Nine Rust services behind one gateway, eight of them with a PostgreSQL database of their own. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
 - Six React sites: the customer site with the merchant console, the admin console, the settlement site, a partner test site, a demo shop and the developer site.
 - The outbox, the inbox, the deadlines and the sagas of the services come from the crate [outlast](https://github.com/chrysaor/outlast) on PostgreSQL.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.
 - On a cluster the API server checks every pod against three rules, see [Admission policy](deploy/README.md#admission-policy), and [docs/cluster-state.md](docs/cluster-state.md) says what each volume holds and what is lost with it.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
+
+## What is worth a look
+
+- **Money moves through one ledger.** money-service keeps a double-entry ledger that top-ups, payments, refunds, payouts and remittances post to, and compares its bank account each day with the closing balance of the bank statement. A change the ledger cannot post is voided by its caller and waits for a person, see [decision 0150](docs/decisions/0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md).
+- **No state that nobody can follow.** Every state of every money flow names the row that holds it, what moves it on, the alert and the page that show it, and what a person does when it stops, in [docs/flow-states.md](docs/flow-states.md). A person who closes one gives a reason and evidence, and an action on money above an amount needs a second person.
+- **Every request can be sent again.** The routes that move money take an idempotency key or a request id, and a sweep finishes what a request left when its answer or its process was lost. The outbox, inbox, deadlines and sagas come from [outlast](https://github.com/chrysaor/outlast), on PostgreSQL and without a broker of their own.
+- **Two instances of each service are the baseline.** A sweep or a webhook sender takes its rows with `SKIP LOCKED` and leaves the rows another instance holds, and the failpoint tests stop a request or a sweep at each step and check that the next one finishes it once, in `tests/failpoints.rs` of banking-service, money-service, payment-service and remittance-service.
+- **One gate, written down.** `make verify` is the gate, and CI runs every step of it on every pull request. The [decision records](docs/decisions/README.md) say why each choice was made and the [retrospectives](docs/retrospectives/README.md) what went wrong and what changed so the checks catch it next time.
 
 The backend is written in Rust. This repository continues https://github.com/chrysaor/JayPay, which is frozen at its release 0.9.0 and holds the decision records from before this one.
 
@@ -44,7 +52,7 @@ You need Docker and Python 3.
 | --- | --- |
 | 10 GiB of memory | The stack of `make up` |
 | 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
-| 6 CPUs, 22 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
+| 6 CPUs, 16 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
 
 The 31 containers of the stack have memory limits that add up to 7,360 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
 
