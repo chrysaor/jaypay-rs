@@ -151,12 +151,12 @@ Send a request that moves money again under the same request id. A repeat then m
 | `ORDER_NOT_FOUND` | 404 | shop-server | The shop holds no order with this id. | Check the id. |
 | `PASSWORD_REFUSED` | 400 | membership-service | Keycloak refused the password, with the reason of its password policy as the message. | Change the request. The same request gets the same answer. |
 | `PASSWORD_REQUIRED` | 400 | membership-service | Send a password. | Change the request. The same request gets the same answer. |
+| `PAYMENT_BEING_CLOSED` | 409 | payment-service | A staff member started to close this payment and the close did not finish, so the request does not debit. Read the payment again later. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` | 409 | money-service | The debit under this debitRequestId paid another merchant, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_NOT_IN_LEDGER` | 409 | money-service | The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` | 409 | money-service | The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_OF_ANOTHER_FEE` | 409 | money-service | The debit under this debitRequestId took another fee, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_OF_ANOTHER_PAYER` | 409 | money-service | The debit under this debitRequestId took the money of another member, so the refund was not recorded. | Read the record again before another attempt. Nothing changed. |
-| `PAYMENT_BEING_CLOSED` | 409 | payment-service | A staff member started to close this payment and the close did not finish, so the request does not debit. Read the payment again later. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_NOT_CONFIRMED` | 503 | payment-service, shop-server | The wallet did not confirm the payment. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `PAYMENT_NOT_FOUND` | 404 | payment-service | No payment of the merchant has this paymentId. | Check the id. |
 | `PAYMENT_NOT_HELD_BY_THE_LEDGER` | 409 | payment-service | No paid payment with this id of a merchant that is switched on waits because the ledger refused its payout, so nothing changed. | Read the record again before another attempt. Nothing changed. |

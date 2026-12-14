@@ -493,6 +493,7 @@ async fn a_repeated_request_does_not_pay_a_payment_whose_close_did_not_finish_an
         .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
         .await;
     let listed = stuck.reviews().await;
+    let (status, paged) = stuck.service.get("/payment/reviews?size=50").await;
     let closed = stuck.close().await;
 
     assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
@@ -503,6 +504,8 @@ async fn a_repeated_request_does_not_pay_a_payment_whose_close_did_not_finish_an
         listed[0]["lastError"],
         "A staff member started to close the payment and the close did not finish"
     );
+    assert_eq!(status, StatusCode::OK, "{paged}");
+    assert_eq!(paged["reviews"][0]["lastError"], listed[0]["lastError"]);
     assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
     assert_eq!(closed.1["paymentStatus"], "FAILED");
     assert_eq!(closed.1["debit"], "VOIDED");
@@ -514,7 +517,6 @@ async fn a_retry_by_hand_after_a_close_that_did_not_finish_lets_a_repeated_reque
  {
     let stuck = Stuck::before_the_debit().await;
     let refused = stuck.close().await;
-    stuck.money_service_answers_again();
     let merchant = stuck.reviews().await[0]["franchiseId"]
         .as_str()
         .unwrap()
@@ -523,6 +525,8 @@ async fn a_retry_by_hand_after_a_close_that_did_not_finish_lets_a_repeated_reque
     let tried = stuck
         .retry(json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "The customer wants to pay"}))
         .await;
+    let listed = stuck.reviews().await;
+    stuck.money_service_answers_again();
     let repeated = stuck
         .service
         .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
@@ -530,7 +534,11 @@ async fn a_retry_by_hand_after_a_close_that_did_not_finish_lets_a_repeated_reque
 
     assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
     assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
-    assert_eq!(tried.1["paymentStatus"], "PAID");
+    assert_eq!(tried.1["paymentStatus"], "REQUESTED");
+    assert_eq!(
+        listed[0]["lastError"],
+        "The debit of the payer is not confirmed"
+    );
     assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
     assert_eq!(repeated.1["paymentStatus"], "PAID");
     assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 7000);

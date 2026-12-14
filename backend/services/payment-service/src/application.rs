@@ -2164,12 +2164,25 @@ where
         if payment.status != PaymentStatus::Requested {
             return Ok(payment);
         }
-        if self.store.close_unfinished(payment.id).await? {
+        if earlier && self.store.close_unfinished(payment.id).await? {
             return Err(PaymentRefused::BeingClosed);
         }
-        self.resume(&payment)
+        let concluded = self
+            .resume(&payment)
             .await?
-            .ok_or(PaymentRefused::NotConfirmed)
+            .ok_or(PaymentRefused::NotConfirmed)?;
+        if earlier
+            && concluded.status == PaymentStatus::Paid
+            && self.store.close_unfinished(concluded.id).await?
+        {
+            error!(
+                payment_id = concluded.id,
+                debit_request_id = concluded.debit_request_id(),
+                "A repeated request paid payment {} while a staff member started to close it, so the close did not stop it: check the reason of the close and refund the payment when the close was meant to stop it",
+                concluded.id
+            );
+        }
+        Ok(concluded)
     }
 
     async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Payment>, StoreFailed> {
