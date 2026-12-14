@@ -380,6 +380,7 @@ pub trait Store: Send + Sync {
 
     fn wallets_not_matching_events(
         &self,
+        after: Option<i64>,
         shown: i64,
     ) -> impl Future<Output = Result<WalletEventMismatches, StoreFailed>> + Send;
 
@@ -1656,8 +1657,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 
     pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
         self.store
-            .wallets_not_matching_events(MISMATCHES_SHOWN)
+            .wallets_not_matching_events(None, MISMATCHES_SHOWN)
             .await
+    }
+
+    pub async fn wallets_not_matching_events_after(
+        &self,
+        after: Option<i64>,
+        shown: i64,
+    ) -> Result<WalletEventMismatches, StoreFailed> {
+        self.store.wallets_not_matching_events(after, shown).await
     }
 
     fn recorded_payout(&self, as_asked: bool) -> Result<(), PayoutFailed> {

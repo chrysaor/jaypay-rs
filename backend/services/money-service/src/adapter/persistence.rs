@@ -240,7 +240,9 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
     SELECT count(*) FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
     WHERE wallet.recorded_balance IS NOT NULL AND wallet.recorded_balance <> coalesce(folded.balance, 0)";
 
-const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
+macro_rules! events_not_matching_the_journal {
+    () => {
+        "\
     WITH imported AS ( \
         SELECT stream_id, max(version) AS version FROM outlast_event \
         WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
@@ -258,14 +260,16 @@ const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
     ), journal AS ( \
         SELECT account_owner AS membership_id, -sum(amount) AS balance FROM ledger_line \
         WHERE account_type = 'WALLET' GROUP BY account_owner \
-    ) \
-    SELECT wallet.membership_id::text, coalesce(folded.balance, 0)::bigint, \
-           coalesce(journal.balance, 0)::bigint, count(*) OVER () \
-    FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
-         LEFT JOIN journal ON journal.membership_id = wallet.membership_id::text \
-    WHERE wallet.recorded_balance IS NOT NULL \
-      AND coalesce(folded.balance, 0) <> coalesce(journal.balance, 0) \
-    ORDER BY 1 LIMIT $1";
+    ), mismatched AS ( \
+        SELECT wallet.membership_id, coalesce(folded.balance, 0)::bigint AS event_balance, \
+               coalesce(journal.balance, 0)::bigint AS journal_balance \
+        FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
+             LEFT JOIN journal ON journal.membership_id = wallet.membership_id::text \
+        WHERE wallet.recorded_balance IS NOT NULL \
+          AND coalesce(folded.balance, 0) <> coalesce(journal.balance, 0) \
+    ) "
+    };
+}
 
 fn payload_of(event: &WalletEvent) -> Value {
     match event {
@@ -961,25 +965,39 @@ impl Store for PgMoney {
 
     async fn wallets_not_matching_events(
         &self,
+        after: Option<i64>,
         shown: i64,
     ) -> Result<WalletEventMismatches, StoreFailed> {
+        let pool = self.database.pool();
         let not_matching_the_wallet = sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
-            .fetch_one(self.database.pool())
+            .fetch_one(pool)
             .await
             .map_err(failed)?;
-        let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(EVENTS_NOT_MATCHING_THE_JOURNAL)
-            .bind(shown)
-            .fetch_all(self.database.pool())
-            .await
-            .map_err(failed)?;
+        let not_matching_the_journal_count = sqlx::query_scalar(concat!(
+            events_not_matching_the_journal!(),
+            "SELECT count(*) FROM mismatched"
+        ))
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(concat!(
+            events_not_matching_the_journal!(),
+            "SELECT membership_id, event_balance, journal_balance FROM mismatched \
+             WHERE $1::bigint IS NULL OR membership_id > $1 ORDER BY membership_id LIMIT $2"
+        ))
+        .bind(after)
+        .bind(shown)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         Ok(WalletEventMismatches {
             not_matching_the_wallet,
-            not_matching_the_journal_count: rows.first().map_or(0, |row| row.3),
+            not_matching_the_journal_count,
             not_matching_the_journal: rows
                 .into_iter()
                 .map(
-                    |(membership_id, event_balance, journal_balance, _)| EventsAndJournal {
-                        membership_id,
+                    |(membership_id, event_balance, journal_balance)| EventsAndJournal {
+                        membership_id: membership_id.to_string(),
                         event_balance,
                         journal_balance,
                     },

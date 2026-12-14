@@ -22,7 +22,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{HistoryPage, Mark, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
@@ -2989,6 +2989,8 @@ struct WalletEventMismatchesAnswer {
     mismatched_wallet_count: i64,
     wallets_not_matching_the_journal_count: i64,
     wallets_not_matching_the_journal: Vec<EventsAndJournalAnswer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_after: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -2999,14 +3001,41 @@ struct EventsAndJournalAnswer {
     journal_balance: i64,
 }
 
-async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
+async fn wallet_event_mismatches(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = if sends_no_page(&pairs) {
+        None
+    } else {
+        match KeyPage::<i64>::asked(&pairs) {
+            Ok(page) => Some(page),
+            Err(refused) => return *refused,
+        }
+    };
     let answer = async {
-        let found = money.wallets_not_matching_events().await?;
+        let found = match page {
+            None => money.wallets_not_matching_events().await?,
+            Some(page) => {
+                money
+                    .wallets_not_matching_events_after(page.after, page.one_more())
+                    .await?
+            }
+        };
+        let (wallets, next_after) = match page {
+            None => (found.not_matching_the_journal, None),
+            Some(page) => {
+                let queued = page.cut(found.not_matching_the_journal, |wallet| {
+                    wallet.membership_id.parse().unwrap_or_default()
+                });
+                (queued.items, Some(queued.next_after))
+            }
+        };
         Ok(WalletEventMismatchesAnswer {
             mismatched_wallet_count: found.not_matching_the_wallet,
             wallets_not_matching_the_journal_count: found.not_matching_the_journal_count,
-            wallets_not_matching_the_journal: found
-                .not_matching_the_journal
+            wallets_not_matching_the_journal: wallets
                 .into_iter()
                 .map(|wallet| EventsAndJournalAnswer {
                     membership_id: wallet.membership_id,
@@ -3014,6 +3043,7 @@ async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
                     journal_balance: wallet.journal_balance,
                 })
                 .collect(),
+            next_after,
         })
     };
     answered(uri.path(), answer.await)
