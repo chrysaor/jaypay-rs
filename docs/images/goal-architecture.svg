@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 800" width="1060" height="800" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<title id="title">JayPay goal architecture, not current</title>
+<desc id="desc">Seven workflows call the ledger with idempotent HTTP commands. The ledger writes the command record, the journal, the balance rows, the holds and the outbox in one PostgreSQL transaction. Kafka carries three kinds apart: the financial facts of the ledger, the business outcomes of each workflow, and operational observations that may be lost. Seven independent readers take the kind they need. Below, independent controls compare bank statements with the ledger, check delivery by event id and send differences to review.</desc>
+<style>
+.bg{fill:#ffffff}
+rect[fill="none"][stroke="#1f2328"]{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
+rect[fill="none"][stroke="#1a7f37"]{fill:none}
+rect[stroke="#1a7f37"][stroke-width="2"]{fill:#dafbe1}
+rect[fill="none"][stroke="#8250df"][height="56"]{fill:#fbefff}
+line[stroke="#1f2328"],polyline[stroke="#1f2328"]{stroke:#6e7781}
+path[fill="#1f2328"]{fill:#6e7781}
+g>text:not([font-size]){font-weight:600}
+@media (prefers-color-scheme: dark){
+.bg{fill:#0d1117}
+[fill="#1f2328"]{fill:#e6edf3}
+[fill="#59636e"]{fill:#9198a1}
+[fill="#1a7f37"]{fill:#3fb950}
+[stroke="#1a7f37"]{stroke:#3fb950}
+[fill="#8250df"]{fill:#bc8cff}
+[stroke="#8250df"]{stroke:#bc8cff}
+[fill="#bc4c00"]{fill:#f0883e}
+rect[fill="none"][stroke="#1f2328"]{fill:#161b22;stroke:#6e7681}
+rect[stroke="#1a7f37"][stroke-width="2"]{fill:#04260f}
+rect[fill="none"][stroke="#8250df"][height="56"]{fill:#2e1461}
+line[stroke="#1f2328"],polyline[stroke="#1f2328"]{stroke:#8b949e}
+path[fill="#1f2328"]{fill:#8b949e}
+path[fill="#1a7f37"]{fill:#3fb950}
+path[fill="#8250df"]{fill:#bc8cff}
+}
+</style>
+<defs>
+<marker id="ah" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#1f2328"/></marker>
+<marker id="aa" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#1a7f37"/></marker>
+<marker id="ap" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#8250df"/></marker>
+</defs>
+<rect class="bg" width="1060" height="800" rx="12"/>
+<g font-size="13" fill="#1f2328" text-anchor="middle">
+<text x="22" y="22" font-size="12" fill="#59636e" text-anchor="start">1 · Workflows: each keeps its own database and state, outside the transaction of the ledger</text>
+<rect x="22" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="88" y="54" font-size="12">Operator adjustment</text><text x="88" y="72" font-size="11" fill="#59636e">approved only</text>
+<rect x="166" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="232" y="54">Top-up</text><text x="232" y="72" font-size="11" fill="#59636e">wallet-service</text>
+<rect x="310" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="376" y="54">Payment</text><text x="376" y="72" font-size="11" fill="#59636e">payment-service</text>
+<rect x="454" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="520" y="54">Remittance</text><text x="520" y="72" font-size="11" fill="#59636e">remittance-service</text>
+<rect x="598" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="664" y="54">Settlement, payout</text><text x="664" y="72" font-size="11" fill="#59636e">payment-service</text>
+<rect x="742" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="808" y="54">Card</text><text x="808" y="72" font-size="11" fill="#59636e">planned</text>
+<rect x="886" y="32" width="132" height="52" rx="6" fill="none" stroke="#1f2328"/><text x="952" y="54">Refund</text><text x="952" y="72" font-size="11" fill="#59636e">payment-service</text>
+<line x1="440" y1="84" x2="440" y2="152" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<text x="428" y="112" font-size="12" text-anchor="end">Idempotent HTTP command</text><text x="428" y="128" font-size="11" fill="#59636e" text-anchor="end">command id and payload fingerprint</text>
+<line x1="600" y1="152" x2="600" y2="86" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="612" y="112" font-size="12" text-anchor="start">Result inquiry</text><text x="612" y="128" font-size="11" fill="#59636e" text-anchor="start">by command id, when the answer was lost</text>
+<text x="210" y="148" font-size="12" fill="#59636e" text-anchor="start">2 · Ledger: money-service database</text>
+<rect x="210" y="154" width="620" height="200" rx="8" fill="none" stroke="#1a7f37" stroke-width="2.5"/>
+<text x="520" y="176" font-size="12" fill="#1a7f37">One PostgreSQL transaction · the only ACID boundary of money</text>
+<rect x="226" y="188" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="318" y="214">Command record, voids</text><text x="318" y="232" font-size="11" fill="#59636e">a repeat gets the stored result</text>
+<rect x="428" y="188" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="520" y="214">Journal</text><text x="520" y="232" font-size="11" fill="#59636e">debits + credits = 0, the authority</text>
+<rect x="630" y="188" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="722" y="214">Balance rows</text><text x="722" y="232" font-size="11" fill="#59636e">booked and held amounts</text>
+<rect x="226" y="268" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="318" y="294">Posting function</text><text x="318" y="312" font-size="11" fill="#59636e">checked again at commit</text>
+<rect x="428" y="268" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="520" y="294">Holds</text><text x="520" y="312" font-size="11" fill="#59636e">authorized, captured, released</text>
+<rect x="630" y="268" width="184" height="64" rx="6" fill="none" stroke="#1f2328"/><text x="722" y="294">Outbox</text><text x="722" y="312" font-size="11" fill="#59636e">in the transaction of the entry</text>
+<line x1="180" y1="84" x2="180" y2="422" stroke="#8250df" stroke-width="1.5" stroke-dasharray="2 4" marker-end="url(#ap)"/>
+<text x="170" y="240" font-size="12" fill="#8250df" text-anchor="end">Business outcomes</text><text x="170" y="256" font-size="11" fill="#59636e" text-anchor="end">from the outbox</text><text x="170" y="270" font-size="11" fill="#59636e" text-anchor="end">of each workflow</text>
+<line x1="1004" y1="84" x2="1004" y2="422" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="2 4" marker-end="url(#ah)"/>
+<text x="994" y="240" font-size="12" text-anchor="end">Observations</text><text x="994" y="256" font-size="11" fill="#59636e" text-anchor="end">from every flow,</text><text x="994" y="270" font-size="11" fill="#59636e" text-anchor="end">may be lost</text>
+<line x1="722" y1="332" x2="722" y2="422" stroke="#1a7f37" stroke-width="2.5" marker-end="url(#aa)"/>
+<text x="710" y="388" font-size="12" fill="#1a7f37" text-anchor="end">Financial facts</text><text x="710" y="404" font-size="11" fill="#59636e" text-anchor="end">after commit only, at least once</text>
+<text x="60" y="418" font-size="12" fill="#59636e" text-anchor="start">3 · Kafka</text>
+<rect x="60" y="424" width="190" height="56" rx="6" fill="none" stroke="#8250df" stroke-dasharray="2 4"/><text x="155" y="448">Business outcomes</text><text x="155" y="466" font-size="11" fill="#8250df">PaymentCompleted, ...</text>
+<rect x="270" y="424" width="500" height="56" rx="6" fill="none" stroke="#1a7f37" stroke-width="2"/><text x="520" y="446" font-size="12">Financial facts: WalletCredited · PaymentPosted · RefundPosted</text><text x="520" y="464" font-size="12">FundsReserved · FundsReleased</text>
+<rect x="790" y="424" width="220" height="56" rx="6" fill="none" stroke="#1f2328" stroke-dasharray="2 4"/><text x="900" y="448">Observations (flow events)</text><text x="900" y="466" font-size="11" fill="#59636e">call started · retry · step failed</text>
+<text x="22" y="620" font-size="12" fill="#59636e" text-anchor="start">4 · Independent readers: a consumer group each, a repeat dropped by its event id</text>
+<line x1="120" y1="480" x2="88" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="22" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="88" y="577">Merchant webhooks</text>
+<line x1="190" y1="480" x2="232" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="166" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="232" y="577">Notifications</text>
+<line x1="400" y1="480" x2="376" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="310" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="376" y="577">Read models</text>
+<line x1="500" y1="480" x2="520" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="454" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="520" y="577">Risk analysis</text>
+<line x1="620" y1="480" x2="664" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="598" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="664" y="568">Operator assistant</text><text x="664" y="586" font-size="11" fill="#59636e">read only</text>
+<line x1="740" y1="480" x2="808" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="742" y="544" width="132" height="56" rx="6" fill="none" stroke="#8250df" stroke-dasharray="2 4"/><text x="808" y="568">Delivery check</text><text x="808" y="586" font-size="11" fill="#8250df">by event id</text>
+<line x1="900" y1="480" x2="952" y2="542" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<rect x="886" y="544" width="132" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="952" y="568">Flow tracking</text><text x="952" y="586" font-size="11" fill="#59636e">event-flow-service</text>
+<text x="226" y="648" font-size="12" fill="#8250df" text-anchor="start">Independent controls · a logical boundary, not necessarily a new deployment</text>
+<rect x="210" y="656" width="800" height="118" rx="8" fill="none" stroke="#8250df" stroke-dasharray="2 4"/>
+<rect x="226" y="680" width="170" height="56" rx="6" fill="none" stroke="#1f2328"/><text x="311" y="704">Bank, card statements</text><text x="311" y="722" font-size="11" fill="#59636e">an independent source</text>
+<rect x="436" y="680" width="170" height="56" rx="6" fill="none" stroke="#8250df" stroke-dasharray="2 4"/><text x="521" y="704">External reconciliation</text><text x="521" y="722" font-size="11" fill="#8250df">reference, amount, date, state</text>
+<rect x="646" y="680" width="170" height="56" rx="6" fill="none" stroke="#8250df" stroke-dasharray="2 4"/><text x="731" y="704">Review of differences</text><text x="731" y="722" font-size="11" fill="#8250df">evidence to an operator</text>
+<line x1="396" y1="708" x2="434" y2="708" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<line x1="606" y1="708" x2="644" y2="708" stroke="#1f2328" stroke-width="1.5" marker-end="url(#ah)"/>
+<line x1="808" y1="600" x2="760" y2="678" stroke="#8250df" stroke-width="1.5" stroke-dasharray="2 4" marker-end="url(#ap)"/>
+<text x="826" y="634" font-size="11" fill="#8250df" text-anchor="start">missing id · repeated id</text>
+<polyline points="830,304 1044,304 1044,756 521,756 521,738" fill="none" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<text x="994" y="296" font-size="11" text-anchor="end">Read only: an export at a cut-off</text>
+<text x="1040" y="792" font-size="12" fill="#bc4c00" text-anchor="end">Goal, not current</text>
+</g>
+</svg>
