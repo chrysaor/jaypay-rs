@@ -2093,7 +2093,7 @@ pub async fn carry_top_up<B: Books>(
     ) && (stored_as(books, &released).await?
         || stored_as(
             books,
-            &Entry::recharge_released_under_the_prefix(request_id, change.amount),
+            &Entry::recharge_released_by_the_release_before(request_id, change.amount),
         )
         .await?);
     let step = match top_up_rule(command.step, change.status, released_before) {
@@ -2128,9 +2128,14 @@ pub async fn carry_top_up<B: Books>(
         }
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
-            let held = Entry::recharge_held(request_id, change.amount);
-            post(books, &held).await??;
-            (status, vec![held.key().to_owned()])
+            let held_before = Entry::recharge_held_by_the_release_before(request_id, change.amount);
+            if stored_as(books, &held_before).await? {
+                (status, vec![held_before.key().to_owned()])
+            } else {
+                let held = Entry::recharge_held(request_id, change.amount);
+                post(books, &held).await??;
+                (status, vec![held.key().to_owned()])
+            }
         }
         TopUpMove::Release => {
             post(books, &released).await??;

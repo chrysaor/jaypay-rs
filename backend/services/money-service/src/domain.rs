@@ -19,9 +19,10 @@ const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
 
-const HELD_SUFFIX: &str = "-held";
-const RELEASED_SUFFIX: &str = "-released";
+const HELD_PREFIX: &str = "held:";
 const RELEASED_PREFIX: &str = "released:";
+const RELEASED_BEFORE_SUFFIX: &str = "-released";
+const HELD_BEFORE_SUFFIX: &str = "-held";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -710,8 +711,20 @@ impl Entry {
     }
 
     pub fn recharge_held(request_id: &str, amount: i64) -> Self {
+        Self::held_under(&format!("{HELD_PREFIX}{request_id}"), request_id, amount)
+    }
+
+    pub fn recharge_held_by_the_release_before(request_id: &str, amount: i64) -> Self {
+        Self::held_under(
+            &format!("{request_id}{HELD_BEFORE_SUFFIX}"),
+            request_id,
+            amount,
+        )
+    }
+
+    fn held_under(key: &str, request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}{HELD_SUFFIX}"),
+            key,
             [
                 debit(Account::bank(), amount),
                 credit(Account::recharge_suspense(request_id), amount),
@@ -721,15 +734,15 @@ impl Entry {
 
     pub fn recharge_released(request_id: &str, amount: i64) -> Self {
         Self::released_under(
-            &format!("{request_id}{RELEASED_SUFFIX}"),
+            &format!("{RELEASED_PREFIX}{request_id}"),
             request_id,
             amount,
         )
     }
 
-    pub fn recharge_released_under_the_prefix(request_id: &str, amount: i64) -> Self {
+    pub fn recharge_released_by_the_release_before(request_id: &str, amount: i64) -> Self {
         Self::released_under(
-            &format!("{RELEASED_PREFIX}{request_id}"),
+            &format!("{request_id}{RELEASED_BEFORE_SUFFIX}"),
             request_id,
             amount,
         )

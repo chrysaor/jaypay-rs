@@ -75,6 +75,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - `GET /ledger/reconciliation` is not routed through the admin gateway. It answers on the service port.
 - Every money-service replica reconciles the whole ledger each minute, so the database reads it once a minute for each replica. A ledger that goes off shows in the gauges up to a minute and a scrape later, and the age of a clearing item is its age at the last reconciliation.
 - The oldest item of the direct top-up clearing only grows older, because nothing closes those items, so its age says nothing that needs action.
+- The first comparison of the bank balance after 0.20.0 reads the whole `BANK` account of the ledger again, [#569](https://github.com/chrysaor/jaypay-rs/issues/569), and so does a comparison after a row that an instance of 0.19.0 wrote while both releases run. It took 3 seconds for 1,000,000 entries in a test. The limit of 30 seconds, `BALANCE_READS_THE_LEDGER_FOR_AT_MOST`, is a constant, so a ledger about ten times larger stays `LEDGER_NOT_READ` until a release raises it.
 
 ### remittance-service
 
