@@ -728,13 +728,22 @@ Response body: `list of object`
 
 ### GET `/flows/parked-records`
 
-The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+The Kafka records the reader of this service parked because their handler does not take them, and how many there are. A record leaves the list when it is processed again or closed.
+
+It pages as every queue of work does, by `parkedAt` and then by topic, partition and offset, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the record of the last row, so records parked at the same time page without a gap. It answers `records`, `nextAfter`, null on the last page, and `total`, the records of the whole queue. A record ended while staff page leaves the queue without moving the records after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the oldest 100 `records`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64` |
+| `nextAfter` | `string` |
 | `records` | `list of object` |
 | `records[].error` | `string` |
 | `records[].offset` | `int64` |
@@ -743,6 +752,7 @@ Response body:
 | `records[].topic` | `string` |
 | `records[].tries` | `int32`, how often the handler got the record |
 | `records[].value` | `string`, the value of the record as text |
+| `total` | `int64` |
 
 ### POST `/flows/parked-records/{topic}/{partition}/{offset}/close`
 
@@ -1078,13 +1088,22 @@ The total leaves out the top-ups that wait for the address of their member. `GET
 
 ### GET `/money/query/parked-records`
 
-The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+The Kafka records the reader of this service parked because their handler does not take them, and how many there are. A record leaves the list when it is processed again or closed.
+
+It pages as every queue of work does, by `parkedAt` and then by topic, partition and offset, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the record of the last row, so records parked at the same time page without a gap. It answers `records`, `nextAfter`, null on the last page, and `total`, the records of the whole queue. A record ended while staff page leaves the queue without moving the records after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the oldest 100 `records`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64` |
+| `nextAfter` | `string` |
 | `records` | `list of object` |
 | `records[].error` | `string` |
 | `records[].offset` | `int64` |
@@ -1093,6 +1112,7 @@ Response body:
 | `records[].topic` | `string` |
 | `records[].tries` | `int32`, how often the handler got the record |
 | `records[].value` | `string`, the value of the record as text |
+| `total` | `int64` |
 
 ### POST `/money/query/parked-records/{topic}/{partition}/{offset}/close`
 
@@ -1128,7 +1148,16 @@ Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF
 
 ### GET `/money/query/recharges-waiting-for-address`
 
-Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first, at most 100.
+Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first.
+
+It pages as every queue of work does, by `waitingSince` and then by `messageId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the `messageId` of the last row, so top-ups that started to wait at the same time page without a gap. It answers `recharges`, `nextAfter`, null on the last page, and `total`, every top-up that waits. A top-up added or closed while staff page leaves the queue without moving the top-ups after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the first 100 `recharges`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
@@ -1136,7 +1165,8 @@ Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64`, every top-up that waits, also past the first 100 |
+| `nextAfter` | `string` |
+| `total` | `int64`, every top-up that waits |
 | `recharges[].messageId` | `string` |
 | `recharges[].rechargingRequestId` | `string` |
 | `recharges[].membershipId` | `string` |

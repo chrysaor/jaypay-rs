@@ -26,8 +26,13 @@ export type WaitingRecharge = z.infer<typeof waitingRechargeSchema>
 
 const waiting = '/money/query/recharges-waiting-for-address'
 
-export function findWaitingRecharges() {
-  return call('money-query', waiting, z.object({ count: z.number(), recharges: z.array(waitingRechargeSchema) }))
+export function findWaitingRecharges(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call(
+    'money-query',
+    `${waiting}?size=50${from}`,
+    z.object({ recharges: z.array(waitingRechargeSchema), nextAfter: z.string().nullable(), total: z.number() }),
+  )
 }
 
 export type WaitingRechargeClosing = {
