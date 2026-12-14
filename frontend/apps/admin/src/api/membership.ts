@@ -72,8 +72,15 @@ const accountCheckedSchema = z.object({
 export type PendingAccount = z.output<typeof pendingAccountSchema>
 export type PendingAccountCheck = { membershipId: string; reasonCode: ReasonCode; reason: string; reference: string }
 
-export function findPendingAccounts() {
-  return call('membership', '/memberships/pending-accounts', z.array(pendingAccountSchema))
+const pendingQueueSchema = z.object({
+  pendingAccounts: z.array(pendingAccountSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findPendingAccounts(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('membership', `/memberships/pending-accounts?size=50${from}`, pendingQueueSchema)
 }
 
 export function checkPendingAccountAgain({ membershipId, reasonCode, reason, reference }: PendingAccountCheck) {

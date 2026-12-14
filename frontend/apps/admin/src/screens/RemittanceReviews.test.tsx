@@ -8,7 +8,7 @@ const topUps = {
   'GET /api/money/money/reviews': { body: [] },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
-  'GET /api/membership/memberships/pending-accounts': { body: [] },
+  'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 const listRoute = 'GET /api/remittance/remittance/reviews'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'

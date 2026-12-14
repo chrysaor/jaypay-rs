@@ -144,6 +144,14 @@ pub trait Members {
         &self,
     ) -> impl Future<Output = Result<Vec<PendingAccount>, StoreFailed>> + Send;
 
+    fn pending_accounts_after(
+        &self,
+        after: Option<(OffsetDateTime, MembershipId)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PendingAccount>, StoreFailed>> + Send;
+
+    fn pending_account_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
     fn due_pending_accounts(
         &self,
         after: Duration,
@@ -399,6 +407,15 @@ where
 
     pub async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
         self.members.pending_accounts().await
+    }
+
+    pub async fn pending_accounts_after(
+        &self,
+        after: Option<(OffsetDateTime, MembershipId)>,
+        limit: i64,
+    ) -> Result<(Vec<PendingAccount>, i64), StoreFailed> {
+        let found = self.members.pending_accounts_after(after, limit).await?;
+        Ok((found, self.members.pending_account_count().await?))
     }
 
     pub async fn check_pending_accounts(

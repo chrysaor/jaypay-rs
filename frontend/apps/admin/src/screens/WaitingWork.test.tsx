@@ -9,7 +9,7 @@ const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews'
 const paymentsRoute = 'GET /api/payment/payment/reviews'
 const lateRoute = 'GET /api/money/money/late-work'
-const pendingRoute = 'GET /api/membership/memberships/pending-accounts'
+const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
 const nothingWaits = {
@@ -18,7 +18,7 @@ const nothingWaits = {
   [remittancesRoute]: { body: [] },
   [paymentsRoute]: { body: [] },
   [lateRoute]: { body: { deadlines: [], messages: [], setAside: [] } },
-  [pendingRoute]: { body: [] },
+  [pendingRoute]: { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
 const topUp = {
@@ -98,7 +98,11 @@ const everySource = {
     },
   },
   [pendingRoute]: {
-    body: [{ membershipId: '12', name: 'Park', pendingSince: '2026-12-06T03:00:00.000Z', checks: 5, givenUp: true }],
+    body: {
+      pendingAccounts: [{ membershipId: '12', name: 'Park', pendingSince: '2026-12-06T03:00:00.000Z', checks: 5, givenUp: true }],
+      nextAfter: null,
+      total: 1,
+    },
   },
 }
 
@@ -235,5 +239,28 @@ describe('waiting work', () => {
     await waitFor(() => {
       expect(screen.queryByText(/Sending…/)).not.toBeInTheDocument()
     })
+  })
+  test('lists the oldest rows only up to the last row of a queue that has more pages, and says how many wait in all', async () => {
+    const account = (membershipId: string, minute: number) => ({
+      membershipId,
+      name: 'Park',
+      pendingSince: new Date(Date.UTC(2026, 11, 6, 0, minute)).toISOString(),
+      checks: 1,
+      givenUp: false,
+    })
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...nothingWaits,
+      [topUpsRoute]: { body: topUps(3) },
+      [pendingRoute]: { body: { pendingAccounts: [account('21', 0), account('22', 1)], nextAfter: '1764979260000000.22', total: 9 } },
+    })
+    renderApp('/reviews')
+
+    const waiting = await region('Waiting work')
+    expect(await waiting.findByRole('link', { name: 'Open pending account 22' })).toBeInTheDocument()
+    expect(waiting.getByRole('link', { name: 'Open top-up r-01' })).toBeInTheDocument()
+    expect(waiting.getByRole('link', { name: 'Open top-up r-02' })).toBeInTheDocument()
+    expect(waiting.queryByRole('link', { name: 'Open top-up r-03' })).not.toBeInTheDocument()
+    expect(waiting.getByText('12 rows wait in all. The oldest are listed here, and every row is in its section below.')).toBeInTheDocument()
   })
 })

@@ -11,7 +11,8 @@ const others = {
   'GET /api/payment/payment/reviews': { body: [] },
   'GET /api/money/money/late-work': { body: { deadlines: [], messages: [], setAside: [] } },
 }
-const listRoute = 'GET /api/membership/memberships/pending-accounts'
+const listRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
+const queued = (rows: object[], nextAfter: string | null = null) => ({ body: { pendingAccounts: rows, nextAfter, total: rows.length } })
 const checkRoute = 'POST /api/membership/memberships/pending-accounts/12/check-again'
 
 const pending = {
@@ -24,7 +25,7 @@ const pending = {
 
 describe('pending accounts', () => {
   test('lists the members whose account is not confirmed without an action for a viewer', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...others, [listRoute]: { body: [pending] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...others, [listRoute]: queued([pending]) })
     renderApp('/reviews')
 
     const row = within(await screen.findByRole('row', { name: /Park/ }))
@@ -34,7 +35,7 @@ describe('pending accounts', () => {
   })
 
   test('says when no sign-up waits for its account', async () => {
-    fakeRoutes({ ...signedInAs(), ...others, [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...others, [listRoute]: queued([]) })
     renderApp('/reviews')
 
     expect(await screen.findByText('No sign-up waits for its account.')).toBeInTheDocument()
@@ -44,7 +45,7 @@ describe('pending accounts', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...others,
-      [listRoute]: { body: [pending] },
+      [listRoute]: queued([pending]),
       [checkRoute]: { body: { membershipId: '12', outcome: 'SIGN_UP_UNDONE' } },
     })
     renderApp('/reviews')
@@ -59,5 +60,27 @@ describe('pending accounts', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The account does not exist, so the sign-up was undone.')
     const sent = received.find((request) => `${request.method} ${request.url}` === checkRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Keycloak is back', reference: 'CASE-3' })
+  })
+  test('pages the queue oldest first after the mark of the page before and back to the oldest', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...others,
+      [listRoute]: { body: { pendingAccounts: [pending], nextAfter: '1765000000000000.12', total: 2 } },
+      [`${listRoute}&after=1765000000000000.12`]: {
+        body: { pendingAccounts: [{ ...pending, membershipId: '13', name: 'Lee' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('row', { name: /Park/ })).toBeInTheDocument()
+    expect(screen.getByText('2 sign-ups wait for their account, the oldest first.')).toBeInTheDocument()
+    const pages = screen.getByRole('navigation', { name: 'Pages of the pending accounts' })
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('row', { name: /Lee/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /Park/ })).not.toBeInTheDocument()
+    expect(within(pages).getByRole('button', { name: 'Next' })).toBeDisabled()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+    expect(await screen.findByRole('row', { name: /Park/ })).toBeInTheDocument()
   })
 })

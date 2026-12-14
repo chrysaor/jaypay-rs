@@ -13,6 +13,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- `GET /memberships/pending-accounts` pages oldest first with `size` and `after` and answers `nextAfter` and `total`, and the Pending accounts and Waiting work of the admin console read it a page at a time; a request without `size`, `before` or `after` still gets the whole list until the next release ([#629](https://github.com/chrysaor/jaypay-rs/issues/629))
 - `GET /memberships/merchants` pages newest first with `size` and `before`, finds merchants by a part of their name with `name` and answers chosen merchants with `ids`, and the Pay page of the customer site finds a merchant by name, where the list held every merchant; a request with none of these still gets the whole list until the next release ([#629](https://github.com/chrysaor/jaypay-rs/issues/629))
 - The change histories of a member and the lists of the bank statement and the bank balance in the admin console page with Newest, Newer and Older, where they showed only their first page ([#631](https://github.com/chrysaor/jaypay-rs/issues/631))
 - The export record and the failed webhook deliveries of the settlement site, and the refunds, the webhook deliveries and the changes of the API keys of the merchant console, page fifty at a time with Newest, Newer and Older, where they showed only their first page ([#631](https://github.com/chrysaor/jaypay-rs/issues/631))

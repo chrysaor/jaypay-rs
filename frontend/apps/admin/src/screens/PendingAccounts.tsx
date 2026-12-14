@@ -1,12 +1,14 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { checkPendingAccountAgain, findPendingAccounts, type PendingAccount } from '../api/membership'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { QueuePager } from './QueuePager'
+import { useQueueMark } from './queueMark'
 import { sections } from './waiting'
 
 const outcomes = {
@@ -93,8 +95,14 @@ function Actions({ pending }: { pending: PendingAccount }) {
 
 export function PendingAccounts() {
   const { editMembers } = useAccess()
-  const pending = useQuery({ queryKey: ['pending-accounts'], queryFn: findPendingAccounts })
-  const rows = pending.data ?? []
+  const mark = useQueueMark('pendingAfter')
+  const pending = useQuery({
+    queryKey: ['pending-accounts', mark.after],
+    queryFn: () => findPendingAccounts(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = pending.data?.pendingAccounts ?? []
+  const total = pending.data?.total ?? 0
   return (
     <section aria-labelledby={sections.pendingAccounts}>
       <h2 id={sections.pendingAccounts}>Pending accounts</h2>
@@ -105,7 +113,9 @@ export function PendingAccounts() {
         the reason and the reference.
       </p>
       <ErrorNotice error={pending.error} />
-      {pending.data?.length === 0 ? <p className="empty">No sign-up waits for its account.</p> : null}
+      {pending.data?.total === 0 ? <p className="empty">No sign-up waits for its account.</p> : null}
+      {total === 1 ? <p className="muted">1 sign-up waits for its account.</p> : null}
+      {total > 1 ? <p className="muted">{total} sign-ups wait for their account, the oldest first.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -136,6 +146,7 @@ export function PendingAccounts() {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={pending.data?.nextAfter} busy={pending.isFetching} label="Pages of the pending accounts" />
     </section>
   )
 }
