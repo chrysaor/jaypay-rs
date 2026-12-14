@@ -31,7 +31,7 @@ const fields: [string, Words][] = [
   ['refunds[].refusalReason', refundRefusalReasons],
   ['refunds[].requesterKind', requesterKinds],
   ['ourStatus', transferStatuses],
-  ['[].why', approvalWhys],
+  ['approvals[].why', approvalWhys],
 ]
 
 describe('the words of the codes the API answers', () => {

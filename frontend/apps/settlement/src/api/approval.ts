@@ -1,4 +1,5 @@
 import { call, postJson } from '@jaypay/api/client'
+import { pageQuery } from '@jaypay/ui/trail'
 import { z } from 'zod'
 import type { Evidence } from './payout'
 
@@ -48,8 +49,10 @@ export function waitingFor(approval: Approval) {
   return `The action waits for approval ${String(approval.approvalId)}: ${neededLabels[approval.needed]} must approve it before it runs.`
 }
 
-export function findApprovals() {
-  return call('payment', '/settlement/approvals', z.array(approvalSchema))
+export const approvalPageSchema = z.object({ approvals: z.array(approvalSchema), nextBefore: z.number().nullable() })
+
+export function findApprovals(before: number | null) {
+  return call('payment', `/settlement/approvals${pageQuery(before)}`, approvalPageSchema)
 }
 
 export function decideApproval({ approvalId, decision, reasonCode, reason, reference }: DecideApproval) {
