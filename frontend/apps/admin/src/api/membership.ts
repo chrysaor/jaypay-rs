@@ -1,7 +1,7 @@
 import { call, postJson } from '@jaypay/api/client'
 import { membershipSchema, type Membership } from '@jaypay/api/membership'
 import { z } from 'zod'
-import { pageSize } from '../pages'
+import { pageSize } from '@jaypay/ui/pages'
 import type { ReasonCode } from './remittanceReview'
 
 const memberListSchema = z.object({

@@ -5,8 +5,8 @@ import { useQuery } from '@tanstack/react-query'
 import { readForm } from '@jaypay/ui/form'
 import { Link, useSearchParams } from 'react-router'
 import { findAwaitingSettlement } from '../api/settlement'
-import { Pager, PastLastPage } from '../Pager'
-import { pageCount, pageOf, rowsOfPage } from '../pages'
+import { Pager, PastLastPage } from '@jaypay/ui/Pager'
+import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
 
 export function Settlement() {
   const queue = useQuery({ queryKey: ['settlement-queue'], queryFn: findAwaitingSettlement })
@@ -20,7 +20,6 @@ export function Settlement() {
   const found = wanted
     ? payments.filter((payment) => [String(payment.paymentId), payment.requestMembershipId, payment.franchiseId].includes(wanted))
     : payments
-  const pages = pageCount(found.length)
   const shown = rowsOfPage(found, page)
   const open = (nextPage: number) => {
     setParams({ ...(q ? { q } : {}), ...(nextPage > 1 ? { page: String(nextPage) } : {}) })
@@ -64,7 +63,7 @@ export function Settlement() {
             <button className="primary">Search</button>
           </form>
           {found.length === 0 ? <p className="empty">No payment matches this search.</p> : null}
-          {found.length > 0 && shown.length === 0 ? <PastLastPage page={page} pages={pages} onOpen={open} /> : null}
+          {found.length > 0 && shown.length === 0 ? <PastLastPage page={page} total={found.length} onOpen={open} /> : null}
           {shown.length > 0 ? (
             <>
               <table>
@@ -103,7 +102,7 @@ export function Settlement() {
                   ))}
                 </tbody>
               </table>
-              <Pager page={page} pages={pages} onOpen={open} />
+              <Pager page={page} total={found.length} onOpen={open} />
             </>
           ) : null}
         </>

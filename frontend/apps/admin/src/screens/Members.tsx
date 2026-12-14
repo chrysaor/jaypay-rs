@@ -3,8 +3,8 @@ import { readForm } from '@jaypay/ui/form'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { findMemberships } from '../api/membership'
-import { Pager, PastLastPage } from '../Pager'
-import { pageCount, pageOf } from '../pages'
+import { Pager, PastLastPage } from '@jaypay/ui/Pager'
+import { pageOf } from '@jaypay/ui/pages'
 
 function count(total: number) {
   return `${String(total)} ${total === 1 ? 'member' : 'members'}`
@@ -20,7 +20,6 @@ export function Members() {
     queryFn: () => findMemberships(q, page - 1),
     placeholderData: keepPreviousData,
   })
-  const pages = pageCount(members.data?.total ?? 0)
   const open = (nextPage: number) => {
     setParams({ ...(q ? { q } : {}), ...(nextPage > 1 ? { page: String(nextPage) } : {}) })
   }
@@ -49,7 +48,7 @@ export function Members() {
         <p className="empty">{q ? 'No member matches this search.' : 'No member has signed up yet.'}</p>
       ) : null}
       {members.data && members.data.total > 0 && members.data.members.length === 0 ? (
-        <PastLastPage page={page} pages={pages} onOpen={open} />
+        <PastLastPage page={page} total={members.data.total} onOpen={open} />
       ) : null}
       {members.data?.members.length ? (
         <>
@@ -91,7 +90,7 @@ export function Members() {
               ))}
             </tbody>
           </table>
-          <Pager page={page} pages={pages} busy={members.isFetching} onOpen={open} />
+          <Pager page={page} total={members.data.total} busy={members.isFetching} onOpen={open} />
         </>
       ) : null}
     </>

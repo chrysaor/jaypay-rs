@@ -7,8 +7,8 @@ import { EvidenceForm } from '../EvidenceForm'
 import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
-import { Pager, PastLastPage } from '../Pager'
-import { pageCount, pageOf, rowsOfPage } from '../pages'
+import { Pager, PastLastPage } from '@jaypay/ui/Pager'
+import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
 import { useAccess, useMemberId } from '../permissions'
 
 const reasons: Record<string, string> = {
@@ -82,7 +82,6 @@ export function UnpaidPayments() {
   const page = pageOf(params.get('page'))
   const payments = unpaid.data ?? []
   const found = reason ? payments.filter((payment) => payment.reason === reason) : payments
-  const pages = pageCount(found.length)
   const shown = rowsOfPage(found, page)
   const open = (nextReason: string, nextPage: number) => {
     const next = new URLSearchParams(params)
@@ -128,7 +127,7 @@ export function UnpaidPayments() {
           {found.length > 0 && shown.length === 0 ? (
             <PastLastPage
               page={page}
-              pages={pages}
+              total={found.length}
               onOpen={(nextPage) => {
                 open(reason, nextPage)
               }}
@@ -172,7 +171,7 @@ export function UnpaidPayments() {
               </table>
               <Pager
                 page={page}
-                pages={pages}
+                total={found.length}
                 onOpen={(nextPage) => {
                   open(reason, nextPage)
                 }}
