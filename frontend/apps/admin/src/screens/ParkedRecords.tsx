@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { endParkedRecord, findParkedRecords, parkedPlaces, type ParkedPlace, type ParkedRecord } from '../api/parked'
@@ -93,17 +95,22 @@ function EndParked({ place, record }: { place: ParkedPlace; record: ParkedRecord
 
 function Reader({ place }: { place: ParkedPlace }) {
   const { editMembers } = useAccess()
-  const parked = useQuery({ queryKey: ['parked-records', place], queryFn: () => findParkedRecords(place) })
+  const mark = useQueueMark(`${place}After`)
+  const parked = useQuery({
+    queryKey: ['parked-records', place, mark.after],
+    queryFn: () => findParkedRecords(place, mark.after),
+    placeholderData: (previous) => previous,
+  })
   const records = parked.data?.records ?? []
   const reader = parkedPlaces[place].reader
   return (
     <section aria-label={reader}>
       <h2>{reader}</h2>
       <ErrorNotice error={parked.error} />
-      {parked.data && parked.data.count === 0 ? <p className="empty">No record of {reader} is parked.</p> : null}
-      {parked.data && parked.data.count > 0 ? (
+      {parked.data && parked.data.total === 0 ? <p className="empty">No record of {reader} is parked.</p> : null}
+      {parked.data && parked.data.total > 0 ? (
         <p role="status">
-          {parked.data.count} records of {reader} are parked, so what it shows is incomplete.
+          {parked.data.total} records of {reader} are parked, the oldest first, so what it shows is incomplete.
         </p>
       ) : null}
       {records.length > 0 ? (
@@ -142,6 +149,7 @@ function Reader({ place }: { place: ParkedPlace }) {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={parked.data?.nextAfter} busy={parked.isFetching} label={`Pages of the records ${reader} parked`} />
     </section>
   )
 }

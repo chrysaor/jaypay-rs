@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,6 +14,7 @@ use jaypay_common::{
 use jaypay_common::{
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
+    paging::{self, Mark, QueuePage},
     staff::{self, ReasonSent},
 };
 use serde::Serialize;
@@ -95,13 +96,47 @@ struct WaitingListView {
     recharges: Vec<WaitingView>,
 }
 
-async fn waiting<S: RegionTotalUseCases>(State(totals): State<Arc<S>>, uri: Uri) -> Response {
-    match totals.waiting().await {
-        Ok(list) => Json(WaitingListView {
-            count: list.count,
-            recharges: list.oldest.into_iter().map(WaitingView::from).collect(),
-        })
-        .into_response(),
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitingPageView {
+    recharges: Vec<WaitingView>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+async fn waiting<S: RegionTotalUseCases>(
+    State(totals): State<Arc<S>>,
+    uri: Uri,
+    Query(query): Query<Vec<(String, String)>>,
+) -> Response {
+    if paging::sends_no_page(&query) {
+        return match totals.waiting().await {
+            Ok(list) => Json(WaitingListView {
+                count: list.count,
+                recharges: list.oldest.into_iter().map(WaitingView::from).collect(),
+            })
+            .into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match QueuePage::<Uuid>::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match totals.waiting_page(after, page.one_more()).await {
+        Ok(list) => {
+            let queued = page.cut(list.oldest, |waiting| Mark {
+                since: waiting.waiting_since,
+                id: waiting.recharge.message_id,
+            });
+            Json(WaitingPageView {
+                recharges: queued.items.into_iter().map(WaitingView::from).collect(),
+                next_after: queued.next_after,
+                total: list.count,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }

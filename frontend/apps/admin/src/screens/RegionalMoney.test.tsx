@@ -1,14 +1,15 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
 const aggregationRoute = 'POST /api/money-aggregation/money/aggregation/get-money-sum-by-address'
 const queryRoute = 'GET /api/money-query/money/query/get-money-sum-by-address/Seoul'
-const waitingRoute = 'GET /api/money-query/money/query/recharges-waiting-for-address'
-const nothingWaits = { [waitingRoute]: { body: { count: 0, recharges: [] } } }
+const waitingRoute = 'GET /api/money-query/money/query/recharges-waiting-for-address?size=50'
+const nothingWaits = { [waitingRoute]: { body: { recharges: [], nextAfter: null, total: 0 } } }
 const oneWaits = {
-  count: 1,
+  nextAfter: null,
+  total: 1,
   recharges: [
     {
       messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11',
@@ -66,7 +67,7 @@ describe('regional money', () => {
     fakeRoutes({ ...signedInAs('VIEWER'), [waitingRoute]: { body: oneWaits } })
     renderApp('/money')
 
-    expect(await screen.findByRole('status')).toHaveTextContent('1 top-ups wait, so the query model is incomplete.')
+    expect(await screen.findByRole('status')).toHaveTextContent('1 top-ups wait, the oldest first, so the query model is incomplete.')
     expect(screen.getByText('recharge-7')).toBeInTheDocument()
     expect(screen.getByText('The member has no address')).toBeInTheDocument()
     expect(screen.getByText('₩3,000')).toBeInTheDocument()
@@ -91,5 +92,23 @@ describe('regional money', () => {
     await screen.findByRole('status')
     const sent = requests.find((r) => r.url.endsWith('/close'))
     expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'The member left', reference: 'TICKET-7' })
+  })
+
+  test('the waiting top-ups page oldest first after the mark of the page before', async () => {
+    const later = { ...oneWaits.recharges[0], messageId: '1c0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a12', rechargingRequestId: 'recharge-8' }
+    fakeRoutes({
+      ...signedInAs(),
+      [waitingRoute]: { body: { ...oneWaits, nextAfter: 'mark-7', total: 2 } },
+      [`${waitingRoute}&after=mark-7`]: { body: { recharges: [later], nextAfter: null, total: 2 } },
+    })
+    const user = renderApp('/money')
+
+    const pages = await screen.findByRole('navigation', { name: 'Pages of the waiting top-ups' })
+    expect(screen.getByText(/2 top-ups wait, the oldest first/)).toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByRole('cell', { name: 'recharge-8' })).toBeInTheDocument()
+    expect(screen.queryByRole('cell', { name: 'recharge-7' })).not.toBeInTheDocument()
+    expect(within(pages).getByRole('button', { name: 'Oldest' })).toBeEnabled()
   })
 })
