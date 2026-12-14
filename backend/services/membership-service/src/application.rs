@@ -97,6 +97,18 @@ pub trait Members {
 
     fn merchants(&self) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
 
+    fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
+
+    fn merchants_with(
+        &self,
+        ids: &[MembershipId],
+    ) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
+
     fn named_like(
         &self,
         name: &str,
@@ -527,6 +539,29 @@ where
 
     pub async fn merchants(&self) -> Result<Vec<Membership>, StoreFailed> {
         self.members.merchants().await
+    }
+
+    pub async fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        let name = name.map(|name| name.trim().to_lowercase());
+        self.members
+            .merchants_named(
+                name.as_deref().filter(|name| !name.is_empty()),
+                before,
+                limit,
+            )
+            .await
+    }
+
+    pub async fn merchants_with(
+        &self,
+        ids: &[MembershipId],
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        self.members.merchants_with(ids).await
     }
 
     pub async fn at_address(&self, address: &str) -> Result<Vec<Membership>, Failed> {

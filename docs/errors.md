@@ -90,6 +90,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_MEMO` | 400 | payment-service | Send a memo of at most 500 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT` | 400 | payment-service | merchantId is the whole member number of a merchant. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT_ID` | 400 | payment-service | Send the merchantId as the member number of a corporate member. | Change the request. The same request gets the same answer. |
+| `INVALID_MERCHANT_IDS` | 400 | membership-service | Send ids as 1 to 200 membership ids separated by commas, without name, size or before. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT_STATUS` | 400 | payment-service | Send a merchantStatus of ACTIVE or SUSPENDED. | Change the request. The same request gets the same answer. |
 | `INVALID_OFFSET` | 400 | money-service | Send the offset kept for what the merchant owes as a whole number from 0 to the amount, or no offset. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER` | 400 | shop-server | An order holds products of the shop, each once, in a quantity from 1 to 20. | Change the request. The same request gets the same answer. |

@@ -259,3 +259,74 @@ async fn a_path_the_service_does_not_serve_gets_the_default_error() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_default_error(&answer, 404, "Not Found", "/memberships/1/name/x");
 }
+
+#[tokio::test]
+async fn the_merchants_page_newest_first_and_are_found_by_a_part_of_their_name_or_by_their_ids() {
+    let service = Membership::start().await;
+    service.insert(1, Some("Beta"), "Seoul", true, true).await;
+    service.insert(2, Some("Alpha"), "Seoul", true, true).await;
+    service
+        .insert(3, Some("alpha shop"), "Seoul", true, true)
+        .await;
+    service
+        .insert(4, Some("Gone Alpha"), "Seoul", false, true)
+        .await;
+    service
+        .insert(5, Some("Alpha Person"), "Seoul", true, false)
+        .await;
+    let merchant = |id: &str, name: &str| json!({ "membershipId": id, "name": name, "corp": true });
+
+    assert_eq!(
+        service.get("/memberships/merchants?size=2").await,
+        (
+            StatusCode::OK,
+            json!({ "merchants": [merchant("3", "alpha shop"), merchant("2", "Alpha")], "nextBefore": 2 })
+        )
+    );
+    assert_eq!(
+        service.get("/memberships/merchants?size=2&before=2").await,
+        (
+            StatusCode::OK,
+            json!({ "merchants": [merchant("1", "Beta")], "nextBefore": null })
+        )
+    );
+    assert_eq!(
+        service.get("/memberships/merchants?name=%20ALPHA%20").await,
+        (
+            StatusCode::OK,
+            json!({ "merchants": [merchant("3", "alpha shop"), merchant("2", "Alpha")], "nextBefore": null })
+        )
+    );
+    assert_eq!(
+        service.get("/memberships/merchants?name=100%25").await,
+        (
+            StatusCode::OK,
+            json!({ "merchants": [], "nextBefore": null })
+        )
+    );
+    assert_eq!(
+        service.get("/memberships/merchants?ids=1,3,4,5,9").await,
+        (
+            StatusCode::OK,
+            json!({ "merchants": [merchant("3", "alpha shop"), merchant("1", "Beta")], "nextBefore": null })
+        )
+    );
+    let too_many = (1..=201)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for refused in [
+        "size=0".to_owned(),
+        "before=0".to_owned(),
+        "ids=1,x".to_owned(),
+        "ids=".to_owned(),
+        format!("ids={too_many}"),
+        "ids=1&name=Alpha".to_owned(),
+        "ids=1&size=2".to_owned(),
+    ] {
+        let (status, _) = service
+            .get(&format!("/memberships/merchants?{refused}"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+}

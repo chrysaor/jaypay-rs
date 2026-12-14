@@ -1046,6 +1046,7 @@ lists() {
   python3 - "$work/body" "$@" <<'PY' 2>/dev/null
 import json, sys
 entries = json.load(open(sys.argv[1]))
+entries = entries["merchants"] if isinstance(entries, dict) else entries
 wanted = dict(pair.split("=", 1) for pair in sys.argv[2:])
 sys.exit(0 if any(all(str(entry.get(key)) == value for key, value in wanted.items()) for entry in entries) else 1)
 PY
@@ -1053,7 +1054,7 @@ PY
 names_only() {
   python3 - "$work/body" <<'PY' 2>/dev/null
 import json, sys
-entries = json.load(open(sys.argv[1]))
+entries = json.load(open(sys.argv[1]))["merchants"]
 sys.exit(0 if entries and all(set(entry) == {"membershipId", "name", "corp"} for entry in entries) else 1)
 PY
 }
@@ -1072,7 +1073,7 @@ lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=PAID || l
 not_yours "the top-ups of another member" GET "$web/api/money/money/top-ups/$receiver" "$(hex 16)"
 not_yours "the remittances of another member" GET "$web/api/remittance/remittance/$receiver" "$(hex 16)"
 not_yours "the payments of another member" GET "$web/api/payment/payment/history/$receiver" "$(hex 16)"
-as_member "$membership_id" request "the merchants" GET "$web/api/membership/memberships/merchants" "$(hex 16)"
+as_member "$membership_id" request "the merchants" GET "$web/api/membership/memberships/merchants?ids=$merchant,$receiver" "$(hex 16)"
 lists "membershipId=$merchant" "name=Smoke Merchant" corp=True || fail "the merchants lack the smoke merchant: $(response)"
 ! lists "membershipId=$receiver" || fail "the merchants list a member that is not corporate: $(response)"
 names_only || fail "the merchants answer more than an ID, a name and a corporate flag: $(response)"

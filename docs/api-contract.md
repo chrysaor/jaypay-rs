@@ -855,17 +855,28 @@ Response body: `list of object`
 
 `GET /memberships/merchants` returns the id, the name and the corporate flag of every valid corporate member.
 
-`GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, with the same three fields, ordered by name.
+`GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, with the same three fields, newest first and a page at a time with `size` and `before`. `name` keeps the merchants whose name holds it, ignoring case and the spaces around it. `ids`, 1 to 200 membership ids separated by commas and sent alone, answers those of them that are merchants, and any other `ids` answers 400 `INVALID_MERCHANT_IDS`. A request that sends none of `name`, `size`, `before` and `ids` gets the list of every merchant ordered by name, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `ids` | `string` | no |
+| `name` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].corp` | `boolean` |
-| `[].membershipId` | `string` |
-| `[].name` | `string` |
+| `merchants` | `list of object` |
+| `merchants[].corp` | `boolean` |
+| `merchants[].membershipId` | `string` |
+| `merchants[].name` | `string` |
+| `nextBefore` | `int64` |
 
 ### GET `/memberships/pending-accounts`
 
