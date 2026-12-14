@@ -72,6 +72,7 @@ export function useSession() {
     queryFn: () => ({ status: 'signed-out', notice: null }),
     initialData: { status: 'signed-out', notice: null },
     staleTime: Infinity,
+    meta: { local: true },
   }).data
 }
 
@@ -86,6 +87,7 @@ export function useFinishSignIn(search: string) {
     },
     retry: false,
     staleTime: Infinity,
+    meta: { local: true },
   })
 }
 

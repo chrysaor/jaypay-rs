@@ -1,0 +1,239 @@
+import { fakeRoutes, heldReply } from '@jaypay/api/testing'
+import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test } from 'vitest'
+import { region, renderApp, signedInAs } from '../test/render'
+
+const topUpsRoute = 'GET /api/money/money/reviews'
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const remittancesRoute = 'GET /api/remittance/remittance/reviews'
+const paymentsRoute = 'GET /api/payment/payment/reviews'
+const lateRoute = 'GET /api/money/money/late-work'
+const pendingRoute = 'GET /api/membership/memberships/pending-accounts'
+const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
+
+const nothingWaits = {
+  [topUpsRoute]: { body: [] },
+  [directRoute]: { body: [] },
+  [remittancesRoute]: { body: [] },
+  [paymentsRoute]: { body: [] },
+  [lateRoute]: { body: { deadlines: [], messages: [], setAside: [] } },
+  [pendingRoute]: { body: [] },
+}
+
+const topUp = {
+  requestId: 'r-1',
+  membershipId: '7',
+  amount: 700,
+  state: 'ROLLBACK_UNCONFIRMED',
+  reviewNeededAt: '2026-12-06T04:00:00.000Z',
+  ageSeconds: 3600,
+  attempts: 14,
+  lastError: 'The bank has not confirmed the refund',
+  deadlineId: null,
+}
+
+const everySource = {
+  [topUpsRoute]: { body: [topUp] },
+  [directRoute]: {
+    body: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
+  },
+  [remittancesRoute]: {
+    body: [
+      {
+        remittanceId: 'id-1',
+        requestId: 'rm-1',
+        fromMembershipId: '9',
+        amount: 2500,
+        state: 'DEBITED',
+        requestedAt: '2026-12-06T06:00:00.000Z',
+        ageSeconds: 1,
+        attempts: 3,
+        lastError: 'The credit of the receiver is not confirmed',
+        reviewReason: 'SWEEP_GAVE_UP',
+        bankAnswer: null,
+        bankAnsweredAt: null,
+        bankProcessingSince: null,
+        bankUnreachedSince: null,
+        refusalCode: null,
+        refusalMessage: null,
+        bankAnswerMismatch: false,
+        refundRefusal: null,
+        refundRefusedAt: null,
+      },
+    ],
+  },
+  [paymentsRoute]: {
+    body: [
+      {
+        paymentId: 41,
+        requestId: 'pay-1',
+        requestMembershipId: '10',
+        franchiseId: '9',
+        amount: 3000,
+        state: 'REQUESTED',
+        requestedAt: '2026-12-06T01:00:00.000Z',
+        ageSeconds: 1,
+        attempts: 3,
+        lastError: 'The debit of the payer is not confirmed',
+      },
+    ],
+  },
+  [lateRoute]: {
+    body: {
+      deadlines: [
+        {
+          deadlineId: '0b0e7c7e-6f0a-4a43-9d39-1d6b0c1f2a11',
+          requestId: 'r-5',
+          kind: 'durably-saga:recharge',
+          attempts: 14,
+          lastError: 'the wallet change is missing',
+          dueAt: '2026-12-06T05:00:00.000Z',
+          ageSeconds: 1,
+          failed: true,
+        },
+      ],
+      messages: [],
+      setAside: [],
+    },
+  },
+  [pendingRoute]: {
+    body: [{ membershipId: '12', name: 'Park', pendingSince: '2026-12-06T03:00:00.000Z', checks: 5, givenUp: true }],
+  },
+}
+
+function topUps(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...topUp,
+    requestId: `r-${String(index + 1).padStart(2, '0')}`,
+    reviewNeededAt: new Date(Date.UTC(2026, 11, 6, 0, index)).toISOString(),
+  }))
+}
+
+describe('waiting work', () => {
+  test('lists the work of every section in one table, oldest first, each row linking to its section', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), ...everySource })
+    renderApp('/reviews')
+
+    const waiting = await region('Waiting work')
+    await waiting.findByRole('link', { name: 'Open remittance id-1' })
+    const items = waiting
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell')[2]?.textContent)
+    expect(items).toEqual(['41', 't-9', '12', 'r-1', 'r-5', 'id-1'])
+    expect(waiting.getByRole('link', { name: 'Open payment 41' })).toHaveAttribute('href', '#waiting-payments')
+    expect(waiting.getByRole('link', { name: 'Open late deadline r-5' })).toHaveAttribute('href', '#waiting-late-work')
+    expect(waiting.getByRole('link', { name: 'Open pending account 12' })).toHaveAttribute(
+      'href',
+      '#waiting-pending-accounts',
+    )
+    expect(document.getElementById('waiting-payments')).toHaveTextContent('Payments')
+    expect(document.getElementById('waiting-top-ups')).toHaveTextContent('Top-ups')
+    expect(within(waiting.getByRole('row', { name: /id-1/ })).getByText('The sweep gave up')).toBeInTheDocument()
+  })
+
+  test('says when nothing waits', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), ...nothingWaits })
+    renderApp('/reviews')
+
+    expect(await (await region('Waiting work')).findByText('Nothing waits for a person.')).toBeInTheDocument()
+  })
+
+  test('pages a long list and keeps the page in the address', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), ...nothingWaits, [topUpsRoute]: { body: topUps(25) } })
+    renderApp('/reviews?page=2')
+
+    const waiting = await region('Waiting work')
+    await waiting.findByRole('link', { name: 'Open top-up r-21' })
+    expect(waiting.getAllByRole('row')).toHaveLength(6)
+    expect(waiting.queryByRole('link', { name: 'Open top-up r-01' })).not.toBeInTheDocument()
+  })
+
+  test('refresh reads every list of the page again and keeps the person signed in', async () => {
+    const received = fakeRoutes({ ...signedInAs('VIEWER'), ...nothingWaits })
+    const reads = (route: string) => received.filter((request) => `${request.method} ${request.url}` === route).length
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await (await region('Waiting work')).findByText('Nothing waits for a person.')
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+    })
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await waitFor(() => {
+      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2, 2])
+    })
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+
+  test('an action that gets no answer says the outcome is unknown and reads the lists again', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...nothingWaits,
+      [topUpsRoute]: { body: [topUp] },
+      [resolveRoute]: 'unreachable',
+    })
+    const reads = () => received.filter((request) => `${request.method} ${request.url}` === topUpsRoute).length
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for r-1'), 'The bank kept the charge')
+    await user.type(screen.getByLabelText('Reference for r-1'), 'CASE-7')
+    const readsBefore = reads()
+    await user.click(screen.getByRole('button', { name: 'Resolve as charged' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('it is not known whether the server did it')
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(readsBefore)
+    })
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+
+  test.each([
+    [{ status: 504 }, 'it is not known whether the server did it'],
+    [{ status: 502, text: 'Bad Gateway' }, 'it is not known whether the server did it'],
+    [
+      { status: 502, body: { error: 'BANK_UNAVAILABLE', message: 'The bank did not answer, nothing changed.' } },
+      'The bank did not answer, nothing changed.',
+    ],
+  ])('a gateway answer %j to an action says %s', async (answer, said) => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...nothingWaits,
+      [topUpsRoute]: { body: [topUp] },
+      [resolveRoute]: answer,
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for r-1'), 'The bank kept the charge')
+    await user.type(screen.getByLabelText('Reference for r-1'), 'CASE-7')
+    await user.click(screen.getByRole('button', { name: 'Resolve as charged' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(said)
+  })
+
+  test('an action shows that it is sending until the answer arrives', async () => {
+    const held = heldReply()
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...nothingWaits,
+      [topUpsRoute]: { body: [topUp] },
+      [resolveRoute]: held.reply,
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for r-1'), 'The bank kept the charge')
+    await user.type(screen.getByLabelText('Reference for r-1'), 'CASE-7')
+    await user.click(screen.getByRole('button', { name: 'Resolve as charged' }))
+
+    expect(await screen.findByText(/Sending…/)).toBeInTheDocument()
+    held.release({ body: { requestId: 'r-1', outcome: 'CHARGED' } })
+    await waitFor(() => {
+      expect(screen.queryByText(/Sending…/)).not.toBeInTheDocument()
+    })
+  })
+})

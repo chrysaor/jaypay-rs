@@ -1,4 +1,4 @@
-import { call, postJson } from '@jaypay/api/client'
+import { call, postJson, queryJson } from '@jaypay/api/client'
 import { memberMoneySchema, topUpSchema } from '@jaypay/api/money'
 import { z } from 'zod'
 
@@ -22,7 +22,7 @@ export async function findBalance(membershipId: string) {
     'money',
     '/money/member-money',
     z.array(memberMoneySchema),
-    postJson({ targetMembershipIds: [membershipId] }),
+    queryJson({ targetMembershipIds: [membershipId] }),
   )
   return wallets[0]?.balance ?? 0
 }

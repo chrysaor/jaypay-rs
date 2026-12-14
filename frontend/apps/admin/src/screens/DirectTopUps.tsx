@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -12,6 +13,7 @@ import {
   type OpenDirectTopUp,
 } from '../api/review'
 import { useAccess } from '../permissions'
+import { sections } from './waiting'
 
 const outcomes: Record<string, string> = {
   RECEIVED_BY_THE_BANK: 'The ledger counts the amount in the bank account, and the top-up left this list.',
@@ -99,6 +101,7 @@ function Settle({ item }: { item: OpenDirectTopUp }) {
           {isApproval(act.data) ? waitingFor(act.data) : (outcomes[act.data.outcome] ?? act.data.outcome)}
         </p>
       ) : null}
+      <Sending pending={act.isPending} />
       <ErrorNotice error={act.error} />
     </div>
   )
@@ -109,8 +112,8 @@ export function DirectTopUps() {
   const items = useQuery({ queryKey: ['direct-top-ups'], queryFn: findOpenDirectTopUps })
   const rows = items.data ?? []
   return (
-    <>
-      <h2>Direct top-ups</h2>
+    <section aria-labelledby={sections.directTopUps}>
+      <h2 id={sections.directTopUps}>Direct top-ups</h2>
       <p className="summary">
         Top-ups that no bank transfer brought. Each stays open in the clearing account of the ledger until a person
         settles it: as received by the bank, with the line of the statement that shows the money, or written off, when
@@ -155,6 +158,6 @@ export function DirectTopUps() {
           </tbody>
         </table>
       ) : null}
-    </>
+    </section>
   )
 }

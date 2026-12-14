@@ -1,5 +1,5 @@
 import { registeredBankAccountSchema } from '@jaypay/api/banking'
-import { call, parse, postJson, request, ServerError } from '@jaypay/api/client'
+import { call, parse, queryJson, request, ServerError } from '@jaypay/api/client'
 import { memberMoneySchema, topUpSchema } from '@jaypay/api/money'
 import { madePaymentSchema } from '@jaypay/api/payment'
 import { remittanceSchema } from '@jaypay/api/remittance'
@@ -10,7 +10,7 @@ function memberPath(prefix: string, membershipId: string) {
 }
 
 export async function findWallet(membershipId: string) {
-  const wallets = await call('money', '/money/member-money', z.array(memberMoneySchema), postJson({ targetMembershipIds: [membershipId] }))
+  const wallets = await call('money', '/money/member-money', z.array(memberMoneySchema), queryJson({ targetMembershipIds: [membershipId] }))
   return wallets[0] ?? null
 }
 

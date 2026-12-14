@@ -1,8 +1,7 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { Pager, PastLastPage } from '@jaypay/ui/Pager'
-import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
 import { entryNotPostedReasons, wordsOf } from '@jaypay/ui/words'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
@@ -27,6 +26,8 @@ import {
 } from '../api/ledger'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { Paged } from './Paged'
+import { usePage } from './usePage'
 
 const views = {
   holds: 'Open holds',
@@ -115,6 +116,7 @@ function EvidenceForm({
           Cancel
         </button>
       </div>
+      <Sending pending={busy} />
     </form>
   )
 }
@@ -124,30 +126,6 @@ function Done({ children }: { children: ReactNode }) {
     <p className="notice notice-success" role="status">
       {children}
     </p>
-  )
-}
-
-function usePage() {
-  const [params, setParams] = useSearchParams()
-  const page = pageOf(params.get('page'))
-  const open = (nextPage: number) => {
-    const next = new URLSearchParams(params)
-    if (nextPage > 1) next.set('page', String(nextPage))
-    else next.delete('page')
-    setParams(next)
-  }
-  return { params, setParams, page, open }
-}
-
-function Paged<Row>({ rows, children }: { rows: Row[]; children: (shown: Row[]) => ReactNode }) {
-  const { page, open } = usePage()
-  const shown = rowsOfPage(rows, page)
-  if (rows.length > 0 && shown.length === 0) return <PastLastPage page={page} total={rows.length} onOpen={open} />
-  return (
-    <>
-      {children(shown)}
-      <Pager page={page} total={rows.length} onOpen={open} />
-    </>
   )
 }
 

@@ -26,6 +26,8 @@ The site signs staff in to the realm `staff` as the public client `jaypay-settle
 - `/payout-stop` shows whether payouts are stopped, since when, why, by whom with which reason code and reference, and who lifted the last stop and why, and lists the merchants whose payouts are stopped. A settlement manager stops every payout or those of one merchant with a reason code, a reason and a reference, and lifts a stop in force with a reason.
 - `/exports` shows the newest 200 rows of the export record from `GET /settlement/exports`: who exported which list with which filter, how many rows, whether the member ids left whole or masked, and the exports that were refused.
 
+An action that gets no answer, or a 502 or a 504 of the gateway without the answer of a service, says that it is not known whether the server did it, and the site reads its lists again. `src/queryClient.ts` does this for every action.
+
 Each list has an export menu, `src/ExportMenu.tsx`. It downloads every row the filter of the screen selects as CSV, not only the rows shown, says that a download holds up to 50,000 rows and that it is recorded, and shows "Email me the file" switched off, because nothing sends a larger export yet. An export is a `GET` of the view of its list, so the role and the groups that read the list export it, and payment-service decides the columns and the member ids as it does for the list:
 
 - The columns are the fields of the answer of the list under their JSON names, amounts as whole numbers and times as ISO 8601 in UTC. A nested value, the detail and the decisions of an approval, is written as JSON. A payout leaves with `bankAccountLast4`, the last four digits of the account number, in place of the number.

@@ -2,7 +2,7 @@ import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
-import { renderApp, signedInAs } from '../test/render'
+import { region, renderApp, signedInAs } from '../test/render'
 
 const listRoute = 'GET /api/money/money/reviews'
 const askRoute = 'POST /api/money/money/reviews/r-1/ask-again'
@@ -43,7 +43,7 @@ describe('reviews', () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByRole('link', { name: '7' })).toHaveAttribute('href', '/members/7')
     expect(row.getByText('₩700')).toBeInTheDocument()
     expect(row.getByText('14 times')).toBeInTheDocument()
@@ -55,7 +55,7 @@ describe('reviews', () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [refused] } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByText('Charge refused, money moved')).toBeInTheDocument()
   })
 
@@ -70,7 +70,7 @@ describe('reviews', () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
     renderApp('/reviews')
 
-    await screen.findByRole('row', { name: /r-1/ })
+    await (await region('Top-ups')).findByRole('row', { name: /r-1/ })
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Action' })).not.toBeInTheDocument()
   })
@@ -131,7 +131,7 @@ describe('reviews', () => {
     renderApp('/reviews')
     const user = userEvent.setup()
 
-    const row = within(await screen.findByRole('row', { name: /t-9/ }))
+    const row = within(await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ }))
     expect(row.getByText('₩900')).toBeInTheDocument()
     expect(row.getByText('Late')).toBeInTheDocument()
     const settle = screen.getByRole('button', { name: 'Settle as received by the bank' })
@@ -154,7 +154,7 @@ describe('reviews', () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [] }, [directRoute]: { body: [directTopUp] } })
     renderApp('/reviews')
 
-    await screen.findByRole('row', { name: /t-9/ })
+    await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ })
     expect(screen.queryByRole('button', { name: 'Write off' })).not.toBeInTheDocument()
   })
 
@@ -163,7 +163,7 @@ describe('reviews', () => {
     fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: [failed] } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByText('Deadline failed')).toBeInTheDocument()
     expect(row.getByText('The money store failed')).toBeInTheDocument()
     expect(row.getByText(/Run its deadline again under Late deadlines/)).toBeInTheDocument()

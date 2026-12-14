@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { bankAnswers, bankRefusalOf, refundRefusals, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -15,7 +16,7 @@ import {
 } from '../api/remittanceReview'
 import { isApproval, waitingFor } from '../api/approval'
 import { useAccess } from '../permissions'
-import { PaymentReviews } from './PaymentReviews'
+import { sections } from './waiting'
 
 const closings: Partial<Record<string, string>> = {
   BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
@@ -184,6 +185,7 @@ function Actions({ review }: { review: RemittanceReview }) {
           The remittance is now {act.data.remittanceStatus}.
         </p>
       ) : null}
+      <Sending pending={act.isPending} />
       <ErrorNotice error={act.error} />
     </div>
   )
@@ -223,8 +225,8 @@ export function RemittanceReviews() {
   })
   const rows = reviews.data ?? []
   return (
-    <>
-      <h2>Remittances</h2>
+    <section aria-labelledby={sections.remittances}>
+      <h2 id={sections.remittances}>Remittances</h2>
       <p className="summary">
         Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
         reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
@@ -286,7 +288,6 @@ export function RemittanceReviews() {
           </tbody>
         </table>
       ) : null}
-      <PaymentReviews />
-    </>
+    </section>
   )
 }

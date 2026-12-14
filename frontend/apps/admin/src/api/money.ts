@@ -1,9 +1,9 @@
-import { call, postJson } from '@jaypay/api/client'
+import { call, postJson, queryJson } from '@jaypay/api/client'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
 
 export function aggregateMoneySum(address: string) {
-  return call('money-aggregation', '/money/aggregation/get-money-sum-by-address', z.number(), postJson({ address }))
+  return call('money-aggregation', '/money/aggregation/get-money-sum-by-address', z.number(), queryJson({ address }))
 }
 
 export function queryMoneySum(address: string) {

@@ -6,6 +6,7 @@
     "./Card": "./src/Card.tsx",
     "./ErrorNotice": "./src/ErrorNotice.tsx",
     "./Pager": "./src/Pager.tsx",
+    "./Sending": "./src/Sending.tsx",
     "./console.css": "./src/console.css",
     "./form": "./src/form.ts",
     "./format": "./src/format.ts",
