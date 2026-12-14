@@ -239,6 +239,22 @@ pub struct Payment {
 }
 
 impl Payment {
+    pub async fn dispatch_webhooks(&self) {
+        let dispatcher = payment_service::webhook_dispatcher(&self.database);
+        loop {
+            sqlx::query(
+                "UPDATE outlast_outbox SET available_at = now() - interval '1 minute' \
+                 WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
+            )
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+            if dispatcher.run_once().await.unwrap().is_none() {
+                return;
+            }
+        }
+    }
+
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
     }

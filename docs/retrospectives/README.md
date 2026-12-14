@@ -60,3 +60,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-13 | [A Kafka reader held its loop on a seek](2026-12-13-a-kafka-reader-held-its-loop-on-a-seek.md) | [#576](https://github.com/chrysaor/jaypay-rs/issues/576) |
 | 2026-12-13 | [A sweep test deadlocked on the helper that moves requests back](2026-12-13-a-sweep-test-deadlocked-on-the-helper-that-moves-requests-back.md) | [#605](https://github.com/chrysaor/jaypay-rs/issues/605) |
 | 2026-12-14 | [A bank balance test timed out while it filled the ledger](2026-12-14-a-bank-balance-test-timed-out-while-it-filled-the-ledger.md) | [#623](https://github.com/chrysaor/jaypay-rs/issues/623) |
+| 2026-12-14 | [The webhook tests of payment-service relied on the clock of the database moving forward](2026-12-14-webhook-tests-relied-on-the-clock-of-the-database-moving-forward.md) | [#640](https://github.com/chrysaor/jaypay-rs/issues/640) |
