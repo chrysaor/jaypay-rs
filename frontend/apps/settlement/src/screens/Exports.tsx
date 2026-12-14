@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useQuery } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { exportPaths, findExports } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { roleLabels, settlementRoles, type SettlementRole } from '../roles'
@@ -20,13 +22,18 @@ function roleLabel(role: string) {
 }
 
 export function Exports() {
-  const exports = useQuery({ queryKey: ['exports'], queryFn: findExports })
+  const trail = useTrail()
+  const exports = useQuery({
+    queryKey: ['exports', trail.before],
+    queryFn: () => findExports(trail.before),
+    placeholderData: keepPreviousData,
+  })
   const rows = exports.data?.exports ?? []
   return (
     <>
       <h1>Export record</h1>
       <p className="summary">
-        The newest 200 exports of the settlement site, and the ones refused for holding too many rows. Each row says who
+        The exports of the settlement site, newest first and fifty a page, and the ones refused for holding too many rows. Each row says who
         exported which list with which filter, with how many rows, and whether the member ids left whole or masked. A
         row is written before the file is sent and is never changed or deleted.
       </p>
@@ -71,6 +78,7 @@ export function Exports() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={exports.data?.nextBefore} busy={exports.isFetching} />
     </>
   )
 }

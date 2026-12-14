@@ -10,8 +10,8 @@ import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
-import { CursorPager } from '../CursorPager'
-import { useTrail } from '../useTrail'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 
 const statusLabels: Record<PayoutStatus, string> = {
   CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',

@@ -275,12 +275,13 @@ export function revokeKey(merchantId: string, keyId: number) {
   return call('payment', `${merchantPath(merchantId)}/api-keys/${String(keyId)}`, keySchema, { method: 'DELETE' })
 }
 
-export function findKeyChanges(merchantId: string) {
+export function findKeyChanges(merchantId: string, page: PageAsked) {
   return call(
     'payment',
-    `${merchantPath(merchantId)}/api-key-changes`,
+    `${merchantPath(merchantId)}/api-key-changes${query({ before: page.before })}`,
     z.object({
       changes: z.array(z.object({ changeId: z.number(), prefix: z.string(), action: z.string(), changedBy: z.string(), changedAt: z.string() })),
+      nextBefore: z.number().nullable(),
     }),
   )
 }

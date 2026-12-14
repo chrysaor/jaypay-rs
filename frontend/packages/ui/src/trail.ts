@@ -5,13 +5,13 @@ function trailOf(text: string | null) {
   return steps.every((step) => /^[1-9][0-9]*$/.test(step)) ? steps.map(Number) : []
 }
 
-export function useTrail() {
+export function useTrail(name = 'trail') {
   const [params, setParams] = useSearchParams()
-  const trail = trailOf(params.get('trail'))
+  const trail = trailOf(params.get(name))
   const move = (next: number[]) => {
     const changed = new URLSearchParams(params)
-    if (next.length > 0) changed.set('trail', next.join(','))
-    else changed.delete('trail')
+    if (next.length > 0) changed.set(name, next.join(','))
+    else changed.delete(name)
     setParams(changed)
   }
   return {
