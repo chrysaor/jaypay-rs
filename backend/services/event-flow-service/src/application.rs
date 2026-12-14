@@ -24,8 +24,7 @@ pub trait FlowStore: Send + Sync + 'static {
 
     fn recent(
         &self,
-        flow_type: Option<FlowType>,
-        status: Option<FlowStatus>,
+        asked: &FlowsAsked,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<FlowSummary>, StoreFailed>> + Send;
 
@@ -47,12 +46,26 @@ pub trait FlowUseCases: Send + Sync + 'static {
         status: Option<FlowStatus>,
     ) -> impl Future<Output = Result<Vec<FlowSummary>, StoreFailed>> + Send;
 
+    fn page(
+        &self,
+        asked: &FlowsAsked,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<FlowSummary>, StoreFailed>> + Send;
+
     fn flow(
         &self,
         flow: &FlowRef,
     ) -> impl Future<Output = Result<Option<Flow>, StoreFailed>> + Send;
 
     fn forget_old_flows(&self) -> impl Future<Output = Result<u64, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowsAsked {
+    pub flow_type: Option<FlowType>,
+    pub status: Option<FlowStatus>,
+    pub search: Option<String>,
+    pub before: Option<(OffsetDateTime, String)>,
 }
 
 pub struct FlowService<S> {
@@ -76,7 +89,17 @@ impl<S: FlowStore> FlowUseCases for FlowService<S> {
         flow_type: Option<FlowType>,
         status: Option<FlowStatus>,
     ) -> Result<Vec<FlowSummary>, StoreFailed> {
-        self.store.recent(flow_type, status, RECENT).await
+        let asked = FlowsAsked {
+            flow_type,
+            status,
+            search: None,
+            before: None,
+        };
+        self.store.recent(&asked, RECENT).await
+    }
+
+    async fn page(&self, asked: &FlowsAsked, limit: i64) -> Result<Vec<FlowSummary>, StoreFailed> {
+        self.store.recent(asked, limit).await
     }
 
     async fn flow(&self, flow: &FlowRef) -> Result<Option<Flow>, StoreFailed> {

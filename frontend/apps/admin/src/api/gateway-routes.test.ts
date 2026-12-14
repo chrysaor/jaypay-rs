@@ -142,7 +142,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       for (const ending of ['process-again', 'close'] as const) await parked.endParkedRecord({ ...record, place, ending }).catch(() => undefined)
     }
   },
-  findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
+  findFlows: () => eventFlow.findFlows({ status: 'FAILED', flowType: 'PAYMENT', q: '', before: null }),
   findOpenHolds: () => ledger.findOpenHolds('WALLET', '12'),
   releaseHold: () => ledger.releaseHold({ holdKey: 'payment:r-1', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   recountWalletReserved: () =>
