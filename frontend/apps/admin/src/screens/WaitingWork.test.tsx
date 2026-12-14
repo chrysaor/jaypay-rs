@@ -20,7 +20,7 @@ function queued<T>(reviews: T[]) {
 }
 
 const topUpsRoute = 'GET /api/money/money/reviews?size=50'
-const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
 const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
@@ -28,7 +28,7 @@ const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
 const nothingWaits = {
   [topUpsRoute]: { body: queued([]) },
-  [directRoute]: { body: [] },
+  [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
   ...lateRoutes({ deadlines: [], messages: [], setAside: [] }),
@@ -50,7 +50,11 @@ const topUp = {
 const everySource = {
   [topUpsRoute]: { body: queued([topUp]) },
   [directRoute]: {
-    body: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
+    body: {
+      directTopUps: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
+      nextAfter: null,
+      total: 1,
+    },
   },
   [remittancesRoute]: {
     body: queued([
@@ -377,5 +381,30 @@ describe('waiting work', () => {
     expect(await late.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
     expect(await late.findByRole('row', { name: /r-3/ })).toBeInTheDocument()
     expect(late.queryByRole('row', { name: /r-4/ })).not.toBeInTheDocument()
+  })
+
+  test('opening a direct top-up from a later page of its section goes back to the oldest page', async () => {
+    const direct = (requestId: string, hour: number) => ({
+      requestId,
+      membershipId: '8',
+      amount: 900,
+      openedAt: new Date(Date.UTC(2026, 11, 6, hour)).toISOString(),
+      ageSeconds: 1,
+    })
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...nothingWaits,
+      [directRoute]: { body: { directTopUps: [direct('t-1', 0)], nextAfter: 't-mark', total: 2 } },
+      [`${directRoute}&after=t-mark`]: { body: { directTopUps: [direct('t-2', 1)], nextAfter: null, total: 2 } },
+    })
+    const user = renderApp('/reviews?directAfter=t-mark')
+
+    const waiting = await region('Waiting work')
+    const directs = await region('Direct top-ups')
+    expect(await directs.findByRole('row', { name: /t-2/ })).toBeInTheDocument()
+    await user.click(await waiting.findByRole('link', { name: 'Open direct top-up t-1' }))
+
+    expect(await directs.findByRole('row', { name: /t-1/ })).toBeInTheDocument()
+    expect(directs.queryByRole('row', { name: /t-2/ })).not.toBeInTheDocument()
   })
 })

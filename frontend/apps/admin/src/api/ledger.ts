@@ -111,8 +111,15 @@ const openItemSchema = z.object({
 
 export type OpenItem = z.infer<typeof openItemSchema>
 
-export function findOpenItems(account: OpenItemAccount) {
-  return call('money', `/ledger/open-items?account=${account}`, z.array(openItemSchema))
+const openItemPageSchema = z.object({
+  openItems: z.array(openItemSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findOpenItems(account: OpenItemAccount, after: string | null) {
+  const path = `/ledger/open-items?account=${account}&size=50${after ? `&after=${encodeURIComponent(after)}` : ''}`
+  return call('money', path, openItemPageSchema)
 }
 
 const clearingSchema = z.object({

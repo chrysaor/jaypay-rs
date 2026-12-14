@@ -28,8 +28,8 @@ function oldestFirst(rows: Work[]) {
 export function WaitingWork() {
   const topUps = useQuery({ queryKey: ['reviews', null], queryFn: () => findReviews(null) })
   const directTopUps = useQuery({
-    queryKey: ['direct-top-ups'],
-    queryFn: findOpenDirectTopUps,
+    queryKey: ['direct-top-ups', null],
+    queryFn: () => findOpenDirectTopUps(null),
   })
   const remittances = useQuery({
     queryKey: ['remittance-reviews', null],
@@ -57,6 +57,7 @@ export function WaitingWork() {
     [sections.remittances]: ['remittanceAfter'],
     [sections.payments]: ['paymentAfter'],
     [sections.topUps]: ['topUpAfter'],
+    [sections.directTopUps]: ['directAfter'],
     [sections.lateWork]: ['deadlinesAfter', 'messagesAfter', 'setAsideAfter'],
   }
   const toOldest = (section: string) => {
@@ -84,7 +85,7 @@ export function WaitingWork() {
       since: review.reviewNeededAt,
       section: sections.topUps,
     })),
-    ...(directTopUps.data ?? []).map((item) => ({
+    ...(directTopUps.data?.directTopUps ?? []).map((item) => ({
       key: `direct ${item.requestId}`,
       kind: 'Direct top-up',
       id: item.requestId,
@@ -160,6 +161,7 @@ export function WaitingWork() {
     { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
     { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
     { rows: topUps.data?.reviews.map((review) => review.reviewNeededAt), more: topUps.data?.nextAfter },
+    { rows: directTopUps.data?.directTopUps.map((item) => item.openedAt), more: directTopUps.data?.nextAfter },
     { rows: lateDeadlines.data?.deadlines.map((deadline) => deadline.dueAt), more: lateDeadlines.data?.nextAfter },
     { rows: lateMessages.data?.messages.map((message) => message.publishedAt), more: lateMessages.data?.nextAfter },
     { rows: setAside.data?.setAside.map((message) => message.setAsideAt), more: setAside.data?.nextAfter },
@@ -172,6 +174,7 @@ export function WaitingWork() {
     { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
     { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },
     { shown: topUps.data?.reviews.length ?? 0, total: topUps.data?.total ?? 0 },
+    { shown: directTopUps.data?.directTopUps.length ?? 0, total: directTopUps.data?.total ?? 0 },
     { shown: lateDeadlines.data?.deadlines.length ?? 0, total: lateDeadlines.data?.total ?? 0 },
     { shown: lateMessages.data?.messages.length ?? 0, total: lateMessages.data?.total ?? 0 },
     { shown: setAside.data?.setAside.length ?? 0, total: setAside.data?.total ?? 0 },

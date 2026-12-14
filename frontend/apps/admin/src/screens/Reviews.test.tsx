@@ -24,7 +24,7 @@ const review = {
   deadlineId: null,
 }
 
-const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const settleRoute = 'POST /api/money/ledger/clearing/direct-top-ups/t-9/settle'
 
 const directTopUp = {
@@ -36,7 +36,7 @@ const directTopUp = {
 }
 
 const remittances = {
-  [directRoute]: { body: [] },
+  [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
@@ -129,7 +129,7 @@ describe('reviews', () => {
       ...signedInAs('OPERATOR'),
       ...remittances,
       [listRoute]: { body: queued([]) },
-      [directRoute]: { body: [directTopUp] },
+      [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: null, total: 1 } },
       [settleRoute]: { body: { requestId: 't-9', outcome: 'RECEIVED_BY_THE_BANK', amount: 900 } },
     })
     renderApp('/reviews')
@@ -155,7 +155,7 @@ describe('reviews', () => {
   })
 
   test('a viewer sees an open direct top-up without an action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([]) }, [directRoute]: { body: [directTopUp] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([]) }, [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: null, total: 1 } } })
     renderApp('/reviews')
 
     await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ })
@@ -196,5 +196,27 @@ describe('reviews', () => {
     expect(topUps.queryByRole('row', { name: /r-1/ })).not.toBeInTheDocument()
     await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
     expect(await topUps.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
+  })
+
+  test('the open direct top-ups page oldest first with a mark and say how many are open', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...remittances,
+      [listRoute]: { body: queued([]) },
+      [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: 'mark-1', total: 2 } },
+      [`${directRoute}&after=mark-1`]: {
+        body: { directTopUps: [{ ...directTopUp, requestId: 't-10' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const direct = await region('Direct top-ups')
+    expect(await direct.findByText('2 open direct top-ups, the oldest first.')).toBeInTheDocument()
+    await user.click(
+      within(direct.getByRole('navigation', { name: 'Pages of the direct top-ups' })).getByRole('button', { name: 'Next' }),
+    )
+    expect(await direct.findByRole('row', { name: /t-10/ })).toBeInTheDocument()
+    expect(direct.queryByRole('row', { name: /t-9/ })).not.toBeInTheDocument()
   })
 })

@@ -1682,9 +1682,29 @@ async fn open_items(
                 ))
             })?;
         let older_than = older_than(&pairs)?;
-        approvals::open_items(staff.money.store().pool(), account, older_than)
+        let pool = staff.money.store().pool();
+        if sends_no_page(&pairs) {
+            let items = approvals::open_items(pool, account, older_than)
+                .await
+                .map_err(store_failed)?;
+            return Ok(json!(items));
+        }
+        let page: QueuePage<approvals::OpenItemKey> =
+            QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let found = approvals::open_items_after(
+            pool,
+            account,
+            older_than,
+            page.after.as_ref(),
+            page.one_more(),
+        )
+        .await
+        .map_err(store_failed)?;
+        let total = approvals::count_open_items(pool, account, older_than)
             .await
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        let queued = page.cut(found, approvals::open_item_mark);
+        Ok(json!({ "openItems": queued.items, "nextAfter": queued.next_after, "total": total }))
     };
     answered(uri.path(), answer.await)
 }
@@ -1895,9 +1915,27 @@ async fn open_direct_top_ups(
 ) -> Response {
     let answer = async {
         let older_than = older_than(&pairs)?;
-        approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
+        let pool = staff.money.store().pool();
+        if sends_no_page(&pairs) {
+            let items = approvals::open_direct_top_ups(pool, older_than)
+                .await
+                .map_err(store_failed)?;
+            return Ok(json!(items));
+        }
+        let page: QueuePage<String> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let found = approvals::open_direct_top_ups_after(
+            pool,
+            older_than,
+            page.after.as_ref(),
+            page.one_more(),
+        )
+        .await
+        .map_err(store_failed)?;
+        let total = approvals::count_open_direct_top_ups(pool, older_than)
             .await
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        let queued = page.cut(found, approvals::open_direct_top_up_mark);
+        Ok(json!({ "directTopUps": queued.items, "nextAfter": queued.next_after, "total": total }))
     };
     answered(uri.path(), answer.await)
 }

@@ -1,7 +1,9 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
@@ -109,8 +111,14 @@ function Settle({ item }: { item: OpenDirectTopUp }) {
 
 export function DirectTopUps() {
   const { editMembers } = useAccess()
-  const items = useQuery({ queryKey: ['direct-top-ups'], queryFn: findOpenDirectTopUps })
-  const rows = items.data ?? []
+  const mark = useQueueMark('directAfter')
+  const items = useQuery({
+    queryKey: ['direct-top-ups', mark.after],
+    queryFn: () => findOpenDirectTopUps(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = items.data?.directTopUps ?? []
+  const total = items.data?.total ?? 0
   return (
     <section aria-labelledby={sections.directTopUps}>
       <h2 id={sections.directTopUps}>Direct top-ups</h2>
@@ -121,7 +129,12 @@ export function DirectTopUps() {
         the settlement.
       </p>
       <ErrorNotice error={items.error} />
-      {items.data?.length === 0 ? <p className="empty">No direct top-up is open.</p> : null}
+      {total > 0 ? (
+        <p>
+          {String(total)} open direct top-up{total === 1 ? '' : 's'}, the oldest first.
+        </p>
+      ) : null}
+      {items.data && rows.length === 0 ? <p className="empty">No direct top-up is open.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -158,6 +171,7 @@ export function DirectTopUps() {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={items.data?.nextAfter} busy={items.isFetching} label="Pages of the direct top-ups" />
     </section>
   )
 }

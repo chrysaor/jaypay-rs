@@ -67,6 +67,16 @@ const reconciliation = {
   ],
 }
 
+const openItemsRoute = 'GET /api/money/ledger/open-items?account='
+const openItem = {
+  accountType: 'BANK_TRANSFER_CLEARING',
+  accountOwner: 'r-5',
+  currency: 'KRW',
+  amount: -3000,
+  openedAt: '2026-12-10T00:00:00.000Z',
+  ageSeconds: 7200,
+}
+
 describe('the ledger', () => {
   test('a viewer sees the open holds, those past their time marked, in pages of 20, and no action', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), [holdsRoute]: { body: { holds: holds(25), more: false } } })
@@ -188,19 +198,8 @@ describe('the ledger', () => {
   test('the open items of the chosen account, oldest first', async () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
-      'GET /api/money/ledger/open-items?account=BANK_TRANSFER_CLEARING': {
-        body: [
-          {
-            accountType: 'BANK_TRANSFER_CLEARING',
-            accountOwner: 'r-5',
-            currency: 'KRW',
-            amount: -3000,
-            openedAt: '2026-12-10T00:00:00.000Z',
-            ageSeconds: 7200,
-          },
-        ],
-      },
-      'GET /api/money/ledger/open-items?account=RECHARGE_SUSPENSE': { body: [] },
+      [`${openItemsRoute}BANK_TRANSFER_CLEARING&size=50`]: { body: { openItems: [openItem], nextAfter: null, total: 1 } },
+      [`${openItemsRoute}RECHARGE_SUSPENSE&size=50`]: { body: { openItems: [], nextAfter: null, total: 0 } },
     })
     const user = renderApp('/ledger?view=open-items')
 
@@ -211,6 +210,30 @@ describe('the ledger', () => {
     await user.selectOptions(screen.getByLabelText('Account'), 'RECHARGE_SUSPENSE')
 
     expect(await screen.findByText('No item of this account is open.')).toBeInTheDocument()
+  })
+
+  test('the open items page oldest first with a mark, say how many are open and start again for another account', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [`${openItemsRoute}BANK_TRANSFER_CLEARING&size=50`]: { body: { openItems: [openItem], nextAfter: 'mark-1', total: 2 } },
+      [`${openItemsRoute}BANK_TRANSFER_CLEARING&size=50&after=mark-1`]: {
+        body: { openItems: [{ ...openItem, accountOwner: 'r-6' }], nextAfter: null, total: 2 },
+      },
+      [`${openItemsRoute}RECHARGE_SUSPENSE&size=50`]: { body: { openItems: [], nextAfter: null, total: 0 } },
+    })
+    const user = renderApp('/ledger?view=open-items')
+
+    expect(await screen.findByText('2 open items, the oldest first.')).toBeInTheDocument()
+    await user.click(
+      within(screen.getByRole('navigation', { name: 'Pages of the open items' })).getByRole('button', { name: 'Next' }),
+    )
+    expect(await screen.findByRole('row', { name: /r-6/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /r-5/ })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Account'), 'RECHARGE_SUSPENSE')
+
+    expect(await screen.findByText('No item of this account is open.')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages of the open items' })).not.toBeInTheDocument()
   })
 
   test('the reconciliation shows the difference and lets an operator count a wallet or an account again', async () => {

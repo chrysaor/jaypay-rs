@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use jaypay_common::paging::{Mark, MarkId};
 use jaypay_common::{
     approval::{AloneToday, Tiers},
     approval_book::{
@@ -10,6 +11,7 @@ use jaypay_common::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -265,6 +267,8 @@ pub struct OpenDirectTopUp {
     pub amount: i64,
     pub opened_at: String,
     pub age_seconds: i64,
+    #[serde(skip)]
+    pub opened: OffsetDateTime,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -276,6 +280,8 @@ pub struct OpenItem {
     pub amount: i64,
     pub opened_at: String,
     pub age_seconds: i64,
+    #[serde(skip)]
+    pub opened: OffsetDateTime,
 }
 
 pub const WITH_OPEN_ITEMS: [AccountType; 3] = [
@@ -284,31 +290,102 @@ pub const WITH_OPEN_ITEMS: [AccountType; 3] = [
     AccountType::RechargeSuspense,
 ];
 
+macro_rules! open_items_of {
+    () => {
+        "SELECT line.account_type, line.account_owner, line.currency, \
+                sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.account_type = $1 \
+         GROUP BY line.account_type, line.account_owner, line.currency \
+         HAVING sum(line.amount) <> 0"
+    };
+}
+
 pub async fn open_items(
     pool: &PgPool,
     account: AccountType,
     older_than_seconds: i64,
 ) -> Result<Vec<OpenItem>, sqlx::Error> {
-    sqlx::query_as(
+    open_items_after(pool, account, older_than_seconds, None, MOST_OPEN_ITEMS).await
+}
+
+pub async fn open_items_after(
+    pool: &PgPool,
+    account: AccountType,
+    older_than_seconds: i64,
+    after: Option<&Mark<OpenItemKey>>,
+    limit: i64,
+) -> Result<Vec<OpenItem>, sqlx::Error> {
+    sqlx::query_as(concat!(
         "SELECT item.account_type, item.account_owner, item.currency, item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
-         FROM ( \
-             SELECT line.account_type, line.account_owner, line.currency, \
-                    sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
-             FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-             WHERE line.account_type = $1 \
-             GROUP BY line.account_type, line.account_owner, line.currency \
-             HAVING sum(line.amount) <> 0 \
-         ) item \
-         WHERE $2 = 0 OR item.opened_at <= now() - make_interval(secs => $2) \
-         ORDER BY item.opened_at, item.account_owner LIMIT $3",
-    )
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds, \
+                item.opened_at AS opened \
+         FROM (",
+        open_items_of!(),
+        ") item \
+         WHERE ($2 = 0 OR item.opened_at <= now() - make_interval(secs => $2)) \
+         AND ($3::timestamptz IS NULL OR (item.opened_at, item.currency, item.account_owner) > ($3, $4, $5)) \
+         ORDER BY item.opened_at, item.currency, item.account_owner LIMIT $6"
+    ))
     .bind(account.name())
     .bind(older_than_seconds as f64)
-    .bind(MOST_OPEN_ITEMS)
+    .bind(after.map(|mark| mark.since))
+    .bind(after.map(|mark| mark.id.currency.as_str()))
+    .bind(after.map(|mark| mark.id.owner.as_str()))
+    .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+pub async fn count_open_items(
+    pool: &PgPool,
+    account: AccountType,
+    older_than_seconds: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM (",
+        open_items_of!(),
+        ") item WHERE $2 = 0 OR item.opened_at <= now() - make_interval(secs => $2)"
+    ))
+    .bind(account.name())
+    .bind(older_than_seconds as f64)
+    .fetch_one(pool)
+    .await
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenItemKey {
+    currency: String,
+    owner: String,
+}
+
+impl MarkId for OpenItemKey {
+    fn written(&self) -> String {
+        format!("{}{}", self.currency, self.owner)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let currency = text.get(..3)?;
+        let owner = text.get(3..)?;
+        currency
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase())
+            .then(|| Self {
+                currency: currency.to_owned(),
+                owner: owner.to_owned(),
+            })
+    }
+}
+
+pub fn open_item_mark(item: &OpenItem) -> Mark<OpenItemKey> {
+    Mark {
+        since: item.opened,
+        id: OpenItemKey {
+            currency: item.currency.clone(),
+            owner: item.account_owner.clone(),
+        },
+    }
 }
 
 #[derive(Serialize)]
@@ -322,29 +399,69 @@ pub struct SettledDirectTopUp {
     pub approval_id: Option<i64>,
 }
 
+macro_rules! open_direct_top_ups_of {
+    () => {
+        "SELECT line.account_owner, sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.account_type = 'DIRECT_TOP_UP_CLEARING' \
+         GROUP BY line.account_owner HAVING sum(line.amount) <> 0"
+    };
+}
+
 pub async fn open_direct_top_ups(
     pool: &PgPool,
     older_than_seconds: i64,
 ) -> Result<Vec<OpenDirectTopUp>, sqlx::Error> {
-    sqlx::query_as(
+    open_direct_top_ups_after(pool, older_than_seconds, None, MOST_OPEN_ITEMS).await
+}
+
+pub async fn open_direct_top_ups_after(
+    pool: &PgPool,
+    older_than_seconds: i64,
+    after: Option<&Mark<String>>,
+    limit: i64,
+) -> Result<Vec<OpenDirectTopUp>, sqlx::Error> {
+    sqlx::query_as(concat!(
         "SELECT item.account_owner AS request_id, change.membership_id::text AS membership_id, \
                 item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
-         FROM ( \
-             SELECT line.account_owner, sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
-             FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-             WHERE line.account_type = 'DIRECT_TOP_UP_CLEARING' \
-             GROUP BY line.account_owner HAVING sum(line.amount) <> 0 \
-         ) item \
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds, \
+                item.opened_at AS opened \
+         FROM (",
+        open_direct_top_ups_of!(),
+        ") item \
          LEFT JOIN wallet_change change ON change.request_id = item.account_owner \
-         WHERE $1 = 0 OR item.opened_at <= now() - make_interval(secs => $1) \
-         ORDER BY item.opened_at, item.account_owner LIMIT $2",
-    )
+         WHERE ($1 = 0 OR item.opened_at <= now() - make_interval(secs => $1)) \
+         AND ($2::timestamptz IS NULL OR (item.opened_at, item.account_owner) > ($2, $3)) \
+         ORDER BY item.opened_at, item.account_owner LIMIT $4"
+    ))
     .bind(older_than_seconds as f64)
-    .bind(MOST_OPEN_ITEMS)
+    .bind(after.map(|mark| mark.since))
+    .bind(after.map(|mark| mark.id.as_str()))
+    .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+pub async fn count_open_direct_top_ups(
+    pool: &PgPool,
+    older_than_seconds: i64,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM (",
+        open_direct_top_ups_of!(),
+        ") item WHERE $1 = 0 OR item.opened_at <= now() - make_interval(secs => $1)"
+    ))
+    .bind(older_than_seconds as f64)
+    .fetch_one(pool)
+    .await
+}
+
+pub fn open_direct_top_up_mark(item: &OpenDirectTopUp) -> Mark<String> {
+    Mark {
+        since: item.opened,
+        id: item.request_id.clone(),
+    }
 }
 
 pub async fn open_amount_of_direct_top_up(

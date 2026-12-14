@@ -1313,17 +1313,29 @@ Response body: `object`
 
 ### GET `/ledger/clearing/direct-top-ups`
 
-`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by the time of the first entry and then by `requestId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `{"directTopUps":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the whole list that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of at most 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
 
-Response body: `list of object`
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `olderThanSeconds` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].ageSeconds` | `int64` |
-| `[].amount` | `int64` |
-| `[].membershipId` | `string, null` |
-| `[].openedAt` | `string` |
-| `[].requestId` | `string` |
+| `directTopUps[].ageSeconds` | `int64` |
+| `directTopUps[].amount` | `int64` |
+| `directTopUps[].membershipId` | `string, null` |
+| `directTopUps[].openedAt` | `string` |
+| `directTopUps[].requestId` | `string` |
+| `nextAfter` | `string` |
+| `total` | `int64` |
 
 ### GET `/ledger/commands/{scope}/{businessId}`
 
@@ -1453,18 +1465,29 @@ Response body: `object`
 
 ### GET `/ledger/open-items`
 
-`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
+`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by `openedAt`, then by `currency` and then by `accountOwner`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the key of the last item. It answers `{"openItems":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the account that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of at most 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it.
 
-Response body: `list of object`
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `account` | `string` | yes |
+| `after` | `string` | no |
+| `olderThanSeconds` | `int64` | no |
+| `size` | `int32` | no |
+
+Response body: `object`
 
 | Field | Type | Required |
 | --- | --- | --- |
-| `accountType` | string | yes |
-| `accountOwner` | string | yes |
-| `currency` | string | yes |
-| `amount` | integer | yes |
-| `openedAt` | string | yes |
-| `ageSeconds` | integer | yes |
+| `openItems[].accountType` | string | yes |
+| `openItems[].accountOwner` | string | yes |
+| `openItems[].currency` | string | yes |
+| `openItems[].amount` | integer | yes |
+| `openItems[].openedAt` | string | yes |
+| `openItems[].ageSeconds` | integer | yes |
+| `nextAfter` | string | no |
+| `total` | integer | yes |
 
 ### GET `/ledger/reconciliation`
 

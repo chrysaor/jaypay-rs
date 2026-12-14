@@ -3,7 +3,9 @@ import { Sending } from '@jaypay/ui/Sending'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { entryNotPostedReasons, wordsOf } from '@jaypay/ui/words'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import {
@@ -405,12 +407,18 @@ function OpenItems() {
   const { params, setParams } = usePage()
   const chosen = params.get('account')
   const account = chosen !== null && chosen in openItemAccounts ? (chosen as OpenItemAccount) : 'BANK_TRANSFER_CLEARING'
-  const items = useQuery({ queryKey: ['ledger', 'open-items', account], queryFn: () => findOpenItems(account) })
-  const rows = items.data ?? []
+  const mark = useQueueMark('openItemsAfter')
+  const items = useQuery({
+    queryKey: ['ledger', 'open-items', account, mark.after],
+    queryFn: () => findOpenItems(account, mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = items.data?.openItems ?? []
+  const total = items.data?.total ?? 0
   return (
     <>
       <p className="summary">
-        The owners of a clearing or a suspense account whose lines do not add up to 0, oldest first, at most 200.
+        The owners of a clearing or a suspense account whose lines do not add up to 0, oldest first, 50 to a page.
       </p>
       <div className="toolbar">
         <label className="grow">
@@ -431,35 +439,37 @@ function OpenItems() {
       </div>
       {items.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={items.error} />
+      {total > 0 ? (
+        <p>
+          {String(total)} open item{total === 1 ? '' : 's'}, the oldest first.
+        </p>
+      ) : null}
       {items.data && rows.length === 0 ? <p className="empty">No item of this account is open.</p> : null}
-      <Paged rows={rows}>
-        {(shown) =>
-          shown.length > 0 ? (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Owner</th>
-                    <th>Amount</th>
-                    <th>Opened</th>
-                    <th>Open for</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((item) => (
-                    <tr key={`${item.accountOwner}-${item.currency}`}>
-                      <td>{item.accountOwner}</td>
-                      <td>{formatWon(item.amount)}</td>
-                      <td>{formatDateTime(item.openedAt)}</td>
-                      <td>{formatAge(item.ageSeconds)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null
-        }
-      </Paged>
+      {rows.length > 0 ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Owner</th>
+                <th>Amount</th>
+                <th>Opened</th>
+                <th>Open for</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((item) => (
+                <tr key={`${item.accountOwner}-${item.currency}`}>
+                  <td>{item.accountOwner}</td>
+                  <td>{formatWon(item.amount)}</td>
+                  <td>{formatDateTime(item.openedAt)}</td>
+                  <td>{formatAge(item.ageSeconds)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      <QueuePager mark={mark} nextAfter={items.data?.nextAfter} busy={items.isFetching} label="Pages of the open items" />
     </>
   )
 }
