@@ -1617,7 +1617,8 @@ async fn open_items(
                 .map_err(store_failed)?;
             return Ok(json!(items));
         }
-        let page: QueuePage<String> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let page: QueuePage<approvals::OpenItemKey> =
+            QueuePage::asked(&pairs).map_err(Refused::Answered)?;
         let found = approvals::open_items_after(
             pool,
             account,

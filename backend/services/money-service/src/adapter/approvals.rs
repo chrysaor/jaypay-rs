@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use jaypay_common::paging::Mark;
+use jaypay_common::paging::{Mark, MarkId};
 use jaypay_common::{
     approval::{AloneToday, Tiers},
     approval_book::{
@@ -27,7 +27,6 @@ pub const LEDGER_ADJUSTMENT: &str = "LEDGER_ADJUSTMENT";
 pub const RESOLVE_REVIEW: &str = "RESOLVE_RECHARGE_REVIEW";
 pub const SETTLE_DIRECT_TOP_UP: &str = "SETTLE_DIRECT_TOP_UP";
 const MOST_OPEN_ITEMS: i64 = 200;
-const CURRENCY_LENGTH: usize = 3;
 const LONGEST_INCIDENT: usize = 200;
 const MOST_LINES: usize = 20;
 
@@ -314,12 +313,9 @@ pub async fn open_items_after(
     pool: &PgPool,
     account: AccountType,
     older_than_seconds: i64,
-    after: Option<&Mark<String>>,
+    after: Option<&Mark<OpenItemKey>>,
     limit: i64,
 ) -> Result<Vec<OpenItem>, sqlx::Error> {
-    let (currency, owner) = after
-        .map(|mark| mark.id.split_at(mark.id.len().min(CURRENCY_LENGTH)))
-        .unzip();
     sqlx::query_as(concat!(
         "SELECT item.account_type, item.account_owner, item.currency, item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
@@ -335,8 +331,8 @@ pub async fn open_items_after(
     .bind(account.name())
     .bind(older_than_seconds as f64)
     .bind(after.map(|mark| mark.since))
-    .bind(currency)
-    .bind(owner)
+    .bind(after.map(|mark| mark.id.currency.as_str()))
+    .bind(after.map(|mark| mark.id.owner.as_str()))
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -358,10 +354,37 @@ pub async fn count_open_items(
     .await
 }
 
-pub fn open_item_mark(item: &OpenItem) -> Mark<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenItemKey {
+    currency: String,
+    owner: String,
+}
+
+impl MarkId for OpenItemKey {
+    fn written(&self) -> String {
+        format!("{}{}", self.currency, self.owner)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let currency = text.get(..3)?;
+        let owner = text.get(3..)?;
+        currency
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase())
+            .then(|| Self {
+                currency: currency.to_owned(),
+                owner: owner.to_owned(),
+            })
+    }
+}
+
+pub fn open_item_mark(item: &OpenItem) -> Mark<OpenItemKey> {
     Mark {
         since: item.opened,
-        id: format!("{}{}", item.currency, item.account_owner),
+        id: OpenItemKey {
+            currency: item.currency.clone(),
+            owner: item.account_owner.clone(),
+        },
     }
 }
 

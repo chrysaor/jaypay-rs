@@ -233,7 +233,16 @@ async fn open_items_and_open_direct_top_ups_page_oldest_first_after_a_mark_that_
         assert_eq!(second["nextAfter"], Value::Null);
         assert_eq!(second["total"], 3);
 
-        for refused in ["size=0", "after=x", "size=1&size=2", "before=1"] {
+        for refused in [
+            "size=0",
+            "after=x",
+            "size=1&size=2",
+            "before=1",
+            "after=1.aa%F0%9F%92%B5",
+        ]
+        .into_iter()
+        .filter(|refused| field == "openItems" || !refused.contains("%F0"))
+        {
             let (status, answer) = money.get(&format!("{path}{joined}{refused}")).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
             assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
