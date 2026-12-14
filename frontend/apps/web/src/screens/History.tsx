@@ -5,7 +5,7 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { withoutGaps } from '@jaypay/ui/timeline'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQueries } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { findMerchantsWith } from '../api/members'
 import { findTopUps } from '../api/money'
@@ -97,12 +97,10 @@ function paymentEntry(payment: MadePayment, merchantOf: NameOf): Entry {
 
 const merchantsAskedAtOnce = 200
 
-async function findMerchantsOf(ids: readonly string[]) {
-  const batches = Array.from({ length: Math.ceil(ids.length / merchantsAskedAtOnce) }, (_, index) =>
+function batchesOf(ids: readonly string[]) {
+  return Array.from({ length: Math.ceil(ids.length / merchantsAskedAtOnce) }, (_, index) =>
     ids.slice(index * merchantsAskedAtOnce, (index + 1) * merchantsAskedAtOnce),
   )
-  const found = await Promise.all(batches.map((batch) => findMerchantsWith(batch)))
-  return found.flatMap((answer) => answer.merchants)
 }
 
 function timeOf(activity: Activity) {
@@ -200,13 +198,14 @@ export function History() {
   const shownMerchants = [
     ...new Set(activities.flatMap((activity) => (activity.kind === 'payment' ? [activity.payment.franchiseId] : []))),
   ].toSorted((one, other) => Number(one) - Number(other))
-  const merchants = useQuery({
-    queryKey: ['merchants', 'with', shownMerchants],
-    queryFn: () => findMerchantsOf(shownMerchants),
-    enabled: shownMerchants.length > 0,
-  })
+  const merchants = useQueries({
+    queries: batchesOf(shownMerchants).map((batch) => ({
+      queryKey: ['merchants', 'with', batch],
+      queryFn: () => findMerchantsWith(batch),
+    })),
+  }).flatMap((batch) => batch.data?.merchants ?? [])
   const merchantOf = (franchiseId: string) =>
-    merchants.data?.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
+    merchants.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
   const entries = activities.map((activity) => {
     switch (activity.kind) {
       case 'top-up':

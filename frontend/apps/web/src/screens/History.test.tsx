@@ -201,6 +201,31 @@ describe('history', () => {
     expect(nameRequests(requests).filter((url) => url.includes('/merchants?'))).toHaveLength(2)
   })
 
+  test('names the merchants of a batch that answered when another batch of names does not answer', async () => {
+    const merchantIds = Array.from({ length: 201 }, (_, index) => String(1000 + index))
+    fakeRoutes({
+      ...signedInRoutes,
+      [`${merchantsRoute}?ids=${merchantIds.slice(0, 200).join(',')}`]: { status: 503 },
+      [`${merchantsRoute}?ids=${merchantIds.slice(200).join(',')}`]: {
+        body: { merchants: [{ membershipId: '1200', name: 'Shop 1200', corp: true }], nextBefore: null },
+      },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: {
+        body: paymentPage(
+          merchantIds.map((id, index) =>
+            payment({ paymentId: index + 1, requestId: `r-${id}`, franchiseId: id, requestedAt: minutesBefore(index) }),
+          ),
+        ),
+      },
+    })
+    renderApp('/history', { signedIn: true })
+
+    const history = await region('Your history')
+    expect(await history.findByText('Paid Shop 1200')).toBeInTheDocument()
+    expect(history.getByText('Paid member 1000')).toBeInTheDocument()
+  })
+
   test('money that did not move shows its amount without a sign', async () => {
     fakeRoutes({
       ...signedInRoutes,
