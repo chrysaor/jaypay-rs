@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- The merchant console of the customer site opens in a console shell: its menu on the left, the merchant and a way back to the wallet at the bottom, in place of the top bar of the member and a row of tabs ([#654](https://github.com/chrysaor/jaypay-rs/issues/654))
 - `GET /money/late-work/deadlines`, `/messages` and `/set-aside` page the late work of the top-ups oldest first with `size` and `after` and answer `nextAfter` and `total`, and the late work section and Waiting work of the admin console read them a page at a time; `GET /money/late-work` stays until the next release ([#630](https://github.com/chrysaor/jaypay-rs/issues/630))
 - `GET /ledger/wallet-events/mismatches` pages the wallets whose events and ledger lines differ by member with `size` and `after` and answers `nextAfter`; a request without them still gets the first 50 ([#630](https://github.com/chrysaor/jaypay-rs/issues/630))
 - `GET /settlement/merchant-reconciliation/schedule/changes` pages newest first with `size` and `before` and answers `nextBefore`, and the Reconciliation schedule page of the settlement site reads it a page at a time with the page in the address; a request without `size`, `before` or `after` still gets the newest 200 until the next release ([#630](https://github.com/chrysaor/jaypay-rs/issues/630))
