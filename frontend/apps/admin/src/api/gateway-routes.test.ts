@@ -74,7 +74,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findWaitingRecharges: () => money.findWaitingRecharges(),
   closeWaitingRecharge: () =>
     money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
+  findAwaitingSettlement: () => settlement.findAwaitingSettlement(null),
   findReviews: () => review.findReviews(),
   findLateWork: () => lateWork.findLateWork(),
   findStatementRuns: () => bankStatement.findStatementRuns(null),

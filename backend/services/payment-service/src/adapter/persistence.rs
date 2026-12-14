@@ -202,6 +202,24 @@ macro_rules! balance_negative {
     };
 }
 
+macro_rules! payable_where {
+    () => {
+        concat!(
+            "payment_status = 'PAID' \
+             AND settlement_hold IS DISTINCT FROM 'ENTRY_NOT_POSTABLE' \
+             AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
+             AND NOT EXISTS (SELECT 1 FROM merchant \
+             WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
+             AND NOT ",
+            merchant_held!("payment.franchise_id"),
+            " AND NOT ",
+            refund_open!(),
+            " AND NOT ",
+            balance_negative!()
+        )
+    };
+}
+
 macro_rules! refund_columns {
     () => {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
@@ -1571,20 +1589,43 @@ impl Payments for PgStore {
         self.payments(sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM payment WHERE payment_status = 'PAID' \
-             AND settlement_hold IS DISTINCT FROM 'ENTRY_NOT_POSTABLE' \
-             AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
-             AND NOT EXISTS (SELECT 1 FROM merchant \
-             WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
-             AND NOT ",
-            merchant_held!("payment.franchise_id"),
-            " AND NOT ",
-            refund_open!(),
-            " AND NOT ",
-            balance_negative!(),
+            " FROM payment WHERE ",
+            payable_where!(),
             " ORDER BY payment_id"
         )))
         .await
+    }
+
+    async fn payable_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<Payment>, StoreFailed> {
+        self.payments(
+            sqlx::query(concat!(
+                "SELECT ",
+                columns!(),
+                " FROM payment WHERE ",
+                payable_where!(),
+                " AND ($1::timestamptz IS NULL OR (requested_at, payment_id) > ($1, $2)) \
+                 ORDER BY requested_at, payment_id LIMIT $3"
+            ))
+            .bind(after.map(|(since, _)| since))
+            .bind(after.map(|(_, id)| id))
+            .bind(limit),
+        )
+        .await
+    }
+
+    async fn payable_count(&self) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE ",
+            payable_where!()
+        ))
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
     }
 
     async fn settle(&self, id: i64) -> Result<bool, StoreFailed> {

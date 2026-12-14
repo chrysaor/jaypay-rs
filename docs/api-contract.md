@@ -3246,23 +3246,35 @@ Response body: `list of object`
 
 `GET /payment/normal-status` returns the `PAID` payments that wait for settlement, without those of a merchant whose record is not `ACTIVE`, the same list the settlement reads, so no payout goes to a switched-off merchant. A payment whose merchant has no record is listed. Switched on again, the merchant's payments are listed again.
 
+It pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first so the payment that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last payment. It answers `nextAfter`, null on the last page, and `total`, the payments of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every payment, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].approvedAt` | `instant` |
-| `[].fee` | `int64` |
-| `[].feeRateBasisPoints` | `int32` |
-| `[].franchiseId` | `string` |
-| `[].paymentId` | `int64` |
-| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
-| `[].payout` | `int64` |
-| `[].requestId` | `string` |
-| `[].requestMembershipId` | `string` |
-| `[].requestPrice` | `int64` |
-| `[].requestedAt` | `instant` |
+| `nextAfter` | `string` |
+| `payments` | `list of object` |
+| `payments[].approvedAt` | `instant` |
+| `payments[].fee` | `int64` |
+| `payments[].feeRateBasisPoints` | `int32` |
+| `payments[].franchiseId` | `string` |
+| `payments[].paymentId` | `int64` |
+| `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payments[].payout` | `int64` |
+| `payments[].requestId` | `string` |
+| `payments[].requestMembershipId` | `string` |
+| `payments[].requestPrice` | `int64` |
+| `payments[].requestedAt` | `instant` |
+| `total` | `int64` |
 
 ### GET `/payment/reviews`
 
@@ -3671,21 +3683,37 @@ Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one
 
 ### GET `/settlement/unpaid-payments`
 
+`GET /settlement/unpaid-payments` lists the paid payments that no settlement run paid out, each with the reason it waits, and pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before. `reason` keeps the payments of one reason, and a reason it does not know answers 400 `UNPAID_REASON_UNKNOWN`. It answers `nextAfter`, null on the last page, `total`, the payments of the reason asked, or of every reason, and `byReason`, the payments of each reason that has any, whatever `reason` asked. The reason of a payment comes from the rules of payment-service, not from a column, so each page reads every unpaid payment and sends only the page. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every unpaid payment, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].amount` | `int64` |
-| `[].franchiseId` | `string` |
-| `[].paidAt` | `instant` |
-| `[].paymentId` | `int64` |
-| `[].payoutId` | `int64` |
-| `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
-| `[].requestId` | `string` |
-| `[].waitingSeconds` | `int64` |
+| `byReason` | `list of object` |
+| `byReason[].payments` | `int64` |
+| `byReason[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `nextAfter` | `string` |
+| `payments` | `list of object` |
+| `payments[].amount` | `int64` |
+| `payments[].franchiseId` | `string` |
+| `payments[].paidAt` | `instant` |
+| `payments[].paymentId` | `int64` |
+| `payments[].payoutId` | `int64` |
+| `payments[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `payments[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].requestId` | `string` |
+| `payments[].waitingSeconds` | `int64` |
+| `total` | `int64` |
 
 ### GET `/settlement/unpaid-payments/export`
 

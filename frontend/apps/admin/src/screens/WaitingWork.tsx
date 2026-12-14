@@ -7,7 +7,7 @@ import { findLateWork } from '../api/lateWork'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
 import { findOpenDirectTopUps, findReviews } from '../api/review'
 import { Paged } from './Paged'
-import { useQueueMark } from './queueMark'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { sections, topUpStates } from './waiting'
 
 type Work = {

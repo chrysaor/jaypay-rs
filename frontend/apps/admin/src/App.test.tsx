@@ -16,7 +16,7 @@ import {
 } from './test/render'
 
 const memberRoute = 'GET /api/membership/memberships/1'
-const queueRoute = 'GET /api/payment/payment/normal-status'
+const queueRoute = 'GET /api/payment/payment/normal-status?size=50'
 const endpoints = '/realms/staff/protocol/openid-connect'
 
 function menuLabels() {
@@ -87,7 +87,7 @@ describe('signing in', () => {
   })
 
   test('the callback trades the code for tokens and opens the screen the visitor asked for', async () => {
-    const requests = fakeRoutes({ ...signedInAs(), [queueRoute]: { body: [] } })
+    const requests = fakeRoutes({ ...signedInAs(), [queueRoute]: { body: { payments: [], nextAfter: null, total: 0 } } })
     renderApp('/settlement')
 
     expect(await screen.findByRole('heading', { name: 'Settlement' })).toBeInTheDocument()
@@ -102,7 +102,7 @@ describe('signing in', () => {
       code_verifier: testVerifier,
     })
     await waitFor(() => {
-      expect(requests.find((r) => r.url.endsWith('/normal-status'))?.authorization).toBe(`Bearer ${staffToken}`)
+      expect(requests.find((r) => r.url.includes('/normal-status?'))?.authorization).toBe(`Bearer ${staffToken}`)
     })
     expect(pending()).toBeNull()
     expect(localStorage.length).toBe(0)

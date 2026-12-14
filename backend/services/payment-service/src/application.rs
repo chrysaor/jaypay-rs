@@ -1,4 +1,5 @@
 use std::{collections::HashMap, time::Duration};
+use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
@@ -26,7 +27,7 @@ use crate::domain::{
     RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
     RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
     SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
-    mismatches, webhook::WebhookPolicy,
+    UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -389,6 +390,14 @@ pub trait Payments {
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
@@ -889,6 +898,47 @@ pub trait FlowSteps {
     fn refund_concluded(&self, refund: &Refund);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpaidPage {
+    pub payments: Vec<UnpaidPayment>,
+    pub total: i64,
+    pub by_reason: Vec<(UnpaidReason, i64)>,
+}
+
+impl UnpaidPage {
+    fn of(
+        mut unpaid: Vec<UnpaidPayment>,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Self {
+        let count = |of: UnpaidReason, unpaid: &[UnpaidPayment]| {
+            i64::try_from(unpaid.iter().filter(|payment| payment.reason == of).count())
+                .unwrap_or(i64::MAX)
+        };
+        let by_reason = UnpaidReason::ALL
+            .into_iter()
+            .map(|of| (of, count(of, &unpaid)))
+            .filter(|(_, payments)| *payments > 0)
+            .collect();
+        unpaid.retain(|payment| reason.is_none_or(|reason| payment.reason == reason));
+        unpaid.sort_by_key(|unpaid| (unpaid.payment.requested_at, unpaid.payment.id));
+        let total = i64::try_from(unpaid.len()).unwrap_or(i64::MAX);
+        let payments = unpaid
+            .into_iter()
+            .filter(|unpaid| {
+                after.is_none_or(|after| (unpaid.payment.requested_at, unpaid.payment.id) > after)
+            })
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        Self {
+            payments,
+            total,
+            by_reason,
+        }
+    }
+}
+
 pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
     fn request(
         &self,
@@ -901,6 +951,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<Payment>, i64), StoreFailed>> + Send;
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
@@ -922,6 +978,13 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     ) -> impl Future<Output = Result<Settled, SettlementRefused>> + Send;
 
     fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+
+    fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<UnpaidPage, StoreFailed>> + Send;
 
     fn payouts(
         &self,
@@ -2076,6 +2139,15 @@ where
         self.store.payable().await
     }
 
+    async fn payable_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<(Vec<Payment>, i64), StoreFailed> {
+        let found = self.store.payable_after(after, limit).await?;
+        Ok((found, self.store.payable_count().await?))
+    }
+
     async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
         self.store.reviews(self.sweep.attempts).await
     }
@@ -2174,6 +2246,15 @@ where
         let unpaid = self.store.unpaid().await?;
         self.store.to_handle(self.payouts.processing_alert).await?;
         Ok(unpaid)
+    }
+
+    async fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<UnpaidPage, StoreFailed> {
+        Ok(UnpaidPage::of(self.unpaid().await?, reason, after, limit))
     }
 
     async fn payouts(

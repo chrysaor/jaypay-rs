@@ -22,7 +22,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],
   'unpaid-payments': [
-    () => payout.findUnpaidPayments(),
+    () => payout.findUnpaidPayments('', null),
     () => exportCsv(exportPaths.unpaidPayments),
     () => payout.settleAgain({ ...evidence, paymentId: 41 }),
   ],

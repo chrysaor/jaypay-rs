@@ -12,6 +12,8 @@
     "./form": "./src/form.ts",
     "./format": "./src/format.ts",
     "./pages": "./src/pages.ts",
+    "./QueuePager": "./src/QueuePager.tsx",
+    "./queueMark": "./src/queueMark.ts",
     "./theme.css": "./src/theme.css",
     "./trail": "./src/trail.ts",
     "./words": "./src/words.ts"
