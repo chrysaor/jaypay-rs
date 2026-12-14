@@ -139,6 +139,73 @@ impl Waiting {
 }
 
 #[tokio::test]
+async fn the_approvals_page_newest_first_before_the_approval_a_page_ended_on() {
+    let waiting = Waiting::of(200_000).await;
+    let (_, asked) = waiting.close_as(KIM, NOT_PAID).await;
+    let first = asked["approvalId"].as_i64().unwrap();
+    for copy in ["-2", "-3"] {
+        sqlx::query(
+            "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
+             SELECT action, subject || $2, amount, needed, why, requested_by, reason_code, reason, reference, detail, status \
+             FROM approval_request WHERE approval_id = $1",
+        )
+        .bind(first)
+        .bind(copy)
+        .execute(waiting.remittance.database.pool())
+        .await
+        .unwrap();
+    }
+    let page = |query: &'static str| {
+        let remittance = &waiting.remittance;
+        async move {
+            remittance
+                .send(remittance.client().get(format!(
+                    "{}/remittance/approvals{query}",
+                    remittance.service
+                )))
+                .await
+        }
+    };
+
+    let (code, newest) = page("?size=2").await;
+    assert_eq!(code, StatusCode::OK, "{newest}");
+    let ids = |body: &Value| {
+        body["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|approval| approval["approvalId"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&newest), vec![first + 2, first + 1], "{newest}");
+    assert_eq!(newest["nextBefore"], first + 1, "{newest}");
+    let (_, older) = waiting
+        .remittance
+        .send(waiting.remittance.client().get(format!(
+            "{}/remittance/approvals?size=2&before={}",
+            waiting.remittance.service,
+            first + 1
+        )))
+        .await;
+    assert_eq!(ids(&older), vec![first], "{older}");
+    assert_eq!(older["nextBefore"], Value::Null, "{older}");
+    let (whole_code, whole) = page("").await;
+    assert_eq!(whole_code, StatusCode::OK);
+    assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+    for refused in [
+        "?size=0",
+        "?before=0",
+        "?size=2&size=3",
+        "?status=WAITING&before=x",
+        "?after=1",
+    ] {
+        let (code, body) = page(refused).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
+        assert_eq!(body["error"], "INVALID_PAGE", "{refused} {body}");
+    }
+}
+
+#[tokio::test]
 async fn closing_a_transfer_at_the_bounds_of_the_tiers_asks_for_the_approvals_its_amount_needs() {
     for (amount, wanted, needed) in [
         (100_000, StatusCode::OK, None),

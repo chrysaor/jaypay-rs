@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const listRoute = 'GET /api/payment/settlement/approvals'
+const listRoute = 'GET /api/payment/settlement/approvals?size=50'
+
+function page(approvals: unknown[], nextBefore: number | null = null) {
+  return { approvals, nextBefore }
+}
 const approveRoute = 'POST /api/payment/settlement/approvals/7/approve'
 const asAdminRoute = 'POST /api/payment/settlement/approvals/9/approve-as-admin'
 const cancelRoute = 'POST /api/payment/settlement/approvals/7/cancel'
@@ -56,8 +60,26 @@ const large = {
 }
 
 describe('approvals of the settlement site', () => {
+  test('pages the requests older and newer and keeps the page in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [listRoute]: { body: page([waiting], 4) },
+      [`${listRoute}&before=4`]: { body: page([large]) },
+    })
+    renderApp('/approvals')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('row', { name: /payment:payout:5/ })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /payment:payout:6/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /payment:payout:5/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Newer' }))
+    expect(await screen.findByRole('row', { name: /payment:payout:5/ })).toBeInTheDocument()
+  })
+
   test('a settlement operator sees the open requests with what they need and decides nothing', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [listRoute]: { body: [waiting, large] } })
+    fakeRoutes({ ...signedInAs('settlement-operator'), [listRoute]: { body: page([waiting, large]) } })
     renderApp('/approvals')
 
     const row = within(await screen.findByRole('row', { name: /payment:payout:5/ }))
@@ -70,7 +92,7 @@ describe('approvals of the settlement site', () => {
   test('another settlement manager approves with a reason and the reference, and sees how the request ended', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [listRoute]: { body: [waiting] },
+      [listRoute]: { body: page([waiting]) },
       [approveRoute]: { body: { ...waiting, status: 'CARRIED_OUT', outcome: 'CLOSED_WITHOUT_THE_BANK' } },
     })
     renderApp('/approvals')
@@ -91,7 +113,7 @@ describe('approvals of the settlement site', () => {
   test('a settlement manager approves a large request as admin', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [listRoute]: { body: [large] },
+      [listRoute]: { body: page([large]) },
       [asAdminRoute]: { body: { ...large, status: 'CARRIED_OUT', outcome: 'CLOSED_AS_PAID' } },
     })
     renderApp('/approvals')
@@ -107,7 +129,7 @@ describe('approvals of the settlement site', () => {
   test('the settlement manager who asked only cancels the request', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [listRoute]: { body: [{ ...waiting, requestedBy: 'jay' }] },
+      [listRoute]: { body: page([{ ...waiting, requestedBy: 'jay' }]) },
       [cancelRoute]: { body: { ...waiting, status: 'CANCELLED' } },
     })
     renderApp('/approvals')
