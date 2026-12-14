@@ -74,7 +74,7 @@ export function BankBalance({ onDone }: { onDone: (message: string) => void }) {
       </p>
       <h3>Unresolved balance differences</h3>
       <ErrorNotice error={differences.error} />
-      {differences.data && open.length === 0 ? <p className="empty">The ledger and the balance of the bank agree.</p> : null}
+      {differences.data && open.length === 0 ? <p className="empty">{balanceTrail.before === null ? 'The ledger and the balance of the bank agree.' : 'No unresolved balance difference is left on this page. Newer pages may still hold some.'}</p> : null}
       {open.length > 0 ? (
         <table>
           <thead>

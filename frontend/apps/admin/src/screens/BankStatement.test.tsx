@@ -309,6 +309,22 @@ describe('the bank balance', () => {
 })
 
 describe('the lists of the bank statement', () => {
+  test('an older page left without a difference does not say that everything agrees', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [`${differencesRoute}?before=8`]: { body: { differences: [], nextBefore: null } },
+      [runsRoute]: { body: { runs: [run], nextBefore: null } },
+      [`${balanceDifferencesRoute}?before=6`]: { body: { differences: [], nextBefore: null } },
+      [comparisonsRoute]: { body: { comparisons: [comparison], nextBefore: null } },
+    })
+    renderApp('/bank-statement?differencesTrail=8&balanceTrail=6')
+
+    expect(await screen.findByText('No unresolved difference is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(await screen.findByText('No unresolved balance difference is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(screen.queryByText('The statements and the transfers agree.')).not.toBeInTheDocument()
+    expect(screen.queryByText('The ledger and the balance of the bank agree.')).not.toBeInTheDocument()
+  })
+
   test('each pages on its own from a cursor kept in the address', async () => {
     const received = fakeRoutes({
       ...signedInAs('VIEWER'),

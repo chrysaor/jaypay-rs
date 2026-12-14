@@ -93,7 +93,7 @@ export function BankStatement() {
       )}
       <h2>Unresolved differences</h2>
       <ErrorNotice error={differences.error} />
-      {differences.data && open.length === 0 ? <p className="empty">The statements and the transfers agree.</p> : null}
+      {differences.data && open.length === 0 ? <p className="empty">{differencesTrail.before === null ? 'The statements and the transfers agree.' : 'No unresolved difference is left on this page. Newer pages may still hold some.'}</p> : null}
       {open.length > 0 ? (
         <table>
           <thead>
