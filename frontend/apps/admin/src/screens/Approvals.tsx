@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { approvalWhys, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
@@ -148,17 +150,19 @@ function Decide({
 
 function Place({ place }: { place: ApprovalPlace }) {
   const { editMembers } = useAccess()
+  const trail = useTrail(`${place}Trail`)
   const approvals = useQuery({
-    queryKey: ['approvals', place],
-    queryFn: () => findApprovals(place),
+    queryKey: ['approvals', place, trail.before],
+    queryFn: () => findApprovals(place, trail.before),
+    placeholderData: (previous) => previous,
   })
-  const rows = approvals.data ?? []
+  const rows = approvals.data?.approvals ?? []
   const { label } = approvalPlaces[place]
   return (
     <section aria-label={label}>
       <h3>{label}</h3>
       <ErrorNotice error={approvals.error} />
-      {approvals.data?.length === 0 ? (
+      {approvals.data?.approvals.length === 0 ? (
         <p className="empty">No request waits.</p>
       ) : null}
       {rows.length > 0 ? (
@@ -218,6 +222,7 @@ function Place({ place }: { place: ApprovalPlace }) {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={approvals.data?.nextBefore} busy={approvals.isFetching} label={`Pages of the ${place} approvals`} />
     </section>
   )
 }

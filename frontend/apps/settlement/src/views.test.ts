@@ -45,7 +45,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.liftPayoutStop({ ...evidence, merchantId: '1009001' }),
   ],
   approvals: [
-    () => approval.findApprovals(),
+    () => approval.findApprovals(null),
     () => exportCsv(exportPaths.approvals),
     ...approval.approvalDecisions.map((decision) => () => approval.decideApproval({ ...evidence, approvalId: 3, decision })),
   ],

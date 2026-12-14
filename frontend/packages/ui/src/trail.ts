@@ -9,6 +9,10 @@ export function beforeOf(before: number | null) {
   return before === null ? '' : `?before=${String(before)}`
 }
 
+export function pageQuery(before: number | null) {
+  return before === null ? '?size=50' : `?size=50&before=${String(before)}`
+}
+
 export function useTrail(name = 'trail') {
   const [params, setParams] = useSearchParams()
   const trail = trailOf(params.get(name))

@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { approvalWhys, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { decideApproval, findApprovals, neededLabels, type Approval, type ApprovalDecision } from '../api/approval'
 import { exportPaths } from '../api/export'
@@ -52,8 +54,13 @@ function Decide({ approval }: { approval: Approval }) {
 
 export function Approvals() {
   const { acts } = useAccess()
-  const approvals = useQuery({ queryKey: ['approvals'], queryFn: findApprovals })
-  const rows = approvals.data ?? []
+  const trail = useTrail()
+  const approvals = useQuery({
+    queryKey: ['approvals', trail.before],
+    queryFn: () => findApprovals(trail.before),
+    placeholderData: (previous) => previous,
+  })
+  const rows = approvals.data?.approvals ?? []
   return (
     <>
       <h1>Approvals</h1>
@@ -66,7 +73,7 @@ export function Approvals() {
       </p>
       <ExportMenu what="the open requests" path={exportPaths.approvals} />
       <ErrorNotice error={approvals.error} />
-      {approvals.data?.length === 0 ? <p className="empty">No request waits.</p> : null}
+      {approvals.data?.approvals.length === 0 ? <p className="empty">No request waits.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -122,6 +129,7 @@ export function Approvals() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={approvals.data?.nextBefore} busy={approvals.isFetching} label="Pages of the approvals" />
     </>
   )
 }
