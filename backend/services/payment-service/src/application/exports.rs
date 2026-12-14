@@ -204,7 +204,10 @@ where
     }
 
     async fn schedule_changes_to_export(&self) -> Result<Bounded<ScheduleChange>, StoreFailed> {
-        let rows = self.store.schedule_changes(ONE_MORE_THAN_THE_LIMIT).await?;
+        let rows = self
+            .store
+            .schedule_changes(None, ONE_MORE_THAN_THE_LIMIT)
+            .await?;
         self.counted(rows, Selected::ScheduleChanges).await
     }
 

@@ -292,3 +292,50 @@ async fn an_operator_reconciles_again_while_the_schedule_is_not_due() {
     let (_, after) = service.get(SCHEDULE).await;
     assert_ne!(after["checkedAt"], before["checkedAt"], "{after}");
 }
+
+fn reasons(page: &Value) -> Vec<&str> {
+    page["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["reason"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_changes_of_the_schedule_page_newest_first_before_a_mark_that_tells_changes_of_the_same_time_apart()
+ {
+    let service = Payment::start().await;
+    sqlx::raw_sql(
+        "INSERT INTO merchant_reconciliation_schedule_change \
+             (every_seconds_before, every_seconds_after, reason_code, reason, staff, changed_at) VALUES \
+         (3600, 600, 'OTHER', 'first', 'manager-kim', '2026-12-01T00:00:00Z'), \
+         (600, 900, 'OTHER', 'second', 'manager-kim', '2026-12-02T00:00:00Z'), \
+         (900, 1200, 'OTHER', 'third', 'manager-kim', '2026-12-02T00:00:00Z')",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    let changes = format!("{SCHEDULE}/changes");
+
+    let (status, first) = service.get(&format!("{changes}?size=2")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(reasons(&first), ["third", "second"]);
+    let mark = first["nextBefore"].as_str().unwrap().to_owned();
+    let (_, second) = service
+        .get(&format!(
+            "{changes}?size=2&before={}",
+            mark.replace('+', "%2B")
+        ))
+        .await;
+    assert_eq!(reasons(&second), ["first"]);
+    assert_eq!(second["nextBefore"], Value::Null);
+
+    for refused in ["size=0", "before=x", "size=1&size=2", "after=1"] {
+        let (status, answer) = service.get(&format!("{changes}?{refused}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(answer["error"], "INVALID_PAGE", "{refused}");
+    }
+    let (_, whole) = service.get(&changes).await;
+    assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+}

@@ -6,7 +6,7 @@ import { renderApp, signedInAs } from '../test/render'
 
 const scheduleRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule'
 const changeScheduleRoute = 'PUT /api/payment/settlement/merchant-reconciliation/schedule'
-const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes'
+const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes?size=50'
 
 const schedule = {
   everySeconds: 3600,
@@ -29,7 +29,7 @@ describe('the reconciliation schedule', () => {
     fakeRoutes({
       ...signedInAs('settlement-viewer'),
       [scheduleRoute]: { body: schedule },
-      [scheduleChangesRoute]: { body: [scheduleChange] },
+      [scheduleChangesRoute]: { body: { changes: [scheduleChange], nextBefore: null } },
     })
     renderApp('/reconciliation-schedule')
 
@@ -45,7 +45,7 @@ describe('the reconciliation schedule', () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
       [scheduleRoute]: { body: schedule },
-      [scheduleChangesRoute]: { body: [] },
+      [scheduleChangesRoute]: { body: { changes: [], nextBefore: null } },
       [changeScheduleRoute]: { body: { ...schedule, everySeconds: 600, changedAt: '2026-12-07T01:30:00.000Z' } },
     })
     renderApp('/reconciliation-schedule')
@@ -75,5 +75,27 @@ describe('the reconciliation schedule', () => {
       reason: 'Mismatches must show sooner',
       reference: 'CASE-9',
     })
+  })
+
+  test('the changes of the schedule page newest first and the page stays in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-viewer'),
+      [scheduleRoute]: { body: schedule },
+      [scheduleChangesRoute]: { body: { changes: [scheduleChange], nextBefore: '1765067400000000.7' } },
+      [`${scheduleChangesRoute}&before=1765067400000000.7`]: {
+        body: { changes: [{ ...scheduleChange, staff: 'operator-lee' }], nextBefore: null },
+      },
+    })
+    renderApp('/reconciliation-schedule')
+    const user = userEvent.setup()
+
+    await screen.findByRole('row', { name: /operator-kim/ })
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+
+    expect(await screen.findByRole('row', { name: /operator-lee/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /operator-kim/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Newest' }))
+    expect(await screen.findByRole('row', { name: /operator-kim/ })).toBeInTheDocument()
   })
 })

@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useMarkTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   changeReconcileSchedule,
@@ -116,10 +118,13 @@ export function ReconciliationSchedule() {
     queryKey: ['reconcile-schedule'],
     queryFn: findReconcileSchedule,
   })
+  const trail = useMarkTrail()
   const changes = useQuery({
-    queryKey: ['reconcile-schedule', 'changes'],
-    queryFn: findReconcileScheduleChanges,
+    queryKey: ['reconcile-schedule', 'changes', trail.before],
+    queryFn: () => findReconcileScheduleChanges(trail.before),
+    placeholderData: keepPreviousData,
   })
+  const rows = changes.data?.changes ?? []
   return (
     <>
       <h1>Reconciliation schedule</h1>
@@ -146,8 +151,12 @@ export function ReconciliationSchedule() {
       <h2>Changes of the schedule</h2>
       <ExportMenu what="the changes of the schedule" path={exportPaths.scheduleChanges} />
       <ErrorNotice error={changes.error} />
-      {changes.data?.length === 0 ? <p className="empty">The schedule has not been changed.</p> : null}
-      {changes.data && changes.data.length > 0 ? (
+      {changes.data && rows.length === 0 ? (
+        <p className="empty">
+          {trail.page > 1 ? 'No change is left on this page.' : 'The schedule has not been changed.'}
+        </p>
+      ) : null}
+      {rows.length > 0 ? (
         <table>
           <thead>
             <tr>
@@ -161,7 +170,7 @@ export function ReconciliationSchedule() {
             </tr>
           </thead>
           <tbody>
-            {changes.data.map((change) => (
+            {rows.map((change) => (
               <tr key={`${change.changedAt} ${String(change.everySecondsAfter)}`}>
                 <td>{formatDateTime(change.changedAt)}</td>
                 <td>{change.staff}</td>
@@ -175,6 +184,7 @@ export function ReconciliationSchedule() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} />
     </>
   )
 }
