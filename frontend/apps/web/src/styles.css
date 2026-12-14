@@ -1,22 +1,19 @@
 :root {
-  --ink: #102a43;
-  --ink-soft: #486581;
-  --muted: #829ab1;
-  --line: #d9e2ec;
-  --surface: #ffffff;
-  --canvas: #f0f4f8;
+  --brand-soft: #edf2ff;
+  --brand-ring: #bac8ff;
   --brand: #3b5bdb;
   --brand-dark: #2f4ac0;
-  --ok: #2b8a3e;
-  --ok-soft: #ebfbee;
-  --warn: #e67700;
-  --warn-soft: #fff4e6;
-  --danger: #c92a2a;
-  --danger-soft: #fff5f5;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: var(--ink);
-  background: var(--canvas);
-  line-height: 1.5;
+  --on-brand: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: #91a7ff;
+    --brand-dark: #bac8ff;
+    --brand-soft: #1b2448;
+    --brand-ring: #4c6ef5;
+    --on-brand: #0d1117;
+  }
 }
 
 * {
@@ -92,7 +89,7 @@ a {
 }
 
 .topbar nav a.active {
-  background: #edf2ff;
+  background: var(--brand-soft);
   color: var(--brand);
 }
 
@@ -124,7 +121,7 @@ a {
   border-radius: 16px;
   padding: 24px;
   margin-bottom: 20px;
-  box-shadow: 0 1px 2px rgb(16 42 67 / 6%);
+  box-shadow: 0 1px 2px var(--shadow);
 }
 
 .amount {
@@ -167,7 +164,7 @@ input {
 }
 
 input:focus {
-  outline: 2px solid #bac8ff;
+  outline: 2px solid var(--brand-ring);
   border-color: var(--brand);
 }
 
@@ -203,7 +200,7 @@ button,
 .primary {
   background: var(--brand);
   border-color: var(--brand);
-  color: #fff;
+  color: var(--on-brand);
 }
 
 .primary:hover {
@@ -387,7 +384,7 @@ select {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(160deg, #edf2ff 0%, var(--canvas) 60%);
+  background: linear-gradient(160deg, var(--brand-soft) 0%, var(--canvas) 60%);
 }
 
 .auth-card {
@@ -397,7 +394,7 @@ select {
   border: 1px solid var(--line);
   border-radius: 20px;
   padding: 32px;
-  box-shadow: 0 8px 24px rgb(16 42 67 / 8%);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .auth-card h1 {

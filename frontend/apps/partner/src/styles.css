@@ -1,21 +1,17 @@
 :root {
-  --ink: #102a43;
-  --ink-soft: #486581;
-  --muted: #829ab1;
-  --line: #d9e2ec;
-  --surface: #ffffff;
-  --canvas: #f0f4f3;
   --brand: #0b7285;
   --brand-dark: #095c6b;
   --brand-soft: #e3fafc;
-  --warn: #e67700;
-  --warn-soft: #fff4e6;
-  --danger: #c92a2a;
-  --danger-soft: #fff5f5;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: var(--ink);
-  background: var(--canvas);
-  line-height: 1.5;
+  --on-brand: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: #66d9e8;
+    --brand-dark: #99e9f2;
+    --brand-soft: #0c2d33;
+    --on-brand: #0d1117;
+  }
 }
 
 * {
@@ -106,7 +102,7 @@ button {
   width: 100%;
   background: var(--brand);
   border-color: var(--brand);
-  color: #fff;
+  color: var(--on-brand);
 }
 
 .primary:hover {
@@ -196,7 +192,7 @@ button {
   border-top: 4px solid var(--brand);
   border-radius: 12px;
   padding: 32px;
-  box-shadow: 0 8px 24px rgb(16 42 67 / 8%);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .auth-card h1 {

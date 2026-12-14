@@ -1,28 +1,5 @@
 :root {
-  --ink: #1f2933;
-  --ink-soft: #52606d;
-  --muted: #7b8794;
-  --line: #e4e7eb;
-  --surface: #ffffff;
-  --canvas: #f5f7fa;
-  --side: #1f2933;
-  --side-ink: #cbd2d9;
-  --accent: #0f766e;
-  --accent-dark: #115e59;
-  --accent-soft: #f0fdfa;
-  --ok: #2b8a3e;
-  --ok-soft: #ebfbee;
-  --warn: #b35c00;
-  --warn-soft: #fff4e6;
-  --off: #616e7c;
-  --off-soft: #eef0f2;
-  --danger: #c92a2a;
-  --danger-soft: #fff5f5;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 15px;
-  color: var(--ink);
-  background: var(--canvas);
-  line-height: 1.5;
 }
 
 * {
@@ -44,7 +21,7 @@ h2 {
 }
 
 a {
-  color: var(--accent);
+  color: var(--link);
 }
 
 .console {
@@ -62,7 +39,7 @@ a {
 .brand {
   display: block;
   padding: 0 12px 20px;
-  color: #fff;
+  color: var(--side-strong);
   font-weight: 800;
   font-size: 18px;
   text-decoration: none;
@@ -70,7 +47,7 @@ a {
 
 .brand span {
   font-weight: 500;
-  color: #5eead4;
+  color: var(--side-accent);
 }
 
 .sidebar nav {
@@ -86,12 +63,12 @@ a {
 }
 
 .sidebar nav a:hover {
-  background: rgb(255 255 255 / 6%);
+  background: var(--side-hover);
 }
 
 .sidebar nav a.active {
-  background: rgb(255 255 255 / 12%);
-  color: #fff;
+  background: var(--side-active);
+  color: var(--side-strong);
   font-weight: 600;
 }
 
@@ -199,7 +176,7 @@ button {
 .primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .primary:hover {
@@ -233,7 +210,7 @@ th {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
-  background: #fafbfc;
+  background: var(--surface-head);
 }
 
 tbody tr:last-child td {
@@ -413,11 +390,11 @@ tr[aria-current='true'] td {
   gap: 2px;
   margin-top: 24px;
   padding: 16px 12px 0;
-  border-top: 1px solid rgb(255 255 255 / 12%);
+  border-top: 1px solid var(--side-active);
 }
 
 .staff-name {
-  color: #fff;
+  color: var(--side-strong);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -431,7 +408,11 @@ tr[aria-current='true'] td {
   padding: 0;
   border: none;
   background: none;
-  color: #5eead4;
+  color: var(--link);
+}
+
+.staff .link-button {
+  color: var(--side-accent);
 }
 
 .link-button:hover {
@@ -481,7 +462,7 @@ tr[aria-current='true'] td {
 }
 
 .auth-card .brand span {
-  color: var(--accent);
+  color: var(--link);
 }
 
 .auth-card .stack {
@@ -502,10 +483,17 @@ tr.clickable:hover td {
 
 .pager {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
   margin-top: 12px;
   color: var(--ink-soft);
+}
+
+.pager-range {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .member-layout {

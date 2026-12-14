@@ -57,7 +57,7 @@ describe('unpaid payments', () => {
     await user.click(screen.getByRole('button', { name: 'Next' }))
     expect(screen.getByRole('row', { name: /#42/ })).toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Reason'), 'PAYOUT_UNCONFIRMED')
-    expect(screen.getByText('Page 1 of 1')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
     expect(screen.getByRole('row', { name: /#42/ })).toBeInTheDocument()
     expect(screen.queryByRole('row', { name: /#100/ })).not.toBeInTheDocument()
   })

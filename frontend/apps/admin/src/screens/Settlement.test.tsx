@@ -139,12 +139,16 @@ describe('settlement', () => {
     const pages = within(await screen.findByRole('navigation', { name: 'Pages' }))
     expect(pages.getByText('Page 1 of 2')).toBeInTheDocument()
     expect(pages.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(pages.getByRole('button', { name: 'First' })).toBeDisabled()
+    expect(pages.getByText('Rows 1–20 of 25')).toBeInTheDocument()
     expect(paymentRows()).toHaveLength(20)
 
     await user.click(pages.getByRole('button', { name: 'Next' }))
 
     expect(await pages.findByText('Page 2 of 2')).toBeInTheDocument()
     expect(pages.getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(pages.getByRole('button', { name: 'Last' })).toBeDisabled()
+    expect(pages.getByText('Rows 21–25 of 25')).toBeInTheDocument()
     expect(listed()).toEqual(['#120', '#121', '#122', '#123', '#124'])
     expect(screen.getByText(/25 payments awaiting settlement/)).toBeInTheDocument()
 
@@ -152,6 +156,30 @@ describe('settlement', () => {
 
     expect(await pages.findByText('Page 1 of 2')).toBeInTheDocument()
     expect(paymentRows()).toHaveLength(20)
+  })
+
+  test('the first and the last buttons jump to the ends of a long list', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(65) } })
+    const user = renderApp('/settlement?page=2')
+
+    const pages = within(await screen.findByRole('navigation', { name: 'Pages' }))
+    await user.click(pages.getByRole('button', { name: 'Last' }))
+
+    expect(await pages.findByText('Page 4 of 4')).toBeInTheDocument()
+    expect(pages.getByText('Rows 61–65 of 65')).toBeInTheDocument()
+
+    await user.click(pages.getByRole('button', { name: 'First' }))
+
+    expect(await pages.findByText('Page 1 of 4')).toBeInTheDocument()
+  })
+
+  test('one page of payments needs no pager', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(20) } })
+    renderApp('/settlement')
+
+    expect(await screen.findByText(/20 payments awaiting settlement/)).toBeInTheDocument()
+    expect(paymentRows()).toHaveLength(20)
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
   })
 
   test('a new search returns to the first page', async () => {

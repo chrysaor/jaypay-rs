@@ -10,6 +10,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The admin console, the settlement site, the customer site with the merchant console, the partner test site and the developer site follow the light or the dark theme of the reader's system and share one set of colours. The pager of a list moves to its first and its last page as well and says which rows of how many it shows ([#583](https://github.com/chrysaor/jaypay-rs/issues/583))
 - wallet-service signs in to PostgreSQL as the user `wallet`, which owns the database `wallet` and may sign in to no other service's database, with the new secret `WALLET_DATABASE_PASSWORD`. `make up` generates it; a cluster needs it in its secrets file before `make cluster-up`, or in the secret of AWS Secrets Manager of an environment with a `secrets` directory, and the release `databases` of an environment whose PostgreSQL is outside the cluster takes it in its `secretEnv`. No role but its owner and the roles granted it may sign in to a service's database any more ([#579](https://github.com/chrysaor/jaypay-rs/issues/579))
 - CI caches the Cargo build of the backend and runs the backend tests in four jobs, with money-service in one of its own, so a pull request waits less for them ([#606](https://github.com/chrysaor/jaypay-rs/issues/606))
 

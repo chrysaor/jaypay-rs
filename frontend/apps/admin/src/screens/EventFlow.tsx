@@ -17,8 +17,8 @@ import {
   type FlowType,
   type Outcome,
 } from '../api/eventFlow'
-import { Pager, PastLastPage } from '../Pager'
-import { pageCount, pageOf, rowsOfPage } from '../pages'
+import { Pager, PastLastPage } from '@jaypay/ui/Pager'
+import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
 
 const outcomes: Record<Outcome, { label: string; tone: 'warn' | 'ok' | 'danger' }> = {
   IN_PROGRESS: { label: 'In progress', tone: 'warn' },
@@ -126,7 +126,6 @@ export function EventFlow() {
   })
   const wanted = q.toLowerCase()
   const found = (flows.data ?? []).filter((flow) => flow.flowId.toLowerCase().includes(wanted) || flow.membershipId === q)
-  const pages = pageCount(found.length)
   const shown = rowsOfPage(found, page)
   const open = (nextPage: number) => {
     setParams(searchOf({ ...view, page: nextPage }, selection))
@@ -186,7 +185,7 @@ export function EventFlow() {
             <p className="empty">{type || status ? 'No flows match these filters.' : 'No flows have started yet.'}</p>
           ) : null}
           {flows.data?.length && found.length === 0 ? <p className="empty">No flow matches this search.</p> : null}
-          {found.length > 0 && shown.length === 0 ? <PastLastPage page={page} pages={pages} onOpen={open} /> : null}
+          {found.length > 0 && shown.length === 0 ? <PastLastPage page={page} total={found.length} onOpen={open} /> : null}
           {shown.length > 0 ? (
             <>
               <table>
@@ -222,7 +221,7 @@ export function EventFlow() {
                   })}
                 </tbody>
               </table>
-              <Pager page={page} pages={pages} onOpen={open} />
+              <Pager page={page} total={found.length} onOpen={open} />
             </>
           ) : null}
         </div>
