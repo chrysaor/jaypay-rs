@@ -728,6 +728,15 @@ impl Money {
             .await
             .unwrap();
     }
+
+    pub async fn execute_with(&self, sql: &'static str, id: uuid::Uuid, seconds_ago: f64) {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(seconds_ago)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
 }
 
 pub fn change_body(request_id: &str, member: &str, amount: &str) -> String {

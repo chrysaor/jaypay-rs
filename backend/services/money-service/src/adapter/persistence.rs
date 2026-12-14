@@ -24,12 +24,11 @@ use crate::{
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
-        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
-        LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting,
-        Reconciliation, RegisteredAccount, ReservedMismatch, Review, ReviewAction, ReviewState,
-        SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
-        WalletMismatch,
+        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line,
+        MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+        MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting, Reconciliation,
+        RegisteredAccount, ReservedMismatch, Review, ReviewAction, ReviewState, SetAsideMessage,
+        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -124,6 +123,24 @@ impl TryFrom<ChangeRow> for WalletChange {
     }
 }
 
+macro_rules! late_deadline {
+    () => {
+        "failed_at IS NOT NULL OR LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1)"
+    };
+}
+
+#[derive(FromRow)]
+struct LateDeadlineRow {
+    id: Uuid,
+    kind: String,
+    payload: Value,
+    attempts: i32,
+    last_error: Option<String>,
+    failed: bool,
+    since: OffsetDateTime,
+    late: f64,
+}
+
 #[derive(FromRow)]
 struct LateOutboxRow {
     message_id: Uuid,
@@ -132,7 +149,19 @@ struct LateOutboxRow {
     payload: Value,
     attempts: i32,
     last_error: Option<String>,
+    published_at: OffsetDateTime,
     waited: f64,
+}
+
+#[derive(FromRow)]
+struct SetAsideRow {
+    message_id: Uuid,
+    request_id: String,
+    membership_id: String,
+    attempts: i32,
+    last_error: Option<String>,
+    set_aside_at: OffsetDateTime,
+    age: f64,
 }
 
 #[derive(FromRow)]
@@ -553,78 +582,147 @@ impl Store for PgMoney {
         .map_err(failed)
     }
 
-    async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
+    async fn late_deadlines(
+        &self,
+        longer_than: Duration,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateDeadline>, i64), StoreFailed> {
         let pool = self.database.pool();
-        let deadlines = outlast::deadline::late(pool, longer_than, shown)
-            .await
-            .map_err(failed)?;
-        let messages: Vec<LateOutboxRow> = sqlx::query_as(
-            "SELECT message_id, key, kind, payload, attempts, last_error, \
-                    extract(epoch FROM now() - published_at)::float8 AS waited \
-             FROM outlast_outbox \
-             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
-             ORDER BY published_at, id LIMIT $3",
+        let total: i64 = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM outlast_deadline WHERE ",
+            late_deadline!()
+        ))
+        .bind(longer_than.as_secs_f64())
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+        let (since, id) = after.unzip();
+        let rows: Vec<LateDeadlineRow> = sqlx::query_as(concat!(
+            "SELECT id, kind, payload, attempts, last_error, failed_at IS NOT NULL AS failed, \
+                    LEAST(first_due_at, due_at) AS since, \
+                    extract(epoch FROM now() - LEAST(first_due_at, due_at))::float8 AS late \
+             FROM outlast_deadline WHERE (",
+            late_deadline!(),
+            ") AND ($2::timestamptz IS NULL OR (LEAST(first_due_at, due_at), id) > ($2, $3)) \
+             ORDER BY LEAST(first_due_at, due_at), id LIMIT $4"
+        ))
+        .bind(longer_than.as_secs_f64())
+        .bind(since)
+        .bind(id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let deadlines = rows
+            .into_iter()
+            .map(|row| LateDeadline {
+                deadline_id: row.id.to_string(),
+                request_id: row.payload.as_str().map(str::to_owned),
+                kind: row.kind,
+                attempts: row.attempts.unsigned_abs(),
+                last_error: row.last_error,
+                late: Duration::from_secs_f64(row.late.max(0.0)),
+                failed: row.failed,
+                since: row.since,
+            })
+            .collect();
+        Ok((deadlines, total))
+    }
+
+    async fn late_messages(
+        &self,
+        longer_than: Duration,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateMessage>, i64), StoreFailed> {
+        let pool = self.database.pool();
+        let total: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outlast_outbox \
+             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2",
         )
         .bind(longer_than.as_secs_f64())
         .bind(ENTRY_POSTED_KIND)
-        .bind(i64::from(shown))
-        .fetch_all(pool)
+        .fetch_one(pool)
         .await
         .map_err(failed)?;
-        let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
-            "SELECT message_id, request_id, membership_id, attempts, last_error, \
-                    extract(epoch FROM now() - set_aside_at)::float8 \
-             FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL \
-             ORDER BY set_aside_at, message_id LIMIT $1",
+        let (since, id) = after.unzip();
+        let rows: Vec<LateOutboxRow> = sqlx::query_as(
+            "SELECT message_id, key, kind, payload, attempts, last_error, published_at, \
+                    extract(epoch FROM now() - published_at)::float8 AS waited \
+             FROM outlast_outbox \
+             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
+             AND ($3::timestamptz IS NULL OR (published_at, message_id) > ($3, $4)) \
+             ORDER BY published_at, message_id LIMIT $5",
         )
-        .bind(i64::from(shown))
+        .bind(longer_than.as_secs_f64())
+        .bind(ENTRY_POSTED_KIND)
+        .bind(since)
+        .bind(id)
+        .bind(limit)
         .fetch_all(pool)
         .await
         .map_err(failed)?;
-        Ok(LateWork {
-            set_aside: set_aside
-                .into_iter()
-                .map(
-                    |(id, request_id, membership_id, attempts, last_error, age)| SetAsideMessage {
-                        message_id: id.to_string(),
-                        request_id,
-                        membership_id,
-                        attempts: attempts.unsigned_abs(),
-                        last_error,
-                        set_aside: Duration::from_secs_f64(age.max(0.0)),
-                    },
-                )
-                .collect(),
-            deadlines: deadlines
-                .into_iter()
-                .map(|deadline| LateDeadline {
-                    deadline_id: deadline.id.0.to_string(),
-                    request_id: deadline.payload.as_str().map(str::to_owned),
-                    kind: deadline.kind,
-                    attempts: deadline.attempts,
-                    last_error: deadline.last_error,
-                    late: deadline.late,
-                    failed: deadline.failed,
-                })
-                .collect(),
-            messages: messages
-                .into_iter()
-                .map(|row| LateMessage {
-                    message_id: row.message_id.to_string(),
-                    request_id: if row.kind == WALLET_RECHARGED {
-                        serde_json::from_value::<WalletRecharged>(row.payload)
-                            .ok()
-                            .map(|recharged| recharged.recharging_request_id)
-                    } else {
-                        Some(row.key)
-                    },
-                    kind: row.kind,
-                    attempts: row.attempts.unsigned_abs(),
-                    last_error: row.last_error,
-                    waited: Duration::from_secs_f64(row.waited.max(0.0)),
-                })
-                .collect(),
-        })
+        let messages = rows
+            .into_iter()
+            .map(|row| LateMessage {
+                message_id: row.message_id.to_string(),
+                request_id: if row.kind == WALLET_RECHARGED {
+                    serde_json::from_value::<WalletRecharged>(row.payload)
+                        .ok()
+                        .map(|recharged| recharged.recharging_request_id)
+                } else {
+                    Some(row.key)
+                },
+                kind: row.kind,
+                attempts: row.attempts.unsigned_abs(),
+                last_error: row.last_error,
+                waited: Duration::from_secs_f64(row.waited.max(0.0)),
+                since: row.published_at,
+            })
+            .collect();
+        Ok((messages, total))
+    }
+
+    async fn set_aside_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<SetAsideMessage>, i64), StoreFailed> {
+        let pool = self.database.pool();
+        let total: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+        let (since, id) = after.unzip();
+        let rows: Vec<SetAsideRow> = sqlx::query_as(
+            "SELECT message_id, request_id, membership_id, attempts, last_error, set_aside_at, \
+                    extract(epoch FROM now() - set_aside_at)::float8 AS age \
+             FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL \
+             AND ($1::timestamptz IS NULL OR (set_aside_at, message_id) > ($1, $2)) \
+             ORDER BY set_aside_at, message_id LIMIT $3",
+        )
+        .bind(since)
+        .bind(id)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+        let set_aside = rows
+            .into_iter()
+            .map(|row| SetAsideMessage {
+                message_id: row.message_id.to_string(),
+                request_id: row.request_id,
+                membership_id: row.membership_id,
+                attempts: row.attempts.unsigned_abs(),
+                last_error: row.last_error,
+                set_aside: Duration::from_secs_f64(row.age.max(0.0)),
+                since: row.set_aside_at,
+            })
+            .collect();
+        Ok((set_aside, total))
     }
 
     async fn top_ups(

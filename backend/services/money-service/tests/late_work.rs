@@ -675,3 +675,99 @@ async fn setting_aside_and_sending_again_are_refused_when_they_would_lose_or_rep
     assert_eq!(stack.waiting_message().await, call);
     assert_eq!(stack.actions().await, Vec::new());
 }
+
+async fn late_rows(stack: &Stack) -> [Vec<String>; 3] {
+    let mut lists = [Vec::new(), Vec::new(), Vec::new()];
+    for seconds_ago in [300.0, 100.0, 100.0] {
+        let id = uuid::Uuid::new_v4();
+        stack
+            .money
+            .execute_with(
+                "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at, attempts, failed_at) \
+                 VALUES ($1, 'recharge-timeout', '\"late-request\"', date_trunc('second', now()) - make_interval(secs => $2), \
+                 date_trunc('second', now()) - make_interval(secs => $2), 10, now())",
+                id,
+                seconds_ago,
+            )
+            .await;
+        lists[0].push(id.to_string());
+        let id = uuid::Uuid::new_v4();
+        stack
+            .money
+            .execute_with(
+                "INSERT INTO outlast_outbox (message_id, key, kind, payload, available_at, published_at) \
+                 VALUES ($1, 'late-request', 'bank-charge', '{}', now() + interval '1 day', \
+                 date_trunc('second', now()) - make_interval(secs => $2))",
+                id,
+                seconds_ago,
+            )
+            .await;
+        lists[1].push(id.to_string());
+        let id = uuid::Uuid::new_v4();
+        stack
+            .money
+            .execute_with(
+                "INSERT INTO wallet_recharged_set_aside (message_id, request_id, membership_id, payload, attempts, set_aside_at) \
+                 VALUES ($1, 'late-request', '7', '{}', 3, date_trunc('second', now()) - make_interval(secs => $2))",
+                id,
+                seconds_ago,
+            )
+            .await;
+        lists[2].push(id.to_string());
+    }
+    for list in &mut lists {
+        list[1..].sort();
+    }
+    lists
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_list_of_late_work_pages_oldest_first_after_a_mark_that_tells_rows_of_the_same_time_apart()
+ {
+    let stack = Stack::start().await;
+    let lists = late_rows(&stack).await;
+    let parts = [
+        ("deadlines", "deadlines", "deadlineId"),
+        ("messages", "messages", "messageId"),
+        ("set-aside", "setAside", "messageId"),
+    ];
+
+    for ((path, field, id), expected) in parts.into_iter().zip(&lists) {
+        let listed = |body: &Value| {
+            body[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row[id].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (code, first) = stack
+            .money
+            .get(&format!("/money/late-work/{path}?size=2"))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{path} {first}");
+        let mark = first["nextAfter"].as_str().unwrap().to_owned();
+        let (_, second) = stack
+            .money
+            .get(&format!("/money/late-work/{path}?size=2&after={mark}"))
+            .await;
+
+        assert_eq!(listed(&first), expected[..2], "{path} {first}");
+        assert_eq!(first["total"], 3, "{path} {first}");
+        assert_eq!(listed(&second), expected[2..], "{path} {second}");
+        assert_eq!(second["nextAfter"], Value::Null, "{path} {second}");
+        for refused in ["?size=0", "?after=x", "?size=2&size=3", "?before=1"] {
+            let (code, body) = stack
+                .money
+                .get(&format!("/money/late-work/{path}{refused}"))
+                .await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{path}{refused} {body}");
+            assert_eq!(
+                body["error"], "INVALID_QUEUE_PAGE",
+                "{path}{refused} {body}"
+            );
+        }
+    }
+    let (deadlines, messages) = stack.late_work().await;
+    assert_eq!((deadlines.len(), messages.len()), (3, 3));
+}
