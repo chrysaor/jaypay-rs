@@ -4,7 +4,8 @@ import type { Remittance } from '@jaypay/api/remittance'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { withoutGaps } from '@jaypay/ui/timeline'
+import { TimelinePager } from '@jaypay/ui/TimelinePager'
+import { useTimeline } from '@jaypay/ui/timeline'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
@@ -140,28 +141,38 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
   })
   const sources = [topUps, remittances, payments]
   const loading = sources.some((source) => source.isPending)
-  const busy = sources.some((source) => source.isFetchingNextPage)
-  const timeline = withoutGaps(
-    [
-      { rows: (topUps.data?.pages.flatMap((page) => page.topUps) ?? []).map(topUpEntry), more: topUps.hasNextPage },
-      {
-        rows: (remittances.data?.pages.flatMap((page) => page.remittances) ?? []).map((remittance) =>
-          remittanceEntry(remittance, membershipId),
-        ),
-        more: remittances.hasNextPage,
-      },
-      { rows: (payments.data?.pages.flatMap((page) => page.payments) ?? []).map(paymentEntry), more: payments.hasNextPage },
-    ],
+  const timeline = useTimeline(
+    loading
+      ? []
+      : [
+          {
+            rows: (topUps.data?.pages ?? []).map((page) => page.topUps.map(topUpEntry)),
+            more: topUps.hasNextPage,
+            fetchMore: topUps.fetchNextPage,
+            fetching: topUps.isFetchingNextPage,
+          },
+          {
+            rows: (remittances.data?.pages ?? []).map((page) =>
+              page.remittances.map((remittance) => remittanceEntry(remittance, membershipId)),
+            ),
+            more: remittances.hasNextPage,
+            fetchMore: remittances.fetchNextPage,
+            fetching: remittances.isFetchingNextPage,
+          },
+          {
+            rows: (payments.data?.pages ?? []).map((page) => page.payments.map(paymentEntry)),
+            more: payments.hasNextPage,
+            fetchMore: payments.fetchNextPage,
+            fetching: payments.isFetchingNextPage,
+          },
+        ],
     timeOf,
   )
   const entries = timeline.shown
-  const showOlder = () => {
-    for (const index of timeline.older) void sources[index]?.fetchNextPage()
-  }
   const failed = sources.some((source) => source.isError)
   return (
     <Card title="History">
-      <p className="muted">The top-ups, remittances and payments, newest first, 50 of each at a time. Open a request to follow its steps.</p>
+      <p className="muted">The top-ups, remittances and payments, newest first, a page at a time. Open a request to follow its steps.</p>
       {sources.map((source, index) => (
         <ErrorNotice key={index} error={source.error} />
       ))}
@@ -202,11 +213,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
           </table>
         </div>
       ) : null}
-      {timeline.older.length > 0 ? (
-        <button type="button" onClick={showOlder} disabled={busy}>
-          Show older
-        </button>
-      ) : null}
+      <TimelinePager timeline={timeline} label="Pages of the history" />
     </Card>
   )
 }

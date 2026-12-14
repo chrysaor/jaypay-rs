@@ -4,7 +4,8 @@ import type { Remittance } from '@jaypay/api/remittance'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { withoutGaps } from '@jaypay/ui/timeline'
+import { TimelinePager } from '@jaypay/ui/TimelinePager'
+import { useTimeline } from '@jaypay/ui/timeline'
 import { useInfiniteQuery, useQueries } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { findMerchantsWith } from '../api/members'
@@ -164,36 +165,38 @@ export function History() {
   })
   const sources = [topUps, remittances, payments]
   const loading = sources.some((source) => source.isPending)
-  const busy = sources.some((source) => source.isFetchingNextPage)
-  const timeline = withoutGaps<Activity>(
+  const timeline = useTimeline<Activity>(
     loading
       ? []
       : [
           {
-            rows: (topUps.data?.pages.flatMap((page) => page.topUps) ?? []).map(
-              (topUp): Activity => ({ kind: 'top-up', at: topUp.requestedAt, topUp }),
+            rows: (topUps.data?.pages ?? []).map((page) =>
+              page.topUps.map((topUp): Activity => ({ kind: 'top-up', at: topUp.requestedAt, topUp })),
             ),
             more: topUps.hasNextPage,
+            fetchMore: topUps.fetchNextPage,
+            fetching: topUps.isFetchingNextPage,
           },
           {
-            rows: (remittances.data?.pages.flatMap((page) => page.remittances) ?? []).map(
-              (remittance): Activity => ({ kind: 'remittance', at: remittance.requestedAt, remittance }),
+            rows: (remittances.data?.pages ?? []).map((page) =>
+              page.remittances.map((remittance): Activity => ({ kind: 'remittance', at: remittance.requestedAt, remittance })),
             ),
             more: remittances.hasNextPage,
+            fetchMore: remittances.fetchNextPage,
+            fetching: remittances.isFetchingNextPage,
           },
           {
-            rows: (payments.data?.pages.flatMap((page) => page.payments) ?? []).map(
-              (payment): Activity => ({ kind: 'payment', at: payment.requestedAt, payment }),
+            rows: (payments.data?.pages ?? []).map((page) =>
+              page.payments.map((payment): Activity => ({ kind: 'payment', at: payment.requestedAt, payment })),
             ),
             more: payments.hasNextPage,
+            fetchMore: payments.fetchNextPage,
+            fetching: payments.isFetchingNextPage,
           },
         ],
     timeOf,
   )
   const activities = timeline.shown
-  const showOlder = () => {
-    for (const index of timeline.older) void sources[index]?.fetchNextPage()
-  }
   const nameOf = useMemberNames(otherMembers(membershipId, activities))
   const shownMerchants = [
     ...new Set(activities.flatMap((activity) => (activity.kind === 'payment' ? [activity.payment.franchiseId] : []))),
@@ -237,11 +240,7 @@ export function History() {
             ))}
           </ul>
         ) : null}
-        {timeline.older.length > 0 ? (
-          <button type="button" onClick={showOlder} disabled={busy}>
-            Show older
-          </button>
-        ) : null}
+        <TimelinePager timeline={timeline} label="Pages of your history" />
       </Card>
     </>
   )

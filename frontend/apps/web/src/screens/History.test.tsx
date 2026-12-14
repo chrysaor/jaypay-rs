@@ -245,14 +245,19 @@ describe('history', () => {
     ])
   })
 
-  test('shows the history down to where every list has been read, and reads on from the list that ends first', async () => {
+  test('pages the history older and newer without leaving out what lies between the lists', async () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
       [topUpsRoute]: {
         body: topUpPage([topUp({ requestId: 't-1', requestedAt: minutesBefore(1) }), topUp({ requestId: 't-3', requestedAt: minutesBefore(3) })], 'mark-3'),
       },
-      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp({ requestId: 't-4', requestedAt: minutesBefore(4) })]) },
+      [`${topUpsRoute}&before=mark-3`]: {
+        body: topUpPage([
+          topUp({ requestId: 't-3b', amount: 7000, requestedAt: minutesBefore(3) }),
+          topUp({ requestId: 't-4', requestedAt: minutesBefore(4) }),
+        ]),
+      },
       [remittancesRoute]: {
         body: remittancePage([
           remittance({ remittanceId: 'r-2', requestedAt: minutesBefore(2) }),
@@ -266,13 +271,20 @@ describe('history', () => {
 
     const history = await region('Your history')
     await waitFor(() => {
-      expect(history.getAllByRole('listitem')).toHaveLength(3)
+      expect(history.getAllByRole('listitem')).toHaveLength(2)
+    })
+    expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Older' }))
+    expect(await history.findByText('Sent to member 9')).toBeInTheDocument()
+    expect(history.getAllByRole('listitem')).toHaveLength(4)
+    expect(history.getAllByRole('listitem').map((item) => item.querySelector('.history-amount')?.textContent)).toContain('+₩7,000')
+    expect(history.getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Newer' }))
+    await waitFor(() => {
+      expect(history.getAllByRole('listitem')).toHaveLength(2)
     })
     expect(history.queryByText('Sent to member 9')).not.toBeInTheDocument()
-    await user.click(history.getByRole('button', { name: 'Show older' }))
-    expect(await history.findByText('Sent to member 9')).toBeInTheDocument()
-    expect(history.getAllByRole('listitem')).toHaveLength(5)
-    expect(history.queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument()
+    expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
   })
 
   test('names a member without a name by the member id', async () => {

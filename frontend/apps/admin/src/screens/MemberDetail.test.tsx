@@ -276,7 +276,7 @@ describe('member detail', () => {
     expect(jsonBody(requests.find((r) => r.url === '/api/money/money/member-money'))).toEqual({ targetMembershipIds: ['1'] })
   })
 
-  test('reads the history on from the list that ends first and shows nothing past where every list has been read', async () => {
+  test('pages the history older and newer from the list that ends first', async () => {
     const topUp = (requestId: string, requestedAt: string) => ({ requestId, amount: 1000, status: 'SUCCEEDED', requestedAt })
     const paid = {
       paymentId: 10,
@@ -307,13 +307,17 @@ describe('member detail', () => {
     const user = userEvent.setup()
 
     const history = await region('History')
-    expect(await history.findByRole('link', { name: 't-3' })).toBeInTheDocument()
-    expect(history.queryByRole('link', { name: 'pay-5' })).not.toBeInTheDocument()
-    await user.click(history.getByRole('button', { name: 'Show older' }))
+    const requests = () => history.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[5]?.textContent)
+    expect(await history.findByRole('link', { name: 'pay-2' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
+    expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Older' }))
     expect(await history.findByRole('link', { name: 'pay-5' })).toBeInTheDocument()
-    const requests = history.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[5]?.textContent)
-    expect(requests).toEqual(['t-1', 'pay-2', 't-3', 't-4', 'pay-5'])
-    expect(history.queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument()
+    expect(requests()).toEqual(['t-3', 't-4', 'pay-5'])
+    expect(history.getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Newer' }))
+    expect(await history.findByRole('link', { name: 't-1' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
   })
 
   test('lists the top-ups, remittances and payments newest first, each with its flow and the other member', async () => {
