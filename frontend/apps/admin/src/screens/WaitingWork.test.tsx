@@ -263,4 +263,29 @@ describe('waiting work', () => {
     expect(waiting.queryByRole('link', { name: 'Open top-up r-03' })).not.toBeInTheDocument()
     expect(waiting.getByText('12 rows wait in all. The oldest are listed here, and every row is in its section below.')).toBeInTheDocument()
   })
+
+  test('opening a pending account from a later page of its section goes back to the oldest page, where the account is', async () => {
+    const account = (membershipId: string, minute: number) => ({
+      membershipId,
+      name: 'Park',
+      pendingSince: new Date(Date.UTC(2026, 11, 6, 0, minute)).toISOString(),
+      checks: 1,
+      givenUp: false,
+    })
+    const mark = '1764979260000000.22'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...nothingWaits,
+      [pendingRoute]: { body: { pendingAccounts: [account('21', 0), account('22', 1)], nextAfter: mark, total: 3 } },
+      [`${pendingRoute}&after=${mark}`]: { body: { pendingAccounts: [account('23', 2)], nextAfter: null, total: 3 } },
+    })
+    const user = renderApp(`/reviews?pendingAfter=${mark}`)
+
+    const waiting = await region('Waiting work')
+    const pending = () => within(document.getElementById('waiting-pending-accounts')?.closest('section') ?? document.body)
+    expect(await pending().findByRole('row', { name: /23/ })).toBeInTheDocument()
+    await user.click(await waiting.findByRole('link', { name: 'Open pending account 21' }))
+    expect(await pending().findByRole('row', { name: /21/ })).toBeInTheDocument()
+    expect(pending().queryByRole('row', { name: /23/ })).not.toBeInTheDocument()
+  })
 })

@@ -7,6 +7,7 @@ import { findLateWork } from '../api/lateWork'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
 import { findOpenDirectTopUps, findReviews } from '../api/review'
 import { Paged } from './Paged'
+import { useQueueMark } from './queueMark'
 import { sections, topUpStates } from './waiting'
 
 type Work = {
@@ -39,6 +40,7 @@ export function WaitingWork() {
     queryFn: findPaymentReviews,
   })
   const lateWork = useQuery({ queryKey: ['late-work'], queryFn: findLateWork })
+  const pendingMark = useQueueMark('pendingAfter')
   const pendingAccounts = useQuery({
     queryKey: ['pending-accounts', null],
     queryFn: () => findPendingAccounts(null),
@@ -166,7 +168,13 @@ export function WaitingWork() {
                       <td>{formatDateTime(work.since)}</td>
                       <td>{work.kind}</td>
                       <td>
-                        <a href={`#${work.section}`} aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}>
+                        <a
+                          href={`#${work.section}`}
+                          aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}
+                          onClick={() => {
+                            if (work.section === sections.pendingAccounts && pendingMark.after !== null) pendingMark.move(null)
+                          }}
+                        >
                           {work.id}
                         </a>
                       </td>
