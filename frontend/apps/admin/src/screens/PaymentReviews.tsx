@@ -1,7 +1,9 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { closePaymentReview, findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
@@ -119,8 +121,14 @@ function Actions({ review }: { review: PaymentReview }) {
 
 export function PaymentReviews() {
   const { editMembers } = useAccess()
-  const reviews = useQuery({ queryKey: ['payment-reviews'], queryFn: findPaymentReviews })
-  const rows = reviews.data ?? []
+  const mark = useQueueMark('paymentAfter')
+  const reviews = useQuery({
+    queryKey: ['payment-reviews', mark.after],
+    queryFn: () => findPaymentReviews(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = reviews.data?.reviews ?? []
+  const total = reviews.data?.total ?? 0
   return (
     <section aria-labelledby={sections.payments}>
       <h2 id={sections.payments}>Payments</h2>
@@ -132,7 +140,9 @@ export function PaymentReviews() {
         here. Every try and every close is recorded with its reason code, reason and reference.
       </p>
       <ErrorNotice error={reviews.error} />
-      {reviews.data?.length === 0 ? <p className="empty">No payment needs review.</p> : null}
+      {total === 1 ? <p className="muted">1 payment waits for review.</p> : null}
+      {total > 1 ? <p className="muted">{total} payments wait for review, the oldest first.</p> : null}
+      {reviews.data?.total === 0 ? <p className="empty">No payment needs review.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -169,6 +179,7 @@ export function PaymentReviews() {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the payments to review" />
     </section>
   )
 }

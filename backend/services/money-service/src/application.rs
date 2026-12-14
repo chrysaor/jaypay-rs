@@ -358,7 +358,13 @@ pub trait Store: Send + Sync {
         shown: i64,
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
-    fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+    fn reviews(
+        &self,
+        after: Option<(OffsetDateTime, String)>,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn reviews_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn late_work(
         &self,
@@ -1465,7 +1471,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     }
 
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
-        self.store.reviews().await
+        self.store.reviews(None, None).await
+    }
+
+    pub async fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, String)>,
+        limit: i64,
+    ) -> Result<(Vec<Review>, i64), StoreFailed> {
+        let found = self.store.reviews(after, Some(limit)).await?;
+        Ok((found, self.store.reviews_count().await?))
     }
 
     pub async fn late_work(&self) -> Result<LateWork, StoreFailed> {

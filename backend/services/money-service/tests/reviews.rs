@@ -573,3 +573,89 @@ async fn a_charge_the_bank_still_processes_when_asked_fails_and_is_rolled_back_a
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
     assert_eq!(stack.reviews().await.len(), 0);
 }
+
+fn rows_of(listed: &Value) -> Vec<(String, String)> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|review| {
+            (
+                review["requestId"].as_str().unwrap().to_owned(),
+                review["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_top_ups_to_review_page_oldest_first_after_a_mark_that_tells_a_deadline_from_its_top_up()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let first = new_request_id();
+    let second = new_request_id();
+    let third = new_request_id();
+    for (request_id, status, minute) in [
+        (&first, "ROLLBACK_UNCONFIRMED", 0),
+        (&second, "ROLLBACK_UNCONFIRMED", 1),
+        (&third, "CHARGE_REFUSED_BUT_MOVED", 1),
+    ] {
+        money
+            .execute(&format!(
+                "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at, review_needed_at) \
+                 VALUES ('{request_id}', {member}, 'INCREASE', 700, '{status}', now(), \
+                 timestamptz '2026-12-06 00:00:00+00' + interval '{minute} minutes')"
+            ))
+            .await;
+    }
+    money
+        .execute(&format!(
+            "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
+             VALUES (gen_random_uuid(), 'durably-saga:recharge', '\"{first}\"', now(), now(), \
+             timestamptz '2026-12-06 00:01:00+00')"
+        ))
+        .await;
+
+    let (status, every) = money.get("/money/reviews").await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    let every = rows_of(&every);
+    assert_eq!(every.len(), 4, "{every:?}");
+    assert_eq!(every[0], (first.clone(), "ROLLBACK_UNCONFIRMED".to_owned()));
+
+    let (status, page) = money.get("/money/reviews?size=2").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 4, "{page}");
+    let mut paged = rows_of(&page["reviews"]);
+    let mark = page["nextAfter"]
+        .as_str()
+        .expect("a mark after a full page")
+        .to_owned();
+    let (_, rest) = money
+        .get(&format!(
+            "/money/reviews?size=2&after={}",
+            urlencoding(&mark)
+        ))
+        .await;
+    assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
+    assert_eq!(rest["total"], 4, "{rest}");
+    paged.extend(rows_of(&rest["reviews"]));
+    assert_eq!(paged, every);
+
+    for wrong in ["size=0", "size=201", "after=x", "after=1.", "before=5"] {
+        let (status, body) = money.get(&format!("/money/reviews?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
+    }
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}

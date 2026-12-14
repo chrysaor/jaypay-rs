@@ -2,7 +2,9 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { bankAnswers, bankRefusalOf, refundRefusals, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import {
@@ -219,11 +221,14 @@ function BankAnswer({ review }: { review: RemittanceReview }) {
 
 export function RemittanceReviews() {
   const { editMembers } = useAccess()
+  const mark = useQueueMark('remittanceAfter')
   const reviews = useQuery({
-    queryKey: ['remittance-reviews'],
-    queryFn: findRemittanceReviews,
+    queryKey: ['remittance-reviews', mark.after],
+    queryFn: () => findRemittanceReviews(mark.after),
+    placeholderData: keepPreviousData,
   })
-  const rows = reviews.data ?? []
+  const rows = reviews.data?.reviews ?? []
+  const total = reviews.data?.total ?? 0
   return (
     <section aria-labelledby={sections.remittances}>
       <h2 id={sections.remittances}>Remittances</h2>
@@ -247,7 +252,9 @@ export function RemittanceReviews() {
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
-      {reviews.data?.length === 0 ? <p className="empty">No remittance needs review.</p> : null}
+      {total === 1 ? <p className="muted">1 remittance waits for review.</p> : null}
+      {total > 1 ? <p className="muted">{total} remittances wait for review, the oldest first.</p> : null}
+      {reviews.data?.total === 0 ? <p className="empty">No remittance needs review.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -288,6 +295,7 @@ export function RemittanceReviews() {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the remittances to review" />
     </section>
   )
 }

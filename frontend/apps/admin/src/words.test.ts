@@ -24,8 +24,8 @@ function valuesOf(field: string) {
 }
 
 const fields: [string, Words][] = [
-  ['[].refundRefusal', refundRefusals],
-  ['[].bankAnswer', bankAnswers],
+  ['reviews[].refundRefusal', refundRefusals],
+  ['reviews[].bankAnswer', bankAnswers],
   ['refusalCode', bankRefusals],
   ['refunds[].approvalReason', refundApprovalReasons],
   ['refunds[].refusalReason', refundRefusalReasons],

@@ -99,6 +99,24 @@ macro_rules! refunded_but_paid {
     };
 }
 
+macro_rules! to_review {
+    () => {
+        concat!(
+            given_up!(),
+            " OR ",
+            processing_too_long!(),
+            " OR ",
+            unreached_too_long!(),
+            " OR ",
+            mismatch_unconfirmed!(),
+            " OR ",
+            refunded_but_paid!(),
+            " OR ",
+            refund_refused!()
+        )
+    };
+}
+
 fn unfinished() -> Vec<&'static str> {
     Status::UNFINISHED
         .iter()
@@ -393,6 +411,31 @@ impl Remittances for PgRemittances {
     }
 
     async fn reviews(&self, sweep: SweepPolicy) -> Result<Vec<Review>, StoreFailed> {
+        self.reviews_after(sweep, None, None).await
+    }
+
+    async fn reviews_count(&self, sweep: SweepPolicy) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM remittance WHERE ",
+            to_review!()
+        ))
+        .bind(unfinished())
+        .bind(sweep.attempts)
+        .bind(sweep.bank_processing_review_after.as_secs_f64())
+        .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
+        .bind(ReviewActionKind::AcknowledgeRefundedButPaid.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
+    async fn reviews_after(
+        &self,
+        sweep: SweepPolicy,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Review>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows = sqlx::query(concat!(
             "SELECT ",
@@ -411,25 +454,19 @@ impl Remittances for PgRemittances {
             " THEN 'BANK_STILL_PROCESSING' WHEN ",
             unreached_too_long!(),
             " THEN 'BANK_NOT_REACHED' ELSE 'SWEEP_GAVE_UP' END AS review_reason \
-             FROM remittance WHERE ",
-            given_up!(),
-            " OR ",
-            processing_too_long!(),
-            " OR ",
-            unreached_too_long!(),
-            " OR ",
-            mismatch_unconfirmed!(),
-            " OR ",
-            refunded_but_paid!(),
-            " OR ",
-            refund_refused!(),
-            " ORDER BY requested_at, remittance_id"
+             FROM remittance WHERE (",
+            to_review!(),
+            ") AND ($6::timestamptz IS NULL OR (requested_at, remittance_id) > ($6, $7)) \
+             ORDER BY requested_at, remittance_id LIMIT $8"
         ))
         .bind(unfinished())
         .bind(sweep.attempts)
         .bind(sweep.bank_processing_review_after.as_secs_f64())
         .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
         .bind(ReviewActionKind::AcknowledgeRefundedButPaid.as_str())
+        .bind(after.map(|(since, _)| since))
+        .bind(after.map(|(_, id)| id))
+        .bind(limit)
         .fetch_all(&mut *connection)
         .await
         .map_err(failed)?;

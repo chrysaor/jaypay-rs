@@ -368,6 +368,16 @@ pub trait Payments {
         attempts: i32,
     ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
+    fn reviews_after(
+        &self,
+        attempts: i32,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn reviews_count(&self, attempts: i32)
+    -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
     fn note_retry(
         &self,
         id: i64,
@@ -959,6 +969,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     ) -> impl Future<Output = Result<(Vec<Payment>, i64), StoreFailed>> + Send;
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<Swept>, i64), StoreFailed>> + Send;
 
     fn retry_review(
         &self,
@@ -2150,6 +2166,18 @@ where
 
     async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
         self.store.reviews(self.sweep.attempts).await
+    }
+
+    async fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<(Vec<Swept>, i64), StoreFailed> {
+        let found = self
+            .store
+            .reviews_after(self.sweep.attempts, after, limit)
+            .await?;
+        Ok((found, self.store.reviews_count(self.sweep.attempts).await?))
     }
 
     async fn retry_review(&self, id: i64, reason: Reason) -> Result<Payment, ReviewRefused> {

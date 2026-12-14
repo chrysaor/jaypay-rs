@@ -4,13 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
 const topUps = {
-  'GET /api/money/money/reviews': { body: [] },
+  'GET /api/money/money/reviews?size=50': { body: queued([]) },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
-  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
-const listRoute = 'GET /api/remittance/remittance/reviews'
+const listRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'
 const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
 const confirmRoute = 'POST /api/remittance/remittance/reviews/id-1/confirm-bank-mismatch'
@@ -90,7 +94,7 @@ describe('remittance reviews', () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...topUps,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
     })
     renderApp('/reviews')
 
@@ -103,7 +107,7 @@ describe('remittance reviews', () => {
   })
 
   test('says when no remittance needs review', async () => {
-    fakeRoutes({ ...signedInAs(), ...topUps, [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...topUps, [listRoute]: { body: queued([]) } })
     renderApp('/reviews')
 
     expect(await screen.findByText('No remittance needs review.')).toBeInTheDocument()
@@ -113,7 +117,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [refundRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED' },
       },
@@ -143,7 +147,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...topUps,
-      [listRoute]: { body: [{ ...review, state: 'REQUESTED' }] },
+      [listRoute]: { body: queued([{ ...review, state: 'REQUESTED' }]) },
       [retryRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED' },
       },
@@ -168,7 +172,7 @@ describe('remittance reviews', () => {
       ...signedInAs('VIEWER'),
       ...topUps,
       [listRoute]: {
-        body: [
+        body: queued([
           { ...mismatch, remittanceId: 'id-2', requestId: 'rm-2' },
           {
             ...review,
@@ -177,7 +181,7 @@ describe('remittance reviews', () => {
             bankAnswer: 'STILL_PROCESSING',
             bankProcessingSince: '2026-12-06T01:00:00.000Z',
           },
-        ],
+        ]),
       },
     })
     renderApp('/reviews')
@@ -196,7 +200,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [mismatch] },
+      [listRoute]: { body: queued([mismatch]) },
       [confirmRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED' },
       },
@@ -227,12 +231,12 @@ describe('remittance reviews', () => {
       ...signedInAs('OPERATOR'),
       ...topUps,
       [listRoute]: {
-        body: [
+        body: queued([
           { ...notReached, remittanceId: 'id-2', requestId: 'rm-2' },
           { ...notReached, remittanceId: 'id-3', requestId: 'rm-3', reviewReason: 'BANK_STILL_PROCESSING' },
           review,
           { ...mismatch, remittanceId: 'id-4', requestId: 'rm-4' },
-        ],
+        ]),
       },
     })
     renderApp('/reviews')
@@ -261,7 +265,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [notReached] },
+      [listRoute]: { body: queued([notReached]) },
       [paidRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED', decidedBy: 'STAFF', bankAnswer: 'BANK_DID_NOT_ANSWER' },
       },
@@ -288,7 +292,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...topUps,
-      [listRoute]: { body: [{ ...notReached, reviewReason: 'BANK_STILL_PROCESSING' }] },
+      [listRoute]: { body: queued([{ ...notReached, reviewReason: 'BANK_STILL_PROCESSING' }]) },
       [notPaidRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED', decidedBy: 'BANK', bankAnswer: 'APPLIED' },
       },
@@ -310,7 +314,7 @@ describe('remittance reviews', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [notReached] },
+      [listRoute]: { body: queued([notReached]) },
       [notPaidRoute]: {
         status: 202,
         body: {
@@ -353,7 +357,7 @@ describe('remittance reviews', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [notReached] },
+      [listRoute]: { body: queued([notReached]) },
       [notPaidRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED', decidedBy: 'STAFF', outcome, bankAnswer: null },
       },
@@ -372,7 +376,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [refundedButPaid] },
+      [listRoute]: { body: queued([refundedButPaid]) },
       [acknowledgeRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED' },
       },
@@ -404,7 +408,7 @@ describe('remittance reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [refundRefused] },
+      [listRoute]: { body: queued([refundRefused]) },
       [closeRefusedRefundRoute]: {
         body: {
           remittanceId: 'id-1',
@@ -448,7 +452,7 @@ describe('remittance reviews', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...topUps,
-      [listRoute]: { body: [refundRefused] },
+      [listRoute]: { body: queued([refundRefused]) },
       [closeRefusedRefundRoute]: {
         body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED', decidedBy: 'LEDGER', outcome: 'LEDGER_REFUNDED', bankAnswer: null },
       },
@@ -463,5 +467,28 @@ describe('remittance reviews', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'The ledger took the refund now, so the sender has the money back and nothing was closed by hand. The remittance is now REFUNDED.',
     )
+  })
+
+  test('pages the remittances oldest first after the mark of the page before and back to the oldest', async () => {
+    const mark = '1764982800000000.0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...topUps,
+      [listRoute]: { body: { reviews: [review], nextAfter: mark, total: 2 } },
+      [`${listRoute}&after=${encodeURIComponent(mark)}`]: {
+        body: { reviews: [{ ...review, remittanceId: 'id-2', requestId: 'rm-2' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('row', { name: /rm-1/ })).toBeInTheDocument()
+    expect(screen.getByText('2 remittances wait for review, the oldest first.')).toBeInTheDocument()
+    const pages = screen.getByRole('navigation', { name: 'Pages of the remittances to review' })
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('row', { name: /rm-2/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /rm-1/ })).not.toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+    expect(await screen.findByRole('row', { name: /rm-1/ })).toBeInTheDocument()
   })
 })

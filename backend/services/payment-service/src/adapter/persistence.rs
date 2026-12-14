@@ -542,6 +542,17 @@ fn fee_rate(row: &PgRow) -> Result<FeeRate, StoreFailed> {
     FeeRate::new(i64::from(basis_points)).ok_or_else(|| unreadable("fee_rate_basis_points"))
 }
 
+fn swept(rows: &[PgRow]) -> Result<Vec<Swept>, StoreFailed> {
+    rows.iter()
+        .map(|row| {
+            Ok(Swept {
+                payment: payment(row)?,
+                attempt: row.try_get("sweep_attempts").map_err(failed)?,
+            })
+        })
+        .collect()
+}
+
 fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
     let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
     let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
@@ -1480,14 +1491,41 @@ impl Payments for PgStore {
                 .bind(attempts),
             )
             .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(Swept {
-                    payment: payment(row)?,
-                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
-                })
-            })
-            .collect()
+        swept(&rows)
+    }
+
+    async fn reviews_after(
+        &self,
+        attempts: i32,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<Swept>, StoreFailed> {
+        let rows = self
+            .rows(
+                sqlx::query(concat!(
+                    select_where!(
+                        "payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
+                         AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3))"
+                    ),
+                    " ORDER BY requested_at, payment_id LIMIT $4"
+                ))
+                .bind(attempts)
+                .bind(after.map(|(since, _)| since))
+                .bind(after.map(|(_, id)| id))
+                .bind(limit),
+            )
+            .await?;
+        swept(&rows)
+    }
+
+    async fn reviews_count(&self, attempts: i32) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1",
+        )
+        .bind(attempts)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
     }
 
     async fn note_retry(

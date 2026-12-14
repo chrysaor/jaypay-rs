@@ -75,7 +75,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   closeWaitingRecharge: () =>
     money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(null),
-  findReviews: () => review.findReviews(),
+  findReviews: () => review.findReviews(null),
   findLateWork: () => lateWork.findLateWork(),
   findStatementRuns: () => bankStatement.findStatementRuns(null),
   findStatementDifferences: () => bankStatement.findStatementDifferences(null),
@@ -115,7 +115,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: 'statement line 4',
     }),
-  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
+  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(null),
   actOnRemittanceReview: async () => {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
@@ -128,7 +128,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       .catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
-  findPaymentReviews: () => paymentReview.findPaymentReviews(),
+  findPaymentReviews: () => paymentReview.findPaymentReviews(null),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   closePaymentReview: () =>

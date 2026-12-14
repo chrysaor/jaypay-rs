@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
-const listRoute = 'GET /api/money/money/reviews'
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
+const listRoute = 'GET /api/money/money/reviews?size=50'
 const askRoute = 'POST /api/money/money/reviews/r-1/ask-again'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
@@ -33,14 +37,14 @@ const directTopUp = {
 
 const remittances = {
   [directRoute]: { body: [] },
-  'GET /api/remittance/remittance/reviews': { body: [] },
-  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
 describe('reviews', () => {
   test('lists the top-ups that need review with what the bank last said', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([review]) } })
     renderApp('/reviews')
 
     const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
@@ -52,7 +56,7 @@ describe('reviews', () => {
 
   test('names a top-up whose charge the bank refused although the money moved', async () => {
     const refused = { ...review, state: 'CHARGE_REFUSED_BUT_MOVED', attempts: 0, lastError: 'CHARGE_REFUSED_BUT_MOVED' }
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [refused] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([refused]) } })
     renderApp('/reviews')
 
     const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
@@ -60,14 +64,14 @@ describe('reviews', () => {
   })
 
   test('says when nothing needs review', async () => {
-    fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: queued([]) } })
     renderApp('/reviews')
 
     expect(await screen.findByText('Nothing needs review.')).toBeInTheDocument()
   })
 
   test('a viewer gets no action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([review]) } })
     renderApp('/reviews')
 
     await (await region('Top-ups')).findByRole('row', { name: /r-1/ })
@@ -79,7 +83,7 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...remittances,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [resolveRoute]: { body: { requestId: 'r-1', outcome: 'CHARGED' } },
     })
     renderApp('/reviews')
@@ -106,7 +110,7 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...remittances,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [askRoute]: { body: { requestId: 'r-1', outcome: 'UNCONFIRMED' } },
     })
     renderApp('/reviews')
@@ -124,7 +128,7 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...remittances,
-      [listRoute]: { body: [] },
+      [listRoute]: { body: queued([]) },
       [directRoute]: { body: [directTopUp] },
       [settleRoute]: { body: { requestId: 't-9', outcome: 'RECEIVED_BY_THE_BANK', amount: 900 } },
     })
@@ -151,7 +155,7 @@ describe('reviews', () => {
   })
 
   test('a viewer sees an open direct top-up without an action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [] }, [directRoute]: { body: [directTopUp] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([]) }, [directRoute]: { body: [directTopUp] } })
     renderApp('/reviews')
 
     await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ })
@@ -160,7 +164,7 @@ describe('reviews', () => {
 
   test('a top-up whose deadline failed is listed with that state and points at the deadline instead of the bank', async () => {
     const failed = { ...review, state: 'DEADLINE_FAILED', attempts: 10, lastError: 'The money store failed', deadlineId: 'd-2' }
-    fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: [failed] } })
+    fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: queued([failed]) } })
     renderApp('/reviews')
 
     const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
@@ -168,5 +172,29 @@ describe('reviews', () => {
     expect(row.getByText('The money store failed')).toBeInTheDocument()
     expect(row.getByText(/Run its deadline again under Late deadlines/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
+  })
+
+  test('pages the top-ups oldest first after the mark of the page before and back to the oldest', async () => {
+    const mark = '1764982800000000.r-1'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...remittances,
+      [listRoute]: { body: { reviews: [review], nextAfter: mark, total: 2 } },
+      [`${listRoute}&after=${encodeURIComponent(mark)}`]: {
+        body: { reviews: [{ ...review, requestId: 'r-2' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const topUps = within(await screen.findByRole('region', { name: 'Top-ups' }))
+    expect(await topUps.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
+    expect(topUps.getByText('2 top-ups wait for review, the oldest first.')).toBeInTheDocument()
+    const pages = topUps.getByRole('navigation', { name: 'Pages of the top-ups to review' })
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+    expect(await topUps.findByRole('row', { name: /r-2/ })).toBeInTheDocument()
+    expect(topUps.queryByRole('row', { name: /r-1/ })).not.toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+    expect(await topUps.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
   })
 })

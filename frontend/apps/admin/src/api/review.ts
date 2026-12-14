@@ -26,8 +26,11 @@ export type ReviewAction = {
   reference: string
 }
 
-export function findReviews() {
-  return call('money', '/money/reviews', z.array(reviewSchema))
+const reviewQueueSchema = z.object({ reviews: z.array(reviewSchema), nextAfter: z.string().nullable(), total: z.number() })
+
+export function findReviews(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('money', `/money/reviews?size=50${from}`, reviewQueueSchema)
 }
 
 export function actOnReview({ requestId, action, reasonCode, reason, reference }: ReviewAction) {
