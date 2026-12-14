@@ -96,6 +96,7 @@ pub trait RegionTotals: Send + Sync + 'static {
 
     fn waiting(
         &self,
+        after: Option<(OffsetDateTime, Uuid)>,
         at_most: i64,
     ) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
 
@@ -116,6 +117,12 @@ pub trait RegionTotalUseCases: Send + Sync + 'static {
     fn add_waiting(&self) -> impl Future<Output = Result<Round, StoreFailed>> + Send;
 
     fn waiting(&self) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
+
+    fn waiting_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        at_most: i64,
+    ) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
 
     fn close(
         &self,
@@ -203,7 +210,7 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
                 Err(reason) => self.totals.tried(recharge.message_id, reason).await?,
             }
         }
-        let still_waiting = self.totals.waiting(0).await?.count;
+        let still_waiting = self.totals.waiting(None, 0).await?.count;
         Ok(Round {
             added,
             still_waiting,
@@ -211,7 +218,15 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
     }
 
     async fn waiting(&self) -> Result<WaitingList, StoreFailed> {
-        self.totals.waiting(LISTED_AT_MOST).await
+        self.totals.waiting(None, LISTED_AT_MOST).await
+    }
+
+    async fn waiting_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        at_most: i64,
+    ) -> Result<WaitingList, StoreFailed> {
+        self.totals.waiting(after, at_most).await
     }
 
     async fn close(&self, message_id: Uuid, by: &ClosedBy) -> Result<Closing, StoreFailed> {
@@ -298,7 +313,7 @@ mod tests {
         }
 
         async fn due(&self, _at_most: i64) -> Result<Vec<Waiting>, StoreFailed> {
-            Ok(self.waiting(i64::MAX).await?.oldest)
+            Ok(self.waiting(None, i64::MAX).await?.oldest)
         }
 
         async fn tried(&self, message_id: Uuid, reason: NoAddress) -> Result<(), StoreFailed> {
@@ -311,7 +326,11 @@ mod tests {
             Ok(())
         }
 
-        async fn waiting(&self, at_most: i64) -> Result<WaitingList, StoreFailed> {
+        async fn waiting(
+            &self,
+            _after: Option<(OffsetDateTime, Uuid)>,
+            at_most: i64,
+        ) -> Result<WaitingList, StoreFailed> {
             let kept = self.kept.lock().unwrap();
             Ok(WaitingList {
                 count: i64::try_from(kept.len()).unwrap(),

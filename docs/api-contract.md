@@ -83,6 +83,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
+| money-service | GET | `/money/late-work/deadlines` |
+| money-service | GET | `/money/late-work/messages` |
+| money-service | GET | `/money/late-work/set-aside` |
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
@@ -700,41 +703,56 @@ Response body: `object`
 
 ### GET `/flows`
 
-`GET /flows` returns the 50 newest flows by start time, each with its status, member id, amount, start and last time, last step, failed step and step count. `?flowType=RECHARGE`, `REMITTANCE`, `PAYMENT` or `SETTLEMENT` keeps one type, and any other type answers 400 `INVALID_FLOW_TYPE`. `?status=IN_PROGRESS`, `SUCCEEDED` or `FAILED` keeps one status, and any other status answers 400 `INVALID_STATUS`. The two filters combine, and the type is checked first.
+`GET /flows` returns the 50 newest flows by start time, each with its status, member id, amount, start and last time, last step, failed step and step count. `?flowType=RECHARGE`, `REMITTANCE`, `PAYMENT` or `SETTLEMENT` keeps one type, and any other type answers 400 `INVALID_FLOW_TYPE`. `?status=IN_PROGRESS`, `SUCCEEDED` or `FAILED` keeps one status, and any other status answers 400 `INVALID_STATUS`. The two filters combine, and the type is checked first. `?q=` keeps the flows whose `flowId` holds the text, case ignored, or whose `membershipId` is the text.
+
+It pages newest first by start time and then by flow: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, an opaque mark of the start time and the flow of the last row, so flows that started at the same time page without a gap. It answers `flows` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the 50 newest that the filters and the search keep as a list, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
 
 Query parameters:
 
 | Name | Type | Required |
 | --- | --- | --- |
+| `before` | `string` | no |
 | `flowType` | `string` | no |
+| `q` | `string` | no |
+| `size` | `int32` | no |
 | `status` | `string` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].amount` | `int64` |
-| `[].failedStep` | `string` |
-| `[].flowId` | `string` |
-| `[].flowType` | `string` |
-| `[].lastStep` | `string` |
-| `[].membershipId` | `string` |
-| `[].startedAt` | `string` |
-| `[].status` | `string` |
-| `[].stepCount` | `int32` |
-| `[].updatedAt` | `string` |
+| `flows[].amount` | `int64` |
+| `flows[].failedStep` | `string` |
+| `flows[].flowId` | `string` |
+| `flows[].flowType` | `string` |
+| `flows[].lastStep` | `string` |
+| `flows[].membershipId` | `string` |
+| `flows[].startedAt` | `string` |
+| `flows[].status` | `string` |
+| `flows[].stepCount` | `int32` |
+| `flows[].updatedAt` | `string` |
+| `nextBefore` | `string` |
 
 ### GET `/flows/parked-records`
 
-The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+The Kafka records the reader of this service parked because their handler does not take them, and how many there are. A record leaves the list when it is processed again or closed.
+
+It pages as every queue of work does, by `parkedAt` and then by topic, partition and offset, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the record of the last row, so records parked at the same time page without a gap. It answers `records`, `nextAfter`, null on the last page, and `total`, the records of the whole queue. A record ended while staff page leaves the queue without moving the records after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the oldest 100 `records`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64` |
+| `nextAfter` | `string` |
 | `records` | `list of object` |
 | `records[].error` | `string` |
 | `records[].offset` | `int64` |
@@ -743,6 +761,7 @@ Response body:
 | `records[].topic` | `string` |
 | `records[].tries` | `int32`, how often the handler got the record |
 | `records[].value` | `string`, the value of the record as text |
+| `total` | `int64` |
 
 ### POST `/flows/parked-records/{topic}/{partition}/{offset}/close`
 
@@ -1078,13 +1097,22 @@ The total leaves out the top-ups that wait for the address of their member. `GET
 
 ### GET `/money/query/parked-records`
 
-The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+The Kafka records the reader of this service parked because their handler does not take them, and how many there are. A record leaves the list when it is processed again or closed.
+
+It pages as every queue of work does, by `parkedAt` and then by topic, partition and offset, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the record of the last row, so records parked at the same time page without a gap. It answers `records`, `nextAfter`, null on the last page, and `total`, the records of the whole queue. A record ended while staff page leaves the queue without moving the records after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the oldest 100 `records`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64` |
+| `nextAfter` | `string` |
 | `records` | `list of object` |
 | `records[].error` | `string` |
 | `records[].offset` | `int64` |
@@ -1093,6 +1121,7 @@ Response body:
 | `records[].topic` | `string` |
 | `records[].tries` | `int32`, how often the handler got the record |
 | `records[].value` | `string`, the value of the record as text |
+| `total` | `int64` |
 
 ### POST `/money/query/parked-records/{topic}/{partition}/{offset}/close`
 
@@ -1128,7 +1157,16 @@ Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF
 
 ### GET `/money/query/recharges-waiting-for-address`
 
-Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first, at most 100.
+Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first.
+
+It pages as every queue of work does, by `waitingSince` and then by `messageId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the `messageId` of the last row, so top-ups that started to wait at the same time page without a gap. It answers `recharges`, `nextAfter`, null on the last page, and `total`, every top-up that waits. A top-up added or closed while staff page leaves the queue without moving the top-ups after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets `count` and the first 100 `recharges`, the answer before paging, until the next release removes it ([#628](https://github.com/chrysaor/jaypay-rs/issues/628)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
@@ -1136,7 +1174,8 @@ Response body:
 
 | Field | Type |
 | --- | --- |
-| `count` | `int64`, every top-up that waits, also past the first 100 |
+| `nextAfter` | `string` |
+| `total` | `int64`, every top-up that waits |
 | `recharges[].messageId` | `string` |
 | `recharges[].rechargingRequestId` | `string` |
 | `recharges[].membershipId` | `string` |
@@ -1565,7 +1604,7 @@ Response body: `object`
 
 ### GET `/money/late-work`
 
-`GET /money/late-work` answers `{"deadlines":[…],"messages":[…],"setAside":[…]}`: the rows of `outlast_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `outlast_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A fact of the ledger, `ledger-entry-posted`, is not listed: no person cancels one, and the alert `OutboxMessageWaits` shows one that waits. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. `setAside` lists every row of `wallet_recharged_set_aside` that was not sent again, the oldest first and at most 100, each with `messageId`, the id the message was first published with, `requestId`, `membershipId`, `attempts` and `lastError` as they were when it was set aside, `setAsideAt` and `ageSeconds`. The admin console routes it for every staff role.
+`GET /money/late-work` answers `{"deadlines":[…],"messages":[…],"setAside":[…]}`: the rows of `outlast_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `outlast_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. The three lists page apart under `GET /money/late-work/deadlines`, `/messages` and `/set-aside`, and the admin console reads those; `GET /money/late-work` stays for the admin console of the release before until [#628](https://github.com/chrysaor/jaypay-rs/issues/628). A fact of the ledger, `ledger-entry-posted`, is not listed: no person cancels one, and the alert `OutboxMessageWaits` shows one that waits. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. `setAside` lists every row of `wallet_recharged_set_aside` that was not sent again, the oldest first and at most 100, each with `messageId`, the id the message was first published with, `requestId`, `membershipId`, `attempts` and `lastError` as they were when it was set aside, `setAsideAt` and `ageSeconds`. The admin console routes it for every staff role.
 
 Request body: none
 
@@ -1595,6 +1634,88 @@ Response body: `object`
 | `setAside[].messageId` | `string` |
 | `setAside[].requestId` | `string` |
 | `setAside[].setAsideAt` | `instant` |
+
+### GET `/money/late-work/deadlines`
+
+`GET /money/late-work/deadlines` answers `{"deadlines":[…],"nextAfter":…,"total":…}`: the late deadlines of `GET /money/late-work`, with the same fields, each first due more than 60 seconds ago or failed. It pages as every queue of work does, by `dueAt` and then `deadlineId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `nextAfter`, null on the last page, and `total`, the rows of the whole list. A row handled while staff page leaves the list without moving the rows after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. The admin console routes it for every staff role.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlines[].ageSeconds` | `int64` |
+| `deadlines[].attempts` | `int32` |
+| `deadlines[].deadlineId` | `string` |
+| `deadlines[].dueAt` | `instant` |
+| `deadlines[].failed` | `boolean` |
+| `deadlines[].kind` | `string` |
+| `deadlines[].lastError` | `string` |
+| `deadlines[].requestId` | `string` |
+| `nextAfter` | `string` |
+| `total` | `int64` |
+
+### GET `/money/late-work/messages`
+
+`GET /money/late-work/messages` answers `{"messages":[…],"nextAfter":…,"total":…}`: the waiting messages of `GET /money/late-work`, with the same fields. It pages as every queue of work does, by `publishedAt` and then `messageId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `nextAfter`, null on the last page, and `total`, the rows of the whole list. A row handled while staff page leaves the list without moving the rows after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. The admin console routes it for every staff role.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messages[].ageSeconds` | `int64` |
+| `messages[].attempts` | `int32` |
+| `messages[].kind` | `string` |
+| `messages[].lastError` | `string` |
+| `messages[].messageId` | `string` |
+| `messages[].publishedAt` | `instant` |
+| `messages[].requestId` | `string` |
+| `nextAfter` | `string` |
+| `total` | `int64` |
+
+### GET `/money/late-work/set-aside`
+
+`GET /money/late-work/set-aside` answers `{"setAside":[…],"nextAfter":…,"total":…}`: the set aside messages of `GET /money/late-work`, with the same fields. It pages as every queue of work does, by `setAsideAt` and then `messageId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `nextAfter`, null on the last page, and `total`, the rows of the whole list. A row handled while staff page leaves the list without moving the rows after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. The admin console routes it for every staff role.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string` |
+| `setAside[].ageSeconds` | `int64` |
+| `setAside[].attempts` | `int32` |
+| `setAside[].lastError` | `string` |
+| `setAside[].membershipId` | `string` |
+| `setAside[].messageId` | `string` |
+| `setAside[].requestId` | `string` |
+| `setAside[].setAsideAt` | `instant` |
+| `total` | `int64` |
 
 ### GET `/money/reviews`
 

@@ -71,12 +71,14 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   revokeApiKey: () => merchant.revokeApiKey({ merchantId: '12', keyId: 3, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
-  findWaitingRecharges: () => money.findWaitingRecharges(),
+  findWaitingRecharges: () => money.findWaitingRecharges(null),
   closeWaitingRecharge: () =>
     money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(null),
   findReviews: () => review.findReviews(null),
-  findLateWork: () => lateWork.findLateWork(),
+  findLateDeadlines: () => lateWork.findLateDeadlines(null),
+  findLateMessages: () => lateWork.findLateMessages(null),
+  findSetAside: () => lateWork.findSetAside(null),
   findStatementRuns: () => bankStatement.findStatementRuns(null),
   findStatementDifferences: () => bankStatement.findStatementDifferences(null),
   findStatementRevisions: () => bankStatement.findStatementRevisions('2026-12-05'),
@@ -134,7 +136,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   closePaymentReview: () =>
     paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findParkedRecords: async () => {
-    for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place).catch(() => undefined)
+    for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place, null).catch(() => undefined)
   },
   endParkedRecord: async () => {
     const record = { topic: 'jaypay.wallet.recharged', partition: 2, offset: 41, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
@@ -142,7 +144,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       for (const ending of ['process-again', 'close'] as const) await parked.endParkedRecord({ ...record, place, ending }).catch(() => undefined)
     }
   },
-  findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
+  findFlows: () => eventFlow.findFlows({ status: 'FAILED', flowType: 'PAYMENT', q: '', before: null }),
   findOpenHolds: () => ledger.findOpenHolds('WALLET', '12'),
   releaseHold: () => ledger.releaseHold({ holdKey: 'payment:r-1', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   recountWalletReserved: () =>

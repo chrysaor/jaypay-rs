@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
@@ -17,6 +17,7 @@ use crate::{
     database::Database,
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
+    paging::{self, Mark, MarkId, QueuePage},
     staff::{self, ReasonSent, StaffReason},
 };
 
@@ -51,6 +52,31 @@ pub struct Parked {
     pub error: String,
     pub tries: i32,
     pub parked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordKey {
+    pub topic: String,
+    pub partition: i32,
+    pub offset: i64,
+}
+
+impl MarkId for RecordKey {
+    fn written(&self) -> String {
+        format!("{}.{}.{}", self.partition, self.offset, self.topic)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(3, '.');
+        let partition = parts.next()?.parse().ok()?;
+        let offset = parts.next()?.parse().ok()?;
+        let topic = parts.next().filter(|topic| !topic.is_empty())?;
+        Some(Self {
+            topic: topic.to_owned(),
+            partition,
+            offset,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +115,14 @@ impl ParkedRecords {
     }
 
     pub async fn open(&self) -> Result<ParkedList, sqlx::Error> {
+        self.page(None, LISTED).await
+    }
+
+    pub async fn page(
+        &self,
+        after: Option<&Mark<RecordKey>>,
+        limit: i64,
+    ) -> Result<ParkedList, sqlx::Error> {
         let mut connection = self.database.acquire().await?;
         let count = sqlx::query_scalar(
             "SELECT count(*) FROM kafka_parked_record WHERE consumer_group = $1 AND ended_at IS NULL",
@@ -99,10 +133,16 @@ impl ParkedRecords {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT topic, kafka_partition, kafka_offset, record_value, error, tries, parked_at \
              FROM kafka_parked_record WHERE consumer_group = $1 AND ended_at IS NULL \
-             ORDER BY parked_at, topic, kafka_partition, kafka_offset LIMIT $2",
+             AND ($2::timestamptz IS NULL \
+                  OR (parked_at, topic, kafka_partition, kafka_offset) > ($2, $3, $4, $5)) \
+             ORDER BY parked_at, topic, kafka_partition, kafka_offset LIMIT $6",
         )
         .bind(self.group)
-        .bind(LISTED)
+        .bind(after.map(|mark| mark.since))
+        .bind(after.map(|mark| mark.id.topic.as_str()))
+        .bind(after.map(|mark| mark.id.partition))
+        .bind(after.map(|mark| mark.id.offset))
+        .bind(limit)
         .fetch_all(&mut *connection)
         .await?;
         Ok(ParkedList {
@@ -306,32 +346,79 @@ struct ParkedListView {
     records: Vec<ParkedView>,
 }
 
-pub async fn open<H: Handler>(State(reader): State<Arc<Reader<H>>>, uri: Uri) -> Response {
-    match reader.records.open().await {
-        Ok(list) => Json(ParkedListView {
-            count: list.count,
-            records: list
-                .oldest
-                .into_iter()
-                .map(|parked| ParkedView {
-                    topic: parked.topic,
-                    partition: parked.partition,
-                    offset: parked.offset,
-                    value: parked
-                        .value
-                        .map(|value| String::from_utf8_lossy(&value).into_owned()),
-                    error: parked.error,
-                    tries: parked.tries,
-                    parked_at: text_in_millis(parked.parked_at),
-                })
-                .collect(),
-        })
-        .into_response(),
-        Err(failure) => {
-            crate::database::noted(&failure);
-            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
-        }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ParkedPageView {
+    records: Vec<ParkedView>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+fn view(parked: Parked) -> ParkedView {
+    ParkedView {
+        topic: parked.topic,
+        partition: parked.partition,
+        offset: parked.offset,
+        value: parked
+            .value
+            .map(|value| String::from_utf8_lossy(&value).into_owned()),
+        error: parked.error,
+        tries: parked.tries,
+        parked_at: text_in_millis(parked.parked_at),
     }
+}
+
+fn key(parked: &Parked) -> Mark<RecordKey> {
+    Mark {
+        since: parked.parked_at,
+        id: RecordKey {
+            topic: parked.topic.clone(),
+            partition: parked.partition,
+            offset: parked.offset,
+        },
+    }
+}
+
+pub async fn open<H: Handler>(
+    State(reader): State<Arc<Reader<H>>>,
+    uri: Uri,
+    Query(query): Query<Vec<(String, String)>>,
+) -> Response {
+    if paging::sends_no_page(&query) {
+        return match reader.records.open().await {
+            Ok(list) => Json(ParkedListView {
+                count: list.count,
+                records: list.oldest.into_iter().map(view).collect(),
+            })
+            .into_response(),
+            Err(failure) => failed(&failure, &uri),
+        };
+    }
+    let page = match QueuePage::<RecordKey>::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match reader
+        .records
+        .page(page.after.as_ref(), page.one_more())
+        .await
+    {
+        Ok(list) => {
+            let queued = page.cut(list.oldest, key);
+            Json(ParkedPageView {
+                records: queued.items.into_iter().map(view).collect(),
+                next_after: queued.next_after,
+                total: list.count,
+            })
+            .into_response()
+        }
+        Err(failure) => failed(&failure, &uri),
+    }
+}
+
+fn failed(failure: &sqlx::Error, uri: &Uri) -> Response {
+    crate::database::noted(failure);
+    default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
 }
 
 #[derive(Serialize)]

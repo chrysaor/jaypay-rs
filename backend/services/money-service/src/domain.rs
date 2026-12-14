@@ -1403,6 +1403,7 @@ pub struct LateDeadline {
     pub last_error: Option<String>,
     pub late: Duration,
     pub failed: bool,
+    pub since: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1413,6 +1414,7 @@ pub struct LateMessage {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub waited: Duration,
+    pub since: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1423,6 +1425,7 @@ pub struct SetAsideMessage {
     pub attempts: u32,
     pub last_error: Option<String>,
     pub set_aside: Duration,
+    pub since: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -16,8 +16,10 @@ use jaypay_common::{
 };
 use serde::Serialize;
 
+use jaypay_common::paging::{self, HistoryPage, Mark};
+
 use crate::{
-    application::FlowUseCases,
+    application::{FlowUseCases, FlowsAsked},
     domain::{Flow, FlowRef, FlowStatus, FlowSummary, FlowType, RecordedStep},
 };
 
@@ -139,10 +141,50 @@ async fn recent<S: FlowUseCases>(
         Some(Some(status)) => Some(status),
         Some(None) => return INVALID_STATUS.answer(StatusCode::BAD_REQUEST),
     };
-    match flows.recent(flow_type, status).await {
-        Ok(found) => Json(found.iter().map(FlowView::from).collect::<Vec<_>>()).into_response(),
+    let search = parameter(&query, "q").filter(|search| !search.trim().is_empty());
+    if paging::sends_no_page(&query) {
+        let asked = FlowsAsked {
+            flow_type,
+            status,
+            search,
+            before: None,
+        };
+        return match flows.recent(&asked).await {
+            Ok(found) => Json(found.iter().map(FlowView::from).collect::<Vec<_>>()).into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match HistoryPage::<String>::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let asked = FlowsAsked {
+        flow_type,
+        status,
+        search,
+        before: page.before.clone().map(|mark| (mark.since, mark.id)),
+    };
+    match flows.page(&asked, page.one_more()).await {
+        Ok(found) => {
+            let listed = page.cut(found, |flow| Mark {
+                since: flow.started_at,
+                id: flow.flow.key(),
+            });
+            Json(FlowPage {
+                flows: listed.items.iter().map(FlowView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FlowPage<'a> {
+    flows: Vec<FlowView<'a>>,
+    next_before: Option<String>,
 }
 
 async fn timeline<S: FlowUseCases>(
