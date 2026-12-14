@@ -1335,6 +1335,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/ledger/reconciliation
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/ledger/open-holds
         - method: GET
           path:

@@ -1,0 +1,260 @@
+import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { screen, within } from '@testing-library/react'
+import { describe, expect, test } from 'vitest'
+import { renderApp, signedInAs } from '../test/render'
+
+const holdsRoute = 'GET /api/money/ledger/open-holds'
+const notPostedRoute = 'GET /api/money/ledger/entries-not-posted'
+const reconciliationRoute = 'GET /api/money/ledger/reconciliation'
+
+const hold = {
+  holdKey: 'payment:r-1',
+  accountType: 'WALLET',
+  accountOwner: '12',
+  currency: 'KRW',
+  authorized: 5000,
+  captured: 0,
+  released: 0,
+  remaining: 5000,
+  status: 'OPEN',
+  counterLines: [],
+  expiresAt: '2026-12-10T01:00:00.000Z',
+  openedAt: '2026-12-10T00:45:00.000Z',
+  openedBy: 'payment-service',
+  pastItsTime: true,
+}
+
+function holds(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...hold,
+    holdKey: `payment:r-${String(index + 1)}`,
+    pastItsTime: index === 0,
+  }))
+}
+
+const entry = {
+  defectId: 9,
+  entryKey: 'payout:42',
+  reason: 'NOT_BALANCED',
+  metAt: 'POST /ledger/payouts',
+  times: 3,
+  firstAt: '2026-12-10T00:00:00.000Z',
+  lastAt: '2026-12-10T02:00:00.000Z',
+}
+
+const clearing = { balance: 0, items: 0, oldestItemAgeSeconds: null }
+
+const reconciliation = {
+  difference: 0,
+  unbalancedEntries: 0,
+  directTopUpClearing: clearing,
+  bankTransferClearing: { balance: 3000, items: 1, oldestItemAgeSeconds: 120 },
+  mismatchedWalletCount: 0,
+  mismatchedWallets: [],
+  mismatchedReservedCount: 1,
+  mismatchedReserved: [{ membershipId: '12', reserved: 9000, openHolds: 5000 }],
+  mismatchedAccountBalanceCount: 1,
+  mismatchedAccountBalances: [
+    {
+      accountType: 'MERCHANT_PAYABLES',
+      accountOwner: '71',
+      currency: 'KRW',
+      booked: 1000,
+      ledgerBalance: 1200,
+      reserved: 0,
+      openHolds: 0,
+    },
+  ],
+}
+
+describe('the ledger', () => {
+  test('a viewer sees the open holds, those past their time marked, in pages of 20, and no action', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [holdsRoute]: { body: { holds: holds(25), more: false } } })
+    const user = renderApp('/ledger')
+
+    const first = within(await screen.findByRole('row', { name: /payment:r-1 / }))
+    expect(first.getByText('Past its time')).toBeInTheDocument()
+    expect(first.getAllByText('₩5,000')).toHaveLength(2)
+    expect(within(screen.getByRole('row', { name: /payment:r-2 / })).getByText('Open')).toBeInTheDocument()
+    expect(screen.getByText('Rows 1–20 of 25')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Release/ })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByText('Rows 21–25 of 25')).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /payment:r-25/ })).toBeInTheDocument()
+  })
+
+  test('the filter of the holds goes into the address and starts again from the first page', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [`${holdsRoute}?accountType=WALLET&accountOwner=12`]: { body: { holds: holds(2), more: false } },
+      [holdsRoute]: { body: { holds: holds(25), more: true } },
+    })
+    const user = renderApp('/ledger?page=2')
+
+    expect(await screen.findByText(/More holds are open than the 200 listed/)).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Account'), 'WALLET')
+    await user.type(screen.getByLabelText('Member or merchant ID'), '12')
+    await user.click(screen.getByRole('button', { name: 'Filter' }))
+
+    expect(await screen.findByRole('row', { name: /payment:r-2 / })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(requests.at(-1)?.url).toBe('/api/money/ledger/open-holds?accountType=WALLET&accountOwner=12')
+  })
+
+  test('an operator releases a hold past its time with a reason and the evidence, and stays on the page', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [holdsRoute]: { body: { holds: holds(25), more: false } },
+      'POST /api/money/ledger/open-holds/payment%3Ar-1/release': {
+        body: { ...hold, status: 'RELEASED', released: 5000, remaining: 0 },
+      },
+    })
+    const user = renderApp('/ledger?page=1')
+
+    await user.click(await screen.findByRole('button', { name: 'Release payment:r-1' }))
+    expect(screen.queryByRole('button', { name: 'Release payment:r-2' })).not.toBeInTheDocument()
+    const release = screen.getByRole('button', { name: 'Release the hold' })
+    expect(release).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for payment:r-1'), 'The payment ended without a capture')
+    await user.type(screen.getByLabelText('Evidence for payment:r-1'), 'TICKET-3')
+    await user.click(release)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The hold payment:r-1 is released')
+    const sent = requests.find((request) => request.url.endsWith('/release'))
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The payment ended without a capture',
+      reference: 'TICKET-3',
+    })
+    expect(screen.getByText('Rows 1–20 of 25')).toBeInTheDocument()
+  })
+
+  test('a release the wallet cannot cover leads to counting the wallet again with the same evidence', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [holdsRoute]: { body: { holds: holds(1), more: false } },
+      'POST /api/money/ledger/open-holds/payment%3Ar-1/release': {
+        status: 409,
+        body: { error: 'RESERVED_LESS_THAN_THE_HOLD', message: 'The wallet reserves less than the hold sets aside.' },
+      },
+      'POST /api/money/ledger/wallets/reserved/recount': {
+        body: { recountId: 1, membershipId: '12', reservedBefore: 1000, reservedAfter: 5000 },
+      },
+    })
+    const user = renderApp('/ledger')
+
+    await user.click(await screen.findByRole('button', { name: 'Release payment:r-1' }))
+    await user.type(screen.getByLabelText('Reason for payment:r-1'), 'Stuck hold')
+    await user.click(screen.getByRole('button', { name: 'Release the hold' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The wallet reserves less than the hold sets aside.')
+    await user.click(screen.getByRole('button', { name: 'Count wallet 12 again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Wallet 12 reserves ₩5,000, was ₩1,000')
+    const sent = requests.find((request) => request.url.endsWith('/reserved/recount'))
+    expect(jsonBody(sent)).toEqual({ membershipId: '12', reasonCode: 'SYSTEM_FAULT', reason: 'Stuck hold' })
+  })
+
+  test('the entries not posted say why, and an operator closes one with the evidence', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [notPostedRoute]: { body: { entries: [entry], more: false } },
+      'POST /api/money/ledger/entries-not-posted/9/close': { body: { defectId: 9 } },
+    })
+    const user = renderApp('/ledger?view=not-posted')
+
+    const row = within(await screen.findByRole('row', { name: /payout:42/ }))
+    expect(row.getByText('The lines of the entry do not add up to 0')).toBeInTheDocument()
+    expect(row.getByText('POST /ledger/payouts')).toBeInTheDocument()
+    expect(row.getByText('3')).toBeInTheDocument()
+
+    await user.click(row.getByRole('button', { name: 'Close payout:42' }))
+    await user.type(screen.getByLabelText('Reason for payout:42'), 'Fixed in 0.19.1, payout settled again')
+    await user.type(screen.getByLabelText('Evidence for payout:42'), 'PR-700')
+    await user.click(screen.getByRole('button', { name: 'Close the entry' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The entry payout:42 is closed')
+    const sent = requests.find((request) => request.url.endsWith('/close'))
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'Fixed in 0.19.1, payout settled again',
+      reference: 'PR-700',
+    })
+  })
+
+  test('the open items of the chosen account, oldest first', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      'GET /api/money/ledger/open-items?account=BANK_TRANSFER_CLEARING': {
+        body: [
+          {
+            accountType: 'BANK_TRANSFER_CLEARING',
+            accountOwner: 'r-5',
+            currency: 'KRW',
+            amount: -3000,
+            openedAt: '2026-12-10T00:00:00.000Z',
+            ageSeconds: 7200,
+          },
+        ],
+      },
+      'GET /api/money/ledger/open-items?account=RECHARGE_SUSPENSE': { body: [] },
+    })
+    const user = renderApp('/ledger?view=open-items')
+
+    const row = within(await screen.findByRole('row', { name: /r-5/ }))
+    expect(row.getByText('-₩3,000')).toBeInTheDocument()
+    expect(row.getByText('2 h')).toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Account'), 'RECHARGE_SUSPENSE')
+
+    expect(await screen.findByText('No item of this account is open.')).toBeInTheDocument()
+  })
+
+  test('the reconciliation shows the difference and lets an operator count a wallet or an account again', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [reconciliationRoute]: { body: reconciliation },
+      'POST /api/money/ledger/wallets/reserved/recount': {
+        body: { recountId: 2, membershipId: '12', reservedBefore: 9000, reservedAfter: 5000 },
+      },
+      'POST /api/money/ledger/account-balances/recount': {
+        body: { recountId: 3, accountOwner: '71', bookedAfter: 1200, reservedAfter: 0 },
+      },
+    })
+    const user = renderApp('/ledger?view=reconciliation')
+
+    expect(await screen.findByText('The ledger and the wallets agree.')).toBeInTheDocument()
+    const reserved = within(screen.getByRole('row', { name: /^12 / }))
+    expect(reserved.getByText('₩9,000')).toBeInTheDocument()
+    await user.click(reserved.getByRole('button', { name: 'Count wallet 12 again' }))
+    await user.type(screen.getByLabelText('Reason for wallet 12'), 'Reserved drifted')
+    await user.click(screen.getByRole('button', { name: 'Count again' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Wallet 12 reserves ₩5,000, was ₩9,000')
+
+    const account = within(screen.getByRole('row', { name: /^71 / }))
+    await user.click(account.getByRole('button', { name: 'Count account 71 again' }))
+    await user.type(screen.getByLabelText('Reason for account 71'), 'Booked drifted')
+    await user.click(screen.getByRole('button', { name: 'Count again' }))
+
+    await screen.findByText(/Account 71 books ₩1,200/)
+    const sent = requests.find((request) => request.url.endsWith('/account-balances/recount'))
+    expect(jsonBody(sent)).toEqual({
+      accountType: 'MERCHANT_PAYABLES',
+      accountOwner: '71',
+      currency: 'KRW',
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'Booked drifted',
+    })
+  })
+
+  test('the menu leads to the ledger', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [holdsRoute]: { body: { holds: [], more: false } } })
+    const user = renderApp('/account')
+
+    await user.click(await screen.findByRole('link', { name: 'Ledger' }))
+
+    expect(await screen.findByText('No hold is open.')).toBeInTheDocument()
+  })
+})

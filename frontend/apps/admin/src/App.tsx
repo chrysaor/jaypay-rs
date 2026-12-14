@@ -3,6 +3,7 @@ import { roles } from './permissions'
 import { Approvals } from './screens/Approvals'
 import { BankStatement } from './screens/BankStatement'
 import { EventFlow } from './screens/EventFlow'
+import { Ledger } from './screens/Ledger'
 import { MemberDetail } from './screens/MemberDetail'
 import { Members } from './screens/Members'
 import { MyAccount } from './screens/MyAccount'
@@ -17,6 +18,7 @@ const menu = [
   { to: '/members', label: 'Members' },
   { to: '/event-flow', label: 'Event flow' },
   { to: '/settlement', label: 'Settlement' },
+  { to: '/ledger', label: 'Ledger' },
   { to: '/bank-statement', label: 'Bank statement' },
   { to: '/reviews', label: 'Reviews' },
   { to: '/parked-records', label: 'Parked records' },
@@ -90,6 +92,7 @@ export function App() {
         <Route path="members/:membershipId" element={<MemberDetail />} />
         <Route path="money" element={<RegionalMoney />} />
         <Route path="settlement" element={<Settlement />} />
+        <Route path="ledger" element={<Ledger />} />
         <Route path="bank-statement" element={<BankStatement />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="parked-records" element={<ParkedRecords />} />

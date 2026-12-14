@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- The admin console has a Ledger menu: the open holds, filtered by account, with an operator's release of one past its time; the entries the ledger could not post, with an operator's close; the open items of a clearing or a suspense account; and the reconciliation of the ledger with the wallets, with an operator's count again of a wallet's reserved amount or a merchant's balance. Each action takes a reason and the evidence. The gateway routes `GET /ledger/reconciliation` to the admin console for every staff role ([#583](https://github.com/chrysaor/jaypay-rs/issues/583))
 - A cluster checks that an image of this repository carries the provenance that `release.yml` signed when a pod is created: Kyverno refuses a pod without it in the environments that `make cluster-up` hands over and warns on the local cluster, and `make k8s-admission-check` proves both ([#588](https://github.com/chrysaor/jaypay-rs/issues/588))
 
 ### Changed
