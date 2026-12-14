@@ -4,6 +4,7 @@
     "body": [
       {
         "approvedAt": "{time}",
+        "confirmation": null,
         "fee": 25,
         "feeRateBasisPoints": 250,
         "franchiseId": "9003",
@@ -13,10 +14,12 @@
         "requestId": "answers-paid",
         "requestMembershipId": "9001",
         "requestPrice": 1000,
-        "requestedAt": "{time}"
+        "requestedAt": "{time}",
+        "sweepAttempts": 0
       },
       {
         "approvedAt": "{time}",
+        "confirmation": null,
         "fee": 75,
         "feeRateBasisPoints": 250,
         "franchiseId": "9005",
@@ -26,7 +29,8 @@
         "requestId": "answers-settled",
         "requestMembershipId": "9001",
         "requestPrice": 3000,
-        "requestedAt": "{time}"
+        "requestedAt": "{time}",
+        "sweepAttempts": 0
       }
     ],
     "status": 200
@@ -36,6 +40,7 @@
     "body": [
       {
         "approvedAt": null,
+        "confirmation": null,
         "fee": 25,
         "feeRateBasisPoints": 250,
         "franchiseId": "9003",
@@ -45,7 +50,8 @@
         "requestId": "answers-failed",
         "requestMembershipId": "9002",
         "requestPrice": 1000,
-        "requestedAt": "{time}"
+        "requestedAt": "{time}",
+        "sweepAttempts": 0
       }
     ],
     "status": 200
@@ -68,6 +74,7 @@
     "body": [
       {
         "approvedAt": "{time}",
+        "confirmation": null,
         "fee": 25,
         "feeRateBasisPoints": 250,
         "franchiseId": "9003",
@@ -77,7 +84,8 @@
         "requestId": "answers-paid",
         "requestMembershipId": "9001",
         "requestPrice": 1000,
-        "requestedAt": "{time}"
+        "requestedAt": "{time}",
+        "sweepAttempts": 0
       }
     ],
     "status": 200

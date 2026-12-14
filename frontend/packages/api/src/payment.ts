@@ -10,6 +10,8 @@ export const paymentSchema = z.object({
   fee: z.number(),
   payout: z.number(),
   paymentStatus: z.enum(['REQUESTED', 'PAID', 'FAILED', 'SETTLED']),
+  confirmation: z.enum(['CONFIRMING', 'RETRYING', 'IN_REVIEW']).nullish(),
+  sweepAttempts: z.number().nullish(),
   approvedAt: z.union([z.string(), z.number()]).nullish(),
 })
 

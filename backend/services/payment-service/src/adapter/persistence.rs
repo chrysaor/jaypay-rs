@@ -603,6 +603,7 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
             })
             .transpose()?,
         order_id: order_id(row)?,
+        sweep_attempts: row.try_get("sweep_attempts").map_err(failed)?,
     })
 }
 

@@ -36,13 +36,13 @@ use crate::{
         Swept,
     },
     domain::{
-        ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED,
-        FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId, Merchant,
-        MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
-        NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop,
-        Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-        ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange,
-        SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
+        ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
+        DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId,
+        Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus,
+        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus,
+        PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment,
+        ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales,
+        ScheduleChange, SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -361,12 +361,30 @@ struct PaymentDetail<'a> {
     fee: i64,
     payout: i64,
     payment_status: &'static str,
+    confirmation: Option<&'static str>,
+    sweep_attempts: i32,
     requested_at: String,
     approved_at: Option<String>,
 }
 
-impl<'a> From<&'a Payment> for PaymentDetail<'a> {
-    fn from(payment: &'a Payment) -> Self {
+impl<S: PaymentUseCases> Web<S> {
+    fn detail<'a>(&self, payment: &'a Payment) -> PaymentDetail<'a> {
+        PaymentDetail::of(payment, self.payments.review_after_attempts())
+    }
+
+    fn details(&self, payments: &[Payment]) -> Response {
+        Json(
+            payments
+                .iter()
+                .map(|payment| self.detail(payment))
+                .collect::<Vec<_>>(),
+        )
+        .into_response()
+    }
+}
+
+impl<'a> PaymentDetail<'a> {
+    fn of(payment: &'a Payment, review_after_attempts: i32) -> Self {
         Self {
             payment_id: payment.id,
             request_id: payment.request.request_id.as_str(),
@@ -377,6 +395,10 @@ impl<'a> From<&'a Payment> for PaymentDetail<'a> {
             fee: payment.charge.fee,
             payout: payment.charge.payout,
             payment_status: payment.status.as_str(),
+            confirmation: payment
+                .confirmation(review_after_attempts)
+                .map(Confirmation::as_str),
+            sweep_attempts: payment.sweep_attempts,
             requested_at: instant(&payment.requested_at),
             approved_at: payment.approved_at.as_ref().map(instant),
         }
@@ -389,10 +411,6 @@ fn refundable(payment: &Payment) -> i64 {
     } else {
         0
     }
-}
-
-fn payments(payments: &[Payment]) -> Response {
-    Json(payments.iter().map(PaymentDetail::from).collect::<Vec<_>>()).into_response()
 }
 
 #[derive(Serialize)]
@@ -951,7 +969,7 @@ async fn request<S: PaymentUseCases>(
         Err(rejection) => return rejection.into_response(),
     };
     match web.payments.request(requested).await {
-        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
+        Ok(payment) => Json(web.detail(&payment)).into_response(),
         Err(refused) => payment_refused(refused, uri.path()),
     }
 }
@@ -978,7 +996,7 @@ async fn payable<S: PaymentUseCases>(
 ) -> Response {
     if sends_no_page(&pairs) {
         return match web.payments.payable().await {
-            Ok(payable) => payments(&payable),
+            Ok(payable) => web.details(&payable),
             Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
         };
     }
@@ -991,7 +1009,11 @@ async fn payable<S: PaymentUseCases>(
         Ok((found, total)) => {
             let queued = page.cut(found, payment_mark);
             Json(PayableQueue {
-                payments: queued.items.iter().map(PaymentDetail::from).collect(),
+                payments: queued
+                    .items
+                    .iter()
+                    .map(|payment| web.detail(payment))
+                    .collect(),
                 next_after: queued.next_after,
                 total,
             })
@@ -1106,7 +1128,7 @@ async fn retry_review<S: PaymentUseCases>(
         return not_in_review.answer(StatusCode::CONFLICT);
     };
     match web.payments.retry_review(id, reason).await {
-        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
+        Ok(payment) => Json(web.detail(&payment)).into_response(),
         Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
         Err(ReviewRefused::StoreFailed | ReviewRefused::VoidNotConfirmed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
@@ -1146,7 +1168,7 @@ async fn close_review<S: PaymentUseCases>(
     };
     match web.payments.close_review(id, reason).await {
         Ok(closed) => Json(ClosedReviewDetail {
-            payment: PaymentDetail::from(&closed.payment),
+            payment: web.detail(&closed.payment),
             debit: closed.debit.as_str(),
         })
         .into_response(),
@@ -1677,7 +1699,7 @@ async fn settle_again<S: PaymentUseCases>(
         return action_refused(ActionRefused::NotHeld, not_waiting, uri.path());
     };
     match web.payments.settle_again(id, reason).await {
-        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
+        Ok(payment) => Json(web.detail(&payment)).into_response(),
         Err(refused) => action_refused(refused, not_waiting, uri.path()),
     }
 }
@@ -2073,7 +2095,7 @@ async fn history<S: PaymentUseCases>(
     };
     if sends_no_page(&pairs) {
         return match web.payments.history(&membership_id).await {
-            Ok(history) => payments(&history),
+            Ok(history) => web.details(&history),
             Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
         };
     }
@@ -2090,7 +2112,11 @@ async fn history<S: PaymentUseCases>(
         Ok(found) => {
             let listed = page.cut(found, payment_mark);
             Json(PaymentHistory {
-                payments: listed.items.iter().map(PaymentDetail::from).collect(),
+                payments: listed
+                    .items
+                    .iter()
+                    .map(|payment| web.detail(payment))
+                    .collect(),
                 next_before: listed.next_before,
             })
             .into_response()
@@ -2251,6 +2277,8 @@ struct ReceivedDetail<'a> {
     fee: i64,
     payout: i64,
     payment_status: &'static str,
+    confirmation: Option<&'static str>,
+    sweep_attempts: i32,
     unpaid_reason: Option<&'static str>,
     requested_at: String,
     approved_at: Option<String>,
@@ -2258,8 +2286,8 @@ struct ReceivedDetail<'a> {
     refundable_amount: i64,
 }
 
-impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
-    fn from(received: &'a ReceivedPayment) -> Self {
+impl<'a> ReceivedDetail<'a> {
+    fn of(received: &'a ReceivedPayment, review_after_attempts: i32) -> Self {
         let payment = &received.payment;
         Self {
             payment_id: payment.id,
@@ -2270,6 +2298,10 @@ impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
             fee: payment.charge.fee,
             payout: payment.charge.payout,
             payment_status: payment.status.as_str(),
+            confirmation: payment
+                .confirmation(review_after_attempts)
+                .map(Confirmation::as_str),
+            sweep_attempts: payment.sweep_attempts,
             unpaid_reason: received.unpaid.map(|reason| reason.as_str()),
             requested_at: instant(&payment.requested_at),
             approved_at: payment.approved_at.as_ref().map(instant),
@@ -2436,7 +2468,10 @@ async fn received<S: PaymentUseCases>(
     };
     match web.payments.received(&filter, page).await {
         Ok(Listed { items, next_before }) => Json(ReceivedList {
-            payments: items.iter().map(ReceivedDetail::from).collect(),
+            payments: items
+                .iter()
+                .map(|received| ReceivedDetail::of(received, web.payments.review_after_attempts()))
+                .collect(),
             next_before,
         })
         .into_response(),

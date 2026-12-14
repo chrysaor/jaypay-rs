@@ -42,6 +42,20 @@ const paymentOutcomes: Record<MadePayment['paymentStatus'], Outcome> = {
   FAILED: { label: 'Failed', tone: 'danger' },
 }
 
+function paymentOutcome(payment: MadePayment): Outcome {
+  const attempts = String(payment.sweepAttempts ?? 0)
+  switch (payment.confirmation) {
+    case 'CONFIRMING':
+      return { label: 'Confirming', tone: 'warn' }
+    case 'RETRYING':
+      return { label: `Retrying, ${attempts} attempts`, tone: 'warn' }
+    case 'IN_REVIEW':
+      return { label: `In review after ${attempts} attempts`, tone: 'danger' }
+    default:
+      return paymentOutcomes[payment.paymentStatus]
+  }
+}
+
 const kinds: Record<'RECHARGE' | 'REMITTANCE' | 'PAYMENT', string> = {
   RECHARGE: 'Top-up',
   REMITTANCE: 'Remittance',
@@ -106,7 +120,7 @@ function paymentEntry(payment: MadePayment): Entry {
     details: <MemberLink label="To merchant" membershipId={payment.franchiseId} />,
     amount: payment.requestPrice,
     incoming: false,
-    outcome: paymentOutcomes[payment.paymentStatus],
+    outcome: paymentOutcome(payment),
   }
 }
 
