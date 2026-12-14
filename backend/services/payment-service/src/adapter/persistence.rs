@@ -2946,19 +2946,28 @@ impl MerchantReconciliations for PgStore {
         self.schedule(starting).await.map(Some)
     }
 
-    async fn schedule_changes(&self, limit: i64) -> Result<Vec<ScheduleChange>, StoreFailed> {
+    async fn schedule_changes(
+        &self,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        let (since, id) = before.unzip();
         self.rows(
             sqlx::query(
-                "SELECT every_seconds_before, every_seconds_after, reason_code, reason, reference, \
-                 staff, changed_at FROM merchant_reconciliation_schedule_change \
-                 ORDER BY change_id DESC LIMIT $1",
+                "SELECT change_id, every_seconds_before, every_seconds_after, reason_code, reason, \
+                 reference, staff, changed_at FROM merchant_reconciliation_schedule_change \
+                 WHERE $1::timestamptz IS NULL OR (changed_at, change_id) < ($1, $2) \
+                 ORDER BY changed_at DESC, change_id DESC LIMIT $3",
             )
+            .bind(since)
+            .bind(id)
             .bind(limit),
         )
         .await?
         .iter()
         .map(|row| {
             Ok(ScheduleChange {
+                change_id: row.try_get("change_id")?,
                 every_before: i64::from(row.try_get::<i32, _>("every_seconds_before")?),
                 every_after: i64::from(row.try_get::<i32, _>("every_seconds_after")?),
                 reason_code: row.try_get("reason_code")?,

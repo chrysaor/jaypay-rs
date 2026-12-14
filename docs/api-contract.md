@@ -3541,19 +3541,29 @@ Response body: `object`
 
 ### GET `/settlement/merchant-reconciliation/schedule/changes`
 
+`GET /settlement/merchant-reconciliation/schedule/changes` lists the changes of the schedule newest first, by `changedAt` and then by the order they were recorded in: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, an opaque mark of the time and the id of the last change. It answers `{"changes":[…],"nextBefore":…}`, `nextBefore` null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of the newest 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `string` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].changedAt` | `instant` |
-| `[].everySecondsAfter` | `int64` |
-| `[].everySecondsBefore` | `int64` |
-| `[].reason` | `string` |
-| `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `[].reference` | `string` |
-| `[].staff` | `string` |
+| `changes[].changedAt` | `instant` |
+| `changes[].everySecondsAfter` | `int64` |
+| `changes[].everySecondsBefore` | `int64` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `string` |
 
 ### GET `/settlement/merchant-reconciliation/schedule/changes/export`
 
