@@ -141,8 +141,15 @@ async fn recent<S: FlowUseCases>(
         Some(Some(status)) => Some(status),
         Some(None) => return INVALID_STATUS.answer(StatusCode::BAD_REQUEST),
     };
+    let search = parameter(&query, "q").filter(|search| !search.trim().is_empty());
     if paging::sends_no_page(&query) {
-        return match flows.recent(flow_type, status).await {
+        let asked = FlowsAsked {
+            flow_type,
+            status,
+            search,
+            before: None,
+        };
+        return match flows.recent(&asked).await {
             Ok(found) => Json(found.iter().map(FlowView::from).collect::<Vec<_>>()).into_response(),
             Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
         };
@@ -154,7 +161,7 @@ async fn recent<S: FlowUseCases>(
     let asked = FlowsAsked {
         flow_type,
         status,
-        search: parameter(&query, "q").filter(|search| !search.trim().is_empty()),
+        search,
         before: page.before.clone().map(|mark| (mark.since, mark.id)),
     };
     match flows.page(&asked, page.one_more()).await {

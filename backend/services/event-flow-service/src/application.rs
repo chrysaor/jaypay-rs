@@ -42,8 +42,7 @@ pub trait FlowUseCases: Send + Sync + 'static {
 
     fn recent(
         &self,
-        flow_type: Option<FlowType>,
-        status: Option<FlowStatus>,
+        asked: &FlowsAsked,
     ) -> impl Future<Output = Result<Vec<FlowSummary>, StoreFailed>> + Send;
 
     fn page(
@@ -84,18 +83,8 @@ impl<S: FlowStore> FlowUseCases for FlowService<S> {
         self.store.record(reported).await
     }
 
-    async fn recent(
-        &self,
-        flow_type: Option<FlowType>,
-        status: Option<FlowStatus>,
-    ) -> Result<Vec<FlowSummary>, StoreFailed> {
-        let asked = FlowsAsked {
-            flow_type,
-            status,
-            search: None,
-            before: None,
-        };
-        self.store.recent(&asked, RECENT).await
+    async fn recent(&self, asked: &FlowsAsked) -> Result<Vec<FlowSummary>, StoreFailed> {
+        self.store.recent(asked, RECENT).await
     }
 
     async fn page(&self, asked: &FlowsAsked, limit: i64) -> Result<Vec<FlowSummary>, StoreFailed> {

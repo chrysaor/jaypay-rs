@@ -350,6 +350,14 @@ async fn pages_the_flows_a_search_finds_newest_first_before_a_mark_that_tells_fl
     assert_eq!(page_ids(&by_member).len(), 1, "{by_member}");
     let (_, whole) = flows.get("/flows").await;
     assert!(whole.is_array(), "{whole}");
+    let (_, searched) = flows.get(&format!("/flows?q={search}")).await;
+    let searched_ids: Vec<&str> = searched
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flow| flow["flowId"].as_str().unwrap())
+        .collect();
+    assert_eq!(searched_ids, ids, "{searched}");
     for refused in ["?size=0", "?before=x", "?size=2&size=3", "?after=1"] {
         let (code, body) = flows.get(&format!("/flows{refused}")).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
