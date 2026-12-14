@@ -153,7 +153,10 @@ mod tests {
         assert_eq!(domain_asked(None), Some(String::new()));
         assert_eq!(domain_asked(Some(" ")), Some(String::new()));
         assert_eq!(domain_asked(Some("TOP_UP")), Some("TOP_UP".to_owned()));
-        assert_eq!(domain_asked(Some("WITHDRAWAL")), Some("WITHDRAWAL".to_owned()));
+        assert_eq!(
+            domain_asked(Some("WITHDRAWAL")),
+            Some("WITHDRAWAL".to_owned())
+        );
         assert_eq!(domain_asked(Some("top_up")), None);
         assert_eq!(domain_asked(Some("PAYMENT' OR 1=1")), None);
     }
