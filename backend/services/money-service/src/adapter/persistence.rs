@@ -627,14 +627,23 @@ impl Store for PgMoney {
         })
     }
 
-    async fn top_ups(&self, membership_id: &str, shown: i64) -> Result<Vec<TopUp>, StoreFailed> {
+    async fn top_ups(
+        &self,
+        membership_id: &str,
+        before: Option<(OffsetDateTime, String)>,
+        shown: i64,
+    ) -> Result<Vec<TopUp>, StoreFailed> {
+        let (since, id) = before.unzip();
         let rows = sqlx::query_as::<_, TopUpRow>(
             "SELECT request_id, amount, status, requested_at FROM wallet_change \
              WHERE membership_id = $1 AND change_type = 'INCREASE' AND refunded_request_id IS NULL \
              AND request_id NOT LIKE 'remittance-%' AND status <> 'VOIDED' \
-             ORDER BY requested_at DESC, request_id LIMIT $2",
+             AND ($2::timestamptz IS NULL OR requested_at < $2 OR (requested_at = $2 AND request_id > $3)) \
+             ORDER BY requested_at DESC, request_id LIMIT $4",
         )
         .bind(member_number(membership_id)?)
+        .bind(since)
+        .bind(id)
         .bind(shown)
         .fetch_all(self.database.pool())
         .await

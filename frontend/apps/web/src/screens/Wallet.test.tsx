@@ -3,9 +3,13 @@ import { waitFor } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
+function topUpPage(rows: unknown[], nextBefore: string | null = null) {
+  return { topUps: rows, nextBefore }
+}
+
 const balanceRoute = 'POST /api/money/money/member-money'
 const topUpRoute = 'POST /api/money/money/increase-eda'
-const topUpsRoute = 'GET /api/money/money/top-ups/1'
+const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
 const asked = { moneyChangingRequestId: '42', moneyChangingType: 1, moneyChangingResultStatus: 0, amount: 10000 }
 const listed = (request: ReceivedRequest | undefined, status: string) => [
   { requestId: (jsonBody(request) as { requestId: string }).requestId, amount: 10000, status, requestedAt: '2026-12-03T05:00:00Z' },
@@ -37,7 +41,7 @@ describe('wallet', () => {
       ...signedInRoutes,
       [balanceRoute]: { body: [{ memberMoneyId: '3', membershipId: '1', balance: 0 }] },
       [topUpRoute]: { body: asked },
-      [topUpsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
     }
     const requests = fakeRoutes(routes)
     const user = renderApp('/', { signedIn: true })
@@ -55,7 +59,7 @@ describe('wallet', () => {
     expect(charged).toEqual({ targetMembershipId: '1', amount: 10000 })
 
     routes[balanceRoute] = { body: [{ memberMoneyId: '3', membershipId: '1', balance: 10000 }] }
-    routes[topUpsRoute] = { body: listed(sent, 'SUCCEEDED') }
+    routes[topUpsRoute] = { body: topUpPage(listed(sent, 'SUCCEEDED')) }
 
     await waitFor(() => { expect(charge.getByRole('status')).toHaveTextContent('Added ₩10,000 to your wallet.'); }, slow)
     expect(await balance.findByText('₩10,000')).toBeInTheDocument()
@@ -66,7 +70,7 @@ describe('wallet', () => {
       ...signedInRoutes,
       [balanceRoute]: { body: [] },
       [topUpRoute]: { body: asked },
-      [topUpsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
     }
     const requests = fakeRoutes(routes)
     const user = renderApp('/', { signedIn: true })
@@ -75,7 +79,7 @@ describe('wallet', () => {
     await user.type(charge.getByLabelText('Amount'), '10000')
     await user.click(charge.getByRole('button', { name: 'Add money' }))
     await charge.findByRole('status')
-    routes[topUpsRoute] = { body: listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED') }
+    routes[topUpsRoute] = { body: topUpPage(listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED')) }
 
     expect(await charge.findByRole('alert', {}, slow)).toHaveTextContent('Your bank did not send ₩10,000, so nothing was added.')
     expect(charge.queryByRole('status')).not.toBeInTheDocument()

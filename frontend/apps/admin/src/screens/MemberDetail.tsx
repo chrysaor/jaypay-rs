@@ -463,7 +463,7 @@ export function MemberDetail() {
             <Changes membershipId={membershipId} corp={member.data.corp} />
           </div>
           <div className="member-history">
-            <MemberHistory membershipId={membershipId} />
+            <MemberHistory key={membershipId} membershipId={membershipId} />
           </div>
         </div>
       ) : null}

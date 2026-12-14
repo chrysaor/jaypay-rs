@@ -353,14 +353,19 @@ impl Remittances for PgRemittances {
     async fn sent_or_received_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
         limit: i64,
     ) -> Result<Vec<Remittance>, StoreFailed> {
+        let (since, id) = before.unzip();
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows = sqlx::query(select_where!(
-            "from_membership_id = $1 OR (to_membership_id = $1 AND remittance_status = 'COMPLETED') \
-             ORDER BY requested_at DESC, remittance_id LIMIT $2"
+            "(from_membership_id = $1 OR (to_membership_id = $1 AND remittance_status = 'COMPLETED')) \
+             AND ($2::timestamptz IS NULL OR (requested_at, remittance_id) < ($2, $3)) \
+             ORDER BY requested_at DESC, remittance_id DESC LIMIT $4"
         ))
             .bind(membership_id.number())
+            .bind(since)
+            .bind(id)
             .bind(limit)
             .fetch_all(&mut *connection)
             .await

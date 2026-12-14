@@ -3,12 +3,16 @@ import { waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
+function remittancePage(rows: unknown[], nextBefore: string | null = null) {
+  return { remittances: rows, nextBefore }
+}
+
 const remitRoute = 'POST /api/remittance/remittance/request'
-const sentRoute = 'GET /api/remittance/remittance/1'
+const sentRoute = 'GET /api/remittance/remittance/1?size=50'
 
 const sendRoutes = {
   ...signedInRoutes,
-  [sentRoute]: { body: [] },
+  [sentRoute]: { body: remittancePage([]) },
   'GET /api/membership/memberships/1/name': { body: { membershipId: '1', name: 'Hong Gildong', corp: false } },
   'GET /api/membership/memberships/2/name': { body: { membershipId: '2', name: 'Kim Minji', corp: false } },
   'GET /api/membership/memberships/3/name': { body: { membershipId: '3', name: 'Park Jisoo', corp: false } },
@@ -61,13 +65,13 @@ describe('send money', () => {
     fakeRoutes({
       ...sendRoutes,
       [sentRoute]: {
-        body: [
+        body: remittancePage([
           { ...remittance, toMembershipId: '3' },
           { ...remittance, fromMembershipId: '4', toMembershipId: '1' },
           { ...remittance, remittanceType: 1, toMembershipId: null, toBankName: 'Shinhan Bank', toBankAccountNumber: '987-654' },
           { ...remittance, toMembershipId: '2' },
           { ...remittance, toMembershipId: '3' },
-        ],
+        ]),
       },
     })
     const user = renderApp('/send', { signedIn: true })

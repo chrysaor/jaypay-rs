@@ -1595,20 +1595,31 @@ Response body: `object`
 
 ### GET `/money/top-ups/{membershipId}`
 
-`GET /money/top-ups/{membershipId}` returns the newest top-ups of a member.
+`GET /money/top-ups/{membershipId}` returns the top-ups of a member, a page at a time.
 
-`GET /money/top-ups/{membershipId}` returns the newest 50 top-ups of the member, newest first, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED`, `ROLLBACK_UNCONFIRMED` or `CHARGE_REFUSED_BUT_MOVED`) and `requestedAt`. A top-up is an increase that is no refund, that is not void and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+`GET /money/top-ups/{membershipId}` returns the top-ups of the member, newest first and then by `requestId`, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED`, `ROLLBACK_UNCONFIRMED` or `CHARGE_REFUSED_BUT_MOVED`) and `requestedAt`. A top-up is an increase that is no refund, that is not void and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, an opaque mark of the time and the `requestId` of the last row, so top-ups of the same time page without a gap. It answers `topUps` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 50 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].amount` | `int64` |
-| `[].requestId` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |
+| `nextBefore` | `string` |
+| `topUps` | `list of object` |
+| `topUps[].amount` | `int64` |
+| `topUps[].requestId` | `string` |
+| `topUps[].requestedAt` | `instant` |
+| `topUps[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |
 
 ### POST `/ledger/adjustments`
 
@@ -3230,27 +3241,38 @@ Response body: `object`
 
 ### GET `/payment/history/{membershipId}`
 
-`GET /payment/history/{membershipId}` returns the newest payments a member made.
+`GET /payment/history/{membershipId}` returns the payments a member made, a page at a time.
 
-`GET /payment/history/{membershipId}` returns the newest 50 payments the member made, newest first by the time of the request. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+`GET /payment/history/{membershipId}` returns the payments the member made, newest first by the time of the request and then by `paymentId`. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, an opaque mark of the time and the `paymentId` of the last row, so payments of the same time page without a gap. It answers `payments` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 50 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].approvedAt` | `instant` |
-| `[].fee` | `int64` |
-| `[].feeRateBasisPoints` | `int32` |
-| `[].franchiseId` | `string` |
-| `[].paymentId` | `int64` |
-| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
-| `[].payout` | `int64` |
-| `[].requestId` | `string` |
-| `[].requestMembershipId` | `string` |
-| `[].requestPrice` | `int64` |
-| `[].requestedAt` | `instant` |
+| `nextBefore` | `string` |
+| `payments` | `list of object` |
+| `payments[].approvedAt` | `instant` |
+| `payments[].fee` | `int64` |
+| `payments[].feeRateBasisPoints` | `int32` |
+| `payments[].franchiseId` | `string` |
+| `payments[].paymentId` | `int64` |
+| `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payments[].payout` | `int64` |
+| `payments[].requestId` | `string` |
+| `payments[].requestMembershipId` | `string` |
+| `payments[].requestPrice` | `int64` |
+| `payments[].requestedAt` | `instant` |
 
 ### GET `/payment/normal-status`
 
@@ -4928,26 +4950,37 @@ Response body: `object`
 
 ### GET `/remittance/{membershipId}`
 
-`GET /remittance/{membershipId}` returns the newest remittances a member sent or received.
+`GET /remittance/{membershipId}` returns the remittances a member sent or received, a page at a time.
 
-`GET /remittance/{membershipId}` returns the newest 50 remittances of the member, newest first by the time of the request: every one the member sent, and the ones the member received that are `COMPLETED`, because the others never reached the receiver's wallet. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+`GET /remittance/{membershipId}` returns the remittances of the member, newest first by the time of the request and then by `remittanceId`: every one the member sent, and the ones the member received that are `COMPLETED`, because the others never reached the receiver's wallet. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, an opaque mark of the time and the `remittanceId` of the last row, so remittances of the same time page without a gap. It answers `remittances` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 50 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].amount` | `int64` |
-| `[].fromMembershipId` | `string` |
-| `[].remittanceId` | `string` |
-| `[].remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
-| `[].remittanceType` | `int32` |
-| `[].requestId` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].toBankAccountNumber` | `string` |
-| `[].toBankName` | `string` |
-| `[].toMembershipId` | `string` |
+| `nextBefore` | `string` |
+| `remittances` | `list of object` |
+| `remittances[].amount` | `int64` |
+| `remittances[].fromMembershipId` | `string` |
+| `remittances[].remittanceId` | `string` |
+| `remittances[].remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
+| `remittances[].remittanceType` | `int32` |
+| `remittances[].requestId` | `string` |
+| `remittances[].requestedAt` | `instant` |
+| `remittances[].toBankAccountNumber` | `string` |
+| `remittances[].toBankName` | `string` |
+| `remittances[].toMembershipId` | `string` |
 
 ### POST `/remittance/approvals/{approvalId}/approve`
 

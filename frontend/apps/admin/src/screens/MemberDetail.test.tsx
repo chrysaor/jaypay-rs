@@ -4,13 +4,25 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { member, region, renderApp, signedInAs } from '../test/render'
 
+function topUpPage(rows: unknown[], nextBefore: string | null = null) {
+  return { topUps: rows, nextBefore }
+}
+
+function remittancePage(rows: unknown[], nextBefore: string | null = null) {
+  return { remittances: rows, nextBefore }
+}
+
+function paymentPage(rows: unknown[], nextBefore: string | null = null) {
+  return { payments: rows, nextBefore }
+}
+
 const findRoute = 'GET /api/membership/memberships/1'
 const modifyRoute = 'PUT /api/membership/memberships/1'
 const walletRoute = 'POST /api/money/money/member-money'
 const accountRoute = 'GET /api/banking/banking/account/1'
-const topUpsRoute = 'GET /api/money/money/top-ups/1'
-const remittancesRoute = 'GET /api/remittance/remittance/1'
-const paymentsRoute = 'GET /api/payment/payment/history/1'
+const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
+const remittancesRoute = 'GET /api/remittance/remittance/1?size=50'
+const paymentsRoute = 'GET /api/payment/payment/history/1?size=50'
 const merchantRoute = 'GET /api/payment/merchants/1'
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
 const merchantChangesRoute = 'GET /api/payment/merchants/1/changes'
@@ -71,9 +83,9 @@ const memberRoutes = {
   [accountRoute]: {
     body: { registeredBankAccountId: '5', membershipId: '1', bankName: 'Jay Bank', bankAccountNumber: '9002-1', linkedStatusIsValid: true },
   },
-  [topUpsRoute]: { body: [{ requestId: 'top-up-1', amount: 10000, status: 'SUCCEEDED', requestedAt: '2026-11-24T09:00:00.000Z' }] },
+  [topUpsRoute]: { body: topUpPage([{ requestId: 'top-up-1', amount: 10000, status: 'SUCCEEDED', requestedAt: '2026-11-24T09:00:00.000Z' }]) },
   [remittancesRoute]: {
-    body: [
+    body: remittancePage([
       remittance({ requestId: 'remit-in', fromMembershipId: '3', toMembershipId: '1', amount: 2000, requestedAt: '2026-11-24T11:00:00.000Z' }),
       remittance({
         requestId: 'remit-bank',
@@ -85,10 +97,10 @@ const memberRoutes = {
         requestedAt: '2026-11-24T10:30:00.000Z',
       }),
       remittance({ requestId: 'remit-1' }),
-    ],
+    ]),
   },
   [paymentsRoute]: {
-    body: [
+    body: paymentPage([
       {
         paymentId: 10,
         requestId: 'pay-1',
@@ -102,7 +114,7 @@ const memberRoutes = {
         approvedAt: '2026-11-24T12:00:00.000Z',
         requestedAt: '2026-11-24T12:00:00.000Z',
       },
-    ],
+    ]),
   },
 }
 
@@ -264,6 +276,93 @@ describe('member detail', () => {
     expect(jsonBody(requests.find((r) => r.url === '/api/money/money/member-money'))).toEqual({ targetMembershipIds: ['1'] })
   })
 
+  test('pages the history older and newer from the list that ends first', async () => {
+    const topUp = (requestId: string, requestedAt: string) => ({ requestId, amount: 1000, status: 'SUCCEEDED', requestedAt })
+    const paid = {
+      paymentId: 10,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'PAID',
+      approvedAt: null,
+    }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [topUpsRoute]: { body: topUpPage([topUp('t-1', '2026-11-24T09:05:00.000Z'), topUp('t-3', '2026-11-24T09:03:00.000Z')], 'mark-3') },
+      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp('t-4', '2026-11-24T09:02:00.000Z')]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: {
+        body: paymentPage([
+          { ...paid, requestId: 'pay-2', requestedAt: '2026-11-24T09:04:00.000Z' },
+          { ...paid, requestId: 'pay-5', requestedAt: '2026-11-24T09:01:00.000Z' },
+        ]),
+      },
+    })
+    renderApp('/members/1')
+    const user = userEvent.setup()
+
+    const history = await region('History')
+    const requests = () => history.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[5]?.textContent)
+    expect(await history.findByRole('link', { name: 'pay-2' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
+    expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Older' }))
+    expect(await history.findByRole('link', { name: 'pay-5' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-3', 't-4', 'pay-5'])
+    expect(history.getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Newer' }))
+    expect(await history.findByRole('link', { name: 't-1' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
+  })
+
+  test('the history of another member opens on its newest page', async () => {
+    const topUp = (requestId: string, requestedAt: string) => ({ requestId, amount: 1000, status: 'SUCCEEDED', requestedAt })
+    const paid = {
+      paymentId: 10,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'PAID',
+      approvedAt: null,
+    }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [topUpsRoute]: { body: topUpPage([topUp('t-1', '2026-11-24T09:05:00.000Z'), topUp('t-3', '2026-11-24T09:03:00.000Z')], 'mark-3') },
+      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp('t-4', '2026-11-24T09:02:00.000Z')]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([{ ...paid, requestId: 'pay-5', requestedAt: '2026-11-24T09:01:00.000Z' }]) },
+      'GET /api/membership/memberships/7': { body: { ...member, membershipId: '7', name: 'Jay Coffee', corp: true } },
+      'GET /api/money/money/top-ups/7?size=50': {
+        body: topUpPage([topUp('s-1', '2026-11-24T08:05:00.000Z'), topUp('s-0', '2026-11-24T08:03:00.000Z')], 'mark-7'),
+      },
+      'GET /api/money/money/top-ups/7?size=50&before=mark-7': { body: topUpPage([topUp('s-2', '2026-11-24T08:01:00.000Z')]) },
+      'GET /api/remittance/remittance/7?size=50': {
+        body: remittancePage([remittance({ toMembershipId: '7', requestedAt: '2026-11-24T08:04:00.000Z' })]),
+      },
+      'GET /api/payment/payment/history/7?size=50': { body: paymentPage([]) },
+    })
+    renderApp('/members/7')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('link', { name: 's-1' })).toBeInTheDocument()
+    await user.click(await (await region('History')).findByRole('link', { name: '1' }))
+    await user.click(await (await region('History')).findByRole('button', { name: 'Older' }))
+    await user.click(await (await region('History')).findByRole('link', { name: '7' }))
+
+    expect(await screen.findByRole('link', { name: 's-1' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 's-2' })).not.toBeInTheDocument()
+  })
+
   test('lists the top-ups, remittances and payments newest first, each with its flow and the other member', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), [findRoute]: { body: member }, ...memberRoutes })
     renderApp('/members/1')
@@ -307,9 +406,9 @@ describe('member detail', () => {
       [findRoute]: { body: member },
       [walletRoute]: { body: [] },
       [accountRoute]: { status: 404 },
-      [topUpsRoute]: { body: [] },
-      [remittancesRoute]: { body: [] },
-      [paymentsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/members/1')
 

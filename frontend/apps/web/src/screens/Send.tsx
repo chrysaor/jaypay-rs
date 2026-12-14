@@ -106,8 +106,8 @@ export function Send() {
   const own = recipientId === membershipId
   const recipientName = useMemberName(settledRecipient === recipient && memberNumber.test(recipient) && !own ? recipientId : null)
   const confirmed = target === toBankAccount || Boolean(recipientName.data)
-  const sent = useQuery({ queryKey: ['remittances', membershipId], queryFn: () => findRemittances(membershipId) })
-  const recent = recentRecipients(membershipId, sent.data ?? [])
+  const sent = useQuery({ queryKey: ['remittances', membershipId], queryFn: () => findRemittances(membershipId, null) })
+  const recent = recentRecipients(membershipId, sent.data?.remittances ?? [])
   const nameOf = useMemberNames(recent)
   const recentLabel = useId()
   const pending = useRef<{ transfer: string; requestId: string } | null>(null)

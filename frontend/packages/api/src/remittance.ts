@@ -14,3 +14,5 @@ export const remittanceSchema = z.object({
 })
 
 export type Remittance = z.output<typeof remittanceSchema>
+
+export const remittanceHistorySchema = z.object({ remittances: z.array(remittanceSchema), nextBefore: z.string().nullable() })

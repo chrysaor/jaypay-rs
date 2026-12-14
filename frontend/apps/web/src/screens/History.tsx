@@ -4,7 +4,9 @@ import type { Remittance } from '@jaypay/api/remittance'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useQuery } from '@tanstack/react-query'
+import { TimelinePager } from '@jaypay/ui/TimelinePager'
+import { useTimeline } from '@jaypay/ui/timeline'
+import { useInfiniteQuery, useQueries } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { findMerchantsWith } from '../api/members'
 import { findTopUps } from '../api/money'
@@ -12,8 +14,6 @@ import { findPayments } from '../api/payment'
 import { findRemittances, toMembership } from '../api/remittance'
 import { useMemberNames } from '../names'
 import { useMember } from '../session'
-
-const shown = 50
 
 type Outcome = { label: string; tone: 'ok' | 'warn' | 'error'; moved: boolean }
 
@@ -96,9 +96,19 @@ function paymentEntry(payment: MadePayment, merchantOf: NameOf): Entry {
   }
 }
 
-function newestFirst(activities: Activity[]) {
-  return activities.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
+const merchantsAskedAtOnce = 200
+
+function batchesOf(ids: readonly string[]) {
+  return Array.from({ length: Math.ceil(ids.length / merchantsAskedAtOnce) }, (_, index) =>
+    ids.slice(index * merchantsAskedAtOnce, (index + 1) * merchantsAskedAtOnce),
+  )
 }
+
+function timeOf(activity: Activity) {
+  return new Date(activity.at).getTime()
+}
+
+const fromTheNewest = { initialPageParam: null as string | null }
 
 function signOf(entry: Entry) {
   if (!entry.outcome.moved) return ''
@@ -135,30 +145,73 @@ function EntryRow({ entry }: { entry: Entry }) {
 
 export function History() {
   const { membershipId } = useMember()
-  const topUps = useQuery({ queryKey: ['top-ups', membershipId], queryFn: () => findTopUps(membershipId) })
-  const remittances = useQuery({ queryKey: ['remittances', membershipId], queryFn: () => findRemittances(membershipId) })
-  const payments = useQuery({ queryKey: ['payments', membershipId], queryFn: () => findPayments(membershipId) })
+  const topUps = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['top-ups', membershipId, 'history'],
+    queryFn: ({ pageParam }) => findTopUps(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
+  const remittances = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['remittances', membershipId, 'history'],
+    queryFn: ({ pageParam }) => findRemittances(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
+  const payments = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['payments', membershipId, 'history'],
+    queryFn: ({ pageParam }) => findPayments(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
   const sources = [topUps, remittances, payments]
   const loading = sources.some((source) => source.isPending)
-  const everything = loading
-    ? []
-    : newestFirst([
-        ...(topUps.data ?? []).map((topUp): Activity => ({ kind: 'top-up', at: topUp.requestedAt, topUp })),
-        ...(remittances.data ?? []).map((remittance): Activity => ({ kind: 'remittance', at: remittance.requestedAt, remittance })),
-        ...(payments.data ?? []).map((payment): Activity => ({ kind: 'payment', at: payment.requestedAt, payment })),
-      ])
-  const activities = everything.slice(0, shown)
+  const timeline = useTimeline<Activity>(
+    loading
+      ? []
+      : [
+          {
+            rows: (topUps.data?.pages ?? []).map((page) =>
+              page.topUps.map((topUp): Activity => ({ kind: 'top-up', at: topUp.requestedAt, topUp })),
+            ),
+            more: topUps.hasNextPage,
+            fetchMore: topUps.fetchNextPage,
+            fetching: topUps.isFetchingNextPage,
+            failed: topUps.isFetchNextPageError,
+          },
+          {
+            rows: (remittances.data?.pages ?? []).map((page) =>
+              page.remittances.map((remittance): Activity => ({ kind: 'remittance', at: remittance.requestedAt, remittance })),
+            ),
+            more: remittances.hasNextPage,
+            fetchMore: remittances.fetchNextPage,
+            fetching: remittances.isFetchingNextPage,
+            failed: remittances.isFetchNextPageError,
+          },
+          {
+            rows: (payments.data?.pages ?? []).map((page) =>
+              page.payments.map((payment): Activity => ({ kind: 'payment', at: payment.requestedAt, payment })),
+            ),
+            more: payments.hasNextPage,
+            fetchMore: payments.fetchNextPage,
+            fetching: payments.isFetchingNextPage,
+            failed: payments.isFetchNextPageError,
+          },
+        ],
+    timeOf,
+  )
+  const activities = timeline.shown
   const nameOf = useMemberNames(otherMembers(membershipId, activities))
   const shownMerchants = [
     ...new Set(activities.flatMap((activity) => (activity.kind === 'payment' ? [activity.payment.franchiseId] : []))),
   ].toSorted((one, other) => Number(one) - Number(other))
-  const merchants = useQuery({
-    queryKey: ['merchants', 'with', shownMerchants],
-    queryFn: () => findMerchantsWith(shownMerchants),
-    enabled: shownMerchants.length > 0,
-  })
+  const merchants = useQueries({
+    queries: batchesOf(shownMerchants).map((batch) => ({
+      queryKey: ['merchants', 'with', batch],
+      queryFn: () => findMerchantsWith(batch),
+    })),
+  }).flatMap((batch) => batch.data?.merchants ?? [])
   const merchantOf = (franchiseId: string) =>
-    merchants.data?.merchants.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
+    merchants.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
   const entries = activities.map((activity) => {
     switch (activity.kind) {
       case 'top-up':
@@ -178,7 +231,7 @@ export function History() {
         {sources.map((source, index) => (
           <ErrorNotice key={index} error={source.error} />
         ))}
-        {!loading && !unanswered && entries.length === 0 ? (
+        {!loading && !unanswered && !timeline.hasOlder && entries.length === 0 ? (
           <p className="muted">
             Nothing has happened in your wallet yet. <Link to="/">Add money</Link>, then send it or pay a merchant.
           </p>
@@ -190,11 +243,7 @@ export function History() {
             ))}
           </ul>
         ) : null}
-        {everything.length > shown ? (
-          <p className="muted">
-            Showing the newest {shown} of {everything.length} entries.
-          </p>
-        ) : null}
+        <TimelinePager timeline={timeline} label="Pages of your history" />
       </Card>
     </>
   )

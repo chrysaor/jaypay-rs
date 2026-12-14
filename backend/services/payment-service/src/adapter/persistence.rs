@@ -1457,13 +1457,19 @@ impl Payments for PgStore {
     async fn paid_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> Result<Vec<Payment>, StoreFailed> {
+        let (since, id) = before.unzip();
         self.payments(
             sqlx::query(select_where!(
-                "request_membership_id = $1 ORDER BY requested_at DESC, payment_id DESC LIMIT $2"
+                "request_membership_id = $1 \
+                 AND ($2::timestamptz IS NULL OR (requested_at, payment_id) < ($2, $3)) \
+                 ORDER BY requested_at DESC, payment_id DESC LIMIT $4"
             ))
             .bind(membership_id.number())
+            .bind(since)
+            .bind(id)
             .bind(limit),
         )
         .await

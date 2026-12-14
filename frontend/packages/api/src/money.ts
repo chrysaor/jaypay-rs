@@ -19,4 +19,6 @@ export const topUpSchema = z.object({
   requestedAt: z.union([z.string(), z.number()]),
 })
 
+export const topUpHistorySchema = z.object({ topUps: z.array(topUpSchema), nextBefore: z.string().nullable() })
+
 export type TopUp = z.output<typeof topUpSchema>

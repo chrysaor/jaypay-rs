@@ -20,7 +20,7 @@ use jaypay_common::{
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
-    paging::{Mark, QueuePage, sends_no_page},
+    paging::{HistoryPage, Mark, QueuePage, sends_no_page},
     staff::{self, ReasonSent, STAFF_HEADER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -2006,9 +2006,17 @@ async fn finish_settlement<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentHistory<'a> {
+    payments: Vec<PaymentDetail<'a>>,
+    next_before: Option<String>,
+}
+
 async fn history<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(membership_id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -2022,8 +2030,30 @@ async fn history<S: PaymentUseCases>(
         )
         .into_response();
     };
-    match web.payments.history(&membership_id).await {
-        Ok(history) => payments(&history),
+    if sends_no_page(&pairs) {
+        return match web.payments.history(&membership_id).await {
+            Ok(history) => payments(&history),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match HistoryPage::<i64>::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let before = page.before.map(|mark| (mark.since, mark.id));
+    match web
+        .payments
+        .history_page(&membership_id, before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, payment_mark);
+            Json(PaymentHistory {
+                payments: listed.items.iter().map(PaymentDetail::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }

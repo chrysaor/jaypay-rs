@@ -233,3 +233,67 @@ async fn tells_a_caller_to_come_again_when_the_database_gives_no_connection() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(failed["error"], "DATABASE_UNAVAILABLE");
 }
+
+async fn page_as(service: &Payment, member: &str, query: &str) -> (StatusCode, Value) {
+    service
+        .send(
+            service
+                .client()
+                .get(format!(
+                    "{}/payment/history/{member}?{query}",
+                    service.service
+                ))
+                .header(SITE, "true")
+                .header(MEMBER, member),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_member_pages_their_payments_newest_first_before_a_mark_that_tells_payments_of_the_same_time()
+ {
+    let service = Payment::start().await;
+    let (member, merchant) = (
+        service.jaypay.member_with_balance(0),
+        service.jaypay.merchant(),
+    );
+    let now = now();
+    let oldest = insert(
+        &service,
+        &member,
+        &merchant,
+        "PAID",
+        now - Duration::seconds(1),
+    )
+    .await;
+    let first = insert(&service, &member, &merchant, "PAID", now).await;
+    let second = insert(&service, &member, &merchant, "SETTLED", now).await;
+
+    let (status, page) = page_as(&service, &member, "size=2").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let ids: Vec<i64> = page["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect();
+    assert_eq!(ids, [second, first]);
+    let mark = page["nextBefore"].as_str().unwrap().to_owned();
+
+    let (status, rest) = page_as(&service, &member, &format!("size=2&before={mark}")).await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    let ids: Vec<i64> = rest["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect();
+    assert_eq!(ids, [oldest]);
+    assert_eq!(rest["nextBefore"], Value::Null);
+
+    for refused in ["size=0", "before=7", "after=1.1", "before=x.1"] {
+        let (status, body) = page_as(&service, &member, refused).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(error(&body), "INVALID_PAGE", "{refused}");
+    }
+}

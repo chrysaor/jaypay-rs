@@ -1,6 +1,6 @@
 import { call, postJson } from '@jaypay/api/client'
-import { madePaymentSchema, paymentSchema } from '@jaypay/api/payment'
-import { z } from 'zod'
+import { paymentHistorySchema, paymentSchema } from '@jaypay/api/payment'
+import { historyQuery } from '@jaypay/ui/timeline'
 
 export type NewPayment = {
   requestId: string
@@ -9,8 +9,8 @@ export type NewPayment = {
   requestPrice: number
 }
 
-export function findPayments(membershipId: string) {
-  return call('payment', `/payment/history/${encodeURIComponent(membershipId)}`, z.array(madePaymentSchema))
+export function findPayments(membershipId: string, before: string | null) {
+  return call('payment', `/payment/history/${encodeURIComponent(membershipId)}${historyQuery(before)}`, paymentHistorySchema)
 }
 
 export function requestPayment(input: NewPayment) {
