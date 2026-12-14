@@ -1,4 +1,6 @@
 import { Card } from '@jaypay/ui/Card'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -78,7 +80,12 @@ function CloseWaiting({ recharge }: { recharge: WaitingRecharge }) {
 
 function WaitingRecharges() {
   const { editMembers } = useAccess()
-  const waiting = useQuery({ queryKey: ['money-sum', 'waiting'], queryFn: findWaitingRecharges })
+  const mark = useQueueMark('waitingAfter')
+  const waiting = useQuery({
+    queryKey: ['money-sum', 'waiting', mark.after],
+    queryFn: () => findWaitingRecharges(mark.after),
+    placeholderData: (previous) => previous,
+  })
   const recharges = waiting.data?.recharges ?? []
   return (
     <>
@@ -88,10 +95,10 @@ function WaitingRecharges() {
         again. The query model leaves it out until it is added.
       </p>
       <ErrorNotice error={waiting.error} />
-      {waiting.data && waiting.data.count === 0 ? <p className="empty">Every top-up is in the query model.</p> : null}
-      {waiting.data && waiting.data.count > 0 ? (
+      {waiting.data && waiting.data.total === 0 ? <p className="empty">Every top-up is in the query model.</p> : null}
+      {waiting.data && waiting.data.total > 0 ? (
         <p role="status">
-          {waiting.data.count} top-ups wait, so the query model is incomplete.
+          {waiting.data.total} top-ups wait, the oldest first, so the query model is incomplete.
         </p>
       ) : null}
       {recharges.length > 0 ? (
@@ -126,6 +133,7 @@ function WaitingRecharges() {
           </tbody>
         </table>
       ) : null}
+      <QueuePager mark={mark} nextAfter={waiting.data?.nextAfter} busy={waiting.isFetching} label="Pages of the waiting top-ups" />
     </>
   )
 }

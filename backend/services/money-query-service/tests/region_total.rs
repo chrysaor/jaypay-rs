@@ -479,3 +479,63 @@ async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_t
     assert_eq!(within, 3000);
     assert_eq!(query.total_of(&payer).await, 6000);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_the_recharges_waiting_for_an_address_oldest_first_after_a_mark_that_tells_recharges_of_the_same_time_apart()
+ {
+    let query = MoneyQuery::start().await;
+    let ids: Vec<String> = (0..3).map(|_| Uuid::new_v4().to_string()).collect();
+    for id in &ids {
+        let unknown = member();
+        query.membership.unknown(&unknown);
+        query
+            .send(&with_id(id, &unknown, 1000, OffsetDateTime::now_utc()))
+            .await;
+    }
+    for (id, seconds_ago) in ids.iter().zip([300.0, 100.0, 100.0]) {
+        sqlx::query(
+            "UPDATE recharge_waiting_for_address \
+             SET waiting_since = date_trunc('second', now()) - make_interval(secs => $2) \
+             WHERE message_id = $1::uuid",
+        )
+        .bind(id)
+        .bind(seconds_ago)
+        .execute(query.database.pool())
+        .await
+        .unwrap();
+    }
+    let mut same_time = [ids[1].clone(), ids[2].clone()];
+    same_time.sort();
+    let listed = |body: &serde_json::Value| {
+        body["recharges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|recharge| recharge["messageId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let path = "/money/query/recharges-waiting-for-address";
+
+    let (code, first) = query.answer(&format!("{path}?size=2")).await;
+    let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let mark = first["nextAfter"].as_str().unwrap().to_owned();
+    let (_, second) = query.answer(&format!("{path}?size=2&after={mark}")).await;
+    let second: serde_json::Value = serde_json::from_str(&second).unwrap();
+
+    assert_eq!(code, StatusCode::OK, "{first}");
+    assert_eq!(
+        listed(&first),
+        [ids[0].clone(), same_time[0].clone()],
+        "{first}"
+    );
+    assert_eq!(first["total"], 3, "{first}");
+    assert_eq!(listed(&second), [same_time[1].clone()], "{second}");
+    assert_eq!(second["nextAfter"], serde_json::Value::Null, "{second}");
+    assert_eq!(query.waiting().await["count"], 3);
+    for refused in ["?size=0", "?after=x", "?size=2&size=3", "?before=1"] {
+        let (code, body) = query.answer(&format!("{path}{refused}")).await;
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused} {body}");
+    }
+}
