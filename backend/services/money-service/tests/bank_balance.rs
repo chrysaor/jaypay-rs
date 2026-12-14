@@ -170,6 +170,13 @@ impl Books {
             .unwrap();
     }
 
+    async fn sql_without_time_limit(&self, sql: &str) {
+        self.sql(&format!(
+            "BEGIN; SET LOCAL statement_timeout = 0; {sql}; COMMIT"
+        ))
+        .await;
+    }
+
     async fn sql_fails(&self, sql: &str) -> String {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(self.database.pool())
@@ -693,7 +700,7 @@ async fn a_comparison_that_does_not_read_the_ledger_in_time_is_kept_as_not_compa
         reconciled("2026-01-10", 100_000, [0, 0, 100_000], [0, 0]),
     );
     books
-        .sql(
+        .sql_without_time_limit(
             "INSERT INTO ledger_entry (entry_key, recorded_at) \
              SELECT 'top-up-' || n, '2026-01-10T10:00:00Z'::timestamptz FROM generate_series(1, 100000) n; \
              INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
