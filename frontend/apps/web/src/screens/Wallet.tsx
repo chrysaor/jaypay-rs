@@ -35,7 +35,7 @@ export function Wallet() {
   })
   const topUps = useQuery({
     queryKey: ['top-ups', membershipId],
-    queryFn: () => findTopUps(membershipId),
+    queryFn: () => findTopUps(membershipId, null),
     enabled: asked !== null,
     refetchInterval: (query) => (statusOf(asked, query.state.data) === 'PENDING' ? askAgainAfter : false),
   })
@@ -99,5 +99,5 @@ export function Wallet() {
 
 function statusOf(asked: Asked | null, topUps: Awaited<ReturnType<typeof findTopUps>> | undefined) {
   if (!asked) return null
-  return topUps?.find((topUp) => topUp.requestId === asked.requestId)?.status ?? 'PENDING'
+  return topUps?.topUps.find((topUp) => topUp.requestId === asked.requestId)?.status ?? 'PENDING'
 }

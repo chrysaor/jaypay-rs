@@ -97,7 +97,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_ORDER_ID` | 400 | payment-service | Send an orderId of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_NAME` | 400 | payment-service | Send an orderName of 1 to 100 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_OWNER_OF_HOLDS` | 400 | money-service | Send accountOwner once, as the number of a member or of a merchant, or not at all. / Send accountType once, as WALLET or MERCHANT_PAYABLES, or not at all. | Change the request. The same request gets the same answer. |
-| `INVALID_PAGE` | 400 | every service, money-service, payment-service | Send size as a whole number from 1 to 200 and before as the nextBefore of the page before. | Change the request. The same request gets the same answer. |
+| `INVALID_PAGE` | 400 | every service, money-service, payment-service, remittance-service | Send size as a whole number from 1 to 200 and before as the nextBefore of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYER` | 400 | payment-service | Send the membershipId as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYMENT_ID` | 400 | money-service, payment-service | Send the paymentId as a payment number. | Change the request. The same request gets the same answer. |
 | `INVALID_PERIOD` | 400 | payment-service | Send from and to as RFC 3339 instants, from before to. | Change the request. The same request gets the same answer. |

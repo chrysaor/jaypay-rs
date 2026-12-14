@@ -15,6 +15,7 @@
     "./QueuePager": "./src/QueuePager.tsx",
     "./queueMark": "./src/queueMark.ts",
     "./theme.css": "./src/theme.css",
+    "./timeline": "./src/timeline.ts",
     "./trail": "./src/trail.ts",
     "./words": "./src/words.ts"
   },

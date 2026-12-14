@@ -17,6 +17,8 @@ export type Payment = z.output<typeof paymentSchema>
 
 export const madePaymentSchema = paymentSchema.extend({ requestedAt: z.union([z.string(), z.number()]) })
 
+export const paymentHistorySchema = z.object({ payments: z.array(madePaymentSchema), nextBefore: z.string().nullable() })
+
 export type MadePayment = z.output<typeof madePaymentSchema>
 
 export function formatFeeRate(basisPoints: number) {

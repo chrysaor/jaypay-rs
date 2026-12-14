@@ -1,11 +1,24 @@
 import { fakeRoutes, type ReceivedRequest } from '@jaypay/api/testing'
 import { waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
-const topUpsRoute = 'GET /api/money/money/top-ups/1'
-const remittancesRoute = 'GET /api/remittance/remittance/1'
-const paymentsRoute = 'GET /api/payment/payment/history/1'
+function topUpPage(rows: unknown[], nextBefore: string | null = null) {
+  return { topUps: rows, nextBefore }
+}
+
+function remittancePage(rows: unknown[], nextBefore: string | null = null) {
+  return { remittances: rows, nextBefore }
+}
+
+function paymentPage(rows: unknown[], nextBefore: string | null = null) {
+  return { payments: rows, nextBefore }
+}
+
+const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
+const remittancesRoute = 'GET /api/remittance/remittance/1?size=50'
+const paymentsRoute = 'GET /api/payment/payment/history/1?size=50'
 
 const merchantsRoute = 'GET /api/membership/memberships/merchants'
 
@@ -76,9 +89,9 @@ describe('history', () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
-      [topUpsRoute]: { body: [topUp({})] },
+      [topUpsRoute]: { body: topUpPage([topUp({})]) },
       [remittancesRoute]: {
-        body: [
+        body: remittancePage([
           remittance({ fromMembershipId: '3', toMembershipId: '1', amount: 7000, requestedAt: '2026-11-24T10:04:00.000Z' }),
           remittance({ requestedAt: '2026-11-24T10:03:00.000Z' }),
           remittance({
@@ -89,9 +102,9 @@ describe('history', () => {
             amount: 2000,
             requestedAt: '2026-11-24T10:02:00.000Z',
           }),
-        ],
+        ]),
       },
-      [paymentsRoute]: { body: [payment({})] },
+      [paymentsRoute]: { body: paymentPage([payment({})]) },
     })
     renderApp('/history', { signedIn: true })
 
@@ -108,9 +121,9 @@ describe('history', () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
-      [topUpsRoute]: { body: [topUp({ status: 'FAILED', requestedAt: '2026-11-24T10:03:00.000Z' })] },
-      [remittancesRoute]: { body: [remittance({ remittanceStatus: 'REFUNDED', requestedAt: '2026-11-24T10:02:00.000Z' })] },
-      [paymentsRoute]: { body: [payment({ paymentStatus: 'FAILED', approvedAt: null, requestedAt: '2026-11-24T10:01:00.000Z' })] },
+      [topUpsRoute]: { body: topUpPage([topUp({ status: 'FAILED', requestedAt: '2026-11-24T10:03:00.000Z' })]) },
+      [remittancesRoute]: { body: remittancePage([remittance({ remittanceStatus: 'REFUNDED', requestedAt: '2026-11-24T10:02:00.000Z' })]) },
+      [paymentsRoute]: { body: paymentPage([payment({ paymentStatus: 'FAILED', approvedAt: null, requestedAt: '2026-11-24T10:01:00.000Z' })]) },
     })
     renderApp('/history', { signedIn: true })
 
@@ -121,9 +134,9 @@ describe('history', () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
-      [topUpsRoute]: { body: [] },
-      [remittancesRoute]: { body: [remittance({ remittanceStatus: 'REFUND_CLOSED', requestedAt: '2026-11-24T10:02:00.000Z' })] },
-      [paymentsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([remittance({ remittanceStatus: 'REFUND_CLOSED', requestedAt: '2026-11-24T10:02:00.000Z' })]) },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/history', { signedIn: true })
 
@@ -135,9 +148,6 @@ describe('history', () => {
     const sent = Array.from({ length: 48 }, (_, index) =>
       remittance({ toMembershipId: shownMembers[index % 24], requestedAt: minutesBefore(10 + index) }),
     )
-    const older = Array.from({ length: 10 }, (_, index) =>
-      remittance({ toMembershipId: String(200 + index), requestedAt: minutesBefore(100 + index) }),
-    )
     const requests = fakeRoutes({
       ...signedInRoutes,
       ...names,
@@ -145,13 +155,13 @@ describe('history', () => {
         shownMembers.map((id) => [`GET /api/membership/memberships/${id}/name`, { body: { membershipId: id, name: `Name ${id}`, corp: false } }]),
       ),
       [`${merchantsRoute}?ids=7,8`]: { body: { merchants: [{ membershipId: '7', name: 'Jay Coffee', corp: true }], nextBefore: null } },
-      [topUpsRoute]: { body: [] },
-      [remittancesRoute]: { body: [...sent, ...older] },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage(sent, 'older') },
       [paymentsRoute]: {
-        body: [
+        body: paymentPage([
           payment({ paymentId: 1, requestedAt: minutesBefore(1) }),
           payment({ paymentId: 2, franchiseId: '8', requestedAt: minutesBefore(2) }),
-        ],
+        ]),
       },
     })
     renderApp('/history', { signedIn: true })
@@ -168,9 +178,9 @@ describe('history', () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
-      [topUpsRoute]: { body: [topUp({ status: 'FAILED', requestedAt: minutesBefore(3) })] },
-      [remittancesRoute]: { body: [remittance({ remittanceStatus: 'FAILED', requestedAt: minutesBefore(2) })] },
-      [paymentsRoute]: { body: [payment({ paymentStatus: 'FAILED', approvedAt: null, requestedAt: minutesBefore(1) })] },
+      [topUpsRoute]: { body: topUpPage([topUp({ status: 'FAILED', requestedAt: minutesBefore(3) })]) },
+      [remittancesRoute]: { body: remittancePage([remittance({ remittanceStatus: 'FAILED', requestedAt: minutesBefore(2) })]) },
+      [paymentsRoute]: { body: paymentPage([payment({ paymentStatus: 'FAILED', approvedAt: null, requestedAt: minutesBefore(1) })]) },
     })
     renderApp('/history', { signedIn: true })
 
@@ -183,26 +193,42 @@ describe('history', () => {
     ])
   })
 
-  test('a history longer than the list says how much of it is shown', async () => {
+  test('shows the history down to where every list has been read, and reads on from the list that ends first', async () => {
     fakeRoutes({
       ...signedInRoutes,
-      [topUpsRoute]: { body: Array.from({ length: 53 }, (_, index) => topUp({ requestedAt: minutesBefore(index) })) },
-      [remittancesRoute]: { body: [] },
-      [paymentsRoute]: { body: [] },
+      ...names,
+      [topUpsRoute]: {
+        body: topUpPage([topUp({ requestId: 't-1', requestedAt: minutesBefore(1) }), topUp({ requestId: 't-3', requestedAt: minutesBefore(3) })], 'mark-3'),
+      },
+      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp({ requestId: 't-4', requestedAt: minutesBefore(4) })]) },
+      [remittancesRoute]: {
+        body: remittancePage([
+          remittance({ remittanceId: 'r-2', requestedAt: minutesBefore(2) }),
+          remittance({ remittanceId: 'r-5', requestedAt: minutesBefore(5), toMembershipId: '9' }),
+        ]),
+      },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/history', { signedIn: true })
+    const user = userEvent.setup()
 
     const history = await region('Your history')
-    expect(await history.findByText('Showing the newest 50 of 53 entries.')).toBeInTheDocument()
-    expect(history.getAllByRole('listitem')).toHaveLength(50)
+    await waitFor(() => {
+      expect(history.getAllByRole('listitem')).toHaveLength(3)
+    })
+    expect(history.queryByText('Sent to member 9')).not.toBeInTheDocument()
+    await user.click(history.getByRole('button', { name: 'Show older' }))
+    expect(await history.findByText('Sent to member 9')).toBeInTheDocument()
+    expect(history.getAllByRole('listitem')).toHaveLength(5)
+    expect(history.queryByRole('button', { name: 'Show older' })).not.toBeInTheDocument()
   })
 
   test('names a member without a name by the member id', async () => {
     fakeRoutes({
       ...signedInRoutes,
-      [topUpsRoute]: { body: [] },
-      [remittancesRoute]: { body: [remittance({ toMembershipId: '9' })] },
-      [paymentsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([remittance({ toMembershipId: '9' })]) },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/history', { signedIn: true })
 
@@ -211,7 +237,7 @@ describe('history', () => {
   })
 
   test('a member with no history is told how to start', async () => {
-    fakeRoutes({ ...signedInRoutes, [topUpsRoute]: { body: [] }, [remittancesRoute]: { body: [] }, [paymentsRoute]: { body: [] } })
+    fakeRoutes({ ...signedInRoutes, [topUpsRoute]: { body: topUpPage([]) }, [remittancesRoute]: { body: remittancePage([]) }, [paymentsRoute]: { body: paymentPage([]) } })
     renderApp('/history', { signedIn: true })
 
     const history = await region('Your history')
@@ -223,9 +249,9 @@ describe('history', () => {
     fakeRoutes({
       ...signedInRoutes,
       ...names,
-      [topUpsRoute]: { body: [topUp({})] },
+      [topUpsRoute]: { body: topUpPage([topUp({})]) },
       [remittancesRoute]: { status: 503 },
-      [paymentsRoute]: { body: [] },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/history', { signedIn: true })
 
