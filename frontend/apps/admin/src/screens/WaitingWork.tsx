@@ -28,8 +28,8 @@ function oldestFirst(rows: Work[]) {
 export function WaitingWork() {
   const topUps = useQuery({ queryKey: ['reviews', null], queryFn: () => findReviews(null) })
   const directTopUps = useQuery({
-    queryKey: ['direct-top-ups'],
-    queryFn: findOpenDirectTopUps,
+    queryKey: ['direct-top-ups', null],
+    queryFn: () => findOpenDirectTopUps(null),
   })
   const remittances = useQuery({
     queryKey: ['remittance-reviews', null],
@@ -45,6 +45,7 @@ export function WaitingWork() {
     [sections.remittances]: useQueueMark('remittanceAfter'),
     [sections.payments]: useQueueMark('paymentAfter'),
     [sections.topUps]: useQueueMark('topUpAfter'),
+    [sections.directTopUps]: useQueueMark('directAfter'),
   }
   const pendingAccounts = useQuery({
     queryKey: ['pending-accounts', null],
@@ -62,7 +63,7 @@ export function WaitingWork() {
       since: review.reviewNeededAt,
       section: sections.topUps,
     })),
-    ...(directTopUps.data ?? []).map((item) => ({
+    ...(directTopUps.data?.directTopUps ?? []).map((item) => ({
       key: `direct ${item.requestId}`,
       kind: 'Direct top-up',
       id: item.requestId,
@@ -138,6 +139,7 @@ export function WaitingWork() {
     { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
     { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
     { rows: topUps.data?.reviews.map((review) => review.reviewNeededAt), more: topUps.data?.nextAfter },
+    { rows: directTopUps.data?.directTopUps.map((item) => item.openedAt), more: directTopUps.data?.nextAfter },
   ]
   const cuts = queues.flatMap((queue) => (queue.more ? [Date.parse(queue.rows?.at(-1) ?? '')] : []))
   const cut = Math.min(...cuts)
@@ -147,6 +149,7 @@ export function WaitingWork() {
     { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
     { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },
     { shown: topUps.data?.reviews.length ?? 0, total: topUps.data?.total ?? 0 },
+    { shown: directTopUps.data?.directTopUps.length ?? 0, total: directTopUps.data?.total ?? 0 },
   ]
   const total = counted.reduce((sum, queue) => sum - queue.shown + queue.total, merged.length)
   const loading = sources.some((source) => source.isPending)

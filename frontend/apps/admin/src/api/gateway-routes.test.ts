@@ -106,7 +106,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
     await review.actOnReview({ ...evidence, action: 'REFUNDED' })
   },
-  findOpenDirectTopUps: () => review.findOpenDirectTopUps(),
+  findOpenDirectTopUps: () => review.findOpenDirectTopUps(null),
   settleDirectTopUp: () =>
     review.settleDirectTopUp({
       requestId: 'r-1',
@@ -149,7 +149,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     ledger.recountWalletReserved({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findEntriesNotPosted: () => ledger.findEntriesNotPosted(),
   closeEntryNotPosted: () => ledger.closeEntryNotPosted({ defectId: 9, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findOpenItems: () => ledger.findOpenItems('RECHARGE_SUSPENSE'),
+  findOpenItems: () => ledger.findOpenItems('RECHARGE_SUSPENSE', null),
   findReconciliation: () => ledger.findReconciliation(),
   recountAccountBalance: () =>
     ledger.recountAccountBalance({

@@ -9,7 +9,7 @@ function queued<T>(reviews: T[]) {
 }
 
 const topUpsRoute = 'GET /api/money/money/reviews?size=50'
-const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
 const lateRoute = 'GET /api/money/money/late-work'
@@ -18,7 +18,7 @@ const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
 const nothingWaits = {
   [topUpsRoute]: { body: queued([]) },
-  [directRoute]: { body: [] },
+  [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
   [lateRoute]: { body: { deadlines: [], messages: [], setAside: [] } },
@@ -40,7 +40,11 @@ const topUp = {
 const everySource = {
   [topUpsRoute]: { body: queued([topUp]) },
   [directRoute]: {
-    body: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
+    body: {
+      directTopUps: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
+      nextAfter: null,
+      total: 1,
+    },
   },
   [remittancesRoute]: {
     body: queued([
