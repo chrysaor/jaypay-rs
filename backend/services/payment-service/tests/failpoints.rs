@@ -10,9 +10,9 @@ use jaypay_common::metrics::Metrics;
 use payment_service::failpoints::{
     ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT,
     OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY,
-    PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, SETTLEMENT_AFTER_CLOSE_BY_HAND,
-    SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM, SETTLEMENT_BEFORE_RECONCILIATION,
-    SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
+    PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, REVIEW_BEFORE_VOID,
+    SETTLEMENT_AFTER_CLOSE_BY_HAND, SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM,
+    SETTLEMENT_BEFORE_RECONCILIATION, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
 use payment_service::{Background, run_in_background};
 use reqwest::StatusCode;
@@ -83,6 +83,24 @@ impl Stack {
                 &asked.merchant,
                 &PRICE.to_string(),
             ))
+            .send()
+            .await
+            .ok()?;
+        let status = answer.status();
+        let body = serde_json::from_str(&answer.text().await.ok()?).unwrap_or(Value::Null);
+        Some((status, body))
+    }
+
+    async fn close(&self, payment_id: i64) -> Option<(StatusCode, Value)> {
+        let answer = self
+            .payment
+            .client()
+            .post(format!(
+                "{}/payment/reviews/{payment_id}/close",
+                self.payment.service
+            ))
+            .header("x-jaypay-staff", STAFF)
+            .json(&json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "the customer asked to cancel"}))
             .send()
             .await
             .ok()?;
@@ -1062,4 +1080,36 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
         served.contains("\njaypay_worker_panics_total{worker=\"settle\"} 1\n"),
         "{served}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_that_dies_before_its_void_keeps_a_repeated_request_from_paying_until_a_second_close_ends_it()
+ {
+    let stack = Stack::start().await;
+    let asked = stack.asked_with_balance(PRICE + 500);
+    let payment_id = stack.waits_in_review(&asked).await;
+
+    let died = stack
+        .dying_at(REVIEW_BEFORE_VOID, DIES, stack.close(payment_id))
+        .await;
+    let repeated = stack.ask(&asked).await.unwrap();
+    let left_by_the_repeat = stack.left(&asked).await;
+    let closed = stack.close(payment_id).await.unwrap();
+    let repeated_after = stack.ask(&asked).await.unwrap();
+
+    assert_ne!(died.map(|(status, _)| status), Some(StatusCode::OK));
+    assert_eq!(repeated.0, StatusCode::CONFLICT, "{}", repeated.1);
+    assert_eq!(repeated.1["error"], "PAYMENT_BEING_CLOSED");
+    assert_eq!(left_by_the_repeat.status.as_deref(), Some("REQUESTED"));
+    assert_eq!(left_by_the_repeat.debits_applied, 0);
+    assert_eq!(left_by_the_repeat.balance, PRICE + 500);
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(closed.1["debit"], "VOIDED");
+    assert_eq!(repeated_after.0, StatusCode::OK, "{}", repeated_after.1);
+    assert_eq!(repeated_after.1["paymentStatus"], "FAILED");
+    let left = stack.left(&asked).await;
+    assert_eq!(left.debits_applied, 0);
+    assert_eq!(left.balance, PRICE + 500);
+    assert!(!stack.in_review().await.contains(&payment_id));
 }

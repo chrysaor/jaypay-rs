@@ -36,13 +36,13 @@ use crate::{
         Swept,
     },
     domain::{
-        ApiKey, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
-        KeyChange, LARGEST_PAGE, Listed, MembershipId, Merchant, MerchantPayout,
-        MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId,
-        Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
-        ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
-        RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
-        StoredMismatch, UnpaidPayment, UnpaidReason,
+        ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED,
+        FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId, Merchant,
+        MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
+        NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop,
+        Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+        ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange,
+        SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -1031,7 +1031,11 @@ impl<'a> From<&'a Swept> for ReviewDetail<'a> {
                 .whole_seconds()
                 .max(0),
             attempts: swept.attempt,
-            last_error: DEBIT_NOT_CONFIRMED,
+            last_error: if swept.close_unfinished {
+                CLOSE_NOT_FINISHED
+            } else {
+                DEBIT_NOT_CONFIRMED
+            },
         }
     }
 }
@@ -2882,6 +2886,11 @@ fn payment_refused(refused: PaymentRefused, path: &str) -> Response {
             StatusCode::SERVICE_UNAVAILABLE,
             "PAYMENT_NOT_CONFIRMED",
             "The wallet did not confirm the payment. Send the same request again.",
+        ),
+        PaymentRefused::BeingClosed => (
+            StatusCode::CONFLICT,
+            "PAYMENT_BEING_CLOSED",
+            "A staff member is closing this payment, so it is not paid. Read the payment again later.",
         ),
         PaymentRefused::MembershipNotConfirmed => return membership_not_confirmed(),
         PaymentRefused::StoreFailed => {

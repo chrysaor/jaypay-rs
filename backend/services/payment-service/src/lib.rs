@@ -28,6 +28,7 @@ pub mod failpoints {
     pub const SWEEP_AFTER_PICK: &str = "sweep-after-pick";
     pub const REVIEW_BEFORE_NOTE: &str = "review-before-note";
     pub const REVIEW_AFTER_NOTE: &str = "review-after-note";
+    pub const REVIEW_BEFORE_VOID: &str = "review-before-void";
     pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
     pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
     pub const SETTLEMENT_BEFORE_STOP: &str = "settlement-before-stop";

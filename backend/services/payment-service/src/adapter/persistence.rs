@@ -108,6 +108,14 @@ macro_rules! columns {
     };
 }
 
+macro_rules! close_unfinished {
+    () => {
+        "coalesce((SELECT last.action = 'CLOSE' FROM review_action last \
+                   WHERE last.payment_id = payment.payment_id AND last.action IN ('RETRY', 'CLOSE') \
+                   ORDER BY last.action_id DESC LIMIT 1), false)"
+    };
+}
+
 macro_rules! select_where {
     ($condition:literal) => {
         concat!("SELECT ", columns!(), " FROM payment WHERE ", $condition)
@@ -548,6 +556,7 @@ fn swept(rows: &[PgRow]) -> Result<Vec<Swept>, StoreFailed> {
             Ok(Swept {
                 payment: payment(row)?,
                 attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                close_unfinished: row.try_get("close_unfinished").map_err(failed)?,
             })
         })
         .collect()
@@ -1491,8 +1500,13 @@ impl Payments for PgStore {
         let rows = self
             .rows(
                 sqlx::query(concat!(
-                    select_where!("payment_status = 'REQUESTED' AND sweep_attempts >= $1"),
-                    " ORDER BY requested_at, payment_id"
+                    "SELECT ",
+                    columns!(),
+                    ", ",
+                    close_unfinished!(),
+                    " AS close_unfinished FROM payment \
+                     WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
+                     ORDER BY requested_at, payment_id"
                 ))
                 .bind(attempts),
             )
@@ -1509,11 +1523,14 @@ impl Payments for PgStore {
         let rows = self
             .rows(
                 sqlx::query(concat!(
-                    select_where!(
-                        "payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
-                         AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3))"
-                    ),
-                    " ORDER BY requested_at, payment_id LIMIT $4"
+                    "SELECT ",
+                    columns!(),
+                    ", ",
+                    close_unfinished!(),
+                    " AS close_unfinished FROM payment \
+                     WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
+                     AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3)) \
+                     ORDER BY requested_at, payment_id LIMIT $4"
                 ))
                 .bind(attempts)
                 .bind(after.map(|(since, _)| since))
@@ -1551,6 +1568,18 @@ impl Payments for PgStore {
     ) -> Result<Option<Payment>, StoreFailed> {
         self.note_review(id, attempts, reason, "CLOSE", Some("STARTED"))
             .await
+    }
+
+    async fn close_unfinished(&self, id: i64) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(concat!(
+            "SELECT ",
+            close_unfinished!(),
+            " FROM payment WHERE payment_id = $1"
+        ))
+        .bind(id)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
     }
 
     async fn close_review(
@@ -1613,7 +1642,10 @@ impl Payments for PgStore {
                                            AND payment_id <> ALL($3) \
                                          LIMIT 1 FOR UPDATE SKIP LOCKED) \
                      RETURNING ",
-                    columns!()
+                    columns!(),
+                    ", ",
+                    close_unfinished!(),
+                    " AS close_unfinished"
                 ))
                 .bind(attempts)
                 .bind(retry_after.as_secs_f64())
@@ -1624,6 +1656,7 @@ impl Payments for PgStore {
             Ok(Swept {
                 payment: payment(&row)?,
                 attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                close_unfinished: row.try_get("close_unfinished").map_err(failed)?,
             })
         })
         .transpose()

@@ -151,6 +151,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `ORDER_NOT_FOUND` | 404 | shop-server | The shop holds no order with this id. | Check the id. |
 | `PASSWORD_REFUSED` | 400 | membership-service | Keycloak refused the password, with the reason of its password policy as the message. | Change the request. The same request gets the same answer. |
 | `PASSWORD_REQUIRED` | 400 | membership-service | Send a password. | Change the request. The same request gets the same answer. |
+| `PAYMENT_BEING_CLOSED` | 409 | payment-service | A staff member started to close this payment and the close did not finish, so the request does not debit. Read the payment again later. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` | 409 | money-service | The debit under this debitRequestId paid another merchant, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_NOT_IN_LEDGER` | 409 | money-service | The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` | 409 | money-service | The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
