@@ -225,7 +225,7 @@ macro_rules! select_refunds_where {
 
 macro_rules! stop_columns {
     () => {
-        "reason, stopped_at, lifted_by, lift_reason, lifted_at, cause, merchant_id::text AS merchant_id, \
+        "stop_id, reason, stopped_at, lifted_by, lift_reason, lifted_at, cause, merchant_id::text AS merchant_id, \
          stopped_by, reason_code, reference, lift_reason_code, lift_reference"
     };
 }
@@ -960,6 +960,7 @@ fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
         .map(|merchant| MembershipId::parse(&merchant).ok_or_else(|| unreadable("merchant_id")))
         .transpose()?;
     Ok(PayoutStop {
+        id: row.try_get("stop_id").map_err(failed)?,
         reason: row.try_get("reason").map_err(failed)?,
         stopped_at: row.try_get("stopped_at").map_err(failed)?,
         lift,
@@ -1189,6 +1190,29 @@ impl ApiKeys for PgStore {
                 " FROM merchant_api_key WHERE merchant_id = $1 ORDER BY key_id"
             ))
             .bind(merchant.number()),
+        )
+        .await?
+        .iter()
+        .map(issued_key)
+        .collect()
+    }
+
+    async fn keys_before(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<IssuedKey>, StoreFailed> {
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                key_columns!(),
+                " FROM merchant_api_key WHERE merchant_id = $1 \
+                 AND ($2::bigint IS NULL OR key_id < $2) ORDER BY key_id DESC LIMIT $3"
+            ))
+            .bind(merchant.number())
+            .bind(before)
+            .bind(limit),
         )
         .await?
         .iter()
@@ -3618,6 +3642,27 @@ impl PayoutStops for PgStore {
 
     async fn merchant_stops(&self) -> Result<Vec<PayoutStop>, StoreFailed> {
         self.merchant_stops_listed(None).await
+    }
+
+    async fn merchant_stops_before(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<PayoutStop>, StoreFailed> {
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                stop_columns!(),
+                " FROM payout_stop WHERE merchant_id IS NOT NULL AND lifted_at IS NULL \
+                 AND ($1::bigint IS NULL OR stop_id < $1) ORDER BY stop_id DESC LIMIT $2"
+            ))
+            .bind(before)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(payout_stop)
+        .collect()
     }
 
     async fn stop(&self, reason: &str) -> Result<(), StoreFailed> {

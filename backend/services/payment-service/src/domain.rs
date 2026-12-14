@@ -1992,6 +1992,7 @@ pub struct StoppedBy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutStop {
+    pub id: i64,
     pub reason: String,
     pub stopped_at: OffsetDateTime,
     pub lift: Option<Lift>,

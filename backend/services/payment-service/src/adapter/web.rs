@@ -474,6 +474,7 @@ struct ChangeList<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutStopDetail<'a> {
+    stop_id: Option<i64>,
     stopped: bool,
     reason: Option<&'a str>,
     stopped_at: Option<String>,
@@ -494,6 +495,7 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
         let lift = latest.and_then(|stop| stop.lift.as_ref());
         let by = latest.and_then(|stop| stop.stopped_by.as_ref());
         Self {
+            stop_id: latest.map(|stop| stop.id),
             stopped: latest.is_some_and(PayoutStop::active),
             reason: latest.map(|stop| stop.reason.as_str()),
             stopped_at: latest.map(|stop| instant(&stop.stopped_at)),
@@ -689,18 +691,41 @@ async fn issue_key<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyList<'a> {
+    keys: Vec<KeyDetail<'a>>,
+    next_before: Option<i64>,
+}
+
 async fn keys<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
     let merchant = match of_merchant(&headers, &merchant) {
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
-    match web.payments.keys(&merchant).await {
-        Ok(keys) => Json(keys.iter().map(KeyDetail::from).collect::<Vec<_>>()).into_response(),
+    let asked = Asked(asked);
+    if asked.sends_no_page() {
+        return match web.payments.keys(&merchant).await {
+            Ok(keys) => Json(keys.iter().map(KeyDetail::from).collect::<Vec<_>>()).into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match asked.page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.key_page(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(KeyList {
+            keys: items.iter().map(KeyDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
@@ -2496,17 +2521,43 @@ async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Ur
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutStopList<'a> {
+    stops: Vec<PayoutStopDetail<'a>>,
+    next_before: Option<i64>,
+}
+
 async fn merchant_payout_stops<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
+    Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
-    match web.payments.merchant_payout_stops().await {
-        Ok(stops) => Json(
-            stops
+    let asked = Asked(asked);
+    if asked.sends_no_page() {
+        return match web.payments.merchant_payout_stops().await {
+            Ok(stops) => Json(
+                stops
+                    .iter()
+                    .map(|stop| PayoutStopDetail::from(Some(stop)))
+                    .collect::<Vec<_>>(),
+            )
+            .into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match asked.page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.merchant_payout_stop_page(page).await {
+        Ok(Listed { items, next_before }) => Json(PayoutStopList {
+            stops: items
                 .iter()
                 .map(|stop| PayoutStopDetail::from(Some(stop)))
-                .collect::<Vec<_>>(),
-        )
+                .collect(),
+            next_before,
+        })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }

@@ -711,6 +711,12 @@ pub trait PayoutStops {
 
     fn merchant_stops(&self) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
 
+    fn merchant_stops_before(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
     fn stop(&self, reason: &str) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn stop_by_staff(
@@ -739,6 +745,13 @@ pub trait ApiKeys {
     fn keys_of(
         &self,
         merchant: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
+
+    fn keys_before(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
 
     fn revoke(
@@ -1011,6 +1024,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         page: Page,
     ) -> impl Future<Output = Result<Listed<KeyChange>, StoreFailed>> + Send;
 
+    fn key_page(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<IssuedKey>, StoreFailed>> + Send;
+
     fn keys(
         &self,
         merchant: &MembershipId,
@@ -1115,6 +1134,11 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     fn merchant_payout_stops(
         &self,
     ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
+    fn merchant_payout_stop_page(
+        &self,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<PayoutStop>, StoreFailed>> + Send;
 
     fn stop_payouts(
         &self,
@@ -2497,6 +2521,18 @@ where
         self.store.keys_of(merchant).await
     }
 
+    async fn key_page(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<IssuedKey>, StoreFailed> {
+        let found = self
+            .store
+            .keys_before(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |key| key.id))
+    }
+
     async fn key_changes(
         &self,
         merchant: &MembershipId,
@@ -2801,6 +2837,17 @@ where
 
     async fn merchant_payout_stops(&self) -> Result<Vec<PayoutStop>, StoreFailed> {
         self.store.merchant_stops().await
+    }
+
+    async fn merchant_payout_stop_page(
+        &self,
+        page: Page,
+    ) -> Result<Listed<PayoutStop>, StoreFailed> {
+        let found = self
+            .store
+            .merchant_stops_before(page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |stop| stop.id))
     }
 
     async fn stop_payouts(

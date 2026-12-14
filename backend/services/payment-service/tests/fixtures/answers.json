@@ -111,6 +111,7 @@
       "reason": "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 3",
       "reasonCode": null,
       "reference": null,
+      "stopId": 1,
       "stopped": true,
       "stoppedAt": "{time}",
       "stoppedBy": null

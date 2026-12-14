@@ -714,7 +714,7 @@ async fn nobody_lifts_payouts_that_are_not_stopped() {
 
     assert_eq!(
         stop,
-        serde_json::json!({"stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null, "cause": null, "merchantId": null, "stoppedBy": null, "reasonCode": null, "reference": null, "liftReasonCode": null, "liftReference": null})
+        serde_json::json!({"stopId": null, "stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null, "cause": null, "merchantId": null, "stoppedBy": null, "reasonCode": null, "reference": null, "liftReasonCode": null, "liftReference": null})
     );
     assert_eq!(refused, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "PAYOUTS_NOT_STOPPED");
