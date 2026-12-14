@@ -72,6 +72,7 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
     - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
     - { role: viewer, service: money, method: GET, path: /ledger/open-items }
+    - { role: viewer, service: money, method: GET, path: /ledger/reconciliation }
     - { role: viewer, service: money, method: GET, path: /ledger/open-holds }
     - { role: viewer, service: money, method: GET, path: /ledger/entries-not-posted }
     - { role: operator, service: money, method: POST, path: "/ledger/entries-not-posted/[0-9]+/close" }

@@ -84,3 +84,13 @@ export const approvalWhys: Words = {
   ALONE_LIMIT_REACHED: 'The total done alone today is over the limit',
   ALONE_BOOK_UNANSWERED: 'money-service did not answer what was done alone today',
 }
+
+export const entryNotPostedReasons: Words = {
+  WITHOUT_A_KEY: 'The entry has no key',
+  FEWER_THAN_TWO_LINES: 'The entry has fewer than two lines',
+  A_LINE_OF_ZERO: 'A line of the entry is 0',
+  A_LINE_OUT_OF_RANGE: 'A line of the entry is out of range',
+  AN_ACCOUNT_THAT_IS_NOT_ONE: 'A line names an account that does not exist',
+  NOT_BALANCED: 'The lines of the entry do not add up to 0',
+  KEY_OF_ANOTHER_ENTRY: 'Another entry of other lines holds its key',
+}

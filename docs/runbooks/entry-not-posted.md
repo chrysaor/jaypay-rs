@@ -1,6 +1,6 @@
 # Entry not posted
 
-money-service did not post an entry of the ledger, so the payment, the top-up or the change it stands for is not in the ledger. `EntryNotPosted` fires while a row of `entry_not_posted` is open. `GET /ledger/entries-not-posted` lists each with the key of the entry, the reason, where it was met and how often.
+money-service did not post an entry of the ledger, so the payment, the top-up or the change it stands for is not in the ledger. `EntryNotPosted` fires while a row of `entry_not_posted` is open. `GET /ledger/entries-not-posted` lists each with the key of the entry, the reason, where it was met and how often, and so does Entries not posted under Ledger in the admin console, where an operator closes a row with its reason and evidence.
 
 ## What the callers do
 

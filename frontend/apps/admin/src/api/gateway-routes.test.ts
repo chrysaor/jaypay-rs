@@ -8,6 +8,7 @@ import * as bankBalance from './bankBalance'
 import * as bankStatement from './bankStatement'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
+import * as ledger from './ledger'
 import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
@@ -142,6 +143,23 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     }
   },
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
+  findOpenHolds: () => ledger.findOpenHolds('WALLET', '12'),
+  releaseHold: () => ledger.releaseHold({ holdKey: 'payment:r-1', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  recountWalletReserved: () =>
+    ledger.recountWalletReserved({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findEntriesNotPosted: () => ledger.findEntriesNotPosted(),
+  closeEntryNotPosted: () => ledger.closeEntryNotPosted({ defectId: 9, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findOpenItems: () => ledger.findOpenItems('RECHARGE_SUSPENSE'),
+  findReconciliation: () => ledger.findReconciliation(),
+  recountAccountBalance: () =>
+    ledger.recountAccountBalance({
+      accountType: 'MERCHANT_PAYABLES',
+      accountOwner: '71',
+      currency: 'KRW',
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
@@ -149,13 +167,6 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'POST /ledger/adjustments',
-  'GET /ledger/open-items',
-  'GET /ledger/open-holds',
-  'GET /ledger/entries-not-posted',
-  'POST /ledger/entries-not-posted/[0-9]+/close',
-  'POST /ledger/open-holds/[^/]+/release',
-  'POST /ledger/wallets/reserved/recount',
-  'POST /ledger/account-balances/recount',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -199,7 +210,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, ledger, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())

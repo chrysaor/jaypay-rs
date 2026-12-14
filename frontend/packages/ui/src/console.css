@@ -490,6 +490,28 @@ tr.clickable:hover td {
   color: var(--ink-soft);
 }
 
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--ink-soft);
+  padding: 8px 12px;
+}
+
+.tabs button[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+
 .pager-range {
   margin-left: auto;
   color: var(--muted);
