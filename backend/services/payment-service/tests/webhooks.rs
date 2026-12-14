@@ -256,8 +256,7 @@ async fn refunded(service: &Payment, shop: &Shop, amount: i64) -> Value {
 }
 
 async fn dispatched(service: &Payment) {
-    let dispatcher = payment_service::webhook_dispatcher(&service.database);
-    while dispatcher.run_once().await.unwrap().is_some() {}
+    service.dispatch_webhooks().await;
 }
 
 async fn what_is_due_now_was_due_a_minute_ago(service: &Payment) {
@@ -331,6 +330,27 @@ async fn the_delivery_of_these_tests_takes_a_webhook_that_became_due_after_the_c
         .unwrap();
 
     assert_eq!(delivered(&service).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dispatch_of_these_tests_takes_an_event_written_after_the_clock_of_the_database() {
+    let service = Payment::start().await;
+    let shop = shop(&service).await;
+    let (_receiver, url) = Receiver::start().await;
+    registered(&service, &shop, &url).await;
+    refunded(&service, &shop, 4_000).await;
+    sqlx::query("UPDATE outlast_outbox SET available_at = now() + interval '2 seconds'")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    dispatched(&service).await;
+
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM webhook_event")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(events, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
