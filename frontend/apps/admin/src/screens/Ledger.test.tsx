@@ -74,7 +74,8 @@ describe('the ledger', () => {
 
     const first = within(await screen.findByRole('row', { name: /payment:r-1 / }))
     expect(first.getByText('Past its time')).toBeInTheDocument()
-    expect(first.getAllByText('₩5,000')).toHaveLength(2)
+    expect(first.getByText('₩5,000')).toBeInTheDocument()
+    expect(first.getByText('of ₩5,000')).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /payment:r-2 / })).getByText('Open')).toBeInTheDocument()
     expect(screen.getByText('Rows 1–20 of 25')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Release/ })).not.toBeInTheDocument()

@@ -283,6 +283,7 @@ settlementSite:
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/settlement-times }
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/payables }
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/failed-payments }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/by-domain }
     - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts/export }
     - { view: unpaid-payments, role: settlement-operator, service: payment, method: GET, path: /settlement/unpaid-payments/export }
     - { view: merchant-reconciliation, role: settlement-operator, service: payment, method: GET, path: /settlement/merchant-reconciliation/export }

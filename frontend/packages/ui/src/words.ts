@@ -94,3 +94,15 @@ export const entryNotPostedReasons: Words = {
   NOT_BALANCED: 'The lines of the entry do not add up to 0',
   KEY_OF_ANOTHER_ENTRY: 'Another entry of other lines holds its key',
 }
+
+export const ledgerDomains: Words = {
+  TOP_UP: 'Top-ups',
+  PAYMENT: 'Payments',
+  REFUND: 'Refunds',
+  PAYOUT: 'Payouts',
+  REMITTANCE: 'Remittances',
+  WITHDRAWAL: 'Withdrawals',
+  ADJUSTMENT: 'Adjustments',
+  BANK: 'Answers of the bank',
+  OTHER: 'Other',
+}

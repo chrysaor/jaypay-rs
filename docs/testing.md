@@ -210,7 +210,7 @@ It runs 128 cases, and `PROPTEST_CASES` sets another number.
 
 It draws no fee rate of 100 percent, because a payment whose payout is 0 never settles: money-service records no payout of 0.
 
-- `tests/settlement_reports.rs` runs the migrations of payment-service and money-service on one PostgreSQL, starts the ClickHouse image of `compose.yaml` with the two configuration files of the stack, and compares each report with a query on PostgreSQL for the same question. It fails when a view of the configuration is read by no report, so a migration that renames a copied column fails it. It also checks what `settlement_site` is refused, that no account of Grafana or of the Collector signs in, what `clickhouse_payment` is refused, and, with a copy every 2 seconds, that a copy that fails shows its failure and its growing age and follows again afterwards.
+- `tests/settlement_reports.rs` runs the migrations of payment-service and money-service on one PostgreSQL, starts the ClickHouse image of `compose.yaml` with the two configuration files of the stack, and compares each report with a query on PostgreSQL for the same question. The report by domain is checked against one entry of each kind of key and of account, with the domain each must get. It fails when a view of the configuration is read by no report, so a migration that renames a copied column fails it. It also checks what `settlement_site` is refused, that no account of Grafana or of the Collector signs in, what `clickhouse_payment` is refused, and, with a copy every 2 seconds, that a copy that fails shows its failure and its growing age and follows again afterwards.
 
 ## event-flow-service
 

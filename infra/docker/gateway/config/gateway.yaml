@@ -2676,6 +2676,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/reports/failed-payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/by-domain
       filters:
         - type: ExtensionRef
           extensionRef:

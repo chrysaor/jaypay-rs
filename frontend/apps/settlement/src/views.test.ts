@@ -12,7 +12,7 @@ import { groups, opens, settlementRoles, views, type Group, type SettlementRole 
 
 const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'CASE-1' }
 
-const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001' }
+const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001', domain: 'PAYMENT' }
 
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
@@ -66,6 +66,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => report.findSettlementTimes(days),
     () => report.findPayables(days),
     () => report.findFailedPayments(days),
+    () => report.findByDomain(days),
   ],
   exports: [() => findExports(), () => exportCsv(exportPaths.exports)],
 }

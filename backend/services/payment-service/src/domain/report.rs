@@ -124,9 +124,42 @@ pub fn merchant_asked(text: Option<&str>) -> Option<String> {
     }
 }
 
+pub const LEDGER_DOMAINS: [&str; 9] = [
+    "TOP_UP",
+    "PAYMENT",
+    "REFUND",
+    "PAYOUT",
+    "REMITTANCE",
+    "WITHDRAWAL",
+    "ADJUSTMENT",
+    "BANK",
+    "OTHER",
+];
+
+pub fn domain_asked(text: Option<&str>) -> Option<String> {
+    match text.map(str::trim) {
+        None | Some("") => Some(String::new()),
+        Some(domain) if LEDGER_DOMAINS.contains(&domain) => Some(domain.to_owned()),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_domain_is_one_of_the_ledger_domains_or_none() {
+        assert_eq!(domain_asked(None), Some(String::new()));
+        assert_eq!(domain_asked(Some(" ")), Some(String::new()));
+        assert_eq!(domain_asked(Some("TOP_UP")), Some("TOP_UP".to_owned()));
+        assert_eq!(
+            domain_asked(Some("WITHDRAWAL")),
+            Some("WITHDRAWAL".to_owned())
+        );
+        assert_eq!(domain_asked(Some("top_up")), None);
+        assert_eq!(domain_asked(Some("PAYMENT' OR 1=1")), None);
+    }
 
     fn at(seconds: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_800_000_000 + seconds).unwrap()
