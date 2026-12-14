@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { findFailedDeliveries, resendDelivery, type Delivery } from '../api/webhook'
 import { EvidenceForm } from '../EvidenceForm'
 import { exportPaths } from '../api/export'
@@ -38,13 +40,18 @@ function Resend({ delivery }: { delivery: Delivery }) {
 export function WebhookDeliveries() {
   const { acts } = useAccess()
   const memberId = useMemberId()
-  const deliveries = useQuery({ queryKey: ['webhook-deliveries'], queryFn: findFailedDeliveries })
+  const trail = useTrail()
+  const deliveries = useQuery({
+    queryKey: ['webhook-deliveries', trail.before],
+    queryFn: () => findFailedDeliveries(trail.before),
+    placeholderData: keepPreviousData,
+  })
   const rows = deliveries.data?.deliveries ?? []
   return (
     <>
       <h1>Webhook deliveries</h1>
       <p className="summary">
-        The webhooks to merchants that failed after every attempt. A settlement manager sends one again with a reason
+        The webhooks to merchants that failed after every attempt, newest first and fifty a page. A settlement manager sends one again with a reason
         once the merchant fixed its endpoint, and the delivery starts its attempts over.
       </p>
       <ExportMenu what="the failed deliveries" path={exportPaths.webhookDeliveries} />
@@ -84,6 +91,7 @@ export function WebhookDeliveries() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={deliveries.data?.nextBefore} busy={deliveries.isFetching} />
     </>
   )
 }

@@ -58,7 +58,8 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     ...refund.refundActions.map((action) => () => refund.actOnRefund({ ...evidence, refundId: 31, action })),
   ],
   'webhook-deliveries': [
-    () => webhook.findFailedDeliveries(),
+    () => webhook.findFailedDeliveries(null),
+    () => webhook.findFailedDeliveries(8),
     () => exportCsv(exportPaths.webhookDeliveries),
     () => webhook.resendDelivery({ ...evidence, deliveryId: 8 }),
   ],
@@ -70,7 +71,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => report.findFailedPayments(days),
     () => report.findByDomain(days),
   ],
-  exports: [() => findExports(), () => exportCsv(exportPaths.exports)],
+  exports: [() => findExports(null), () => findExports(12), () => exportCsv(exportPaths.exports)],
 }
 
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }

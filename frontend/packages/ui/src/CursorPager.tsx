@@ -1,4 +1,4 @@
-import type { useTrail } from './useTrail'
+import type { useTrail } from './trail'
 
 type Props = { trail: ReturnType<typeof useTrail>; nextBefore: number | null | undefined; busy: boolean }
 

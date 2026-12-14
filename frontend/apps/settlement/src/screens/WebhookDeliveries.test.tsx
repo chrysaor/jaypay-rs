@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const listRoute = 'GET /api/payment/settlement/webhook-deliveries'
+const listRoute = 'GET /api/payment/settlement/webhook-deliveries?size=50'
 const resendRoute = 'POST /api/payment/settlement/webhook-deliveries/8/resend'
 
 const failed = {
@@ -78,5 +78,20 @@ describe('webhook deliveries of the settlement site', () => {
       expect(reads()).toBeGreaterThan(readsBefore)
     })
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+
+  test('pages the failed deliveries from a cursor kept in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-operator', ['merchant-operations']),
+      [listRoute]: { body: { deliveries: [failed], nextBefore: 8 } },
+      [`${listRoute}&before=8`]: { body: { deliveries: [{ ...failed, deliveryId: 7 }], nextBefore: null } },
+    })
+    renderApp('/webhook-deliveries')
+    const user = userEvent.setup()
+
+    await screen.findByRole('row', { name: /#8 refund.succeeded/ })
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /#7 refund.succeeded/ })).toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
   })
 })

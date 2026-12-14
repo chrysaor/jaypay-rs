@@ -16,8 +16,8 @@ import { exportPaths, withFilter } from '../api/export'
 import { EvidenceForm, type EvidenceButton } from '../EvidenceForm'
 import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
-import { CursorPager } from '../CursorPager'
-import { useTrail } from '../useTrail'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 
 const statusLabels: Record<RefundStatus, string> = {
   REQUESTED: 'Waiting for the ledger',

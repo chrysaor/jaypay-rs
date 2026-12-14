@@ -2,7 +2,9 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { askRefund, findRefundControls, findRefunds, findRefundsOfPayment, type NewRefund } from '../api/merchant'
 import { orderText } from './order'
@@ -30,7 +32,12 @@ export function Refunds() {
   const queryClient = useQueryClient()
   const [paymentId, setPaymentId] = useState<number | null>(null)
   const controls = useQuery({ queryKey: ['refund-controls', merchantId], queryFn: () => findRefundControls(merchantId) })
-  const refunds = useQuery({ queryKey: ['merchant-refunds', merchantId], queryFn: () => findRefunds(merchantId, {}) })
+  const trail = useTrail()
+  const refunds = useQuery({
+    queryKey: ['merchant-refunds', merchantId, trail.before],
+    queryFn: () => findRefunds(merchantId, { before: trail.before }),
+    placeholderData: keepPreviousData,
+  })
   const ofPayment = useQuery({
     queryKey: ['payment-refunds', paymentId],
     queryFn: () => findRefundsOfPayment(paymentId ?? 0),
@@ -152,6 +159,7 @@ export function Refunds() {
             </p>
           </section>
         ) : null}
+        <CursorPager trail={trail} nextBefore={refunds.data?.nextBefore} busy={refunds.isFetching} />
       </Card>
     </>
   )

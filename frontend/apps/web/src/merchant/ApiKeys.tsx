@@ -1,7 +1,9 @@
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { findKeyChanges, findKeys, issueKey, keyScopes, revokeKey } from '../api/merchant'
 import { useMerchant } from './useMerchant'
 
@@ -16,7 +18,12 @@ export function ApiKeys() {
   const merchantId = useMerchant()
   const queryClient = useQueryClient()
   const keys = useQuery({ queryKey: ['api-keys', merchantId], queryFn: () => findKeys(merchantId) })
-  const changes = useQuery({ queryKey: ['api-key-changes', merchantId], queryFn: () => findKeyChanges(merchantId) })
+  const trail = useTrail()
+  const changes = useQuery({
+    queryKey: ['api-key-changes', merchantId, trail.before],
+    queryFn: () => findKeyChanges(merchantId, { before: trail.before }),
+    placeholderData: keepPreviousData,
+  })
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['api-keys', merchantId] })
     void queryClient.invalidateQueries({ queryKey: ['api-key-changes', merchantId] })
@@ -98,6 +105,7 @@ export function ApiKeys() {
             </li>
           ))}
         </ul>
+        <CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} />
       </Card>
     </>
   )

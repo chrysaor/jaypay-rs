@@ -56,7 +56,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findKeys: () => merchant.findKeys('1'),
   issueKey: () => merchant.issueKey('1', ['READ']),
   revokeKey: () => merchant.revokeKey('1', 5),
-  findKeyChanges: () => merchant.findKeyChanges('1'),
+  findKeyChanges: () => merchant.findKeyChanges('1', {}),
   findCheckout: () => checkout.findCheckout(sessionId),
   approveCheckout: () => checkout.approveCheckout(sessionId, '1'),
 }

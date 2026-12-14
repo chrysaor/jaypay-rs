@@ -1,5 +1,5 @@
 import { fakeServer, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { member, region, renderApp, signedInRoutes } from '../test/render'
 
@@ -63,7 +63,7 @@ function serve(routes: Routes | (() => Routes), corp = true) {
       'GET /api/payment/merchants/1/reconciliation': { body: { status: 'RECONCILED', checkedAt: '2026-11-04T00:00:00Z', since: null } },
       ...(typeof routes === 'function' ? routes() : routes),
     }
-    return all[`${request.method} ${request.url.split('?')[0] ?? ''}`] ?? { status: 404 }
+    return all[`${request.method} ${request.url}`] ?? all[`${request.method} ${request.url.split('?')[0] ?? ''}`] ?? { status: 404 }
   })
 }
 
@@ -288,5 +288,73 @@ describe('the merchant console', () => {
     expect(await card.findByRole('alert')).toHaveTextContent('only this once')
     expect(card.getByText(shownKey)).toBeInTheDocument()
     expect(jsonBody(requests.find((request) => request.method === 'POST' && request.url.endsWith('/api-keys')))).toEqual({ scopes: ['READ', 'WEBHOOK'] })
+  })
+  test('pages the refunds, the webhook deliveries and the changes of the keys from a cursor kept in the address', async () => {
+    const refund = (refundId: number) => ({
+      refundId,
+      paymentId: 12,
+      orderId: null,
+      amount: 4000,
+      feeBack: 120,
+      merchantShare: 3880,
+      afterPayout: false,
+      reason: 'DUPLICATE',
+      memo: null,
+      requesterKind: 'MEMBER',
+      refundStatus: 'SUCCEEDED',
+      refusalReason: null,
+      approvalReason: null,
+      requestedAt: '2026-11-04T00:00:00Z',
+      concludedAt: '2026-11-04T00:00:01Z',
+    })
+    const delivery = (deliveryId: number) => ({
+      deliveryId,
+      eventId: `event-${String(deliveryId)}`,
+      eventType: 'refund.succeeded',
+      refundId: 31,
+      endpointId: 2,
+      url: 'https://shop.example/hooks',
+      deliveryStatus: 'FAILED',
+      attempts: 8,
+      lastStatusCode: 500,
+      lastError: null,
+      lastTriedAt: '2026-11-04T00:00:00Z',
+      nextAttemptAt: null,
+      deliveredAt: null,
+      failedAt: '2026-11-04T00:00:00Z',
+      createdAt: '2026-11-04T00:00:00Z',
+    })
+    const change = (changeId: number, prefix: string) => ({ changeId, prefix, action: 'ISSUED', changedBy: 'MERCHANT', changedAt: '2026-11-04T00:00:00Z' })
+    serve({
+      'GET /api/payment/merchants/1/refund-controls': { body: { refundsEnabled: true, dailyAmountLimit: null, dailyCountLimit: null } },
+      'GET /api/payment/merchants/1/refunds': { body: { refunds: [refund(2)], nextBefore: 2 } },
+      'GET /api/payment/merchants/1/refunds?before=2': { body: { refunds: [refund(1)], nextBefore: null } },
+      'GET /api/payment/merchants/1/webhook-endpoints': { body: { endpoints: [] } },
+      'GET /api/payment/merchants/1/webhook-deliveries': { body: { deliveries: [delivery(8)], nextBefore: 8 } },
+      'GET /api/payment/merchants/1/webhook-deliveries?before=8': { body: { deliveries: [delivery(7)], nextBefore: null } },
+      'GET /api/payment/merchants/1/api-keys': { body: [] },
+      'GET /api/payment/merchants/1/api-key-changes': { body: { changes: [change(6, 'jp_new')], nextBefore: 6 } },
+      'GET /api/payment/merchants/1/api-key-changes?before=6': { body: { changes: [change(5, 'jp_old')], nextBefore: null } },
+    })
+    const older = async (name: string) => {
+      const card = await region(name)
+      await user.click(within(card.getByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+      return card
+    }
+    const user = renderApp('/merchant/refunds', { signedIn: true })
+
+    expect(await (await region('Refunds')).findByRole('rowheader', { name: '2' })).toBeInTheDocument()
+    expect(await (await older('Refunds')).findByRole('rowheader', { name: '1' })).toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    cleanup()
+
+    renderApp('/merchant/webhooks', { signedIn: true })
+    expect(await (await region('Deliveries')).findByRole('rowheader', { name: '8' })).toBeInTheDocument()
+    expect(await (await older('Deliveries')).findByRole('rowheader', { name: '7' })).toBeInTheDocument()
+    cleanup()
+
+    renderApp('/merchant/api-keys', { signedIn: true })
+    expect(await (await region('Changes of the keys')).findByText(/jp_new/)).toBeInTheDocument()
+    expect(await (await older('Changes of the keys')).findByText(/jp_old/)).toBeInTheDocument()
   })
 })
