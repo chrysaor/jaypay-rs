@@ -43,10 +43,11 @@ export type Refund = z.output<typeof refundSchema>
 export type NegativeBalance = z.output<typeof negativeBalanceSchema>
 export type RefundAct = Evidence & { refundId: number; action: RefundAction }
 
-export function findRefunds(status: RefundStatus) {
+export function findRefunds(status: RefundStatus, before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
   return call(
     'payment',
-    `/settlement/refunds?status=${status}`,
+    `/settlement/refunds?status=${status}&size=50${page}`,
     z.object({ refunds: z.array(refundSchema), nextBefore: z.number().nullable() }),
   )
 }

@@ -12,6 +12,7 @@ from traffic import (
     EXPLAINS,
     ConfigError,
     Op,
+    Traffic,
     expected_balances,
     explain,
     load_config,
@@ -354,6 +355,26 @@ class StaffDeskTest(unittest.TestCase):
         for path in ("/payment/payment/reviews", "/money/money/reviews", "/remittance/remittance/reviews/7/close-as-not-paid", "/payment/merchants/3"):
             self.assertEqual(staff_desk(path), "admin", path)
 
+
+class PayoutsTest(unittest.TestCase):
+    def test_reads_every_page_of_the_payouts_of_a_status(self):
+        traffic = Traffic.__new__(Traffic)
+        base = "/payment/settlement/payouts?status=NEEDS_REVIEW&size=200"
+        pages = {
+            base: {"payouts": [{"payoutId": 9}, {"payoutId": 8}], "nextBefore": 8},
+            f"{base}&before=8": {"payouts": [{"payoutId": 7}], "nextBefore": None},
+        }
+        asked = []
+        traffic.listed = lambda path: asked.append(path) or pages[path]
+
+        self.assertEqual([row["payoutId"] for row in traffic.payouts("NEEDS_REVIEW")], [9, 8, 7])
+        self.assertEqual(asked, [base, f"{base}&before=8"])
+
+    def test_a_page_it_could_not_read_ends_the_rows(self):
+        traffic = Traffic.__new__(Traffic)
+        traffic.listed = lambda path: None
+
+        self.assertEqual(traffic.payouts("PAID"), [])
 
 if __name__ == "__main__":
     unittest.main()

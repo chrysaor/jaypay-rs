@@ -1,19 +1,19 @@
-import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { fakeRoutes, heldReply, jsonBody } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const unconfirmedRoute = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED'
-const refusedRoute = 'GET /api/payment/settlement/payouts?status=REFUSED'
+const unconfirmedRoute = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED&size=50'
+const refusedRoute = 'GET /api/payment/settlement/payouts?status=REFUSED&size=50'
 const askRoute = 'POST /api/payment/settlement/payouts/5/ask-again'
-const reviewRoute = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW'
+const reviewRoute = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW&size=50'
 const closeRoute = 'POST /api/payment/settlement/payouts/5/close-as-not-paid'
 const newAttemptRoute = 'POST /api/payment/settlement/payouts/6/new-attempt'
-const despiteRoute = 'GET /api/payment/settlement/payouts?status=PAID_DESPITE_REFUSAL'
+const despiteRoute = 'GET /api/payment/settlement/payouts?status=PAID_DESPITE_REFUSAL&size=50'
 const acknowledgeRoute = 'POST /api/payment/settlement/payouts/7/acknowledge'
-const closedButPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID'
-const closedAsNotPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_AS_NOT_PAID'
+const closedButPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID&size=50'
+const closedAsNotPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_AS_NOT_PAID&size=50'
 const acknowledgeClosedButPaidRoute = 'POST /api/payment/settlement/payouts/10/acknowledge-closed-but-paid'
 
 const payout = {
@@ -53,7 +53,7 @@ describe('payouts', () => {
   ] as const)('a %s sees the member id of the merchant as %s', async (role, shown) => {
     fakeRoutes({
       ...signedInAs(role, ['merchant-operations']),
-      [unconfirmedRoute]: { body: [{ ...payout, merchantId: '1000000042' }] },
+      [unconfirmedRoute]: { body: { payouts: [{ ...payout, merchantId: '1000000042' }], nextBefore: null } },
     })
     renderApp('/payouts')
 
@@ -63,8 +63,8 @@ describe('payouts', () => {
   test('lists the payouts of the chosen status without an action for a settlement operator', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),
-      [unconfirmedRoute]: { body: [payout] },
-      [refusedRoute]: { body: [refused] },
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } },
+      [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
     })
     renderApp('/payouts')
     const user = userEvent.setup()
@@ -80,7 +80,7 @@ describe('payouts', () => {
     expect(screen.queryByRole('button', { name: 'Send a new attempt' })).not.toBeInTheDocument()
   })
   test('offers every payout status of the settlement', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [], nextBefore: null } } })
     renderApp('/payouts')
 
     const options = within(await screen.findByLabelText('Payout status')).getAllByRole('option')
@@ -100,8 +100,8 @@ describe('payouts', () => {
   test('a settlement manager sends a new attempt after a refusal with the reason', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unconfirmedRoute]: { body: [] },
-      [refusedRoute]: { body: [refused] },
+      [unconfirmedRoute]: { body: { payouts: [], nextBefore: null } },
+      [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
       [newAttemptRoute]: { body: { ...refused, payoutId: 8, attempt: 2, payoutStatus: 'PAID', paymentStatus: 'SETTLED', refusalCode: null, refusalMessage: null } },
     })
     renderApp('/payouts?status=REFUSED')
@@ -118,7 +118,7 @@ describe('payouts', () => {
     const review = { ...payout, payoutStatus: 'NEEDS_REVIEW' }
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [reviewRoute]: { body: [review] },
+      [reviewRoute]: { body: { payouts: [review], nextBefore: null } },
       [closeRoute]: { body: { ...review, payoutStatus: 'CLOSED_AS_NOT_PAID' } },
     })
     renderApp('/payouts?status=NEEDS_REVIEW')
@@ -138,7 +138,7 @@ describe('payouts', () => {
     const review = { ...payout, payoutStatus: 'NEEDS_REVIEW' }
     fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [reviewRoute]: { body: [review] },
+      [reviewRoute]: { body: { payouts: [review], nextBefore: null } },
       [closeRoute]: {
         status: 202,
         body: {
@@ -174,7 +174,7 @@ describe('payouts', () => {
     const despite = { ...refused, payoutId: 7, requestId: 'settlement-44', payoutStatus: 'PAID_DESPITE_REFUSAL', paymentStatus: 'SETTLED' }
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [despiteRoute]: { body: [despite, { ...despite, payoutId: 9, requestId: 'settlement-45', acknowledgedAt: '2026-12-06T02:00:00.000Z' }] },
+      [despiteRoute]: { body: { payouts: [despite, { ...despite, payoutId: 9, requestId: 'settlement-45', acknowledgedAt: '2026-12-06T02:00:00.000Z' }], nextBefore: null } },
       [acknowledgeRoute]: { body: { ...despite, acknowledgedAt: '2026-12-06T03:00:00.000Z' } },
     })
     renderApp('/payouts?status=PAID_DESPITE_REFUSAL')
@@ -199,7 +199,7 @@ describe('payouts', () => {
     }
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [closedButPaidRoute]: { body: [closedButPaid] },
+      [closedButPaidRoute]: { body: { payouts: [closedButPaid], nextBefore: null } },
       [acknowledgeClosedButPaidRoute]: { body: { ...closedButPaid, paymentStatus: 'SETTLED', acknowledgedAt: '2026-12-06T03:00:00.000Z' } },
     })
     renderApp('/payouts?status=CLOSED_BUT_PAID')
@@ -221,10 +221,13 @@ describe('payouts', () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),
       [closedAsNotPaidRoute]: {
-        body: [
-          { ...payout, payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_VOIDED' },
-          { ...payout, payoutId: 11, requestId: 'settlement-47', payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_SAID_NOT_PAID' },
-        ],
+        body: {
+          payouts: [
+            { ...payout, payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_VOIDED' },
+            { ...payout, payoutId: 11, requestId: 'settlement-47', payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_SAID_NOT_PAID' },
+          ],
+          nextBefore: null,
+        },
       },
     })
     renderApp('/payouts?status=CLOSED_AS_NOT_PAID')
@@ -235,7 +238,7 @@ describe('payouts', () => {
   test('an ask waits for a reason and sends the reason code, the reason and the reference', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unconfirmedRoute]: { body: [payout] },
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } },
       [askRoute]: { body: { ...payout, payoutStatus: 'PAID', paymentStatus: 'SETTLED', answeredAt: '2026-12-06T01:05:00.000Z' } },
     })
     renderApp('/payouts')
@@ -254,12 +257,85 @@ describe('payouts', () => {
   test('a payout that a later attempt followed or whose payment is settled has no ask', async () => {
     fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unconfirmedRoute]: { body: [{ ...payout, lastAttempt: false }] },
+      [unconfirmedRoute]: { body: { payouts: [{ ...payout, lastAttempt: false }], nextBefore: null } },
     })
     renderApp('/payouts')
 
     const row = within(await screen.findByRole('row', { name: /settlement-42/ }))
     expect(row.getByText('PAID, a later attempt followed')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
+  })
+
+  test('pages the payouts of a status from a cursor kept in the address and starts again on another status', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 5 } },
+      [`${unconfirmedRoute}&before=5`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
+      [`${unconfirmedRoute}&before=4`]: {
+        body: { payouts: [{ ...payout, payoutId: 3, requestId: 'settlement-40' }], nextBefore: null },
+      },
+      [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
+    })
+    renderApp('/payouts?status=UNCONFIRMED&trail=5')
+    const user = userEvent.setup()
+
+    const pages = () => within(screen.getByRole('navigation', { name: 'Pages' }))
+    expect(await screen.findByRole('row', { name: /settlement-41/ })).toBeInTheDocument()
+    expect(pages().getByText('Page 2')).toBeInTheDocument()
+    await user.click(pages().getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /settlement-40/ })).toBeInTheDocument()
+    expect(pages().getByText('Page 3')).toBeInTheDocument()
+    expect(pages().getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(pages().getByRole('button', { name: 'Newer' }))
+    expect(await screen.findByRole('row', { name: /settlement-41/ })).toBeInTheDocument()
+    await user.click(pages().getByRole('button', { name: 'Newest' }))
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+    expect(pages().getByRole('button', { name: 'Newer' })).toBeDisabled()
+
+    await user.click(pages().getByRole('button', { name: 'Older' }))
+    await screen.findByRole('row', { name: /settlement-41/ })
+    await user.selectOptions(screen.getByLabelText('Payout status'), 'REFUSED')
+    expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(new Set(received.map((request) => request.url).filter((url) => url.includes('/payouts?')))).toEqual(new Set([
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=5',
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=4',
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50',
+      '/api/payment/settlement/payouts?status=REFUSED&size=50',
+    ]))
+  })
+
+  test('the list a payment-service from before the paging answers shows its payouts on one page', async () => {
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: [payout] } })
+    renderApp('/payouts')
+
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+  })
+
+  test('a trail that is not a list of ids opens the newest page', async () => {
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
+    renderApp('/payouts?status=UNCONFIRMED&trail=5,x')
+
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+  })
+
+  test('another status shows none of the payouts of the status before while its own load', async () => {
+    const refusals = heldReply()
+    fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } },
+      [refusedRoute]: refusals.reply,
+    })
+    renderApp('/payouts')
+    const user = userEvent.setup()
+
+    await screen.findByRole('row', { name: /settlement-42/ })
+    await user.selectOptions(screen.getByLabelText('Payout status'), 'REFUSED')
+
+    expect(screen.queryByRole('row', { name: /settlement-42/ })).not.toBeInTheDocument()
+    refusals.release({ body: { payouts: [refused], nextBefore: null } })
+    expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
   })
 })

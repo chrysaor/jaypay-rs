@@ -16,7 +16,8 @@ const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001', doma
 
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
-    () => payout.findPayouts('PAID'),
+    () => payout.findPayouts('PAID', null),
+    () => payout.findPayouts('PAID', 9),
     () => exportCsv(withFilter(exportPaths.payouts, { status: 'PAID' })),
     ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],
@@ -49,7 +50,8 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     ...approval.approvalDecisions.map((decision) => () => approval.decideApproval({ ...evidence, approvalId: 3, decision })),
   ],
   refunds: [
-    () => refund.findRefunds('REQUESTED'),
+    () => refund.findRefunds('REQUESTED', null),
+    () => refund.findRefunds('REQUESTED', 9),
     () => refund.findNegativeBalances(),
     () => exportCsv(withFilter(exportPaths.refunds, { status: 'REQUESTED' })),
     () => exportCsv(exportPaths.negativeBalances),

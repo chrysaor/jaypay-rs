@@ -10,6 +10,8 @@ import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
+import { CursorPager } from '../CursorPager'
+import { useTrail } from '../useTrail'
 
 const statusLabels: Record<PayoutStatus, string> = {
   CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',
@@ -116,8 +118,13 @@ export function Payouts() {
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const status = payoutStatusOf(params.get('status'))
-  const payouts = useQuery({ queryKey: ['payouts', status], queryFn: () => findPayouts(status) })
-  const rows = payouts.data ?? []
+  const trail = useTrail()
+  const payouts = useQuery({
+    queryKey: ['payouts', status, trail.before],
+    queryFn: () => findPayouts(status, trail.before),
+    placeholderData: (previous, query) => (query?.queryKey[1] === status ? previous : undefined),
+  })
+  const rows = payouts.data?.payouts ?? []
   const acts = mayAct && rows.some((payout) => actionsOf(payout).length > 0)
   return (
     <>
@@ -133,7 +140,7 @@ export function Payouts() {
         </button>
       </div>
       <p className="summary">
-        The newest 200 payouts of a status. A payout is one transfer to the bank account of a merchant, under one request
+        The payouts of a status, newest first, fifty a page. A payout is one transfer to the bank account of a merchant, under one request
         id. Asking the bank again asks about that request id and sends nothing. A new attempt follows only a payout the
         bank never received or refused without moving the money. A payout that needs review is closed as paid or as not
         paid with the evidence in its reference, after the bank is asked once more. A refusal whose money moved stays
@@ -149,6 +156,7 @@ export function Payouts() {
             onChange={(event) => {
               const next = new URLSearchParams(params)
               next.set('status', event.target.value)
+              next.delete('trail')
               setParams(next)
             }}
           >
@@ -162,7 +170,7 @@ export function Payouts() {
       </div>
       <ExportMenu what="the payouts of this status" path={withFilter(exportPaths.payouts, { status })} />
       <ErrorNotice error={payouts.error} />
-      {payouts.data?.length === 0 ? <p className="empty">No payout has this status.</p> : null}
+      {payouts.data?.payouts.length === 0 ? <p className="empty">No payout has this status.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -212,6 +220,7 @@ export function Payouts() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={payouts.data?.nextBefore} busy={payouts.isFetching} />
     </>
   )
 }

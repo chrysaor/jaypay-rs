@@ -2029,12 +2029,19 @@ impl Payouts for PgStore {
         Ok(to_handle)
     }
 
-    async fn payouts(&self, status: PayoutStatus, limit: i64) -> Result<Vec<Payout>, StoreFailed> {
+    async fn payouts(
+        &self,
+        status: PayoutStatus,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Payout>, StoreFailed> {
         self.rows(
             sqlx::query(select_payouts_where!(
-                "payout.payout_status = $1 ORDER BY payout.payout_id DESC LIMIT $2"
+                "payout.payout_status = $1 AND ($2::bigint IS NULL OR payout.payout_id < $2) \
+                 ORDER BY payout.payout_id DESC LIMIT $3"
             ))
             .bind(status.as_str())
+            .bind(before)
             .bind(limit),
         )
         .await?
@@ -3198,6 +3205,27 @@ impl Refunds for PgStore {
     }
 
     async fn refunds_in(
+        &self,
+        status: RefundStatus,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Refund>, StoreFailed> {
+        self.rows(
+            sqlx::query(select_refunds_where!(
+                "refund_status = $1 AND ($2::bigint IS NULL OR refund_id < $2) \
+                 ORDER BY refund_id DESC LIMIT $3"
+            ))
+            .bind(status.as_str())
+            .bind(before)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(refund)
+        .collect()
+    }
+
+    async fn oldest_refunds_in(
         &self,
         status: RefundStatus,
         limit: i64,
