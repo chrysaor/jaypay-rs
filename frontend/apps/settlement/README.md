@@ -18,7 +18,7 @@ The site signs staff in to the realm `staff` as the public client `jaypay-settle
 | `/exports` | exports | settlement manager | finance, merchant operations, risk |
 | `/reports` | reports | settlement viewer | finance, merchant operations, risk |
 
-- `/payouts` lists the newest 200 payouts of a status from `GET /settlement/payouts`. A settlement manager asks the bank again, sends a new attempt, closes a payout that needs review as paid or as not paid, acknowledges a refusal whose money moved, and acknowledges a payout the bank paid after a close without the bank, which needs a reference.
+- `/payouts` lists the payouts of a status from `GET /settlement/payouts`, newest first and fifty a page. Newest, Newer and Older move between the pages, and the address keeps the `before` of each page in `trail`, so a link opens the same page; another status starts again at the newest. `/refunds` pages the refunds of a state from `GET /settlement/refunds` the same way. A settlement manager asks the bank again, sends a new attempt, closes a payout that needs review as paid or as not paid, acknowledges a refusal whose money moved, and acknowledges a payout the bank paid after a close without the bank, which needs a reference.
 - `/unpaid-payments` lists the paid payments that are not paid out from `GET /settlement/unpaid-payments` with their reason, 20 to a page. A settlement manager settles again a payment the ledger refused.
 - `/merchant-reconciliation` lists the open mismatches of the reconciliation of each merchant from `GET /settlement/merchant-reconciliation`. A settlement manager reconciles a merchant again.
 - `/reconciliation-schedule` shows the schedule of that reconciliation and its changes. A settlement manager changes it.

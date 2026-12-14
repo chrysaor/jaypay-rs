@@ -8,7 +8,7 @@ const endpoints = '/realms/staff/protocol/openid-connect'
 const stopRoute = 'GET /api/payment/settlement/payout-stop'
 const scheduleRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule'
 const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes'
-const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID'
+const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID&size=50'
 const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments'
 const reconciliationRoute = 'GET /api/payment/settlement/merchant-reconciliation'
 
@@ -19,7 +19,7 @@ const answers = {
   [stopRoute]: { body: noStop },
   [scheduleRoute]: { body: schedule },
   [scheduleChangesRoute]: { body: [] },
-  [payoutsRoute]: { body: [] },
+  [payoutsRoute]: { body: { payouts: [], nextBefore: null } },
   [unpaidRoute]: { body: [] },
   [reconciliationRoute]: { body: { checkedAt: null, mismatches: [] } },
 }

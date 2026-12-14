@@ -4,8 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { renderApp, signedInAs } from './test/render'
 
-const reviewList = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW'
-const unconfirmedList = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED'
+const reviewList = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW&size=50'
+const unconfirmedList = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED&size=50'
 const reviewExport = 'GET /api/payment/settlement/payouts/export?status=NEEDS_REVIEW'
 const unconfirmedExport = 'GET /api/payment/settlement/payouts/export?status=UNCONFIRMED'
 const fileName = 'payouts-status-NEEDS_REVIEW-20261207T101503Z.csv'
@@ -39,8 +39,8 @@ describe('the export menu of a list', () => {
   test('downloads the rows of the filter of the screen under the name the server gives', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator', ['finance']),
-      [unconfirmedList]: { body: [] },
-      [reviewList]: { body: [] },
+      [unconfirmedList]: { body: { payouts: [], nextBefore: null } },
+      [reviewList]: { body: { payouts: [], nextBefore: null } },
       [reviewExport]: {
         text: '﻿payoutId,merchantId\r\n5,10••••42\r\n',
         headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${fileName}"` },
@@ -58,7 +58,7 @@ describe('the export menu of a list', () => {
   })
 
   test('says how many rows a download holds and that it is recorded, and shows the email choice as not built', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator', ['finance']), [unconfirmedList]: { body: [] } })
+    fakeRoutes({ ...signedInAs('settlement-operator', ['finance']), [unconfirmedList]: { body: { payouts: [], nextBefore: null } } })
     renderApp('/payouts')
 
     expect(await screen.findByText(/A download holds up to 50,000 rows/)).toBeInTheDocument()
@@ -69,7 +69,7 @@ describe('the export menu of a list', () => {
   test('shows the count and the hint when the server refuses an export above the limit, and saves nothing', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator', ['finance']),
-      [unconfirmedList]: { body: [] },
+      [unconfirmedList]: { body: { payouts: [], nextBefore: null } },
       [unconfirmedExport]: {
         status: 400,
         body: {

@@ -154,8 +154,14 @@ export function findUnpaidPayments() {
   return call('payment', '/settlement/unpaid-payments', z.array(unpaidPaymentSchema))
 }
 
-export function findPayouts(status: PayoutStatus) {
-  return call('payment', `/settlement/payouts?status=${status}`, z.array(payoutSchema))
+const payoutPageSchema = z.union([
+  z.object({ payouts: z.array(payoutSchema), nextBefore: z.number().nullable() }),
+  z.array(payoutSchema).transform((payouts) => ({ payouts, nextBefore: null })),
+])
+
+export function findPayouts(status: PayoutStatus, before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
+  return call('payment', `/settlement/payouts?status=${status}&size=50${page}`, payoutPageSchema)
 }
 
 export function actOnPayout({ payoutId, action, ...evidence }: PayoutAct) {

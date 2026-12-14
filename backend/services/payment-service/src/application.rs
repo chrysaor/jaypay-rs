@@ -17,8 +17,8 @@ use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
     BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
     Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
-    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    LARGEST_PAGE, LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId,
+    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
     PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
     PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
@@ -30,7 +30,6 @@ use crate::domain::{
 };
 
 pub const HISTORY_SIZE: i64 = 50;
-pub const PAYOUT_LIST_SIZE: i64 = 200;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
@@ -488,6 +487,7 @@ pub trait Payouts {
     fn payouts(
         &self,
         status: PayoutStatus,
+        before: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
 
@@ -643,6 +643,13 @@ pub trait Refunds {
     ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
 
     fn refunds_in(
+        &self,
+        status: RefundStatus,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
+
+    fn oldest_refunds_in(
         &self,
         status: RefundStatus,
         limit: i64,
@@ -906,7 +913,8 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     fn payouts(
         &self,
         status: PayoutStatus,
-    ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<Payout>, StoreFailed>> + Send;
 
     fn ask_bank_again(
         &self,
@@ -1062,6 +1070,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 
     fn refunds_in(
+        &self,
+        status: RefundStatus,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
+
+    fn oldest_refunds_in(
         &self,
         status: RefundStatus,
     ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
@@ -2138,8 +2152,16 @@ where
         Ok(unpaid)
     }
 
-    async fn payouts(&self, status: PayoutStatus) -> Result<Vec<Payout>, StoreFailed> {
-        self.store.payouts(status, PAYOUT_LIST_SIZE).await
+    async fn payouts(
+        &self,
+        status: PayoutStatus,
+        page: Page,
+    ) -> Result<Listed<Payout>, StoreFailed> {
+        let found = self
+            .store
+            .payouts(status, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |payout| payout.id))
     }
 
     async fn ask_bank_again(
@@ -2659,8 +2681,20 @@ where
         Ok(page.cut(found, |refund| refund.id))
     }
 
-    async fn refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
-        self.store.refunds_in(status, PAYOUT_LIST_SIZE).await
+    async fn refunds_in(
+        &self,
+        status: RefundStatus,
+        page: Page,
+    ) -> Result<Listed<Refund>, StoreFailed> {
+        let found = self
+            .store
+            .refunds_in(status, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |refund| refund.id))
+    }
+
+    async fn oldest_refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
+        self.store.oldest_refunds_in(status, LARGEST_PAGE).await
     }
 
     async fn act_on_refund(

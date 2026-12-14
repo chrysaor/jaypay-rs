@@ -36,12 +36,12 @@ use crate::{
     },
     domain::{
         ApiKey, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
-        KeyChange, Listed, MembershipId, Merchant, MerchantPayout, MerchantReconciliation,
-        MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
-        PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
-        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
-        Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
-        UnpaidPayment,
+        KeyChange, LARGEST_PAGE, Listed, MembershipId, Merchant, MerchantPayout,
+        MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId,
+        Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
+        ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
+        RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        StoredMismatch, UnpaidPayment,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -1177,20 +1177,48 @@ fn payout_status_unknown() -> Rejected {
     )
 }
 
-async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    let status = uri
-        .query()
-        .into_iter()
-        .flat_map(|query| query.split('&'))
-        .find_map(|pair| pair.strip_prefix("status="))
-        .and_then(PayoutStatus::parse);
-    let Some(status) = status else {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutList<'a> {
+    payouts: Vec<PayoutDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn payouts<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let asked = Asked(asked);
+    let Some(status) = asked
+        .one("status")
+        .ok()
+        .flatten()
+        .and_then(PayoutStatus::parse)
+    else {
         return payout_status_unknown().into_response();
     };
-    match web.payments.payouts(status).await {
-        Ok(payouts) => {
-            Json(payouts.iter().map(PayoutDetail::from).collect::<Vec<_>>()).into_response()
+    let before_paging = asked.sends_no_page();
+    let page = if before_paging {
+        Page {
+            before: None,
+            size: LARGEST_PAGE,
         }
+    } else {
+        match asked.page() {
+            Ok(page) => page,
+            Err(rejection) => return rejection.into_response(),
+        }
+    };
+    match web.payments.payouts(status, page).await {
+        Ok(Listed { items, .. }) if before_paging => {
+            Json(items.iter().map(PayoutDetail::from).collect::<Vec<_>>()).into_response()
+        }
+        Ok(Listed { items, next_before }) => Json(PayoutList {
+            payouts: items.iter().map(PayoutDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
@@ -1906,6 +1934,13 @@ impl Asked {
             return Err(invalid());
         };
         Period::new(from, to).ok_or_else(invalid)
+    }
+
+    fn sends_no_page(&self) -> bool {
+        !self
+            .0
+            .iter()
+            .any(|(key, _)| key == "size" || key == "before")
     }
 
     fn page(&self) -> Result<Page, Rejected> {
@@ -3081,7 +3116,8 @@ async fn refunds_in<S: PaymentUseCases>(
     uri: Uri,
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
-    let Some(status) = Asked(asked)
+    let asked = Asked(asked);
+    let Some(status) = asked
         .one("status")
         .ok()
         .flatten()
@@ -3089,10 +3125,24 @@ async fn refunds_in<S: PaymentUseCases>(
     else {
         return refund_status_unknown().into_response();
     };
-    match web.payments.refunds_in(status).await {
-        Ok(refunds) => Json(RefundList {
-            refunds: refunds.iter().map(RefundDetail::from).collect(),
-            next_before: None,
+    if asked.sends_no_page() {
+        return match web.payments.oldest_refunds_in(status).await {
+            Ok(refunds) => Json(RefundList {
+                refunds: refunds.iter().map(RefundDetail::from).collect(),
+                next_before: None,
+            })
+            .into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match asked.page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.refunds_in(status, page).await {
+        Ok(Listed { items, next_before }) => Json(RefundList {
+            refunds: items.iter().map(RefundDetail::from).collect(),
+            next_before,
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),

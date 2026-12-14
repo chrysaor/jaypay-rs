@@ -16,6 +16,8 @@ import { exportPaths, withFilter } from '../api/export'
 import { EvidenceForm, type EvidenceButton } from '../EvidenceForm'
 import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
+import { CursorPager } from '../CursorPager'
+import { useTrail } from '../useTrail'
 
 const statusLabels: Record<RefundStatus, string> = {
   REQUESTED: 'Waiting for the ledger',
@@ -120,14 +122,19 @@ export function Refunds() {
   const [params, setParams] = useSearchParams()
   const asked = params.get('status')
   const status: RefundStatus = isRefundStatus(asked) ? asked : 'REQUESTED'
-  const refunds = useQuery({ queryKey: ['refunds', status], queryFn: () => findRefunds(status) })
+  const trail = useTrail()
+  const refunds = useQuery({
+    queryKey: ['refunds', status, trail.before],
+    queryFn: () => findRefunds(status, trail.before),
+    placeholderData: (previous, query) => (query?.queryKey[1] === status ? previous : undefined),
+  })
   const rows = refunds.data?.refunds ?? []
   const buttons = actionsOf[status]
   return (
     <>
       <h1>Refunds</h1>
       <p className="summary">
-        The refunds of payments by their state. A refund waits for the ledger, for an approval when it goes over the
+        The refunds of payments by their state, newest first, fifty a page. A refund waits for the ledger, for an approval when it goes over the
         limit of a day of its merchant, or for a wallet of the payer. A settlement manager asks the ledger again, closes
         a refund without moving money, or approves or refuses one, with a reason, and a refund to a payer without a
         wallet with the reference of its evidence.
@@ -201,6 +208,7 @@ export function Refunds() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={refunds.data?.nextBefore} busy={refunds.isFetching} />
       <NegativeBalances />
     </>
   )

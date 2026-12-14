@@ -1,0 +1,30 @@
+import { useSearchParams } from 'react-router'
+
+function trailOf(text: string | null) {
+  const steps = (text ?? '').split(',')
+  return steps.every((step) => /^[1-9][0-9]*$/.test(step)) ? steps.map(Number) : []
+}
+
+export function useTrail() {
+  const [params, setParams] = useSearchParams()
+  const trail = trailOf(params.get('trail'))
+  const move = (next: number[]) => {
+    const changed = new URLSearchParams(params)
+    if (next.length > 0) changed.set('trail', next.join(','))
+    else changed.delete('trail')
+    setParams(changed)
+  }
+  return {
+    before: trail.at(-1) ?? null,
+    page: trail.length + 1,
+    newest: () => {
+      move([])
+    },
+    newer: () => {
+      move(trail.slice(0, -1))
+    },
+    older: (before: number) => {
+      move([...trail, before])
+    },
+  }
+}
