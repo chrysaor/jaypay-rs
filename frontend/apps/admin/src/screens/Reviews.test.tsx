@@ -35,7 +35,7 @@ const remittances = {
   [directRoute]: { body: [] },
   'GET /api/remittance/remittance/reviews': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
-  'GET /api/membership/memberships/pending-accounts': { body: [] },
+  'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
 describe('reviews', () => {

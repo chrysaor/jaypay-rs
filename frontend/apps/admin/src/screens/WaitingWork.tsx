@@ -7,6 +7,7 @@ import { findLateWork } from '../api/lateWork'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
 import { findOpenDirectTopUps, findReviews } from '../api/review'
 import { Paged } from './Paged'
+import { useQueueMark } from './queueMark'
 import { sections, topUpStates } from './waiting'
 
 type Work = {
@@ -39,12 +40,13 @@ export function WaitingWork() {
     queryFn: findPaymentReviews,
   })
   const lateWork = useQuery({ queryKey: ['late-work'], queryFn: findLateWork })
+  const pendingMark = useQueueMark('pendingAfter')
   const pendingAccounts = useQuery({
-    queryKey: ['pending-accounts'],
-    queryFn: findPendingAccounts,
+    queryKey: ['pending-accounts', null],
+    queryFn: () => findPendingAccounts(null),
   })
   const sources = [topUps, directTopUps, remittances, payments, lateWork, pendingAccounts]
-  const rows = oldestFirst([
+  const merged = oldestFirst([
     ...(topUps.data ?? []).map((review) => ({
       key: `top-up ${review.requestId}`,
       kind: 'Top-up',
@@ -115,7 +117,7 @@ export function WaitingWork() {
       since: message.setAsideAt,
       section: sections.lateWork,
     })),
-    ...(pendingAccounts.data ?? []).map((account) => ({
+    ...(pendingAccounts.data?.pendingAccounts ?? []).map((account) => ({
       key: `account ${account.membershipId}`,
       kind: 'Pending account',
       id: account.membershipId,
@@ -126,6 +128,11 @@ export function WaitingWork() {
       section: sections.pendingAccounts,
     })),
   ])
+  const queues = [{ rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter }]
+  const cuts = queues.flatMap((queue) => (queue.more ? [Date.parse(queue.rows?.at(-1) ?? '')] : []))
+  const cut = Math.min(...cuts)
+  const rows = merged.filter((work) => Date.parse(work.since) <= cut)
+  const total = merged.length - (pendingAccounts.data?.pendingAccounts.length ?? 0) + (pendingAccounts.data?.total ?? 0)
   const loading = sources.some((source) => source.isPending)
   return (
     <section aria-labelledby="waiting-work">
@@ -137,6 +144,9 @@ export function WaitingWork() {
         <ErrorNotice key={index} error={source.error} />
       ))}
       {!loading && rows.length === 0 ? <p className="empty">Nothing waits for a person.</p> : null}
+      {cuts.length > 0 ? (
+        <p className="muted">{total} rows wait in all. The oldest are listed here, and every row is in its section below.</p>
+      ) : null}
       {rows.length > 0 ? (
         <Paged rows={rows}>
           {(shown) => (
@@ -158,7 +168,13 @@ export function WaitingWork() {
                       <td>{formatDateTime(work.since)}</td>
                       <td>{work.kind}</td>
                       <td>
-                        <a href={`#${work.section}`} aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}>
+                        <a
+                          href={`#${work.section}`}
+                          aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}
+                          onClick={() => {
+                            if (work.section === sections.pendingAccounts && pendingMark.after !== null) pendingMark.move(null)
+                          }}
+                        >
                           {work.id}
                         </a>
                       </td>

@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use axum::response::Response;
+use time::OffsetDateTime;
 
 use crate::error::Refusal;
 
@@ -10,6 +11,100 @@ pub const INVALID_PAGE: Refusal = Refusal {
     error: "INVALID_PAGE",
     message: "Send size as a whole number from 1 to 200 and before as the nextBefore of the page before.",
 };
+
+pub const INVALID_QUEUE_PAGE: Refusal = Refusal {
+    error: "INVALID_QUEUE_PAGE",
+    message: "Send size as a whole number from 1 to 200 and after as the nextAfter of the page before.",
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub since: OffsetDateTime,
+    pub id: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuePage {
+    pub after: Option<Mark>,
+    pub size: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Queued<T> {
+    pub items: Vec<T>,
+    pub next_after: Option<String>,
+}
+
+pub fn sends_no_page(query: &[(String, String)]) -> bool {
+    !query
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "size" | "before" | "after"))
+}
+
+fn one_value<'a>(query: &'a [(String, String)], name: &str) -> Result<Option<&'a str>, ()> {
+    let mut values = query
+        .iter()
+        .filter(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str());
+    match (values.next(), values.next()) {
+        (None, _) => Ok(None),
+        (Some(value), None) => Ok(Some(value)),
+        _ => Err(()),
+    }
+}
+
+impl Mark {
+    fn text(self) -> String {
+        format!("{}.{}", self.since.unix_timestamp_nanos() / 1000, self.id)
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (micros, id) = text.split_once('.')?;
+        let micros: i64 = micros.parse().ok()?;
+        let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+        let since = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).ok()?;
+        Some(Self { since, id })
+    }
+}
+
+impl QueuePage {
+    pub fn asked(query: &[(String, String)]) -> Result<Self, Box<Response>> {
+        let invalid = || Box::new(INVALID_QUEUE_PAGE.answer(StatusCode::BAD_REQUEST));
+        if query.iter().any(|(key, _)| key == "before") {
+            return Err(invalid());
+        }
+        let after = match one_value(query, "after").map_err(|()| invalid())? {
+            None => None,
+            Some(text) => Some(Mark::parse(text).ok_or_else(invalid)?),
+        };
+        let size = match one_value(query, "size").map_err(|()| invalid())? {
+            None => PAGE_SIZE,
+            Some(text) => text.parse().map_err(|_| invalid())?,
+        };
+        if (1..=LARGEST_PAGE).contains(&size) {
+            Ok(Self { after, size })
+        } else {
+            Err(invalid())
+        }
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Queued<T> {
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        let more = found.len() > size;
+        found.truncate(size);
+        let next_after = more
+            .then(|| found.last().map(|last| mark(last).text()))
+            .flatten();
+        Queued {
+            items: found,
+            next_after,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
@@ -98,6 +193,85 @@ mod tests {
             &[("before", "1"), ("before", "2")],
         ] {
             assert_eq!(asked(refused), None, "{refused:?}");
+        }
+    }
+
+    fn queue_asked(pairs: &[(&str, &str)]) -> Option<QueuePage> {
+        let query: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        QueuePage::asked(&query).ok()
+    }
+
+    fn mark(micros: i64, id: i64) -> Mark {
+        Mark {
+            since: OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).unwrap(),
+            id,
+        }
+    }
+
+    #[test]
+    fn a_queue_page_holds_1_to_200_rows_50_unless_asked_and_starts_after_a_mark_it_answered() {
+        assert_eq!(
+            queue_asked(&[]),
+            Some(QueuePage {
+                after: None,
+                size: 50
+            })
+        );
+        assert_eq!(
+            queue_asked(&[("size", "200"), ("after", "1765700000123456.42")]),
+            Some(QueuePage {
+                after: Some(mark(1_765_700_000_123_456, 42)),
+                size: 200
+            })
+        );
+        for refused in [
+            &[("size", "0")][..],
+            &[("size", "201")],
+            &[("after", "42")],
+            &[("after", "x.42")],
+            &[("after", "1765700000123456.0")],
+            &[("after", "1765700000123456.x")],
+            &[("after", "1.1"), ("after", "2.2")],
+            &[("before", "9")],
+        ] {
+            assert_eq!(queue_asked(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_queue_page_cut_names_the_mark_of_the_last_row_only_when_more_rows_follow() {
+        let page = QueuePage {
+            after: None,
+            size: 2,
+        };
+        let rows = vec![mark(1, 7), mark(1, 9), mark(2, 3)];
+
+        let cut = page.cut(rows.clone(), |row| *row);
+        assert_eq!(cut.items, rows[..2].to_vec());
+        assert_eq!(cut.next_after.as_deref(), Some("1.9"));
+        assert_eq!(
+            QueuePage::asked(&[("after".to_owned(), "1.9".to_owned())])
+                .ok()
+                .and_then(|page| page.after),
+            Some(mark(1, 9))
+        );
+        assert_eq!(page.cut(rows[..2].to_vec(), |row| *row).next_after, None);
+    }
+
+    #[test]
+    fn a_request_without_size_before_or_after_sends_no_page() {
+        let sent = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        assert!(sends_no_page(&sent(&[("state", "all")])));
+        for paged in ["size", "before", "after"] {
+            assert!(!sends_no_page(&sent(&[(paged, "1")])), "{paged}");
         }
     }
 

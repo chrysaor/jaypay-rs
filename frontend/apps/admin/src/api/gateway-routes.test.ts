@@ -46,7 +46,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reference: '',
     }),
   findMembershipChanges: () => membership.findMembershipChanges('12', null),
-  findPendingAccounts: () => membership.findPendingAccounts(),
+  findPendingAccounts: () => membership.findPendingAccounts(null),
   checkPendingAccountAgain: () =>
     membership.checkPendingAccountAgain({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findWallet: () => member.findWallet('12'),

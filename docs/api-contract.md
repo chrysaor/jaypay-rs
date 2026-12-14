@@ -880,19 +880,31 @@ Response body: `object`
 
 ### GET `/memberships/pending-accounts`
 
-`GET /memberships/pending-accounts` lists every `PENDING` member oldest first, with `membershipId`, `name`, `pendingSince`, `checks` and `givenUp`, to staff only, and answers 403 `STAFF_NOT_NAMED` to any other caller. The admin console shows it on the Reviews page.
+`GET /memberships/pending-accounts` lists the `PENDING` members oldest first by `pendingSince` and then by `membershipId`, with `membershipId`, `name`, `pendingSince`, `checks` and `givenUp`, to staff only, and answers 403 `STAFF_NOT_NAMED` to any other caller. The admin console shows it on the Reviews page.
+
+It pages as every queue of work does, the oldest row first so the row that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `nextAfter`, null on the last page, and `total`, the rows of the whole queue. A row handled while staff page leaves the queue without moving the rows after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every pending member, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].checks` | `int32` |
-| `[].givenUp` | `boolean` |
-| `[].membershipId` | `string` |
-| `[].name` | `string` |
-| `[].pendingSince` | `instant` |
+| `nextAfter` | `string` |
+| `pendingAccounts` | `list of object` |
+| `pendingAccounts[].checks` | `int32` |
+| `pendingAccounts[].givenUp` | `boolean` |
+| `pendingAccounts[].membershipId` | `string` |
+| `pendingAccounts[].name` | `string` |
+| `pendingAccounts[].pendingSince` | `instant` |
+| `total` | `int64` |
 
 ### GET `/memberships/{membershipId}`
 
