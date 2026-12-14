@@ -1,4 +1,5 @@
 import { call, postJson } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { membershipSchema, type Membership } from '@jaypay/api/membership'
 import { z } from 'zod'
 import { pageSize } from '@jaypay/ui/pages'
@@ -51,8 +52,8 @@ export function modifyMembership({ reference, ...edit }: MembershipEdit) {
   })
 }
 
-export function findMembershipChanges(membershipId: string) {
-  return call('membership', `${membershipPath(membershipId)}/changes`, membershipChangesSchema)
+export function findMembershipChanges(membershipId: string, before: number | null) {
+  return call('membership', `${membershipPath(membershipId)}/changes${beforeOf(before)}`, membershipChangesSchema)
 }
 
 const pendingAccountSchema = z.object({

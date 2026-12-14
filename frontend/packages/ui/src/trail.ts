@@ -5,6 +5,10 @@ function trailOf(text: string | null) {
   return steps.every((step) => /^[1-9][0-9]*$/.test(step)) ? steps.map(Number) : []
 }
 
+export function beforeOf(before: number | null) {
+  return before === null ? '' : `?before=${String(before)}`
+}
+
 export function useTrail(name = 'trail') {
   const [params, setParams] = useSearchParams()
   const trail = trailOf(params.get(name))

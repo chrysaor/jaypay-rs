@@ -1,4 +1,5 @@
 import { call, postJson } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
 
@@ -81,16 +82,16 @@ export type StatementRun = z.output<typeof runSchema>
 export type StatementDifference = z.output<typeof differenceSchema>
 export type DifferenceChange = z.output<typeof changeSchema>
 
-export function findStatementRuns() {
-  return call('banking', `${base}/runs`, z.object({ runs: z.array(runSchema) }))
+export function findStatementRuns(before: number | null) {
+  return call('banking', `${base}/runs${beforeOf(before)}`, z.object({ runs: z.array(runSchema), nextBefore: z.number().nullable() }))
 }
 
 export function findStatementRevisions(day: string) {
   return call('banking', `${base}/statements/${day}`, z.object({ day: z.string(), revisions: z.array(revisionSchema) }))
 }
 
-export function findStatementDifferences() {
-  return call('banking', `${base}/differences`, z.object({ differences: z.array(differenceSchema) }))
+export function findStatementDifferences(before: number | null) {
+  return call('banking', `${base}/differences${beforeOf(before)}`, z.object({ differences: z.array(differenceSchema), nextBefore: z.number().nullable() }))
 }
 
 export function findDifferenceChanges(differenceId: number) {

@@ -3,7 +3,9 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { findBankAccount, findBankAccountChanges, findWallet } from '../api/member'
@@ -153,10 +155,16 @@ const fields: Record<string, string> = {
 }
 
 function ProfileChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['membership-changes', membershipId], queryFn: () => findMembershipChanges(membershipId) })
+  const trail = useTrail('profileTrail')
+  const changes = useQuery({
+    queryKey: ['membership-changes', membershipId, trail.before],
+    queryFn: () => findMembershipChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the profile"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the profile" />}
       what="Field"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -174,10 +182,16 @@ function accountText(account: { bankName?: string | null; bankAccountNumber?: st
 }
 
 function BankAccountChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['bank-account-changes', membershipId], queryFn: () => findBankAccountChanges(membershipId) })
+  const trail = useTrail('accountTrail')
+  const changes = useQuery({
+    queryKey: ['bank-account-changes', membershipId, trail.before],
+    queryFn: () => findBankAccountChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the bank account"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the bank account" />}
       what="Account"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -191,10 +205,16 @@ function BankAccountChanges({ membershipId }: { membershipId: string }) {
 }
 
 function ApiKeyChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['api-key-changes', membershipId], queryFn: () => findApiKeyChanges(membershipId) })
+  const trail = useTrail('keyTrail')
+  const changes = useQuery({
+    queryKey: ['api-key-changes', membershipId, trail.before],
+    queryFn: () => findApiKeyChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the API keys"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the API keys" />}
       what="Key"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -223,10 +243,16 @@ const terms: Record<string, string> = {
 }
 
 function MerchantChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['merchant-changes', membershipId], queryFn: () => findMerchantChanges(membershipId) })
+  const trail = useTrail('termsTrail')
+  const changes = useQuery({
+    queryKey: ['merchant-changes', membershipId, trail.before],
+    queryFn: () => findMerchantChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the terms"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the terms" />}
       what="Term"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({

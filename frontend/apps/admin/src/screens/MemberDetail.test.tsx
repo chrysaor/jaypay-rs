@@ -1,5 +1,6 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { member, region, renderApp, signedInAs } from '../test/render'
 
@@ -537,5 +538,43 @@ describe('member detail', () => {
     await region('Profile')
     expect(screen.queryByRole('region', { name: 'API keys' })).not.toBeInTheDocument()
     expect(requests.filter((request) => request.url.includes('api-keys'))).toEqual([])
+  })
+  test('each history of a member pages on its own from a cursor kept in the address', async () => {
+    const recorded = { reference: null, staff: null, reasonCode: null, reason: null, service: null, changedBy: 'MEMBER', changedAt: '2026-11-24T09:00:00.000Z' }
+    const profile = (changeId: number, valueAfter: string) => ({ ...recorded, changeId, field: 'ADDRESS', valueBefore: null, valueAfter })
+    const account = (changeId: number, bankName: string) => ({
+      ...recorded,
+      changeId,
+      accountBefore: null,
+      accountAfter: { registeredBankAccountId: '5', bankName, bankAccountNumber: '****02-1', linkedStatusIsValid: true },
+    })
+    const key = (changeId: number, prefix: string) => ({ ...recorded, changeId, keyId: 8, prefix, action: 'ISSUED' })
+    const received = fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [membershipChangesRoute]: { body: { changes: [profile(9, 'Seoul')], nextBefore: 9 } },
+      [`${membershipChangesRoute}?before=9`]: { body: { changes: [profile(8, 'Busan')], nextBefore: null } },
+      [accountChangesRoute]: { body: { changes: [account(7, 'Jay Bank')], nextBefore: 7 } },
+      [`${accountChangesRoute}?before=7`]: { body: { changes: [account(6, 'Old Bank')], nextBefore: null } },
+      [keyChangesRoute]: { body: { changes: [key(5, 'jp_new')], nextBefore: 5 } },
+      [`${keyChangesRoute}?before=5`]: { body: { changes: [key(4, 'jp_old')], nextBefore: null } },
+    })
+    renderApp('/members/1')
+    const user = userEvent.setup()
+    const older = async (name: string) => {
+      await user.click(within(await screen.findByRole('navigation', { name })).getByRole('button', { name: 'Older' }))
+    }
+
+    const card = await region('Change history')
+    expect(await card.findByText('Seoul')).toBeInTheDocument()
+    await older('Pages of the history of the profile')
+    expect(await card.findByText('Busan')).toBeInTheDocument()
+    expect(card.getByText('Jay Bank ****02-1')).toBeInTheDocument()
+    await older('Pages of the history of the bank account')
+    expect(await card.findByText('Old Bank ****02-1')).toBeInTheDocument()
+    await older('Pages of the history of the API keys')
+    expect(await card.findByText('jp_old (#8)')).toBeInTheDocument()
+    expect(card.getByText('Busan')).toBeInTheDocument()
+    expect(received.filter((request) => request.url.includes('/changes?before=') || request.url.includes('-changes?before='))).toHaveLength(3)
   })
 })

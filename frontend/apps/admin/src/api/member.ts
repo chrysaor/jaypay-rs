@@ -1,5 +1,6 @@
 import { registeredBankAccountSchema } from '@jaypay/api/banking'
 import { call, parse, queryJson, request, ServerError } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { memberMoneySchema, topUpSchema } from '@jaypay/api/money'
 import { madePaymentSchema } from '@jaypay/api/payment'
 import { remittanceSchema } from '@jaypay/api/remittance'
@@ -43,8 +44,8 @@ const bankAccountChangesSchema = z.object({
 
 export type BankAccountChange = z.output<typeof bankAccountChangesSchema>['changes'][number]
 
-export function findBankAccountChanges(membershipId: string) {
-  return call('banking', `${memberPath('/banking/account', membershipId)}/changes`, bankAccountChangesSchema)
+export function findBankAccountChanges(membershipId: string, before: number | null) {
+  return call('banking', `${memberPath('/banking/account', membershipId)}/changes${beforeOf(before)}`, bankAccountChangesSchema)
 }
 
 export function findTopUps(membershipId: string) {
