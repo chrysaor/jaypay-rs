@@ -248,9 +248,98 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyPage<I = i64> {
+    pub after: Option<I>,
+    pub size: i64,
+}
+
+impl<I: MarkId> KeyPage<I> {
+    pub fn asked(query: &[(String, String)]) -> Result<Self, Box<Response>> {
+        let invalid = || Box::new(INVALID_QUEUE_PAGE.answer(StatusCode::BAD_REQUEST));
+        if query.iter().any(|(key, _)| key == "before") {
+            return Err(invalid());
+        }
+        let after = match one_value(query, "after").map_err(|()| invalid())? {
+            None => None,
+            Some(text) => Some(I::read(text).ok_or_else(invalid)?),
+        };
+        let size = match one_value(query, "size").map_err(|()| invalid())? {
+            None => PAGE_SIZE,
+            Some(text) => text.parse().map_err(|_| invalid())?,
+        };
+        if (1..=LARGEST_PAGE).contains(&size) {
+            Ok(Self { after, size })
+        } else {
+            Err(invalid())
+        }
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, key: impl Fn(&T) -> I) -> Queued<T> {
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        let more = found.len() > size;
+        found.truncate(size);
+        let next_after = more
+            .then(|| found.last().map(|last| key(last).written()))
+            .flatten();
+        Queued {
+            items: found,
+            next_after,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_asked(pairs: &[(&str, &str)]) -> Option<KeyPage> {
+        let query: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        KeyPage::asked(&query).ok()
+    }
+
+    #[test]
+    fn a_page_by_key_holds_1_to_200_rows_after_the_key_of_the_last_row_and_refuses_before() {
+        assert_eq!(
+            key_asked(&[]),
+            Some(KeyPage {
+                after: None,
+                size: 50
+            })
+        );
+        assert_eq!(
+            key_asked(&[("size", "2"), ("after", "9")]),
+            Some(KeyPage {
+                after: Some(9),
+                size: 2
+            })
+        );
+        for refused in [
+            &[("size", "0")][..],
+            &[("size", "201")],
+            &[("after", "x")],
+            &[("after", "0")],
+            &[("after", "1"), ("after", "2")],
+            &[("before", "1")],
+        ] {
+            assert_eq!(key_asked(refused), None, "{refused:?}");
+        }
+        let page = KeyPage::<i64> {
+            after: None,
+            size: 2,
+        };
+        let cut = page.cut(vec![3, 5, 8], |row| *row);
+        assert_eq!(cut.items, [3, 5]);
+        assert_eq!(cut.next_after.as_deref(), Some("5"));
+        assert_eq!(page.cut(vec![3, 5], |row| *row).next_after, None);
+    }
 
     fn asked(pairs: &[(&str, &str)]) -> Option<Page> {
         let query: Vec<(String, String)> = pairs
