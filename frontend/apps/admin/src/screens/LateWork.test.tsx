@@ -4,6 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
+type LateRows = { deadlines: object[]; messages: object[]; setAside: object[] }
+
+function lateRoutes({ deadlines, messages, setAside }: LateRows) {
+  const queue = (field: string, rows: object[]) => ({ body: { [field]: rows, nextAfter: null, total: rows.length } })
+  return {
+    'GET /api/money/money/late-work/deadlines?size=50': queue('deadlines', deadlines),
+    'GET /api/money/money/late-work/messages?size=50': queue('messages', messages),
+    'GET /api/money/money/late-work/set-aside?size=50': queue('setAside', setAside),
+  }
+}
+
 function queued<T>(reviews: T[]) {
   return { reviews, nextAfter: null, total: reviews.length }
 }
@@ -15,7 +26,7 @@ const reviews = {
   'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
-const listRoute = 'GET /api/money/money/late-work'
+const listRoute = 'GET /api/money/money/late-work/deadlines?size=50'
 const runAgainRoute = 'POST /api/money/money/late-work/deadlines/d-2/run-again'
 const cancelRoute = `POST /api/money/money/late-work/messages/5d0c1b1e-0d6a-4d0b-8a57-6f3d5a0f7c22/cancel`
 
@@ -45,13 +56,11 @@ describe('late work of the top-ups', () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...reviews,
-      [listRoute]: {
-        body: {
+      ...lateRoutes({
           deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: null, attempts: 5, failed: true }],
           messages: [message],
           setAside: [],
-        },
-      },
+        }),
     })
     renderApp('/reviews')
 
@@ -68,7 +77,7 @@ describe('late work of the top-ups', () => {
   })
 
   test('says when no deadline is late and no message waits', async () => {
-    fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [], setAside: [] } } })
+    fakeRoutes({ ...signedInAs(), ...reviews, ...lateRoutes({ deadlines: [], messages: [], setAside: [] }) })
     renderApp('/reviews')
 
     expect(await screen.findByText('No deadline of a top-up is late.')).toBeInTheDocument()
@@ -79,7 +88,7 @@ describe('late work of the top-ups', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: 'r-9', failed: true }], messages: [], setAside: [] } },
+      ...lateRoutes({ deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: 'r-9', failed: true }], messages: [], setAside: [] }),
       [runAgainRoute]: { body: { deadlineId: 'd-2', requestId: 'r-9', outcome: 'SCHEDULED' } },
     })
     renderApp('/reviews')
@@ -101,7 +110,7 @@ describe('late work of the top-ups', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [], messages: [message, { ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }], setAside: [] } },
+      ...lateRoutes({ deadlines: [], messages: [message, { ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }], setAside: [] }),
       [cancelRoute]: { body: { messageId: message.messageId, requestId: 'r-2', outcome: 'CANCELLED' } },
     })
     renderApp('/reviews')
@@ -134,13 +143,11 @@ describe('late work of the top-ups', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...reviews,
-      [listRoute]: {
-        body: {
+      ...lateRoutes({
           deadlines: [],
           messages: [{ ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }],
           setAside: [aside],
-        },
-      },
+        }),
       [setAsideRoute]: { body: { messageId: 'm-2', requestId: 'r-3', outcome: 'SET_ASIDE' } },
       [sendAgainRoute]: { body: { messageId: 'm-7', requestId: 'r-7', outcome: 'WAITING' } },
     })
@@ -166,7 +173,7 @@ describe('late work of the top-ups', () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [{ ...deadline, failed: true }], messages: [message], setAside: [] } },
+      ...lateRoutes({ deadlines: [{ ...deadline, failed: true }], messages: [message], setAside: [] }),
     })
     renderApp('/reviews')
 
@@ -177,7 +184,7 @@ describe('late work of the top-ups', () => {
   })
 
   test('Refresh reads the late work again', async () => {
-    const received = fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [], setAside: [] } } })
+    const received = fakeRoutes({ ...signedInAs(), ...reviews, ...lateRoutes({ deadlines: [], messages: [], setAside: [] }) })
     renderApp('/reviews')
     const user = userEvent.setup()
     await screen.findByText('No deadline of a top-up is late.')
@@ -189,5 +196,28 @@ describe('late work of the top-ups', () => {
     await vi.waitFor(() => {
       expect(read()).toBe(before + 1)
     })
+  })
+
+  test('each list of late work pages oldest first with its own mark and says how many wait', async () => {
+    const second = { ...deadline, deadlineId: 'd-9', requestId: 'r-9' }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...reviews,
+      ...lateRoutes({ deadlines: [], messages: [], setAside: [] }),
+      [listRoute]: { body: { deadlines: [deadline], nextAfter: 'mark-1', total: 2 } },
+      [`${listRoute}&after=mark-1`]: { body: { deadlines: [second], nextAfter: null, total: 2 } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const late = await region('Top-ups that wait')
+    expect(await late.findByText('2 late deadlines, the oldest first.')).toBeInTheDocument()
+    expect(late.queryByRole('navigation', { name: 'Pages of the waiting messages' })).not.toBeInTheDocument()
+    await user.click(
+      within(late.getByRole('navigation', { name: 'Pages of the late deadlines' })).getByRole('button', { name: 'Next' }),
+    )
+
+    expect(await late.findByRole('row', { name: /r-9/ })).toBeInTheDocument()
+    expect(late.queryByRole('row', { name: /r-1/ })).not.toBeInTheDocument()
   })
 })

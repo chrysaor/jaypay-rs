@@ -2,22 +2,24 @@ use std::time::Duration;
 
 use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
-    DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable,
-    PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    DeadlineRunAgain, DebitMismatch, Entry, LateDeadline, LateMessage, LateWork,
+    MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+    MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee, PaymentRefund, Posting, Reason,
+    RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
+    Review, ReviewAction, ReviewActionKind, SetAsideMessage, TopUp, Voiding, Wallet, WalletChange,
+    WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
 pub const LATE_AFTER: Duration = Duration::from_secs(60);
-pub const LATE_WORK_SHOWN: u32 = 100;
+pub const LATE_WORK_SHOWN: i64 = 100;
 pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
 pub const MESSAGE_CANCELLED: &str = "CANCELLED";
 pub const MESSAGE_SET_ASIDE: &str = "SET_ASIDE";
@@ -367,11 +369,25 @@ pub trait Store: Send + Sync {
 
     fn reviews_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
-    fn late_work(
+    fn late_deadlines(
         &self,
         longer_than: Duration,
-        shown: u32,
-    ) -> impl Future<Output = Result<LateWork, StoreFailed>> + Send;
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<LateDeadline>, i64), StoreFailed>> + Send;
+
+    fn late_messages(
+        &self,
+        longer_than: Duration,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<LateMessage>, i64), StoreFailed>> + Send;
+
+    fn set_aside_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<SetAsideMessage>, i64), StoreFailed>> + Send;
 
     fn reconcile(
         &self,
@@ -1495,7 +1511,35 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     }
 
     pub async fn late_work(&self) -> Result<LateWork, StoreFailed> {
-        self.store.late_work(LATE_AFTER, LATE_WORK_SHOWN).await
+        Ok(LateWork {
+            deadlines: self.late_deadlines(None, LATE_WORK_SHOWN).await?.0,
+            messages: self.late_messages(None, LATE_WORK_SHOWN).await?.0,
+            set_aside: self.set_aside_messages(None, LATE_WORK_SHOWN).await?.0,
+        })
+    }
+
+    pub async fn late_deadlines(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateDeadline>, i64), StoreFailed> {
+        self.store.late_deadlines(LATE_AFTER, after, limit).await
+    }
+
+    pub async fn late_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateMessage>, i64), StoreFailed> {
+        self.store.late_messages(LATE_AFTER, after, limit).await
+    }
+
+    pub async fn set_aside_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<SetAsideMessage>, i64), StoreFailed> {
+        self.store.set_aside_messages(after, limit).await
     }
 
     pub async fn resolve_review(

@@ -1323,7 +1323,7 @@ spec:
         - method: GET
           path:
             type: RegularExpression
-            value: /api/money/money/late-work
+            value: /api/money/money/late-work(/(deadlines|messages|set-aside))?
         - method: GET
           path:
             type: RegularExpression
