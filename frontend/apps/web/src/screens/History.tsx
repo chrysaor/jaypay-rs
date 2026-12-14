@@ -6,7 +6,7 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { findMerchants } from '../api/members'
+import { findMerchantsWith } from '../api/members'
 import { findTopUps } from '../api/money'
 import { findPayments } from '../api/payment'
 import { findRemittances, toMembership } from '../api/remittance'
@@ -149,13 +149,16 @@ export function History() {
       ])
   const activities = everything.slice(0, shown)
   const nameOf = useMemberNames(otherMembers(membershipId, activities))
+  const shownMerchants = [
+    ...new Set(activities.flatMap((activity) => (activity.kind === 'payment' ? [activity.payment.franchiseId] : []))),
+  ].toSorted((one, other) => Number(one) - Number(other))
   const merchants = useQuery({
-    queryKey: ['merchants'],
-    queryFn: findMerchants,
-    enabled: activities.some((activity) => activity.kind === 'payment'),
+    queryKey: ['merchants', 'with', shownMerchants],
+    queryFn: () => findMerchantsWith(shownMerchants),
+    enabled: shownMerchants.length > 0,
   })
   const merchantOf = (franchiseId: string) =>
-    merchants.data?.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
+    merchants.data?.merchants.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
   const entries = activities.map((activity) => {
     switch (activity.kind) {
       case 'top-up':

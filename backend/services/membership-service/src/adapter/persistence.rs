@@ -338,6 +338,36 @@ impl Members for PgMembers {
         .await
     }
 
+    async fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        let pattern = name.map(|name| format!("%{}%", like_literal(name)));
+        self.members(
+            sqlx::query_as(select_where!(
+                "is_corp AND is_valid AND ($1::text IS NULL OR lower(name) LIKE $1 ESCAPE '!') \
+                 AND ($2::bigint IS NULL OR membership_id < $2) ORDER BY membership_id DESC LIMIT $3"
+            ))
+            .bind(pattern)
+            .bind(before)
+            .bind(limit),
+        )
+        .await
+    }
+
+    async fn merchants_with(&self, ids: &[MembershipId]) -> Result<Vec<Membership>, StoreFailed> {
+        let numbers: Vec<i64> = ids.iter().map(|id| id.number()).collect();
+        self.members(
+            sqlx::query_as(select_where!(
+                "is_corp AND is_valid AND membership_id = ANY($1) ORDER BY membership_id DESC"
+            ))
+            .bind(numbers),
+        )
+        .await
+    }
+
     async fn named_like(
         &self,
         name: &str,

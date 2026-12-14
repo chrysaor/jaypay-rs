@@ -12,7 +12,7 @@ const merchantsRoute = 'GET /api/membership/memberships/merchants'
 const names = {
   'GET /api/membership/memberships/2/name': { body: { membershipId: '2', name: 'Kim Minji', corp: false } },
   'GET /api/membership/memberships/3/name': { body: { membershipId: '3', name: 'Park Jisoo', corp: false } },
-  [merchantsRoute]: { body: [{ membershipId: '7', name: 'Jay Coffee', corp: true }] },
+  [`${merchantsRoute}?ids=7`]: { body: { merchants: [{ membershipId: '7', name: 'Jay Coffee', corp: true }], nextBefore: null } },
 }
 
 function minutesBefore(minutes: number) {
@@ -20,7 +20,7 @@ function minutesBefore(minutes: number) {
 }
 
 function nameRequests(requests: ReceivedRequest[]) {
-  return requests.filter((r) => r.url.endsWith('/name') || r.url.endsWith('/merchants')).map((r) => r.url)
+  return requests.filter((r) => r.url.endsWith('/name') || r.url.includes('/merchants?')).map((r) => r.url)
 }
 
 function remittance(overrides: object) {
@@ -130,7 +130,7 @@ describe('history', () => {
     await expectEntries(['Sent to Kim Minji', 'Not delivered, settled by support'])
   })
 
-  test('asks once for the name of each member it shows, and for the merchants in one list', async () => {
+  test('asks once for the name of each member it shows, and for the merchants it shows in one request', async () => {
     const shownMembers = Array.from({ length: 24 }, (_, index) => String(100 + index))
     const sent = Array.from({ length: 48 }, (_, index) =>
       remittance({ toMembershipId: shownMembers[index % 24], requestedAt: minutesBefore(10 + index) }),
@@ -144,6 +144,7 @@ describe('history', () => {
       ...Object.fromEntries(
         shownMembers.map((id) => [`GET /api/membership/memberships/${id}/name`, { body: { membershipId: id, name: `Name ${id}`, corp: false } }]),
       ),
+      [`${merchantsRoute}?ids=7,8`]: { body: { merchants: [{ membershipId: '7', name: 'Jay Coffee', corp: true }], nextBefore: null } },
       [topUpsRoute]: { body: [] },
       [remittancesRoute]: { body: [...sent, ...older] },
       [paymentsRoute]: {
@@ -158,7 +159,7 @@ describe('history', () => {
     const history = await region('Your history')
     expect(await history.findAllByText('Sent to Name 100')).toHaveLength(2)
     expect(nameRequests(requests).toSorted()).toEqual(
-      [...shownMembers.map((id) => `/api/membership/memberships/${id}/name`), '/api/membership/memberships/merchants'].toSorted(),
+      [...shownMembers.map((id) => `/api/membership/memberships/${id}/name`), '/api/membership/memberships/merchants?ids=7,8'].toSorted(),
     )
     expect(await history.findByText('Paid Jay Coffee')).toBeInTheDocument()
   })

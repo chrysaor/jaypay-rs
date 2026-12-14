@@ -9,8 +9,17 @@ const publicMembershipSchema = z.object({
 
 export type PublicMembership = z.output<typeof publicMembershipSchema>
 
-export function findMerchants() {
-  return call('membership', '/memberships/merchants', z.array(publicMembershipSchema))
+const merchantListSchema = z.object({ merchants: z.array(publicMembershipSchema), nextBefore: z.number().nullable() })
+
+export const MERCHANTS_SHOWN = 50
+
+export function findMerchants(name: string) {
+  const named = name.trim() === '' ? '' : `name=${encodeURIComponent(name.trim())}&`
+  return call('membership', `/memberships/merchants?${named}size=${String(MERCHANTS_SHOWN)}`, merchantListSchema)
+}
+
+export function findMerchantsWith(ids: readonly string[]) {
+  return call('membership', `/memberships/merchants?ids=${ids.map(encodeURIComponent).join(',')}`, merchantListSchema)
 }
 
 export async function findMemberName(membershipId: string) {
