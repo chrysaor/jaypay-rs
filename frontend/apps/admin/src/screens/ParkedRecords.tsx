@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -84,6 +85,7 @@ function EndParked({ place, record }: { place: ParkedPlace; record: ParkedRecord
       >
         Close without processing
       </button>
+      <Sending pending={end.isPending} />
       <ErrorNotice error={end.error} />
     </div>
   )

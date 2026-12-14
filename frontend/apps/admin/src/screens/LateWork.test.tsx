@@ -2,7 +2,7 @@ import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
-import { renderApp, signedInAs } from '../test/render'
+import { region, renderApp, signedInAs } from '../test/render'
 
 const reviews = {
   'GET /api/money/money/reviews': { body: [] },
@@ -51,13 +51,13 @@ describe('late work of the top-ups', () => {
     })
     renderApp('/reviews')
 
-    const late = within(await screen.findByRole('row', { name: /r-1/ }))
+    const late = within(await (await region('Top-ups that wait')).findByRole('row', { name: /r-1/ }))
     expect(late.getByText('durably-saga:recharge')).toBeInTheDocument()
     expect(late.getByText('14 times, tried again')).toBeInTheDocument()
     expect(late.getByText('the wallet change is missing')).toBeInTheDocument()
-    const failed = within(screen.getByRole('row', { name: /d-2/ }))
+    const failed = within((await region('Top-ups that wait')).getByRole('row', { name: /d-2/ }))
     expect(failed.getByText('5 times, stopped')).toBeInTheDocument()
-    const waiting = within(screen.getByRole('row', { name: /r-2/ }))
+    const waiting = within((await region('Top-ups that wait')).getByRole('row', { name: /r-2/ }))
     expect(waiting.getByText('request-firm-banking')).toBeInTheDocument()
     expect(waiting.getByText('9 times')).toBeInTheDocument()
     expect(waiting.getByText('banking-service answered 503')).toBeInTheDocument()
@@ -143,7 +143,7 @@ describe('late work of the top-ups', () => {
     renderApp('/reviews')
     const user = userEvent.setup()
 
-    const row = within(await screen.findByRole('row', { name: /r-7/ }))
+    const row = within(await (await region('Top-ups that wait')).findByRole('row', { name: /r-7/ }))
     expect(row.getByText('31 times')).toBeInTheDocument()
     expect(row.getByText('the record is too large')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Reason for wallet-recharged of r-3'), 'Kafka refuses its size')
@@ -166,7 +166,7 @@ describe('late work of the top-ups', () => {
     })
     renderApp('/reviews')
 
-    await screen.findByRole('row', { name: /r-1/ })
+    await (await region('Top-ups that wait')).findByRole('row', { name: /r-1/ })
     expect(screen.queryByRole('button', { name: 'Run again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancel the call' })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Action' })).not.toBeInTheDocument()

@@ -1,10 +1,12 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { actOnLateWork, findLateWork, type LateDeadline, type LateWorkAction } from '../api/lateWork'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { sections } from './waiting'
 
 const notice = 'wallet-recharged'
 const calls = ['check-membership', 'check-registered-bank-account', 'request-firm-banking', 'rollback-firm-banking']
@@ -83,6 +85,7 @@ function Act({ work, subject, button, onDone }: ActProps) {
           {button}
         </button>
       </div>
+      <Sending pending={act.isPending} />
       <ErrorNotice error={act.error} />
     </div>
   )
@@ -96,8 +99,8 @@ export function LateWork() {
   const messages = work.data?.messages ?? []
   const setAside = work.data?.setAside ?? []
   return (
-    <>
-      <h2>Top-ups that wait</h2>
+    <section aria-labelledby={sections.lateWork}>
+      <h2 id={sections.lateWork}>Top-ups that wait</h2>
       <p className="summary">
         Work of the top-up saga that is more than a minute late, the oldest first and at most 100 of each, and every
         deadline that stopped. A deadline ends a top-up that got no answer, or asks the bank again about a rollback. It
@@ -255,6 +258,6 @@ export function LateWork() {
           </tbody>
         </table>
       ) : null}
-    </>
+    </section>
   )
 }

@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -6,8 +7,7 @@ import { Link } from 'react-router'
 import { closePaymentReview, findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
-import { LateWork } from './LateWork'
-import { PendingAccounts } from './PendingAccounts'
+import { sections } from './waiting'
 
 const closedAs = {
   VOIDED: 'The debit was voided before it applied, so the payment is now FAILED and the payer was not debited.',
@@ -110,6 +110,7 @@ function Actions({ review }: { review: PaymentReview }) {
           The payment is now {retry.data.paymentStatus}.
         </p>
       ) : null}
+      <Sending pending={pending} />
       <ErrorNotice error={retry.error} />
       <ErrorNotice error={close.error} />
     </div>
@@ -121,8 +122,8 @@ export function PaymentReviews() {
   const reviews = useQuery({ queryKey: ['payment-reviews'], queryFn: findPaymentReviews })
   const rows = reviews.data ?? []
   return (
-    <>
-      <h2>Payments</h2>
+    <section aria-labelledby={sections.payments}>
+      <h2 id={sections.payments}>Payments</h2>
       <p className="summary">
         Payments the sweep gave up on: money-service never said whether the payer was debited. Trying again sends the
         same debit once more, which debits once, and the payment ends paid or failed. Closing asks money-service to
@@ -168,8 +169,6 @@ export function PaymentReviews() {
           </tbody>
         </table>
       ) : null}
-      <LateWork />
-      <PendingAccounts />
-    </>
+    </section>
   )
 }

@@ -1,0 +1,178 @@
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useQuery } from '@tanstack/react-query'
+import { findPendingAccounts } from '../api/membership'
+import { findPaymentReviews } from '../api/paymentReview'
+import { findLateWork } from '../api/lateWork'
+import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
+import { findOpenDirectTopUps, findReviews } from '../api/review'
+import { Paged } from './Paged'
+import { sections, topUpStates } from './waiting'
+
+type Work = {
+  key: string
+  kind: string
+  id: string
+  member: string | null
+  amount: number | null
+  why: string
+  since: string
+  section: string
+}
+
+function oldestFirst(rows: Work[]) {
+  return [...rows].sort((left, right) => Date.parse(left.since) - Date.parse(right.since))
+}
+
+export function WaitingWork() {
+  const topUps = useQuery({ queryKey: ['reviews'], queryFn: findReviews })
+  const directTopUps = useQuery({
+    queryKey: ['direct-top-ups'],
+    queryFn: findOpenDirectTopUps,
+  })
+  const remittances = useQuery({
+    queryKey: ['remittance-reviews'],
+    queryFn: findRemittanceReviews,
+  })
+  const payments = useQuery({
+    queryKey: ['payment-reviews'],
+    queryFn: findPaymentReviews,
+  })
+  const lateWork = useQuery({ queryKey: ['late-work'], queryFn: findLateWork })
+  const pendingAccounts = useQuery({
+    queryKey: ['pending-accounts'],
+    queryFn: findPendingAccounts,
+  })
+  const sources = [topUps, directTopUps, remittances, payments, lateWork, pendingAccounts]
+  const rows = oldestFirst([
+    ...(topUps.data ?? []).map((review) => ({
+      key: `top-up ${review.requestId}`,
+      kind: 'Top-up',
+      id: review.requestId,
+      member: review.membershipId,
+      amount: review.amount,
+      why: topUpStates[review.state] ?? review.state,
+      since: review.reviewNeededAt,
+      section: sections.topUps,
+    })),
+    ...(directTopUps.data ?? []).map((item) => ({
+      key: `direct ${item.requestId}`,
+      kind: 'Direct top-up',
+      id: item.requestId,
+      member: item.membershipId,
+      amount: item.amount,
+      why: 'Open in the clearing account',
+      since: item.openedAt,
+      section: sections.directTopUps,
+    })),
+    ...(remittances.data ?? []).map((review) => ({
+      key: `remittance ${review.remittanceId}`,
+      kind: 'Remittance',
+      id: review.remittanceId,
+      member: review.fromMembershipId,
+      amount: review.amount,
+      why: reviewReasons[review.reviewReason],
+      since: review.requestedAt,
+      section: sections.remittances,
+    })),
+    ...(payments.data ?? []).map((review) => ({
+      key: `payment ${String(review.paymentId)}`,
+      kind: 'Payment',
+      id: String(review.paymentId),
+      member: review.requestMembershipId,
+      amount: review.amount,
+      why: review.lastError,
+      since: review.requestedAt,
+      section: sections.payments,
+    })),
+    ...(lateWork.data?.deadlines ?? []).map((deadline) => ({
+      key: `deadline ${deadline.deadlineId}`,
+      kind: 'Late deadline',
+      id: deadline.requestId ?? deadline.deadlineId,
+      member: null,
+      amount: null,
+      why: deadline.failed ? 'Stopped after its attempts' : 'Past its time',
+      since: deadline.dueAt,
+      section: sections.lateWork,
+    })),
+    ...(lateWork.data?.messages ?? []).map((message) => ({
+      key: `message ${message.messageId}`,
+      kind: 'Unsent message',
+      id: message.requestId ?? message.messageId,
+      member: null,
+      amount: null,
+      why: message.lastError ?? 'Not sent yet',
+      since: message.publishedAt,
+      section: sections.lateWork,
+    })),
+    ...(lateWork.data?.setAside ?? []).map((message) => ({
+      key: `set-aside ${message.messageId}`,
+      kind: 'Set-aside message',
+      id: message.requestId,
+      member: message.membershipId,
+      amount: null,
+      why: message.lastError ?? 'Set aside',
+      since: message.setAsideAt,
+      section: sections.lateWork,
+    })),
+    ...(pendingAccounts.data ?? []).map((account) => ({
+      key: `account ${account.membershipId}`,
+      kind: 'Pending account',
+      id: account.membershipId,
+      member: account.membershipId,
+      amount: null,
+      why: account.givenUp ? 'Checks given up' : 'Account not confirmed',
+      since: account.pendingSince,
+      section: sections.pendingAccounts,
+    })),
+  ])
+  const loading = sources.some((source) => source.isPending)
+  return (
+    <section aria-labelledby="waiting-work">
+      <h2 id="waiting-work">Waiting work</h2>
+      <p className="summary">
+        Everything below that waits for a person, in one list, oldest first. Open a row to act on it in its section.
+      </p>
+      {sources.map((source, index) => (
+        <ErrorNotice key={index} error={source.error} />
+      ))}
+      {!loading && rows.length === 0 ? <p className="empty">Nothing waits for a person.</p> : null}
+      {rows.length > 0 ? (
+        <Paged rows={rows}>
+          {(shown) => (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Waiting since</th>
+                    <th>Kind</th>
+                    <th>Item</th>
+                    <th>Member</th>
+                    <th>Amount</th>
+                    <th>Why</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((work) => (
+                    <tr key={work.key}>
+                      <td>{formatDateTime(work.since)}</td>
+                      <td>{work.kind}</td>
+                      <td>
+                        <a href={`#${work.section}`} aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}>
+                          {work.id}
+                        </a>
+                      </td>
+                      <td>{work.member ?? 'None'}</td>
+                      <td>{work.amount === null ? 'None' : formatWon(work.amount)}</td>
+                      <td>{work.why}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Paged>
+      ) : null}
+    </section>
+  )
+}

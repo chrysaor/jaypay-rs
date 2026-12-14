@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -6,6 +7,7 @@ import { Link } from 'react-router'
 import { checkPendingAccountAgain, findPendingAccounts, type PendingAccount } from '../api/membership'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { sections } from './waiting'
 
 const outcomes = {
   ACCOUNT_CREATED: 'The account exists, so the sign-up is complete.',
@@ -83,6 +85,7 @@ function Actions({ pending }: { pending: PendingAccount }) {
           {outcomes[check.data.outcome]}
         </p>
       ) : null}
+      <Sending pending={check.isPending} />
       <ErrorNotice error={check.error} />
     </div>
   )
@@ -93,8 +96,8 @@ export function PendingAccounts() {
   const pending = useQuery({ queryKey: ['pending-accounts'], queryFn: findPendingAccounts })
   const rows = pending.data ?? []
   return (
-    <>
-      <h2>Pending accounts</h2>
+    <section aria-labelledby={sections.pendingAccounts}>
+      <h2 id={sections.pendingAccounts}>Pending accounts</h2>
       <p className="summary">
         Members whose sign-up stopped after the member was stored and before the sign-in service confirmed the account.
         membership-service asks the sign-in service about each one five minutes after its sign-up, up to five times. An
@@ -133,6 +136,6 @@ export function PendingAccounts() {
           </tbody>
         </table>
       ) : null}
-    </>
+    </section>
   )
 }
