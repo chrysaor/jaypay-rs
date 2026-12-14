@@ -184,11 +184,11 @@ describe('remittance reviews', () => {
 
     const refused = within(await screen.findByRole('row', { name: /rm-2/ }))
     expect(refused.getByText('The bank refused the transfer although its money moved')).toBeInTheDocument()
-    expect(refused.getByText(/Bank answer: REFUSED_BUT_MOVED/)).toBeInTheDocument()
-    expect(refused.getByText(/Refusal: ACCOUNT_CLOSED The account is closed/)).toBeInTheDocument()
+    expect(refused.getByText(/Bank answer: The bank refused, but the money moved/)).toBeInTheDocument()
+    expect(refused.getByText(/Refusal: ACCOUNT_CLOSED\. The bank said: The account is closed/)).toBeInTheDocument()
     const processing = within(screen.getByRole('row', { name: /rm-1/ }))
     expect(processing.getByText('The bank still processes the transfer')).toBeInTheDocument()
-    expect(processing.getByText(/Bank answer: STILL_PROCESSING/)).toBeInTheDocument()
+    expect(processing.getByText(/Bank answer: The bank is still processing the transfer/)).toBeInTheDocument()
     expect(processing.queryByText(/Refusal:/)).not.toBeInTheDocument()
   })
 
@@ -301,7 +301,7 @@ describe('remittance reviews', () => {
     await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'The bank answered APPLIED, so its answer decided instead of yours. The remittance is now COMPLETED.',
+      'The bank answered: The bank moved the money. Its answer decided instead of yours. The remittance is now COMPLETED.',
     )
     expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
   })
@@ -422,7 +422,7 @@ describe('remittance reviews', () => {
     const row = within(await screen.findByRole('row', { name: /rm-1/ }))
     expect(row.getByText('The ledger refuses the refund of the sender')).toBeInTheDocument()
     expect(row.getByText(refundRefused.lastError)).toBeInTheDocument()
-    expect(row.getByText('Refund refusal: NO_DECREASE')).toBeInTheDocument()
+    expect(row.getByText('Refund refusal: The ledger has no debit under this request id')).toBeInTheDocument()
     expect(row.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
     const close = row.getByRole('button', { name: 'Close the refused refund' })
     for (const other of ['Refund the sender', 'Close as paid', 'Close as not paid', 'Confirm the bank mismatch']) {

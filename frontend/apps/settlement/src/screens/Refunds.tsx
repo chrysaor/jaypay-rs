@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { refundApprovalReasons, refundRefusalReasons, requesterKinds, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -183,11 +184,11 @@ export function Refunds() {
                 <td>{formatWon(refund.amount)}</td>
                 <td>
                   {refund.reason}
-                  {refund.approvalReason === null ? '' : `, ${refund.approvalReason}`}
-                  {refund.refusalReason === null ? '' : `, ${refund.refusalReason}`}
+                  {refund.approvalReason === null ? '' : `, ${wordsOf(refundApprovalReasons, refund.approvalReason)}`}
+                  {refund.refusalReason === null ? '' : `, ${wordsOf(refundRefusalReasons, refund.refusalReason)}`}
                 </td>
                 <td>
-                  {refund.requesterKind} {refund.requester ?? ''}
+                  {wordsOf(requesterKinds, refund.requesterKind)} {refund.requester ?? ''}
                 </td>
                 <td>{formatDateTime(refund.requestedAt)}</td>
                 {acts && buttons ? (

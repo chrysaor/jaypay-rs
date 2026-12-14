@@ -19,7 +19,7 @@ const refund = {
   merchantShare: 2910,
   reason: 'CUSTOMER_REQUEST',
   memo: null,
-  requesterKind: 'MERCHANT',
+  requesterKind: 'MERCHANT_KEY',
   requester: 'key-1',
   reference: null,
   refundStatus: 'REQUESTED',
@@ -84,6 +84,9 @@ describe('refunds of the settlement site', () => {
     const user = userEvent.setup()
 
     const approve = await screen.findByRole('button', { name: 'Approve the refund' })
+    const row = within(screen.getByRole('row', { name: /#31/ }))
+    expect(row.getByText(/Over the amount the merchant may refund in a day/)).toBeInTheDocument()
+    expect(row.getByText(/The API key of the merchant key-1/)).toBeInTheDocument()
     expect(approve).toBeDisabled()
     await user.type(screen.getByLabelText('Reason for refund 31'), 'The merchant confirmed it')
     await user.click(approve)

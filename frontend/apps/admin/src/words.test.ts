@@ -1,0 +1,55 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import {
+  approvalWhys,
+  bankAnswers,
+  bankRefusalOf,
+  bankRefusals,
+  refundApprovalReasons,
+  refundRefusalReasons,
+  refundRefusals,
+  requesterKinds,
+  transferStatuses,
+  wordsOf,
+  type Words,
+} from '@jaypay/ui/words'
+import { describe, expect, test } from 'vitest'
+
+const contract = readFileSync(resolve(import.meta.dirname, '../../../../docs/api-contract.md'), 'utf8')
+
+function valuesOf(field: string) {
+  const escaped = field.replace(/[[\].]/g, (character) => `\\${character}`)
+  const rows = contract.matchAll(new RegExp(`^\\| \`${escaped}\` \\| \`one of ([A-Z0-9_, ]+)\``, 'gm'))
+  return new Set([...rows].flatMap((row) => (row[1] ?? '').split(',').map((value) => value.trim())))
+}
+
+const fields: [string, Words][] = [
+  ['[].refundRefusal', refundRefusals],
+  ['[].bankAnswer', bankAnswers],
+  ['refusalCode', bankRefusals],
+  ['refunds[].approvalReason', refundApprovalReasons],
+  ['refunds[].refusalReason', refundRefusalReasons],
+  ['refunds[].requesterKind', requesterKinds],
+  ['ourStatus', transferStatuses],
+  ['[].why', approvalWhys],
+]
+
+describe('the words of the codes the API answers', () => {
+  test.each(fields)('%s has words for every value of the API contract and for no other', (field, words) => {
+    const values = valuesOf(field)
+    expect(values.size).toBeGreaterThan(0)
+    expect(Object.keys(words).sort()).toEqual([...values].sort())
+  })
+
+  test('a code a later version adds shows as itself, and no code shows as nothing', () => {
+    expect(wordsOf(bankAnswers, 'APPLIED')).toBe('The bank moved the money')
+    expect(wordsOf(bankAnswers, 'SOMETHING_NEW')).toBe('SOMETHING_NEW')
+    expect(wordsOf(bankAnswers, null)).toBe('')
+  })
+
+  test('a refusal of the bank adds the words of the bank only when they say more', () => {
+    expect(bankRefusalOf('NO_SUCH_ACCOUNT', 'No such account')).toBe('No such account')
+    expect(bankRefusalOf('OTHER', 'Closed by court order')).toBe('Another reason. The bank said: Closed by court order')
+    expect(bankRefusalOf('NO_SUCH_ACCOUNT', null)).toBe('No such account')
+  })
+})

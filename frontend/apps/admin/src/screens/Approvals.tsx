@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { approvalWhys, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -196,7 +197,7 @@ function Place({ place }: { place: ApprovalPlace }) {
                 <td>
                   {neededLabels[approval.needed]}
                   <br />
-                  {approval.why}
+                  {wordsOf(approvalWhys, approval.why)}
                 </td>
                 <td>{approval.status}</td>
                 <td>

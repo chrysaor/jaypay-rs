@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { bankRefusalOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -197,7 +198,7 @@ export function Payouts() {
                     ? `Not yet, ${formatWaiting(payout.waitingSeconds)}`
                     : formatDateTime(payout.answeredAt)}
                 </td>
-                <td>{payout.refusalCode === null ? 'None' : `${payout.refusalCode}: ${payout.refusalMessage ?? ''}`}</td>
+                <td>{payout.refusalCode === null ? 'None' : bankRefusalOf(payout.refusalCode, payout.refusalMessage)}</td>
                 <td>{payout.outcome === null ? '-' : (outcomes[payout.outcome] ?? payout.outcome)}</td>
                 <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
                 {acts ? (

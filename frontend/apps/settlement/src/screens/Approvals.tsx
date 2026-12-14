@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { approvalWhys, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { decideApproval, findApprovals, neededLabels, type Approval, type ApprovalDecision } from '../api/approval'
@@ -102,7 +103,7 @@ export function Approvals() {
                 <td>
                   {neededLabels[approval.needed]}
                   <br />
-                  {approval.why}
+                  {wordsOf(approvalWhys, approval.why)}
                 </td>
                 <td>{approval.status}</td>
                 <td>

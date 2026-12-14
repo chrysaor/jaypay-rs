@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { transferStatuses, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -32,7 +33,7 @@ function amount(value: number | null) {
 
 function ours(difference: StatementDifference) {
   if (difference.ourStatus === null) return 'No transfer'
-  return `${amount(difference.ourAmount)}, ${difference.ourStatus}`
+  return `${amount(difference.ourAmount)}, ${wordsOf(transferStatuses, difference.ourStatus)}`
 }
 
 function foundIn(difference: StatementDifference) {
