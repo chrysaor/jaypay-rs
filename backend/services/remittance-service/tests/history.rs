@@ -321,3 +321,67 @@ async fn tells_a_caller_to_come_again_when_the_database_gives_no_connection() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(failed["error"], "DATABASE_UNAVAILABLE");
 }
+
+async fn page_as(remittance: &Remittance, member: &str, query: &str) -> (StatusCode, Value) {
+    remittance
+        .send(
+            remittance
+                .client()
+                .get(format!(
+                    "{}/remittance/{member}?{query}",
+                    remittance.service
+                ))
+                .header(SITE, "true")
+                .header(MEMBER, member),
+        )
+        .await
+}
+
+fn ids_of(page: &Value) -> Vec<String> {
+    page["remittances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| id(row).to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_member_pages_their_remittances_newest_first_before_a_mark_that_tells_remittances_of_the_same_time()
+ {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+    let now = now();
+    let sent = |requested_at| Stored {
+        from: &member,
+        to_member: Some(&other),
+        status: "COMPLETED",
+        requested_at,
+    };
+    let oldest = insert(&remittance, sent(now - Duration::seconds(1))).await;
+    let mut same_time = vec![
+        insert(&remittance, sent(now)).await,
+        insert(&remittance, sent(now)).await,
+    ];
+    same_time.sort();
+    same_time.reverse();
+
+    let (status, page) = page_as(&remittance, &member, "size=2").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(ids_of(&page), same_time);
+    let mark = page["nextBefore"].as_str().unwrap().to_owned();
+
+    let (status, rest) = page_as(&remittance, &member, &format!("size=2&before={mark}")).await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    assert_eq!(ids_of(&rest), [oldest]);
+    assert_eq!(rest["nextBefore"], Value::Null);
+
+    for refused in ["size=201", "before=7", "after=1.1", "before=1.not-a-uuid"] {
+        let (status, body) = page_as(&remittance, &member, refused).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(error(&body), "INVALID_PAGE", "{refused}");
+    }
+}

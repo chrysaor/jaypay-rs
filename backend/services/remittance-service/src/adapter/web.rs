@@ -17,7 +17,7 @@ use jaypay_common::{
     body::{self, Whole},
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
-    paging::{Mark, QueuePage, sends_no_page},
+    paging::{HistoryPage, Mark, QueuePage, sends_no_page},
     staff::{self, ReasonSent, StaffReason},
 };
 use serde::{Deserialize, Serialize};
@@ -213,9 +213,17 @@ async fn request<S: RemittanceUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemittanceHistory<'a> {
+    remittances: Vec<RemittanceDetail<'a>>,
+    next_before: Option<String>,
+}
+
 async fn history<S: RemittanceUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(membership_id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -229,14 +237,39 @@ async fn history<S: RemittanceUseCases>(
         )
         .into_response();
     };
-    match web.remittances.history(&membership_id).await {
-        Ok(remittances) => Json(
-            remittances
-                .iter()
-                .map(RemittanceDetail::from)
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+    if sends_no_page(&pairs) {
+        return match web.remittances.history(&membership_id).await {
+            Ok(remittances) => Json(
+                remittances
+                    .iter()
+                    .map(RemittanceDetail::from)
+                    .collect::<Vec<_>>(),
+            )
+            .into_response(),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match HistoryPage::<uuid::Uuid>::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let before = page.before.map(|mark| (mark.since, mark.id));
+    match web
+        .remittances
+        .history_page(&membership_id, before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, |remittance: &Remittance| Mark {
+                since: remittance.requested_at,
+                id: remittance.id,
+            });
+            Json(RemittanceHistory {
+                remittances: listed.items.iter().map(RemittanceDetail::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }

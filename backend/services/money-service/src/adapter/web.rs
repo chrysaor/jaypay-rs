@@ -22,7 +22,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{Mark, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
@@ -832,20 +832,49 @@ impl From<TopUp> for TopUpDetail {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpHistory {
+    top_ups: Vec<TopUpDetail>,
+    next_before: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TopUpsAnswer {
+    Whole(Vec<TopUpDetail>),
+    Paged(TopUpHistory),
+}
+
 async fn top_ups(
     State(money): Service,
     uri: Uri,
     headers: HeaderMap,
     Path(membership_id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
         may_act_for(&headers, Some(&membership_id))?;
         let membership_id = member_number(Some(membership_id), "membershipId")?;
-        let top_ups = money.top_ups(&membership_id).await?;
-        Ok(top_ups
-            .into_iter()
-            .map(TopUpDetail::from)
-            .collect::<Vec<_>>())
+        if sends_no_page(&pairs) {
+            let top_ups = money.top_ups(&membership_id).await?;
+            return Ok(TopUpsAnswer::Whole(
+                top_ups.into_iter().map(TopUpDetail::from).collect(),
+            ));
+        }
+        let page = HistoryPage::<String>::asked(&pairs).map_err(Refused::Answered)?;
+        let before = page.before.clone().map(|mark| (mark.since, mark.id));
+        let found = money
+            .top_up_page(&membership_id, before, page.one_more())
+            .await?;
+        let listed = page.cut(found, |top_up: &TopUp| Mark {
+            since: OffsetDateTime::from(top_up.requested_at),
+            id: top_up.request_id.clone(),
+        });
+        Ok(TopUpsAnswer::Paged(TopUpHistory {
+            top_ups: listed.items.into_iter().map(TopUpDetail::from).collect(),
+            next_before: listed.next_before,
+        }))
     };
     answered(uri.path(), answer.await)
 }

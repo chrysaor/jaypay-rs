@@ -114,6 +114,7 @@ pub trait Remittances {
     fn sent_or_received_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
@@ -313,6 +314,13 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
     fn history(
         &self,
         membership_id: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
+    fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
@@ -932,7 +940,18 @@ where
 
     async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Remittance>, StoreFailed> {
         self.remittances
-            .sent_or_received_by(membership_id, HISTORY_SIZE)
+            .sent_or_received_by(membership_id, None, HISTORY_SIZE)
+            .await
+    }
+
+    async fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<Remittance>, StoreFailed> {
+        self.remittances
+            .sent_or_received_by(membership_id, before, limit)
             .await
     }
 

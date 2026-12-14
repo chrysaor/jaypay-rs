@@ -355,6 +355,7 @@ pub trait Store: Send + Sync {
     fn top_ups(
         &self,
         membership_id: &str,
+        before: Option<(OffsetDateTime, String)>,
         shown: i64,
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
@@ -1047,7 +1048,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     }
 
     pub async fn top_ups(&self, membership_id: &str) -> Result<Vec<TopUp>, StoreFailed> {
-        self.store.top_ups(membership_id, TOP_UPS_SHOWN).await
+        self.store.top_ups(membership_id, None, TOP_UPS_SHOWN).await
+    }
+
+    pub async fn top_up_page(
+        &self,
+        membership_id: &str,
+        before: Option<(OffsetDateTime, String)>,
+        limit: i64,
+    ) -> Result<Vec<TopUp>, StoreFailed> {
+        self.store.top_ups(membership_id, before, limit).await
     }
 
     pub async fn record_payout(

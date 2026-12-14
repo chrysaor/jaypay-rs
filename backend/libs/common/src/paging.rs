@@ -147,6 +147,57 @@ impl<I: MarkId> QueuePage<I> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryPage<I = i64> {
+    pub before: Option<Mark<I>>,
+    pub size: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct History<T> {
+    pub items: Vec<T>,
+    pub next_before: Option<String>,
+}
+
+impl<I: MarkId> HistoryPage<I> {
+    pub fn asked(query: &[(String, String)]) -> Result<Self, Box<Response>> {
+        let invalid = || Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST));
+        if query.iter().any(|(key, _)| key == "after") {
+            return Err(invalid());
+        }
+        let before = match one_value(query, "before").map_err(|()| invalid())? {
+            None => None,
+            Some(text) => Some(Mark::parse(text).ok_or_else(invalid)?),
+        };
+        let size = match one_value(query, "size").map_err(|()| invalid())? {
+            None => PAGE_SIZE,
+            Some(text) => text.parse().map_err(|_| invalid())?,
+        };
+        if (1..=LARGEST_PAGE).contains(&size) {
+            Ok(Self { before, size })
+        } else {
+            Err(invalid())
+        }
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, mark: impl Fn(&T) -> Mark<I>) -> History<T> {
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        let more = found.len() > size;
+        found.truncate(size);
+        let next_before = more
+            .then(|| found.last().map(|last| mark(last).text()))
+            .flatten();
+        History {
+            items: found,
+            next_before,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
     pub before: Option<i64>,
     pub size: i64,
@@ -392,6 +443,60 @@ mod tests {
                 items: vec![9, 8],
                 next_before: None
             }
+        );
+    }
+
+    #[test]
+    fn a_history_page_starts_before_a_mark_it_answered_and_refuses_after() {
+        let query = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let since = OffsetDateTime::from_unix_timestamp_nanos(5_000).unwrap();
+        assert_eq!(
+            HistoryPage::<String>::asked(&query(&[])).unwrap(),
+            HistoryPage {
+                before: None,
+                size: 50
+            }
+        );
+        assert_eq!(
+            HistoryPage::<String>::asked(&query(&[("before", "5.top-up-1"), ("size", "200")]))
+                .unwrap(),
+            HistoryPage {
+                before: Some(Mark {
+                    since,
+                    id: "top-up-1".to_owned()
+                }),
+                size: 200
+            }
+        );
+        for refused in [
+            &[("size", "0")][..],
+            &[("size", "201")],
+            &[("before", "5")],
+            &[("before", "x.1")],
+            &[("before", "5.1"), ("before", "6.1")],
+            &[("after", "5.1")],
+        ] {
+            assert!(
+                HistoryPage::<i64>::asked(&query(refused)).is_err(),
+                "{refused:?}"
+            );
+        }
+        let page = HistoryPage::<i64> {
+            before: None,
+            size: 2,
+        };
+        let row = |id: i64| Mark { since, id };
+        let listed = page.cut(vec![row(3), row(2), row(1)], |mark| *mark);
+        assert_eq!(listed.items, vec![row(3), row(2)]);
+        assert_eq!(listed.next_before.as_deref(), Some("5.2"));
+        assert_eq!(
+            page.cut(vec![row(3), row(2)], |mark| *mark).next_before,
+            None
         );
     }
 }

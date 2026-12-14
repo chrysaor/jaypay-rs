@@ -351,6 +351,7 @@ pub trait Payments {
     fn paid_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
@@ -958,6 +959,13 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     fn history(
         &self,
         membership_id: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
@@ -2148,7 +2156,16 @@ where
     }
 
     async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Payment>, StoreFailed> {
-        self.store.paid_by(membership_id, HISTORY_SIZE).await
+        self.store.paid_by(membership_id, None, HISTORY_SIZE).await
+    }
+
+    async fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<Payment>, StoreFailed> {
+        self.store.paid_by(membership_id, before, limit).await
     }
 
     async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {
