@@ -64,7 +64,7 @@ A message goes through `outlast_outbox` when its loss changes money, a balance, 
 
 ## When a guaranteed message does not get through
 
-At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work`, which the Reviews page of the admin console shows, lists the messages published, except the facts of the ledger, and the deadlines first due more than a minute ago, the oldest first and at most 100 of each, with the top-up, the kind, the attempts, the last error and the time since when.
+At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work/messages` and `GET /money/late-work/deadlines`, which the Reviews page of the admin console shows, list the messages published, except the facts of the ledger, and the deadlines first due more than a minute ago, the oldest first and 50 to a page, with the top-up, the kind, the attempts, the last error and the time since when.
 
 | Alert | Fires while |
 | --- | --- |
