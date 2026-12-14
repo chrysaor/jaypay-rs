@@ -1036,10 +1036,44 @@ impl<'a> From<&'a Swept> for ReviewDetail<'a> {
     }
 }
 
-async fn reviews<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    match web.payments.reviews().await {
-        Ok(waiting) => {
-            Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewQueue<'a> {
+    reviews: Vec<ReviewDetail<'a>>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+async fn reviews<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if sends_no_page(&pairs) {
+        return match web.payments.reviews().await {
+            Ok(waiting) => {
+                Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
+            }
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match web.payments.review_page(after, page.one_more()).await {
+        Ok((found, total)) => {
+            let queued = page.cut(found, |swept| Mark {
+                since: swept.payment.requested_at,
+                id: swept.payment.id,
+            });
+            Json(ReviewQueue {
+                reviews: queued.items.iter().map(ReviewDetail::from).collect(),
+                next_after: queued.next_after,
+                total,
+            })
+            .into_response()
         }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }

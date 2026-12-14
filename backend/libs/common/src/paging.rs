@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use axum::response::Response;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use crate::error::Refusal;
 
@@ -17,15 +18,50 @@ pub const INVALID_QUEUE_PAGE: Refusal = Refusal {
     message: "Send size as a whole number from 1 to 200 and after as the nextAfter of the page before.",
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Mark {
-    pub since: OffsetDateTime,
-    pub id: i64,
+pub trait MarkId: Sized {
+    fn written(&self) -> String;
+    fn read(text: &str) -> Option<Self>;
+}
+
+impl MarkId for i64 {
+    fn written(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        text.parse().ok().filter(|id| *id > 0)
+    }
+}
+
+impl MarkId for Uuid {
+    fn written(&self) -> String {
+        self.to_string()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        Uuid::parse_str(text).ok()
+    }
+}
+
+impl MarkId for String {
+    fn written(&self) -> String {
+        self.clone()
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        (!text.is_empty()).then(|| text.to_owned())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct QueuePage {
-    pub after: Option<Mark>,
+pub struct Mark<I = i64> {
+    pub since: OffsetDateTime,
+    pub id: I,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuePage<I = i64> {
+    pub after: Option<Mark<I>>,
     pub size: i64,
 }
 
@@ -53,21 +89,25 @@ fn one_value<'a>(query: &'a [(String, String)], name: &str) -> Result<Option<&'a
     }
 }
 
-impl Mark {
-    fn text(self) -> String {
-        format!("{}.{}", self.since.unix_timestamp_nanos() / 1000, self.id)
+impl<I: MarkId> Mark<I> {
+    fn text(&self) -> String {
+        format!(
+            "{}.{}",
+            self.since.unix_timestamp_nanos() / 1000,
+            self.id.written()
+        )
     }
 
     fn parse(text: &str) -> Option<Self> {
         let (micros, id) = text.split_once('.')?;
         let micros: i64 = micros.parse().ok()?;
-        let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+        let id = I::read(id)?;
         let since = OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000).ok()?;
         Some(Self { since, id })
     }
 }
 
-impl QueuePage {
+impl<I: MarkId> QueuePage<I> {
     pub fn asked(query: &[(String, String)]) -> Result<Self, Box<Response>> {
         let invalid = || Box::new(INVALID_QUEUE_PAGE.answer(StatusCode::BAD_REQUEST));
         if query.iter().any(|(key, _)| key == "before") {
@@ -92,7 +132,7 @@ impl QueuePage {
         self.size + 1
     }
 
-    pub fn cut<T>(&self, mut found: Vec<T>, mark: impl Fn(&T) -> Mark) -> Queued<T> {
+    pub fn cut<T>(&self, mut found: Vec<T>, mark: impl Fn(&T) -> Mark<I>) -> Queued<T> {
         let size = usize::try_from(self.size).unwrap_or(usize::MAX);
         let more = found.len() > size;
         found.truncate(size);
@@ -259,6 +299,63 @@ mod tests {
             Some(mark(1, 9))
         );
         assert_eq!(page.cut(rows[..2].to_vec(), |row| *row).next_after, None);
+    }
+
+    #[test]
+    fn a_queue_page_marks_a_row_by_a_uuid_or_by_a_key_as_well_as_by_a_number() {
+        let query = |after: &str| vec![("after".to_owned(), after.to_owned())];
+        let since = OffsetDateTime::from_unix_timestamp_nanos(1_000).unwrap();
+        let uuid = Uuid::parse_str("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b").unwrap();
+
+        let by_uuid: QueuePage<Uuid> =
+            QueuePage::asked(&query("1.0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")).unwrap();
+        assert_eq!(by_uuid.after, Some(Mark { since, id: uuid }));
+        let by_key: QueuePage<String> = QueuePage::asked(&query("1.top-up.7")).unwrap();
+        assert_eq!(
+            by_key.after,
+            Some(Mark {
+                since,
+                id: "top-up.7".to_owned()
+            })
+        );
+        assert_eq!(
+            by_key
+                .cut(vec!["a", "b"], |row| Mark {
+                    since,
+                    id: (*row).to_owned()
+                })
+                .next_after,
+            None
+        );
+        let one = QueuePage::<String> {
+            after: None,
+            size: 1,
+        };
+        assert_eq!(
+            one.cut(vec!["top-up.7", "b"], |row| Mark {
+                since,
+                id: (*row).to_owned()
+            })
+            .next_after
+            .as_deref(),
+            Some("1.top-up.7")
+        );
+        for refused in [
+            "1.not-a-uuid",
+            "1.",
+            "x.0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+        ] {
+            assert!(
+                QueuePage::<Uuid>::asked(&query(refused)).is_err(),
+                "{refused}"
+            );
+        }
+        for refused in ["1.", "x.top-up"] {
+            assert!(
+                QueuePage::<String>::asked(&query(refused)).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

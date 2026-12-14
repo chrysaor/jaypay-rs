@@ -571,3 +571,70 @@ async fn a_debit_that_was_voided_and_whose_payment_was_not_closed_ends_the_payme
     assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
     assert_eq!(stuck.reviews().await.len(), 0);
 }
+
+async fn given_up_payments(service: &Payment) -> Vec<i64> {
+    let merchant = service.jaypay.merchant();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let payer = service.jaypay.member_with_balance(10000);
+        service
+            .jaypay
+            .with(|ledger| ledger.money_silent.insert(payer.clone()));
+        let request_id = request_id();
+        let (status, _) = service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        ids.push(
+            sqlx::query_scalar("SELECT payment_id FROM payment WHERE request_id = $1")
+                .bind(&request_id)
+                .fetch_one(service.database.pool())
+                .await
+                .unwrap(),
+        );
+    }
+    for _ in 0..3 {
+        service.sweep().await;
+    }
+    ids
+}
+
+fn payment_ids(listed: &Value) -> Vec<i64> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|review| review["paymentId"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_payments_to_review_page_oldest_first_after_a_mark_and_a_request_without_a_page_gets_the_list()
+ {
+    let service = Payment::start().await;
+    let given_up = given_up_payments(&service).await;
+
+    let (status, every) = service.get("/payment/reviews").await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    assert_eq!(payment_ids(&every), given_up, "{every}");
+
+    let (status, first) = service.get("/payment/reviews?size=2").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(payment_ids(&first["reviews"]), given_up[..2], "{first}");
+    assert_eq!(first["total"], 3, "{first}");
+    let mark = first["nextAfter"]
+        .as_str()
+        .expect("a mark after a full page");
+    let (_, rest) = service
+        .get(&format!("/payment/reviews?size=2&after={mark}"))
+        .await;
+    assert_eq!(payment_ids(&rest["reviews"]), given_up[2..], "{rest}");
+    assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
+    assert_eq!(rest["total"], 3, "{rest}");
+
+    for wrong in ["size=0", "size=201", "after=x", "after=1.0", "before=5"] {
+        let (status, body) = service.get(&format!("/payment/reviews?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
+    }
+}
