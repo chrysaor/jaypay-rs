@@ -9,7 +9,7 @@ function reviewQueue<T>(reviews: T[]) {
 }
 
 const others = {
-  'GET /api/money/money/reviews': { body: [] },
+  'GET /api/money/money/reviews?size=50': { body: reviewQueue([]) },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
   'GET /api/remittance/remittance/reviews?size=50': { body: reviewQueue([]) },
   'GET /api/payment/payment/reviews?size=50': { body: reviewQueue([]) },

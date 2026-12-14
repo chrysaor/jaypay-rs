@@ -22,7 +22,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::Page,
+    paging::{Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
@@ -884,14 +884,53 @@ impl From<Review> for ReviewDetail {
     }
 }
 
-async fn reviews(State(money): Service, uri: Uri) -> Response {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewQueue {
+    reviews: Vec<ReviewDetail>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+fn review_mark(review: &Review) -> Mark<String> {
+    Mark {
+        since: OffsetDateTime::from(review.review_needed_at),
+        id: review
+            .deadline_id
+            .clone()
+            .unwrap_or_else(|| review.request_id.clone()),
+    }
+}
+
+async fn reviews(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if sends_no_page(&pairs) {
+        let answer = async {
+            Ok(money
+                .reviews()
+                .await?
+                .into_iter()
+                .map(ReviewDetail::from)
+                .collect::<Vec<_>>())
+        };
+        return answered(uri.path(), answer.await);
+    }
+    let page: QueuePage<String> = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.clone().map(|mark| (mark.since, mark.id));
     let answer = async {
-        Ok(money
-            .reviews()
-            .await?
-            .into_iter()
-            .map(ReviewDetail::from)
-            .collect::<Vec<_>>())
+        let (found, total) = money.review_page(after, page.one_more()).await?;
+        let queued = page.cut(found, review_mark);
+        Ok(ReviewQueue {
+            reviews: queued.items.into_iter().map(ReviewDetail::from).collect(),
+            next_after: queued.next_after,
+            total,
+        })
     };
     answered(uri.path(), answer.await)
 }

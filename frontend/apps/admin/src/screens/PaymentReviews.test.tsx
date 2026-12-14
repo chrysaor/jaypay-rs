@@ -9,7 +9,7 @@ function queued<T>(reviews: T[]) {
 }
 
 const others = {
-  'GET /api/money/money/reviews': { body: [] },
+  'GET /api/money/money/reviews?size=50': { body: queued([]) },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
   'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },

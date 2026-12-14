@@ -149,6 +149,22 @@ struct WalletRow {
     balance: i64,
 }
 
+macro_rules! to_review {
+    () => {
+        "SELECT request_id, membership_id::text AS membership_id, amount, \
+         status AS state, review_needed_at, review_attempts, review_error, \
+         NULL::uuid AS deadline_id, request_id AS row_key FROM wallet_change \
+         WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+         AND review_needed_at IS NOT NULL \
+         UNION ALL \
+         SELECT change.request_id, change.membership_id::text, change.amount, \
+         'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
+         deadline.id, deadline.id::text FROM outlast_deadline deadline \
+         JOIN wallet_change change ON change.request_id = deadline.payload #>> '{}' \
+         WHERE deadline.failed_at IS NOT NULL"
+    };
+}
+
 #[derive(FromRow)]
 struct ReviewRow {
     request_id: String,
@@ -491,21 +507,22 @@ impl Store for PgMoney {
             .collect())
     }
 
-    async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
-        let rows = sqlx::query_as::<_, ReviewRow>(
-            "SELECT request_id, membership_id::text AS membership_id, amount, \
-             status AS state, review_needed_at, review_attempts, review_error, \
-             NULL::uuid AS deadline_id FROM wallet_change \
-             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
-             AND review_needed_at IS NOT NULL \
-             UNION ALL \
-             SELECT change.request_id, change.membership_id::text, change.amount, \
-             'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
-             deadline.id FROM outlast_deadline deadline \
-             JOIN wallet_change change ON change.request_id = deadline.payload #>> '{}' \
-             WHERE deadline.failed_at IS NOT NULL \
-             ORDER BY review_needed_at, request_id",
-        )
+    async fn reviews(
+        &self,
+        after: Option<(OffsetDateTime, String)>,
+        limit: Option<i64>,
+    ) -> Result<Vec<Review>, StoreFailed> {
+        let (since, key) = after.unzip();
+        let rows = sqlx::query_as::<_, ReviewRow>(concat!(
+            "SELECT * FROM (",
+            to_review!(),
+            ") AS waiting \
+             WHERE $1::timestamptz IS NULL OR (review_needed_at, row_key) > ($1, $2) \
+             ORDER BY review_needed_at, row_key LIMIT $3"
+        ))
+        .bind(since)
+        .bind(key)
+        .bind(limit)
         .fetch_all(self.database.pool())
         .await
         .map_err(failed)?;
@@ -523,6 +540,17 @@ impl Store for PgMoney {
                 })
             })
             .collect()
+    }
+
+    async fn reviews_count(&self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM (",
+            to_review!(),
+            ") AS waiting"
+        ))
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
     }
 
     async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {

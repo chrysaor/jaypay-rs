@@ -1565,21 +1565,33 @@ Response body: `object`
 
 `GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `CHARGE_REFUSED_BUT_MOVED` is a top-up whose charge the bank refused although the money moved: its amount is in `RECHARGE_SUSPENSE`, the balance is unchanged, no rollback was sent, `attempts` is 0 and `lastError` is `CHARGE_REFUSED_BUT_MOVED`. Resolving it as `CHARGED` adds the amount to the balance, and asking again sends the charge back through the bank. The state `DEADLINE_FAILED` is a top-up whose deadline in `outlast_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
 
+It pages as every queue of work does, by `reviewNeededAt` and then by `deadlineId` for a failed deadline and `requestId` for any other row, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the key of the last row, so a top-up listed twice, once as `DEADLINE_FAILED`, pages without a gap. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the rows of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every row, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].ageSeconds` | `int64` |
-| `[].amount` | `int64` |
-| `[].attempts` | `int32` |
-| `[].deadlineId` | `string` |
-| `[].lastError` | `string` |
-| `[].membershipId` | `string` |
-| `[].requestId` | `string` |
-| `[].reviewNeededAt` | `instant` |
-| `[].state` | `one of ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED, DEADLINE_FAILED` |
+| `nextAfter` | `string` |
+| `reviews` | `list of object` |
+| `reviews[].ageSeconds` | `int64` |
+| `reviews[].amount` | `int64` |
+| `reviews[].attempts` | `int32` |
+| `reviews[].deadlineId` | `string` |
+| `reviews[].lastError` | `string` |
+| `reviews[].membershipId` | `string` |
+| `reviews[].requestId` | `string` |
+| `reviews[].reviewNeededAt` | `instant` |
+| `reviews[].state` | `one of ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED, DEADLINE_FAILED` |
+| `total` | `int64` |
 
 ### GET `/money/top-ups/{membershipId}`
 

@@ -8,7 +8,7 @@ function queued<T>(reviews: T[]) {
   return { reviews, nextAfter: null, total: reviews.length }
 }
 
-const topUpsRoute = 'GET /api/money/money/reviews'
+const topUpsRoute = 'GET /api/money/money/reviews?size=50'
 const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
@@ -17,7 +17,7 @@ const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
 const nothingWaits = {
-  [topUpsRoute]: { body: [] },
+  [topUpsRoute]: { body: queued([]) },
   [directRoute]: { body: [] },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
@@ -38,7 +38,7 @@ const topUp = {
 }
 
 const everySource = {
-  [topUpsRoute]: { body: [topUp] },
+  [topUpsRoute]: { body: queued([topUp]) },
   [directRoute]: {
     body: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
   },
@@ -149,7 +149,7 @@ describe('waiting work', () => {
   })
 
   test('pages a long list and keeps the page in the address', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...nothingWaits, [topUpsRoute]: { body: topUps(25) } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...nothingWaits, [topUpsRoute]: { body: queued(topUps(25)) } })
     renderApp('/reviews?page=2')
 
     const waiting = await region('Waiting work')
@@ -180,7 +180,7 @@ describe('waiting work', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...nothingWaits,
-      [topUpsRoute]: { body: [topUp] },
+      [topUpsRoute]: { body: queued([topUp]) },
       [resolveRoute]: 'unreachable',
     })
     const reads = () => received.filter((request) => `${request.method} ${request.url}` === topUpsRoute).length
@@ -210,7 +210,7 @@ describe('waiting work', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...nothingWaits,
-      [topUpsRoute]: { body: [topUp] },
+      [topUpsRoute]: { body: queued([topUp]) },
       [resolveRoute]: answer,
     })
     renderApp('/reviews')
@@ -228,7 +228,7 @@ describe('waiting work', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...nothingWaits,
-      [topUpsRoute]: { body: [topUp] },
+      [topUpsRoute]: { body: queued([topUp]) },
       [resolveRoute]: held.reply,
     })
     renderApp('/reviews')
@@ -255,7 +255,7 @@ describe('waiting work', () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...nothingWaits,
-      [topUpsRoute]: { body: topUps(3) },
+      [topUpsRoute]: { body: queued(topUps(3)) },
       [pendingRoute]: { body: { pendingAccounts: [account('21', 0), account('22', 1)], nextAfter: '1764979260000000.22', total: 9 } },
     })
     renderApp('/reviews')
@@ -310,7 +310,7 @@ describe('waiting work', () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...nothingWaits,
-      [topUpsRoute]: { body: topUps(3) },
+      [topUpsRoute]: { body: queued(topUps(3)) },
       [paymentsRoute]: { body: { reviews: [payment(51, 0), payment(52, 1)], nextAfter: mark, total: 9 } },
       [`${paymentsRoute}&after=${mark}`]: { body: { reviews: [payment(53, 2)], nextAfter: null, total: 9 } },
     })

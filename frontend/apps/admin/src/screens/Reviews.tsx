@@ -1,7 +1,9 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from './QueuePager'
+import { useQueueMark } from './queueMark'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
@@ -123,8 +125,14 @@ export function Reviews() {
   const { editMembers } = useAccess()
   const queryClient = useQueryClient()
   const fetching = useIsFetching()
-  const reviews = useQuery({ queryKey: ['reviews'], queryFn: findReviews })
-  const rows = reviews.data ?? []
+  const mark = useQueueMark('topUpAfter')
+  const reviews = useQuery({
+    queryKey: ['reviews', mark.after],
+    queryFn: () => findReviews(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = reviews.data?.reviews ?? []
+  const total = reviews.data?.total ?? 0
   return (
     <>
       <div className="heading-row">
@@ -151,7 +159,9 @@ export function Reviews() {
           recorded with its reason code, reason and reference, and the record is never changed.
         </p>
         <ErrorNotice error={reviews.error} />
-        {reviews.data?.length === 0 ? <p className="empty">Nothing needs review.</p> : null}
+        {total === 1 ? <p className="muted">1 top-up waits for review.</p> : null}
+        {total > 1 ? <p className="muted">{total} top-ups wait for review, the oldest first.</p> : null}
+        {reviews.data?.total === 0 ? <p className="empty">Nothing needs review.</p> : null}
         {rows.length > 0 ? (
           <table>
             <thead>
@@ -194,6 +204,7 @@ export function Reviews() {
             </tbody>
           </table>
         ) : null}
+        <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the top-ups to review" />
       </section>
       <DirectTopUps />
       <RemittanceReviews />
