@@ -151,8 +151,18 @@ function bodyOf({ reasonCode, reason, reference }: Evidence) {
   return reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
 }
 
-export function findUnpaidPayments() {
-  return call('payment', '/settlement/unpaid-payments', z.array(unpaidPaymentSchema))
+const unpaidQueueSchema = z.object({
+  payments: z.array(unpaidPaymentSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+  byReason: z.array(z.object({ reason: z.string(), payments: z.number() })),
+})
+
+export function findUnpaidPayments(reason: string, after: string | null) {
+  const query = new URLSearchParams({ size: '50' })
+  if (reason) query.set('reason', reason)
+  if (after !== null) query.set('after', after)
+  return call('payment', `/settlement/unpaid-payments?${query.toString()}`, unpaidQueueSchema)
 }
 
 const payoutPageSchema = z.union([

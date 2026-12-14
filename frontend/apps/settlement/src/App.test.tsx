@@ -9,7 +9,7 @@ const stopRoute = 'GET /api/payment/settlement/payout-stop'
 const scheduleRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule'
 const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes'
 const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID&size=50'
-const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments'
+const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments?size=50'
 const reconciliationRoute = 'GET /api/payment/settlement/merchant-reconciliation'
 
 const noStop = { stopped: false, stoppedAt: null, reason: null, liftedAt: null, liftedBy: null, liftReason: null }
@@ -20,7 +20,7 @@ const answers = {
   [scheduleRoute]: { body: schedule },
   [scheduleChangesRoute]: { body: [] },
   [payoutsRoute]: { body: { payouts: [], nextBefore: null } },
-  [unpaidRoute]: { body: [] },
+  [unpaidRoute]: { body: { payments: [], nextAfter: null, total: 0, byReason: [] } },
   [reconciliationRoute]: { body: { checkedAt: null, mismatches: [] } },
 }
 

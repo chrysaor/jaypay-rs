@@ -1,14 +1,14 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { findUnpaidPayments, settleAgain, type UnpaidPayment } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
 import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
-import { Pager, PastLastPage } from '@jaypay/ui/Pager'
-import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useAccess, useMemberId } from '../permissions'
 
 const reasons: Record<string, string> = {
@@ -76,19 +76,23 @@ function SettleAgain({ payment }: { payment: UnpaidPayment }) {
 export function UnpaidPayments() {
   const { acts } = useAccess()
   const memberId = useMemberId()
-  const unpaid = useQuery({ queryKey: ['unpaid-payments'], queryFn: findUnpaidPayments })
   const [params, setParams] = useSearchParams()
   const reason = params.get('reason') ?? ''
-  const page = pageOf(params.get('page'))
-  const payments = unpaid.data ?? []
-  const found = reason ? payments.filter((payment) => payment.reason === reason) : payments
-  const shown = rowsOfPage(found, page)
-  const open = (nextReason: string, nextPage: number) => {
+  const mark = useQueueMark('after')
+  const unpaid = useQuery({
+    queryKey: ['unpaid-payments', reason, mark.after],
+    queryFn: () => findUnpaidPayments(reason, mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const shown = unpaid.data?.payments ?? []
+  const found = unpaid.data?.total ?? 0
+  const counted = new Map((unpaid.data?.byReason ?? []).map((count) => [count.reason, count.payments]))
+  const every = [...counted.values()].reduce((sum, payments) => sum + payments, 0)
+  const open = (nextReason: string) => {
     const next = new URLSearchParams(params)
     next.delete('reason')
-    next.delete('page')
+    next.delete('after')
     if (nextReason) next.set('reason', nextReason)
-    if (nextPage > 1) next.set('page', String(nextPage))
     setParams(next)
   }
   return (
@@ -102,8 +106,8 @@ export function UnpaidPayments() {
       </p>
       <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />
-      {unpaid.data?.length === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
-      {payments.length > 0 ? (
+      {unpaid.data && every === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
+      {every > 0 ? (
         <>
           <div className="toolbar">
             <label>
@@ -111,27 +115,24 @@ export function UnpaidPayments() {
               <select
                 value={reason}
                 onChange={(event) => {
-                  open(event.target.value, 1)
+                  open(event.target.value)
                 }}
               >
-                <option value="">Every reason ({payments.length})</option>
+                <option value="">Every reason ({every})</option>
                 {Object.entries(reasons).map(([code, label]) => (
                   <option key={code} value={code}>
-                    {label} ({payments.filter((payment) => payment.reason === code).length})
+                    {label} ({counted.get(code) ?? 0})
                   </option>
                 ))}
               </select>
             </label>
           </div>
-          {found.length === 0 ? <p className="empty">No payment waits for this reason.</p> : null}
-          {found.length > 0 && shown.length === 0 ? (
-            <PastLastPage
-              page={page}
-              total={found.length}
-              onOpen={(nextPage) => {
-                open(reason, nextPage)
-              }}
-            />
+          {found === 0 ? <p className="empty">No payment waits for this reason.</p> : null}
+          {found > 0 ? (
+            <p className="muted">
+              {found} {found === 1 ? 'payment waits' : 'payments wait'}
+              {reason ? ' for this reason' : ''}, the oldest first.
+            </p>
           ) : null}
           {shown.length > 0 ? (
             <>
@@ -169,17 +170,11 @@ export function UnpaidPayments() {
                   ))}
                 </tbody>
               </table>
-              <Pager
-                page={page}
-                total={found.length}
-                onOpen={(nextPage) => {
-                  open(reason, nextPage)
-                }}
-              />
             </>
           ) : null}
         </>
       ) : null}
+      <QueuePager mark={mark} nextAfter={unpaid.data?.nextAfter} busy={unpaid.isFetching} label="Pages of the unpaid payments" />
     </>
   )
 }

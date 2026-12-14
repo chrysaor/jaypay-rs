@@ -7,8 +7,8 @@ import { Link } from 'react-router'
 import { checkPendingAccountAgain, findPendingAccounts, type PendingAccount } from '../api/membership'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
-import { QueuePager } from './QueuePager'
-import { useQueueMark } from './queueMark'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { sections } from './waiting'
 
 const outcomes = {
