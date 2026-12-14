@@ -115,7 +115,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: 'statement line 4',
     }),
-  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
+  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(null),
   actOnRemittanceReview: async () => {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
@@ -128,7 +128,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       .catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
-  findPaymentReviews: () => paymentReview.findPaymentReviews(),
+  findPaymentReviews: () => paymentReview.findPaymentReviews(null),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   closePaymentReview: () =>

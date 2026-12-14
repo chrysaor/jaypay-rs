@@ -4,11 +4,15 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
 const reviews = {
   'GET /api/money/money/reviews': { body: [] },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
-  'GET /api/remittance/remittance/reviews': { body: [] },
-  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 const listRoute = 'GET /api/money/money/late-work'

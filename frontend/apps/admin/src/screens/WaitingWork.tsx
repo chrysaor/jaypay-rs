@@ -32,15 +32,19 @@ export function WaitingWork() {
     queryFn: findOpenDirectTopUps,
   })
   const remittances = useQuery({
-    queryKey: ['remittance-reviews'],
-    queryFn: findRemittanceReviews,
+    queryKey: ['remittance-reviews', null],
+    queryFn: () => findRemittanceReviews(null),
   })
   const payments = useQuery({
-    queryKey: ['payment-reviews'],
-    queryFn: findPaymentReviews,
+    queryKey: ['payment-reviews', null],
+    queryFn: () => findPaymentReviews(null),
   })
   const lateWork = useQuery({ queryKey: ['late-work'], queryFn: findLateWork })
-  const pendingMark = useQueueMark('pendingAfter')
+  const marks: Partial<Record<string, ReturnType<typeof useQueueMark>>> = {
+    [sections.pendingAccounts]: useQueueMark('pendingAfter'),
+    [sections.remittances]: useQueueMark('remittanceAfter'),
+    [sections.payments]: useQueueMark('paymentAfter'),
+  }
   const pendingAccounts = useQuery({
     queryKey: ['pending-accounts', null],
     queryFn: () => findPendingAccounts(null),
@@ -67,7 +71,7 @@ export function WaitingWork() {
       since: item.openedAt,
       section: sections.directTopUps,
     })),
-    ...(remittances.data ?? []).map((review) => ({
+    ...(remittances.data?.reviews ?? []).map((review) => ({
       key: `remittance ${review.remittanceId}`,
       kind: 'Remittance',
       id: review.remittanceId,
@@ -77,7 +81,7 @@ export function WaitingWork() {
       since: review.requestedAt,
       section: sections.remittances,
     })),
-    ...(payments.data ?? []).map((review) => ({
+    ...(payments.data?.reviews ?? []).map((review) => ({
       key: `payment ${String(review.paymentId)}`,
       kind: 'Payment',
       id: String(review.paymentId),
@@ -128,11 +132,20 @@ export function WaitingWork() {
       section: sections.pendingAccounts,
     })),
   ])
-  const queues = [{ rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter }]
+  const queues = [
+    { rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter },
+    { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
+    { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
+  ]
   const cuts = queues.flatMap((queue) => (queue.more ? [Date.parse(queue.rows?.at(-1) ?? '')] : []))
   const cut = Math.min(...cuts)
   const rows = merged.filter((work) => Date.parse(work.since) <= cut)
-  const total = merged.length - (pendingAccounts.data?.pendingAccounts.length ?? 0) + (pendingAccounts.data?.total ?? 0)
+  const counted = [
+    { shown: pendingAccounts.data?.pendingAccounts.length ?? 0, total: pendingAccounts.data?.total ?? 0 },
+    { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
+    { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },
+  ]
+  const total = counted.reduce((sum, queue) => sum - queue.shown + queue.total, merged.length)
   const loading = sources.some((source) => source.isPending)
   return (
     <section aria-labelledby="waiting-work">
@@ -172,7 +185,8 @@ export function WaitingWork() {
                           href={`#${work.section}`}
                           aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}
                           onClick={() => {
-                            if (work.section === sections.pendingAccounts && pendingMark.after !== null) pendingMark.move(null)
+                            const mark = marks[work.section]
+                            if (mark && mark.after !== null) mark.move(null)
                           }}
                         >
                           {work.id}

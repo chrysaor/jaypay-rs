@@ -101,7 +101,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_PAYER` | 400 | payment-service | Send the membershipId as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYMENT_ID` | 400 | money-service, payment-service | Send the paymentId as a payment number. | Change the request. The same request gets the same answer. |
 | `INVALID_PERIOD` | 400 | payment-service | Send from and to as RFC 3339 instants, from before to. | Change the request. The same request gets the same answer. |
-| `INVALID_QUEUE_PAGE` | 400 | membership-service, payment-service | Send size as a whole number from 1 to 200 and after as the nextAfter of the page before. | Change the request. The same request gets the same answer. |
+| `INVALID_QUEUE_PAGE` | 400 | membership-service, payment-service, remittance-service | Send size as a whole number from 1 to 200 and after as the nextAfter of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_RANGE` | 400 | payment-service | from and to are days as YYYY-MM-DD in UTC, from not after to and at most 366 days apart. | Change the request. The same request gets the same answer. |
 | `INVALID_RECEIVER` | 400 | remittance-service | The receiving member does not exist or is not valid. | Change the request. The same request gets the same answer. |
 | `INVALID_REFERENCE` | 400 | payment-service | Send a reference of at most 200 characters. | Change the request. The same request gets the same answer. |

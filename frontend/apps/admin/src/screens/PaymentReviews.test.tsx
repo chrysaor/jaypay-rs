@@ -4,13 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
 const others = {
   'GET /api/money/money/reviews': { body: [] },
   'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
-  'GET /api/remittance/remittance/reviews': { body: [] },
+  'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
-const listRoute = 'GET /api/payment/payment/reviews'
+const listRoute = 'GET /api/payment/payment/reviews?size=50'
 const retryRoute = 'POST /api/payment/payment/reviews/41/retry'
 const closeRoute = 'POST /api/payment/payment/reviews/41/close'
 
@@ -29,7 +33,7 @@ const review = {
 
 describe('payment reviews', () => {
   test('lists the payments the sweep gave up on without an action for a viewer', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...others, [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...others, [listRoute]: { body: queued([review]) } })
     renderApp('/reviews')
 
     const row = within(await screen.findByRole('row', { name: /pay-1/ }))
@@ -41,7 +45,7 @@ describe('payment reviews', () => {
   })
 
   test('says when no payment needs review', async () => {
-    fakeRoutes({ ...signedInAs(), ...others, [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...others, [listRoute]: { body: queued([]) } })
     renderApp('/reviews')
 
     expect(await screen.findByText('No payment needs review.')).toBeInTheDocument()
@@ -51,7 +55,7 @@ describe('payment reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...others,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [retryRoute]: { body: { paymentId: 41, paymentStatus: 'PAID' } },
     })
     renderApp('/reviews')
@@ -72,7 +76,7 @@ describe('payment reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...others,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [closeRoute]: { body: { paymentId: 41, paymentStatus: 'FAILED', debit: 'VOIDED' } },
     })
     renderApp('/reviews')
@@ -94,7 +98,7 @@ describe('payment reviews', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...others,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [closeRoute]: { body: { paymentId: 41, paymentStatus: 'PAID', debit: 'APPLIED' } },
     })
     renderApp('/reviews')
@@ -106,5 +110,26 @@ describe('payment reviews', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(
       'The debit had been applied, so the payment is now PAID and the payer stays debited.',
     )
+  })
+
+  test('pages the payments oldest first after the mark of the page before and back to the oldest', async () => {
+    const mark = '1764982800000000.41'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...others,
+      [listRoute]: { body: { reviews: [review], nextAfter: mark, total: 2 } },
+      [`${listRoute}&after=${mark}`]: { body: { reviews: [{ ...review, paymentId: 42, requestId: 'pay-2' }], nextAfter: null, total: 2 } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('row', { name: /pay-1/ })).toBeInTheDocument()
+    expect(screen.getByText('2 payments wait for review, the oldest first.')).toBeInTheDocument()
+    const pages = screen.getByRole('navigation', { name: 'Pages of the payments to review' })
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByRole('row', { name: /pay-2/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /pay-1/ })).not.toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+    expect(await screen.findByRole('row', { name: /pay-1/ })).toBeInTheDocument()
   })
 })

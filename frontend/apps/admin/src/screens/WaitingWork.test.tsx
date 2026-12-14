@@ -4,10 +4,14 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
 const topUpsRoute = 'GET /api/money/money/reviews'
 const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
-const remittancesRoute = 'GET /api/remittance/remittance/reviews'
-const paymentsRoute = 'GET /api/payment/payment/reviews'
+const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
+const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
 const lateRoute = 'GET /api/money/money/late-work'
 const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
@@ -15,8 +19,8 @@ const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 const nothingWaits = {
   [topUpsRoute]: { body: [] },
   [directRoute]: { body: [] },
-  [remittancesRoute]: { body: [] },
-  [paymentsRoute]: { body: [] },
+  [remittancesRoute]: { body: queued([]) },
+  [paymentsRoute]: { body: queued([]) },
   [lateRoute]: { body: { deadlines: [], messages: [], setAside: [] } },
   [pendingRoute]: { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
@@ -39,7 +43,7 @@ const everySource = {
     body: [{ requestId: 't-9', membershipId: '8', amount: 900, openedAt: '2026-12-06T02:00:00.000Z', ageSeconds: 1 }],
   },
   [remittancesRoute]: {
-    body: [
+    body: queued([
       {
         remittanceId: 'id-1',
         requestId: 'rm-1',
@@ -61,10 +65,10 @@ const everySource = {
         refundRefusal: null,
         refundRefusedAt: null,
       },
-    ],
+    ]),
   },
   [paymentsRoute]: {
-    body: [
+    body: queued([
       {
         paymentId: 41,
         requestId: 'pay-1',
@@ -77,7 +81,7 @@ const everySource = {
         attempts: 3,
         lastError: 'The debit of the payer is not confirmed',
       },
-    ],
+    ]),
   },
   [lateRoute]: {
     body: {
@@ -287,5 +291,40 @@ describe('waiting work', () => {
     await user.click(await waiting.findByRole('link', { name: 'Open pending account 21' }))
     expect(await pending().findByRole('row', { name: /21/ })).toBeInTheDocument()
     expect(pending().queryByRole('row', { name: /23/ })).not.toBeInTheDocument()
+  })
+
+  test('a payment queue with more pages cuts the list at its last row and counts every payment it holds', async () => {
+    const payment = (paymentId: number, minute: number) => ({
+      paymentId,
+      requestId: `pay-${String(paymentId)}`,
+      requestMembershipId: '10',
+      franchiseId: '9',
+      amount: 3000,
+      state: 'REQUESTED',
+      requestedAt: new Date(Date.UTC(2026, 11, 6, 0, minute)).toISOString(),
+      ageSeconds: 1,
+      attempts: 3,
+      lastError: 'The debit of the payer is not confirmed',
+    })
+    const mark = '1764979260000000.52'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...nothingWaits,
+      [topUpsRoute]: { body: topUps(3) },
+      [paymentsRoute]: { body: { reviews: [payment(51, 0), payment(52, 1)], nextAfter: mark, total: 9 } },
+      [`${paymentsRoute}&after=${mark}`]: { body: { reviews: [payment(53, 2)], nextAfter: null, total: 9 } },
+    })
+    const user = renderApp(`/reviews?paymentAfter=${mark}`)
+
+    const waiting = await region('Waiting work')
+    expect(await waiting.findByRole('link', { name: 'Open payment 52' })).toBeInTheDocument()
+    expect(waiting.queryByRole('link', { name: 'Open top-up r-03' })).not.toBeInTheDocument()
+    expect(waiting.getByText('12 rows wait in all. The oldest are listed here, and every row is in its section below.')).toBeInTheDocument()
+
+    const payments = () => within(document.getElementById('waiting-payments')?.closest('section') ?? document.body)
+    expect(await payments().findByRole('row', { name: /pay-53/ })).toBeInTheDocument()
+    await user.click(waiting.getByRole('link', { name: 'Open payment 51' }))
+    expect(await payments().findByRole('row', { name: /pay-51/ })).toBeInTheDocument()
+    expect(payments().queryByRole('row', { name: /pay-53/ })).not.toBeInTheDocument()
   })
 })

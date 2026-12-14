@@ -72,8 +72,15 @@ export type RemittanceReviewAction = {
   reference: string
 }
 
-export function findRemittanceReviews() {
-  return call('remittance', '/remittance/reviews', z.array(remittanceReviewSchema))
+const remittanceReviewQueueSchema = z.object({
+  reviews: z.array(remittanceReviewSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findRemittanceReviews(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('remittance', `/remittance/reviews?size=50${from}`, remittanceReviewQueueSchema)
 }
 
 export function actOnRemittanceReview({ remittanceId, action, reasonCode, reason, reference }: RemittanceReviewAction) {

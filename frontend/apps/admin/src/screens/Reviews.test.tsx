@@ -4,6 +4,10 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
 const listRoute = 'GET /api/money/money/reviews'
 const askRoute = 'POST /api/money/money/reviews/r-1/ask-again'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
@@ -33,8 +37,8 @@ const directTopUp = {
 
 const remittances = {
   [directRoute]: { body: [] },
-  'GET /api/remittance/remittance/reviews': { body: [] },
-  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 

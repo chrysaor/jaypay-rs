@@ -3280,22 +3280,34 @@ Response body: `object`
 
 `GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`.
 
+It pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first so the payment that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last payment. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the payments of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every payment, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].ageSeconds` | `int64` |
-| `[].amount` | `int64` |
-| `[].attempts` | `int32` |
-| `[].franchiseId` | `string` |
-| `[].lastError` | `string` |
-| `[].paymentId` | `int64` |
-| `[].requestId` | `string` |
-| `[].requestMembershipId` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].state` | `one of REQUESTED` |
+| `nextAfter` | `string` |
+| `reviews` | `list of object` |
+| `reviews[].ageSeconds` | `int64` |
+| `reviews[].amount` | `int64` |
+| `reviews[].attempts` | `int32` |
+| `reviews[].franchiseId` | `string` |
+| `reviews[].lastError` | `string` |
+| `reviews[].paymentId` | `int64` |
+| `reviews[].requestId` | `string` |
+| `reviews[].requestMembershipId` | `string` |
+| `reviews[].requestedAt` | `instant` |
+| `reviews[].state` | `one of REQUESTED` |
+| `total` | `int64` |
 
 ### GET `/payments/{paymentId}/refunds`
 
@@ -4864,31 +4876,43 @@ Response body: `list of object`
 
 `GET /remittance/reviews` lists, oldest first, the remittances the sweep gave up on, the unfinished ones that used all their sweeps, with `reviewReason` `SWEEP_GAVE_UP`, the `TRANSFERRING` ones whose bank has said it still processes the transfer for longer than `REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`, `BANK_STILL_PROCESSING`, the `TRANSFERRING` ones whose inquiry has not reached the bank for longer than the same setting, `BANK_NOT_REACHED`, the `COMPLETED` ones the bank refused although their money moved and that nobody confirmed, `BANK_ANSWER_MISMATCH`, and the `REFUNDED` ones the bank paid after a person closed them as not paid without the bank and that nobody acknowledged, `REFUNDED_BUT_PAID`, listed first. Each has `remittanceId`, `requestId`, `fromMembershipId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts`, `lastError`, which says what it waits for and, when the last action was a refund that was refused, why, `reviewReason`, and the last answer of the bank: `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `bankUnreachedSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch`, null where the bank gave none.
 
+It pages as every queue of work does, by `requestedAt` and then `remittanceId`, the oldest first so the remittance that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last remittance. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the remittances of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every remittance, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].ageSeconds` | `int64` |
-| `[].amount` | `int64` |
-| `[].attempts` | `int32` |
-| `[].bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
-| `[].bankAnswerMismatch` | `boolean` |
-| `[].bankAnsweredAt` | `instant` |
-| `[].bankProcessingSince` | `instant` |
-| `[].bankUnreachedSince` | `instant` |
-| `[].fromMembershipId` | `string` |
-| `[].lastError` | `string` |
-| `[].refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE, ENTRY_NOT_POSTABLE` |
-| `[].refundRefusedAt` | `instant` |
-| `[].refusalCode` | `string` |
-| `[].refusalMessage` | `string` |
-| `[].remittanceId` | `string` |
-| `[].requestId` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].reviewReason` | `one of REFUNDED_BUT_PAID, REFUND_REFUSED, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
-| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED, REFUND_CLOSED` |
+| `nextAfter` | `string` |
+| `reviews` | `list of object` |
+| `reviews[].ageSeconds` | `int64` |
+| `reviews[].amount` | `int64` |
+| `reviews[].attempts` | `int32` |
+| `reviews[].bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
+| `reviews[].bankAnswerMismatch` | `boolean` |
+| `reviews[].bankAnsweredAt` | `instant` |
+| `reviews[].bankProcessingSince` | `instant` |
+| `reviews[].bankUnreachedSince` | `instant` |
+| `reviews[].fromMembershipId` | `string` |
+| `reviews[].lastError` | `string` |
+| `reviews[].refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE, ENTRY_NOT_POSTABLE` |
+| `reviews[].refundRefusedAt` | `instant` |
+| `reviews[].refusalCode` | `string` |
+| `reviews[].refusalMessage` | `string` |
+| `reviews[].remittanceId` | `string` |
+| `reviews[].requestId` | `string` |
+| `reviews[].requestedAt` | `instant` |
+| `reviews[].reviewReason` | `one of REFUNDED_BUT_PAID, REFUND_REFUSED, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
+| `reviews[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED, REFUND_CLOSED` |
+| `total` | `int64` |
 
 ### GET `/remittance/{membershipId}`
 
