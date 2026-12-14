@@ -3468,7 +3468,7 @@ Response body: `object`
 
 ### GET `/payment/reviews`
 
-`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`.
+`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`. `lastError` says that the debit is not confirmed, or, when the last action of a staff member on the payment is a close, that the close did not finish.
 
 It pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first so the payment that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last payment. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the payments of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every payment, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
 
@@ -4212,7 +4212,7 @@ The fee is `floor(requestPrice * basis points / 10000)` won, so any fraction of 
 
 A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
 
-A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
+A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`. When the last action of a staff member on a `REQUESTED` payment in review is a close, which did not finish, the repeated request does not call money-service and answers 409 with `{"error":"PAYMENT_BEING_CLOSED"}`, so the request of the customer cannot pay a payment a staff member decided to close. A second close finishes it, and a retry by a staff member after it lets the request call money-service again ([#656](https://github.com/chrysaor/jaypay-rs/issues/656)).
 
 When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
 

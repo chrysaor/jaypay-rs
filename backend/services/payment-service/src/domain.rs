@@ -863,6 +863,9 @@ pub struct PaidTwice {
 
 pub const DEBIT_NOT_CONFIRMED: &str = "The debit of the payer is not confirmed";
 
+pub const CLOSE_NOT_FINISHED: &str =
+    "A staff member started to close the payment and the close did not finish";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     pub id: i64,

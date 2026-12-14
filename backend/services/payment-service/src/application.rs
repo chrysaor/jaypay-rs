@@ -130,6 +130,7 @@ pub enum PaymentRefused {
     Refused(Refusal),
     RequestIdReused,
     NotConfirmed,
+    BeingClosed,
     MembershipNotConfirmed,
     StoreFailed,
 }
@@ -313,6 +314,7 @@ impl From<BankNotAnswered> for RunStopped {
 pub struct Swept {
     pub payment: Payment,
     pub attempt: i32,
+    pub close_unfinished: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,6 +394,8 @@ pub trait Payments {
         attempts: i32,
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn close_unfinished(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn close_review(
         &self,
@@ -1440,7 +1444,10 @@ where
                 .sweep_next(self.sweep.retry_after, self.sweep.attempts, &swept)
                 .await?;
             failpoint!(self, SWEEP_AFTER_PICK);
-            let Some(Swept { payment, attempt }) = next else {
+            let Some(Swept {
+                payment, attempt, ..
+            }) = next
+            else {
                 break;
             };
             swept.push(payment.id);
@@ -2157,6 +2164,9 @@ where
         if payment.status != PaymentStatus::Requested {
             return Ok(payment);
         }
+        if self.store.close_unfinished(payment.id).await? {
+            return Err(PaymentRefused::BeingClosed);
+        }
         self.resume(&payment)
             .await?
             .ok_or(PaymentRefused::NotConfirmed)
@@ -2227,6 +2237,7 @@ where
             .note_close(id, self.sweep.attempts, &reason)
             .await?;
         let payment = noted.ok_or(ReviewRefused::NotInReview)?;
+        failpoint!(self, REVIEW_BEFORE_VOID);
         let debit = self.wallet.void_debit(&payment).await;
         let moved = self.store.close_review(&payment, debit, &reason).await?;
         info!(
