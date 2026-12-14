@@ -51,7 +51,6 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - When the sweep finds no account while Keycloak still works on a request for it that started more than 5 minutes before, the sign-up is undone and that account stays without a member once Keycloak finishes it. Two replicas may check the same member at once, and both record their check.
 - When a lookup finds no account while Keycloak still works on the request that timed out, that account stays without a member once Keycloak finishes it.
 - When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
-- The column `refresh_token` of `membership` is no longer written and is not removed yet, because the release before writes it, [#535](https://github.com/chrysaor/jaypay-rs/issues/535).
 - A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
 
 ### banking-service

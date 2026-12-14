@@ -17,6 +17,19 @@ const NOT_CONFIRMED: &str = "The sign-in service did not answer in time, so it i
 const REFUSE_THE_SERVICE: &str = "The sign-in service refused membership-service, so nothing changed. An operator has to fix the client of membership-service in Keycloak first.";
 
 #[tokio::test]
+async fn a_member_keeps_no_refresh_token() {
+    let service = Membership::start().await;
+
+    let columns = service.columns().await;
+
+    assert!(columns.contains(&"membership_id".to_owned()), "{columns:?}");
+    assert!(
+        !columns.contains(&"refresh_token".to_owned()),
+        "{columns:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_before_it_opens_the_account()
  {
     let service = Membership::start().await;
@@ -50,7 +63,6 @@ async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_befo
     assert_eq!(stored.address.as_deref(), Some("Seoul"));
     assert!(stored.is_valid);
     assert!(stored.is_corp);
-    assert_eq!(stored.refresh_token, None);
 
     let token = service.keycloak.calls_to(
         Method::POST,
