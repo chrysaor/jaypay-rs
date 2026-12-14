@@ -199,47 +199,6 @@ describe('the merchant console', () => {
     await waitFor(() => { expect(orders()).toEqual(['No order id', 'order-290']) })
   })
 
-  test('says how far the confirmation of a payment not confirmed yet got', async () => {
-    const received = (paymentId: number, paymentStatus: string, confirmation: string | null, sweepAttempts: number) => ({
-      paymentId,
-      orderId: null,
-      amount: 3000,
-      fee: 75,
-      payout: 2925,
-      paymentStatus,
-      confirmation,
-      sweepAttempts,
-      unpaidReason: null,
-      requestedAt: '2026-11-02T01:00:00Z',
-      refundedAmount: 0,
-      refundableAmount: 0,
-    })
-    serve({
-      'GET /api/payment/merchants/1/payouts': { body: { payouts: [], nextBefore: null } },
-      'GET /api/payment/merchants/1/payments': {
-        body: {
-          payments: [
-            received(9, 'REQUESTED', 'IN_REVIEW', 5),
-            received(8, 'REQUESTED', 'RETRYING', 2),
-            received(7, 'REQUESTED', 'CONFIRMING', 0),
-            received(6, 'PAID', null, 1),
-          ],
-          nextBefore: null,
-        },
-      },
-    })
-    renderApp('/merchant/payments', { signedIn: true })
-    const card = await region('Payments')
-    const statuses = () =>
-      card
-        .getAllByRole('row')
-        .slice(1)
-        .map((row) => within(row).getAllByRole('cell')[5]?.textContent)
-    await waitFor(() => {
-      expect(statuses()).toEqual(['REQUESTED, in review after 5 attempts', 'REQUESTED, retrying, 2 attempts', 'REQUESTED, confirming', 'PAID'])
-    })
-  })
-
   test('shows the order of each refund', async () => {
     const refund = (refundId: number, orderId: string | null) => ({
       refundId,

@@ -6,7 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
-- A payment not confirmed yet says how far its confirmation got: every answer with a payment carries `confirmation`, `CONFIRMING`, `RETRYING` or `IN_REVIEW`, and `sweepAttempts`, and the history of the member, the member page of the admin console and the payments of the merchant console tell a payment being confirmed from one that waits for staff ([#662](https://github.com/chrysaor/jaypay-rs/issues/662))
+- A payment not confirmed yet says how far its confirmation got: every answer with a payment carries `confirmation`, `CONFIRMING`, `RETRYING` or `IN_REVIEW`, and `sweepAttempts`, and the history of the member and the member page of the admin console tell a payment being confirmed from one that waits for staff ([#662](https://github.com/chrysaor/jaypay-rs/issues/662))
 - The merchant console of the customer site opens in a console shell: its menu on the left, the merchant and a way back to the wallet at the bottom, in place of the top bar of the member and a row of tabs ([#654](https://github.com/chrysaor/jaypay-rs/issues/654))
 - `GET /money/late-work/deadlines`, `/messages` and `/set-aside` page the late work of the top-ups oldest first with `size` and `after` and answer `nextAfter` and `total`, and the late work section and Waiting work of the admin console read them a page at a time; `GET /money/late-work` stays until the next release ([#630](https://github.com/chrysaor/jaypay-rs/issues/630))
 - `GET /ledger/wallet-events/mismatches` pages the wallets whose events and ledger lines differ by member with `size` and `after` and answers `nextAfter`; a request without them still gets the first 50 ([#630](https://github.com/chrysaor/jaypay-rs/issues/630))

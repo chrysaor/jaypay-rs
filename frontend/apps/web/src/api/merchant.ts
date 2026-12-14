@@ -42,8 +42,6 @@ const receivedSchema = z.object({
       fee: z.number(),
       payout: z.number(),
       paymentStatus: z.string(),
-      confirmation: z.enum(['CONFIRMING', 'RETRYING', 'IN_REVIEW']).nullish(),
-      sweepAttempts: z.number().nullish(),
       unpaidReason: z.string().nullable(),
       requestedAt: z.string(),
       refundedAmount: z.number(),

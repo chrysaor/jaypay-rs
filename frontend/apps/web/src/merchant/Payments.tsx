@@ -10,20 +10,6 @@ import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
 import { reasonText } from './reasons'
 
-function statusText(payment: { paymentStatus: string; confirmation?: 'CONFIRMING' | 'RETRYING' | 'IN_REVIEW' | null; sweepAttempts?: number | null }) {
-  const attempts = String(payment.sweepAttempts ?? 0)
-  switch (payment.confirmation) {
-    case 'CONFIRMING':
-      return `${payment.paymentStatus}, confirming`
-    case 'RETRYING':
-      return `${payment.paymentStatus}, retrying, ${attempts} attempts`
-    case 'IN_REVIEW':
-      return `${payment.paymentStatus}, in review after ${attempts} attempts`
-    default:
-      return payment.paymentStatus
-  }
-}
-
 function Pages({ next, pages, onPage }: { next: number | null | undefined; pages: (number | null)[]; onPage: (pages: (number | null)[]) => void }) {
   return (
     <div className="pager">
@@ -117,7 +103,7 @@ export function Payments() {
                   <td>{formatWon(payment.amount)}</td>
                   <td>{formatWon(payment.fee)}</td>
                   <td>{formatWon(payment.refundedAmount)}</td>
-                  <td>{statusText(payment)}</td>
+                  <td>{payment.paymentStatus}</td>
                   <td>{payment.unpaidReason ? reasonText(payment.unpaidReason) : '-'}</td>
                 </tr>
               ))}
