@@ -1500,33 +1500,45 @@ Response body: `object`
 
 `GET /money/approvals` and `POST /money/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of money-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
 
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, the `approvalId` of the last row. It answers `approvals` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 200 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].action` | `string` |
-| `[].amount` | `int64` |
-| `[].approvalId` | `int64` |
-| `[].decisions` | `list of object` |
-| `[].decisions[].decidedAt` | `instant` |
-| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
-| `[].decisions[].reason` | `string` |
-| `[].decisions[].reasonCode` | `string` |
-| `[].decisions[].reference` | `string` |
-| `[].decisions[].staff` | `string` |
-| `[].detail` | `object` |
-| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
-| `[].outcome` | `string` |
-| `[].reason` | `string` |
-| `[].reasonCode` | `string` |
-| `[].reference` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].requestedBy` | `string` |
-| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
-| `[].subject` | `string` |
-| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `approvals` | `list of object` |
+| `approvals[].action` | `string` |
+| `approvals[].amount` | `int64` |
+| `approvals[].approvalId` | `int64` |
+| `approvals[].decisions` | `list of object` |
+| `approvals[].decisions[].decidedAt` | `instant` |
+| `approvals[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `approvals[].decisions[].reason` | `string` |
+| `approvals[].decisions[].reasonCode` | `string` |
+| `approvals[].decisions[].reference` | `string` |
+| `approvals[].decisions[].staff` | `string` |
+| `approvals[].detail` | `object` |
+| `approvals[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `approvals[].outcome` | `string` |
+| `approvals[].reason` | `string` |
+| `approvals[].reasonCode` | `string` |
+| `approvals[].reference` | `string` |
+| `approvals[].requestedAt` | `instant` |
+| `approvals[].requestedBy` | `string` |
+| `approvals[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `approvals[].subject` | `string` |
+| `approvals[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `nextBefore` | `int64` |
 
 ### GET `/money/late-work`
 
@@ -3384,33 +3396,45 @@ Response body: `object`
 
 ### GET `/settlement/approvals`
 
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, the `approvalId` of the last row. It answers `approvals` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 200 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].action` | `string` |
-| `[].amount` | `int64` |
-| `[].approvalId` | `int64` |
-| `[].decisions` | `list of object` |
-| `[].decisions[].decidedAt` | `instant` |
-| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
-| `[].decisions[].reason` | `string` |
-| `[].decisions[].reasonCode` | `string` |
-| `[].decisions[].reference` | `string` |
-| `[].decisions[].staff` | `string` |
-| `[].detail` | `object` |
-| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
-| `[].outcome` | `string` |
-| `[].reason` | `string` |
-| `[].reasonCode` | `string` |
-| `[].reference` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].requestedBy` | `string` |
-| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
-| `[].subject` | `string` |
-| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `approvals` | `list of object` |
+| `approvals[].action` | `string` |
+| `approvals[].amount` | `int64` |
+| `approvals[].approvalId` | `int64` |
+| `approvals[].decisions` | `list of object` |
+| `approvals[].decisions[].decidedAt` | `instant` |
+| `approvals[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `approvals[].decisions[].reason` | `string` |
+| `approvals[].decisions[].reasonCode` | `string` |
+| `approvals[].decisions[].reference` | `string` |
+| `approvals[].decisions[].staff` | `string` |
+| `approvals[].detail` | `object` |
+| `approvals[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `approvals[].outcome` | `string` |
+| `approvals[].reason` | `string` |
+| `approvals[].reasonCode` | `string` |
+| `approvals[].reference` | `string` |
+| `approvals[].requestedAt` | `instant` |
+| `approvals[].requestedBy` | `string` |
+| `approvals[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `approvals[].subject` | `string` |
+| `approvals[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `nextBefore` | `int64` |
 
 ### GET `/settlement/approvals/export`
 
@@ -4878,33 +4902,45 @@ Every answer with a remittance carries `remittanceId`, `requestId`, `fromMembers
 
 `GET /remittance/approvals` and `POST /remittance/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of remittance-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
 
+It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, the `approvalId` of the last row. It answers `approvals` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 200 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` | no |
+
 Request body: none
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `[].action` | `string` |
-| `[].amount` | `int64` |
-| `[].approvalId` | `int64` |
-| `[].decisions` | `list of object` |
-| `[].decisions[].decidedAt` | `instant` |
-| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
-| `[].decisions[].reason` | `string` |
-| `[].decisions[].reasonCode` | `string` |
-| `[].decisions[].reference` | `string` |
-| `[].decisions[].staff` | `string` |
-| `[].detail` | `object` |
-| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
-| `[].outcome` | `string` |
-| `[].reason` | `string` |
-| `[].reasonCode` | `string` |
-| `[].reference` | `string` |
-| `[].requestedAt` | `instant` |
-| `[].requestedBy` | `string` |
-| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
-| `[].subject` | `string` |
-| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `approvals` | `list of object` |
+| `approvals[].action` | `string` |
+| `approvals[].amount` | `int64` |
+| `approvals[].approvalId` | `int64` |
+| `approvals[].decisions` | `list of object` |
+| `approvals[].decisions[].decidedAt` | `instant` |
+| `approvals[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `approvals[].decisions[].reason` | `string` |
+| `approvals[].decisions[].reasonCode` | `string` |
+| `approvals[].decisions[].reference` | `string` |
+| `approvals[].decisions[].staff` | `string` |
+| `approvals[].detail` | `object` |
+| `approvals[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `approvals[].outcome` | `string` |
+| `approvals[].reason` | `string` |
+| `approvals[].reasonCode` | `string` |
+| `approvals[].reference` | `string` |
+| `approvals[].requestedAt` | `instant` |
+| `approvals[].requestedBy` | `string` |
+| `approvals[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `approvals[].subject` | `string` |
+| `approvals[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+| `nextBefore` | `int64` |
 
 ### GET `/remittance/reviews`
 

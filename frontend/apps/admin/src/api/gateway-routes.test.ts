@@ -21,7 +21,7 @@ import * as settlement from './settlement'
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
-    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place).catch(() => undefined)
+    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place, null).catch(() => undefined)
   },
   decideApproval: async () => {
     const evidence = { approvalId: 3, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }

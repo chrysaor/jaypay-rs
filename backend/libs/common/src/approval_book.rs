@@ -32,6 +32,7 @@ use crate::{
     error::{Refusal, default_error},
     http_client::HttpClient,
     metrics::Metrics,
+    paging::{self, Page},
     staff::{StaffReason, staff_reason},
 };
 
@@ -440,13 +441,24 @@ impl ApprovalBook {
         statuses: &[ApprovalStatus],
         limit: i64,
     ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
+        self.listed_before(statuses, None, limit).await
+    }
+
+    pub async fn listed_before(
+        &self,
+        statuses: &[ApprovalStatus],
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
         let mut connection = self.connection().await?;
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM approval_request WHERE status = ANY($1) ORDER BY approval_id DESC LIMIT $2"
+            " FROM approval_request WHERE status = ANY($1) AND ($2::bigint IS NULL OR approval_id < $2) \
+             ORDER BY approval_id DESC LIMIT $3"
         ))
         .bind(names_of(statuses))
+        .bind(before)
         .bind(limit)
         .fetch_all(&mut *connection)
         .await?;
@@ -853,11 +865,6 @@ fn refused(refused: DecisionRefused, path: &str) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-struct Listed {
-    status: Option<String>,
-}
-
 fn decided_by(headers: &HeaderMap, body: &Bytes) -> Result<StaffReason, Box<Response>> {
     let sent = body::read(headers, body).map_err(|refused| Box::new(refused.answer("")))?;
     staff_reason(sent, headers)
@@ -888,11 +895,33 @@ pub fn routes<C: CarryOut>(prefix: &str, approvals: Arc<Approvals<C>>) -> Router
         .with_state(approvals)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalPage {
+    approvals: Vec<ApprovalView>,
+    next_before: Option<i64>,
+}
+
 async fn list<C: CarryOut>(
     State(approvals): State<Arc<Approvals<C>>>,
-    Query(asked): Query<Listed>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let statuses = match asked.status.as_deref() {
+    let page = if paging::sends_no_page(&pairs) {
+        None
+    } else {
+        match Page::asked(&pairs) {
+            Ok(_) if pairs.iter().any(|(key, _)| key == "after") => {
+                return paging::INVALID_PAGE.answer(StatusCode::BAD_REQUEST);
+            }
+            Ok(page) => Some(page),
+            Err(refused) => return *refused,
+        }
+    };
+    let status = pairs
+        .iter()
+        .find(|(key, _)| key == "status")
+        .map(|(_, value)| value.as_str());
+    let statuses = match status {
         None => vec![ApprovalStatus::Waiting, ApprovalStatus::Approved],
         Some(name) => match ApprovalStatus::parse(name) {
             Some(status) => vec![status],
@@ -905,14 +934,31 @@ async fn list<C: CarryOut>(
             }
         },
     };
-    match approvals.book.listed(&statuses).await {
-        Ok(requests) => {
-            if let Ok(counts) = approvals.book.counts().await {
-                approvals.gauges.report(counts);
-            }
-            Json(requests.iter().map(ApprovalView::from).collect::<Vec<_>>()).into_response()
+    let found = match page {
+        None => approvals.book.listed(&statuses).await,
+        Some(page) => {
+            approvals
+                .book
+                .listed_before(&statuses, page.before, page.one_more())
+                .await
         }
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
+    };
+    let Ok(requests) = found else {
+        return default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals");
+    };
+    if let Ok(counts) = approvals.book.counts().await {
+        approvals.gauges.report(counts);
+    }
+    match page {
+        None => Json(requests.iter().map(ApprovalView::from).collect::<Vec<_>>()).into_response(),
+        Some(page) => {
+            let listed = page.cut(requests, |request| request.id);
+            Json(ApprovalPage {
+                approvals: listed.items.iter().map(ApprovalView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
     }
 }
 
