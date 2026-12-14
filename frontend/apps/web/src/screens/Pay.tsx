@@ -28,6 +28,7 @@ export function Pay() {
   const [typed, setTyped] = useState('')
   const name = useDeferredValue(typed).trim()
   const [paidTo, setPaidTo] = useState('')
+  const [chosen, setChosen] = useState('')
   const merchants = useQuery({
     queryKey: ['merchants', name],
     queryFn: () => findMerchants(name),
@@ -35,6 +36,7 @@ export function Pay() {
   })
   const offered = (merchants.data?.merchants ?? []).filter((merchant) => merchant.membershipId !== membershipId)
   const labels = labelsOf(offered)
+  const choice = offered.some((merchant) => merchant.membershipId === chosen) ? chosen : ''
   const merchantName = (franchiseId: string) => labels.get(franchiseId) ?? `Merchant ${franchiseId}`
   const searched = merchants.isSuccess && !merchants.isPlaceholderData
   const pay = useMutation({
@@ -70,6 +72,7 @@ export function Pay() {
               value={typed}
               onChange={(event) => {
                 setTyped(event.target.value)
+                setChosen('')
               }}
             />
           </label>
@@ -88,7 +91,14 @@ export function Pay() {
           >
             <label>
               Merchant
-              <select name="franchiseId" required defaultValue="">
+              <select
+                name="franchiseId"
+                required
+                value={choice}
+                onChange={(event) => {
+                  setChosen(event.target.value)
+                }}
+              >
                 <option value="" disabled>
                   Choose a merchant
                 </option>

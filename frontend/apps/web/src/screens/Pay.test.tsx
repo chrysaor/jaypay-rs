@@ -107,6 +107,28 @@ describe('pay', () => {
     expect(await form.findByText('No merchant has a name with "nothing".')).toBeInTheDocument()
   })
 
+  test('a search that leaves out the chosen merchant asks for a merchant again and pays nobody', async () => {
+    const requests = fakeRoutes({
+      ...payRoutes,
+      [merchantsRoute.replace('?', '?name=books&')]: { body: { merchants: [merchants[2]], nextBefore: null } },
+      [payRoute]: { body: payment },
+    })
+    const user = renderApp('/pay', { signedIn: true })
+
+    const form = await region('Pay a merchant')
+    await form.findByRole('option', { name: 'Jay Coffee' })
+    await user.selectOptions(form.getByLabelText('Merchant'), 'Jay Coffee')
+    await user.type(form.getByLabelText('Amount'), '12000')
+    await user.click(form.getByLabelText('Find a merchant'))
+    await user.paste('books')
+    await waitFor(() => {
+      expect(form.getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a merchant', 'Seoul Books'])
+    })
+    expect(form.getByLabelText('Merchant')).toHaveValue('')
+    await user.click(form.getByRole('button', { name: 'Pay' }))
+    expect(paymentRequests(requests)).toHaveLength(0)
+  })
+
   test('says so when there is no merchant to pay', async () => {
     fakeRoutes({ ...signedInRoutes, [merchantsRoute]: { body: { merchants: [], nextBefore: null } } })
     renderApp('/pay', { signedIn: true })
