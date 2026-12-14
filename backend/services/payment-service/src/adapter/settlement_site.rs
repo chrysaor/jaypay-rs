@@ -124,7 +124,7 @@ const fn route(
 
 use SettlementRole::{Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 47] = [
+pub const ROUTES: [SiteRoute; 48] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -296,6 +296,7 @@ pub const ROUTES: [SiteRoute; 47] = [
         "reports",
         Viewer,
     ),
+    route("GET", "/settlement/reports/by-domain", "reports", Viewer),
     route("GET", "/settlement/payouts/export", "payouts", Operator),
     route(
         "GET",

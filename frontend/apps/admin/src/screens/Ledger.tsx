@@ -266,12 +266,11 @@ function Holds() {
                 <thead>
                   <tr>
                     <th>Hold</th>
+                    <th>State</th>
                     <th>Account</th>
                     <th>Remaining</th>
-                    <th>Authorized</th>
-                    <th>Opened</th>
                     <th>Expires</th>
-                    <th>State</th>
+                    <th>Opened</th>
                     {acts ? <th>Action</th> : null}
                   </tr>
                 </thead>
@@ -280,20 +279,23 @@ function Holds() {
                     <tr key={hold.holdKey}>
                       <td>{hold.holdKey} </td>
                       <td>
-                        {wordsOf(holdAccountTypes, hold.accountType)} {hold.accountOwner}
-                      </td>
-                      <td>{formatWon(hold.remaining)}</td>
-                      <td>{formatWon(hold.authorized)}</td>
-                      <td>
-                        {formatDateTime(hold.openedAt)}, {hold.openedBy}
-                      </td>
-                      <td>{formatDateTime(hold.expiresAt)}</td>
-                      <td>
                         {hold.pastItsTime ? (
                           <span className="badge badge-warn">Past its time</span>
                         ) : (
                           <span className="badge badge-off">Open</span>
                         )}
+                      </td>
+                      <td>
+                        {wordsOf(holdAccountTypes, hold.accountType)} {hold.accountOwner}
+                      </td>
+                      <td>
+                        <span>{formatWon(hold.remaining)}</span>
+                        <div className="muted">of {formatWon(hold.authorized)}</div>
+                      </td>
+                      <td>{formatDateTime(hold.expiresAt)}</td>
+                      <td>
+                        <span>{formatDateTime(hold.openedAt)}</span>
+                        <div className="muted">{hold.openedBy}</div>
                       </td>
                       {acts ? (
                         <td>

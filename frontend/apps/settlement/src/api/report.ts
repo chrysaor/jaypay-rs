@@ -62,8 +62,17 @@ const failedPaymentsSchema = reportOf(
   }),
 )
 
+const byDomainSchema = reportOf(
+  z.object({
+    day: z.string(),
+    domain: z.string(),
+    entries: z.number(),
+    amount: z.number(),
+  }),
+)
+
 export type Copy = z.output<typeof copySchema>
-export type Asked = { from: string; to: string; merchantId: string }
+export type Asked = { from: string; to: string; merchantId: string; domain: string }
 export type AsOf = {
   copiedAt: string
   ageSeconds: number
@@ -72,11 +81,12 @@ export type AsOf = {
   truncated: boolean
 }
 
-function asked({ from, to, merchantId }: Asked, withMerchant: boolean) {
+function asked({ from, to, merchantId, domain }: Asked, withMerchant: boolean, withDomain = false) {
   const query = new URLSearchParams()
   if (from !== '') query.set('from', from)
   if (to !== '') query.set('to', to)
   if (withMerchant && merchantId !== '') query.set('merchantId', merchantId)
+  if (withDomain && domain !== '') query.set('domain', domain)
   const text = query.toString()
   return text === '' ? '' : `?${text}`
 }
@@ -107,4 +117,8 @@ export function findPayables(days: Asked) {
 
 export function findFailedPayments(days: Asked) {
   return call('payment', `/settlement/reports/failed-payments${asked(days, true)}`, failedPaymentsSchema)
+}
+
+export function findByDomain(days: Asked) {
+  return call('payment', `/settlement/reports/by-domain${asked(days, false, true)}`, byDomainSchema)
 }

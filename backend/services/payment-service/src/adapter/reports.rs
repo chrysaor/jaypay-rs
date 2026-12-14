@@ -29,7 +29,8 @@ use tokio::time::sleep;
 use tracing::warn;
 
 use crate::domain::report::{
-    BEHIND_AFTER, COPIED_EVERY, Copy, Days, MOST_ROWS, as_of, day_text, merchant_asked,
+    BEHIND_AFTER, COPIED_EVERY, Copy, Days, MOST_ROWS, as_of, day_text, domain_asked,
+    merchant_asked,
 };
 
 pub const URL: &str = "SETTLEMENT_READ_MODEL_URL";
@@ -67,22 +68,29 @@ pub const INVALID_MERCHANT: Refusal = Refusal {
     message: "merchantId is the whole member number of a merchant.",
 };
 
+pub const INVALID_DOMAIN: Refusal = Refusal {
+    error: "INVALID_DOMAIN",
+    message: "domain is one of TOP_UP, PAYMENT, REFUND, PAYOUT, REMITTANCE, WITHDRAWAL, ADJUSTMENT, BANK and OTHER, and only the report by domain takes it.",
+};
+
 pub struct Report {
     pub path: &'static str,
     pub views: &'static [&'static str],
     pub copies: &'static [&'static str],
     pub by_merchant: bool,
+    pub by_domain: bool,
     pub sql: &'static str,
 }
 
 pub const COPIES_PATH: &str = "/settlement/reports/copies";
 
-pub const REPORTS: [Report; 4] = [
+pub const REPORTS: [Report; 5] = [
     Report {
         path: "/settlement/reports/sales",
         views: &["sales_by_merchant_and_day"],
         copies: &["payment", "payout"],
         by_merchant: true,
+        by_domain: false,
         sql: "SELECT toString(merchant_id) AS merchantId, toString(day) AS day, payments, sales, fees, \
               refunded, fees_given_back AS feesGivenBack, payouts, paid_out AS paidOut \
               FROM settlement.sales_by_merchant_and_day AS answer \
@@ -95,6 +103,7 @@ pub const REPORTS: [Report; 4] = [
         views: &["settlement_time_by_day"],
         copies: &["payment"],
         by_merchant: false,
+        by_domain: false,
         sql: "SELECT toString(day) AS day, payments, total_seconds AS totalSeconds, \
               median_seconds AS medianSeconds, p95_seconds AS p95Seconds, \
               longest_seconds AS longestSeconds \
@@ -107,6 +116,7 @@ pub const REPORTS: [Report; 4] = [
         views: &["payables_by_day", "payables_by_merchant_and_day"],
         copies: &["ledger_entry", "ledger_line"],
         by_merchant: true,
+        by_domain: false,
         sql: "SELECT toString(answer.day) AS day, change, balance FROM ( \
               SELECT day, change, balance FROM settlement.payables_by_day \
               WHERE {merchant:String} = '' \
@@ -121,12 +131,25 @@ pub const REPORTS: [Report; 4] = [
         views: &["failed_payments_by_merchant_and_day"],
         copies: &["payment"],
         by_merchant: true,
+        by_domain: false,
         sql: "SELECT toString(merchant_id) AS merchantId, toString(day) AS day, payments, failed, \
               failed_amount AS failedAmount \
               FROM settlement.failed_payments_by_merchant_and_day AS answer \
               WHERE failed > 0 AND answer.day >= {from:Date} AND answer.day <= {to:Date} \
               AND ({merchant:String} = '' OR toString(merchant_id) = {merchant:String}) \
               ORDER BY answer.day DESC, answer.merchant_id LIMIT {rows:UInt32} FORMAT JSONEachRow",
+    },
+    Report {
+        path: "/settlement/reports/by-domain",
+        views: &["ledger_by_domain_and_day"],
+        copies: &["ledger_entry", "ledger_line"],
+        by_merchant: false,
+        by_domain: true,
+        sql: "SELECT toString(day) AS day, domain, entries, amount \
+              FROM settlement.ledger_by_domain_and_day AS answer \
+              WHERE answer.day >= {from:Date} AND answer.day <= {to:Date} AND {merchant:String} = '' \
+              AND ({domain:String} = '' OR answer.domain = {domain:String}) \
+              ORDER BY answer.day DESC, answer.domain LIMIT {rows:UInt32} FORMAT JSONEachRow",
     },
 ];
 
@@ -258,17 +281,18 @@ impl ReadModel {
         report: &Report,
         days: Days,
         merchant: &str,
+        domain: &str,
     ) -> Result<Vec<Value>, NotAnswered> {
-        self.lines(
-            report.sql,
-            &[
-                ("param_from", day_text(days.from)),
-                ("param_to", day_text(days.to)),
-                ("param_merchant", merchant.to_owned()),
-                ("param_rows", (MOST_ROWS + 1).to_string()),
-            ],
-        )
-        .await
+        let mut parameters = vec![
+            ("param_from", day_text(days.from)),
+            ("param_to", day_text(days.to)),
+            ("param_merchant", merchant.to_owned()),
+            ("param_rows", (MOST_ROWS + 1).to_string()),
+        ];
+        if report.by_domain {
+            parameters.push(("param_domain", domain.to_owned()));
+        }
+        self.lines(report.sql, &parameters).await
     }
 }
 
@@ -395,6 +419,7 @@ struct Asked {
     from: Option<String>,
     to: Option<String>,
     merchant_id: Option<String>,
+    domain: Option<String>,
 }
 
 async fn report(read_model: &ReadModel, report: &'static Report, asked: Asked) -> Response {
@@ -405,6 +430,10 @@ async fn report(read_model: &ReadModel, report: &'static Report, asked: Asked) -
     let merchant = match merchant_asked(asked.merchant_id.as_deref()) {
         Some(merchant) if report.by_merchant || merchant.is_empty() => merchant,
         _ => return INVALID_MERCHANT.answer(StatusCode::BAD_REQUEST),
+    };
+    let domain = match domain_asked(asked.domain.as_deref()) {
+        Some(domain) if report.by_domain || domain.is_empty() => domain,
+        _ => return INVALID_DOMAIN.answer(StatusCode::BAD_REQUEST),
     };
     let copies = match read_model.copies().await {
         Ok(copies) => copies,
@@ -417,7 +446,7 @@ async fn report(read_model: &ReadModel, report: &'static Report, asked: Asked) -
     let Some(as_of) = as_of(&read).filter(|_| read.len() == report.copies.len()) else {
         return COPY_NOT_READY.answer(StatusCode::SERVICE_UNAVAILABLE);
     };
-    let mut rows = match read_model.rows(report, days, &merchant).await {
+    let mut rows = match read_model.rows(report, days, &merchant, &domain).await {
         Ok(rows) => rows,
         Err(error) => return not_answering(error, report.path),
     };
@@ -458,6 +487,10 @@ async fn failed_payments(
     report(&read_model, &REPORTS[3], asked).await
 }
 
+async fn by_domain(State(read_model): State<ReadModel>, Query(asked): Query<Asked>) -> Response {
+    report(&read_model, &REPORTS[4], asked).await
+}
+
 pub fn routes(read_model: ReadModel) -> Router {
     Router::new()
         .route(COPIES_PATH, get(copies))
@@ -465,5 +498,6 @@ pub fn routes(read_model: ReadModel) -> Router {
         .route(REPORTS[1].path, get(settlement_times))
         .route(REPORTS[2].path, get(payables))
         .route(REPORTS[3].path, get(failed_payments))
+        .route(REPORTS[4].path, get(by_domain))
         .with_state(read_model)
 }

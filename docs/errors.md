@@ -80,6 +80,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_COMMAND_IDENTITY` | 400 | money-service | Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to … letters, digits, '-', '_' or ':'. | Change the request. The same request gets the same answer. |
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
+| `INVALID_DOMAIN` | 400 | payment-service | domain is one of TOP_UP, PAYMENT, REFUND, PAYOUT, REMITTANCE, WITHDRAWAL, ADJUSTMENT, BANK and OTHER, and only the report by domain takes it. | Change the request. The same request gets the same answer. |
 | `INVALID_EXPECTED_REFUNDABLE_AMOUNT` | 400 | payment-service | Send the expectedRefundableAmount as a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE` | 400 | money-service | Send a fee that is a whole number from 0 to …, or no fee. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE_RATE` | 400 | payment-service | Send a feeRateBasisPoints that is a whole number from 0 to 1000. | Change the request. The same request gets the same answer. |
