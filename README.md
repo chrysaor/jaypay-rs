@@ -26,30 +26,17 @@ JayPay is a portfolio project that one maintainer develops with coding agents. M
 
 Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets, the ledger and the top-up saga; wallet-service is a frame that will take the saga over.
 
-```mermaid
-flowchart LR
-  sites[Six React sites] --> gateway[Envoy Gateway, Keycloak tokens]
-  gateway --> flows[payment, remittance]
-  gateway --> money[money-service: wallets, ledger, top-up saga]
-  flows -->|HTTP| money
-  money -->|HTTP| members[membership, banking]
-  money --> kafka[(Kafka)]
-  flows --> kafka
-  kafka --> readers[event-flow, money-query]
-```
+![JayPay today: six sites behind the gateway, the eight services it routes to with their PostgreSQL databases, Kafka, Keycloak, Vault, ClickHouse and the observability stack](docs/diagrams/overview.svg)
+
+The picture shows the services the gateway routes to. wallet-service has no route yet, so it is not drawn.
 
 [docs/system-reference.md](docs/system-reference.md) has the full picture with every service, port, call, topic and database, and [docs/services.md](docs/services.md) a profile of each service.
 
-### Target, not current
+### Goal, not current
 
-```mermaid
-flowchart LR
-  flows[Transaction workflows] -->|idempotent HTTP command| ledger[Ledger service: journal, balances, holds, outbox]
-  ledger -->|posted fact| kafka[(Kafka)]
-  kafka --> readers[Independent readers]
-```
+![JayPay goal: workflows send idempotent commands to one ledger, the ledger publishes its financial facts through its outbox to Kafka, independent readers follow them, and independent controls reconcile the ledger with bank statements](docs/images/goal-architecture.svg)
 
-The ledger becomes the one boundary of strong consistency, and readers such as reconciliation, reports and webhooks follow its facts on their own. [The target](docs/architecture/README.md#the-target-we-build-toward) and the eight views of [docs/architecture/](docs/architecture/README.md) say what exists, what is missing and what comes next, in English, Korean and Japanese.
+The ledger becomes the one boundary of strong consistency, and readers such as reconciliation, reports and webhooks follow its facts on their own. [The goal](docs/architecture/README.md#the-target-we-build-toward) and the eight views of [docs/architecture/](docs/architecture/README.md) say what exists, what is missing and what comes next, in English, Korean and Japanese.
 
 ## Evidence
 
