@@ -200,6 +200,14 @@ async fn execute(service: &Payment, sql: &str) {
         .unwrap();
 }
 
+async fn execute_without_time_limit(service: &Payment, sql: &str) {
+    execute(
+        service,
+        &format!("BEGIN; SET LOCAL statement_timeout = 0; {sql}; COMMIT"),
+    )
+    .await;
+}
+
 async fn change_schedule(service: &Payment, seconds: i64, reason: &str) {
     let (status, answer) = service
         .send(
@@ -669,7 +677,7 @@ async fn every_export_is_recorded_for_good_and_a_settlement_manager_reads_the_re
 #[tokio::test]
 async fn an_export_above_the_row_limit_is_refused_with_the_count_and_the_refusal_is_recorded() {
     let service = Payment::start().await;
-    execute(
+    execute_without_time_limit(
         &service,
         &format!(
             "INSERT INTO merchant_reconciliation_schedule_change \
