@@ -335,4 +335,47 @@ describe('waiting work', () => {
     expect(await payments().findByRole('row', { name: /pay-51/ })).toBeInTheDocument()
     expect(payments().queryByRole('row', { name: /pay-53/ })).not.toBeInTheDocument()
   })
+
+  test('opening a late row from later pages of two late lists goes back to the oldest page of each', async () => {
+    const deadline = (requestId: string, minute: number) => ({
+      deadlineId: `d-${requestId}`,
+      requestId,
+      kind: 'durably-saga:recharge',
+      attempts: 1,
+      lastError: null,
+      dueAt: new Date(Date.UTC(2026, 11, 6, 0, minute)).toISOString(),
+      ageSeconds: 1,
+      failed: false,
+    })
+    const message = (requestId: string, minute: number) => ({
+      messageId: `m-${requestId}`,
+      requestId,
+      kind: 'request-firm-banking',
+      attempts: 1,
+      lastError: null,
+      publishedAt: new Date(Date.UTC(2026, 11, 6, 1, minute)).toISOString(),
+      ageSeconds: 1,
+    })
+    const deadlines = 'GET /api/money/money/late-work/deadlines?size=50'
+    const messages = 'GET /api/money/money/late-work/messages?size=50'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...nothingWaits,
+      [deadlines]: { body: { deadlines: [deadline('r-1', 0)], nextAfter: 'd-mark', total: 2 } },
+      [`${deadlines}&after=d-mark`]: { body: { deadlines: [deadline('r-2', 1)], nextAfter: null, total: 2 } },
+      [messages]: { body: { messages: [message('r-3', 0)], nextAfter: 'm-mark', total: 2 } },
+      [`${messages}&after=m-mark`]: { body: { messages: [message('r-4', 1)], nextAfter: null, total: 2 } },
+    })
+    const user = renderApp('/reviews?deadlinesAfter=d-mark&messagesAfter=m-mark')
+
+    const waiting = await region('Waiting work')
+    const late = await region('Top-ups that wait')
+    expect(await late.findByRole('row', { name: /r-2/ })).toBeInTheDocument()
+    expect(await late.findByRole('row', { name: /r-4/ })).toBeInTheDocument()
+    await user.click(await waiting.findByRole('link', { name: 'Open late deadline r-1' }))
+
+    expect(await late.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
+    expect(await late.findByRole('row', { name: /r-3/ })).toBeInTheDocument()
+    expect(late.queryByRole('row', { name: /r-4/ })).not.toBeInTheDocument()
+  })
 })

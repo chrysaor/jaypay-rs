@@ -7,7 +7,7 @@ import { findLateDeadlines, findLateMessages, findSetAside } from '../api/lateWo
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
 import { findOpenDirectTopUps, findReviews } from '../api/review'
 import { Paged } from './Paged'
-import { useQueueMark } from '@jaypay/ui/queueMark'
+import { useSearchParams } from 'react-router'
 import { sections, topUpStates } from './waiting'
 
 type Work = {
@@ -51,12 +51,22 @@ export function WaitingWork() {
     queryKey: ['late-work', 'set-aside', null],
     queryFn: () => findSetAside(null),
   })
-  const marks: Partial<Record<string, ReturnType<typeof useQueueMark>[]>> = {
-    [sections.pendingAccounts]: [useQueueMark('pendingAfter')],
-    [sections.remittances]: [useQueueMark('remittanceAfter')],
-    [sections.payments]: [useQueueMark('paymentAfter')],
-    [sections.topUps]: [useQueueMark('topUpAfter')],
-    [sections.lateWork]: [useQueueMark('deadlinesAfter'), useQueueMark('messagesAfter'), useQueueMark('setAsideAfter')],
+  const [, setParams] = useSearchParams()
+  const marks: Partial<Record<string, string[]>> = {
+    [sections.pendingAccounts]: ['pendingAfter'],
+    [sections.remittances]: ['remittanceAfter'],
+    [sections.payments]: ['paymentAfter'],
+    [sections.topUps]: ['topUpAfter'],
+    [sections.lateWork]: ['deadlinesAfter', 'messagesAfter', 'setAsideAfter'],
+  }
+  const toOldest = (section: string) => {
+    const names = marks[section] ?? []
+    setParams((current) => {
+      if (!names.some((name) => current.has(name))) return current
+      const next = new URLSearchParams(current)
+      for (const name of names) next.delete(name)
+      return next
+    })
   }
   const pendingAccounts = useQuery({
     queryKey: ['pending-accounts', null],
@@ -206,7 +216,7 @@ export function WaitingWork() {
                           href={`#${work.section}`}
                           aria-label={`Open ${work.kind.toLowerCase()} ${work.id}`}
                           onClick={() => {
-                            for (const mark of marks[work.section] ?? []) if (mark.after !== null) mark.move(null)
+                            toOldest(work.section)
                           }}
                         >
                           {work.id}
