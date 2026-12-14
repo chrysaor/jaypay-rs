@@ -72,6 +72,7 @@ describe('approvals', () => {
     const row = within(await remittances.findByRole('row', { name: /remittance:review:id-1/ }))
     expect(row.getByText('₩250,000')).toBeInTheDocument()
     expect(row.getByText(/A second person/)).toBeInTheDocument()
+    expect(row.getByText(/The amount needs a second person/)).toBeInTheDocument()
     const ledger = within(screen.getByRole('region', { name: 'Wallets and the ledger' }))
     expect(await ledger.findByText('lee')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Payouts' })).not.toBeInTheDocument()

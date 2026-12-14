@@ -76,7 +76,7 @@ describe('payouts', () => {
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Payout status'), 'REFUSED')
     const refusal = within(await screen.findByRole('row', { name: /settlement-43/ }))
-    expect(refusal.getByText('NO_SUCH_ACCOUNT: No such account')).toBeInTheDocument()
+    expect(refusal.getByText('No such account')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send a new attempt' })).not.toBeInTheDocument()
   })
   test('offers every payout status of the settlement', async () => {

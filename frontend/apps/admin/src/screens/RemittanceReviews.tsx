@@ -1,4 +1,5 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { bankAnswers, bankRefusalOf, refundRefusals, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -177,7 +178,7 @@ function Actions({ review }: { review: RemittanceReview }) {
       ) : act.data ? (
         <p className="notice notice-success" role="status">
           {act.data.decidedBy === 'BANK'
-            ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
+            ? `The bank answered: ${wordsOf(bankAnswers, act.data.bankAnswer)}. Its answer decided instead of yours. `
             : null}
           {act.data.outcome === undefined ? null : closings[act.data.outcome]}
           The remittance is now {act.data.remittanceStatus}.
@@ -193,7 +194,7 @@ function RefundRefusal({ review }: { review: RemittanceReview }) {
   return (
     <>
       <br />
-      <span>Refund refusal: {review.refundRefusal}</span>
+      <span>Refund refusal: {wordsOf(refundRefusals, review.refundRefusal)}</span>
     </>
   )
 }
@@ -203,11 +204,11 @@ function BankAnswer({ review }: { review: RemittanceReview }) {
   return (
     <>
       <br />
-      Bank answer: {review.bankAnswer}
+      Bank answer: {wordsOf(bankAnswers, review.bankAnswer)}
       {review.refusalCode === null ? null : (
         <>
           <br />
-          Refusal: {review.refusalCode} {review.refusalMessage}
+          Refusal: {bankRefusalOf(review.refusalCode, review.refusalMessage)}
         </>
       )}
     </>

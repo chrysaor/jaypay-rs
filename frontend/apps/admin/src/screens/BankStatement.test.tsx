@@ -56,6 +56,7 @@ describe('the bank statement', () => {
     const row = within(await screen.findByRole('row', { name: /r-7/ }))
     expect(row.getByText('Only at the bank')).toBeInTheDocument()
     expect(row.getByText('Open')).toBeInTheDocument()
+    expect(row.getByText('-₩600, Failed')).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /2026-12-06/ })).getByText('Statement not issued yet')).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /Differences found/ })).getByText('12')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Investigate' })).not.toBeInTheDocument()
