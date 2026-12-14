@@ -1923,10 +1923,47 @@ async fn change_reconcile_schedule<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleChangePage<'a> {
+    changes: Vec<ScheduleChangeDetail<'a>>,
+    next_before: Option<String>,
+}
+
 async fn reconcile_schedule_changes<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
+    if !sends_no_page(&pairs) {
+        let page = match HistoryPage::<i64>::asked(&pairs) {
+            Ok(page) => page,
+            Err(refused) => return *refused,
+        };
+        let before = page.before.map(|mark| (mark.since, mark.id));
+        return match web
+            .payments
+            .reconcile_schedule_changes_page(before, page.one_more())
+            .await
+        {
+            Ok(found) => {
+                let listed = page.cut(found, |change: &ScheduleChange| Mark {
+                    since: change.changed_at,
+                    id: change.change_id,
+                });
+                Json(ScheduleChangePage {
+                    changes: listed
+                        .items
+                        .iter()
+                        .map(ScheduleChangeDetail::from)
+                        .collect(),
+                    next_before: listed.next_before,
+                })
+                .into_response()
+            }
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
     match web.payments.reconcile_schedule_changes().await {
         Ok(changes) => Json(
             changes

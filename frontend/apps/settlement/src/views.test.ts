@@ -33,7 +33,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   ],
   'reconciliation-schedule': [
     () => payout.findReconcileSchedule(),
-    () => payout.findReconcileScheduleChanges(),
+    () => payout.findReconcileScheduleChanges(null),
     () => exportCsv(exportPaths.scheduleChanges),
     () => payout.changeReconcileSchedule({ ...evidence, everySeconds: 600 }),
   ],

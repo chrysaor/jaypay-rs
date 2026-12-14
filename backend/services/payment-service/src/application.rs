@@ -617,6 +617,7 @@ pub trait MerchantReconciliations {
 
     fn schedule_changes(
         &self,
+        before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
@@ -1260,6 +1261,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
 
     fn reconcile_schedule_changes(
         &self,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
+
+    fn reconcile_schedule_changes_page(
+        &self,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 
     fn lift_payout_stop(
@@ -3065,7 +3072,17 @@ where
     }
 
     async fn reconcile_schedule_changes(&self) -> Result<Vec<ScheduleChange>, StoreFailed> {
-        self.store.schedule_changes(SCHEDULE_CHANGE_LIST_SIZE).await
+        self.store
+            .schedule_changes(None, SCHEDULE_CHANGE_LIST_SIZE)
+            .await
+    }
+
+    async fn reconcile_schedule_changes_page(
+        &self,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        self.store.schedule_changes(before, limit).await
     }
 
     async fn lift_payout_stop(

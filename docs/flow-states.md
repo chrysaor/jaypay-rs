@@ -61,7 +61,7 @@ money-service calls `GET /memberships/{membershipId}` on membership-service for 
 
   A balance is the `balance` of the last `wallet-balance-imported`, or 0, plus and minus the amounts after it. `wallet.recorded_balance` holds the balance that the last event left and is null for a wallet without events. No event holds a balance after the change or anything about the member but the number in the stream.
 
-- `GET /ledger/wallet-events/mismatches` answers `mismatchedWalletCount`, the number of wallets whose events do not add up to their `recorded_balance`, and `walletsNotMatchingTheJournalCount` with `walletsNotMatchingTheJournal`, at most 50 wallets whose events do not add up to the lines of their account in the ledger, each with `membershipId`, `eventBalance` and `journalBalance`. Both are 0 unless an event, the column or a line was changed by hand. `make smoke` fails when either is not 0. It is not in `docs/api-contract.md`.
+- `GET /ledger/wallet-events/mismatches` answers `mismatchedWalletCount`, the number of wallets whose events do not add up to their `recorded_balance`, and `walletsNotMatchingTheJournalCount` with `walletsNotMatchingTheJournal`, at most 50 wallets whose events do not add up to the lines of their account in the ledger, each with `membershipId`, `eventBalance` and `journalBalance`, by `membershipId`. `size`, 1 to 200, and `after`, the `nextAfter` of the page before, page that list, and the answer then carries `nextAfter`, null on the last page; another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. Both are 0 unless an event, the column or a line was changed by hand. `make smoke` fails when either is not 0. It is not in `docs/api-contract.md`.
 
 ## Remittance
 

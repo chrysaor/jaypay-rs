@@ -210,8 +210,14 @@ export function findReconcileSchedule() {
   return call('payment', reconcileSchedulePath, reconcileScheduleSchema)
 }
 
-export function findReconcileScheduleChanges() {
-  return call('payment', `${reconcileSchedulePath}/changes`, z.array(reconcileScheduleChangeSchema))
+const reconcileScheduleChangesSchema = z.object({
+  changes: z.array(reconcileScheduleChangeSchema),
+  nextBefore: z.string().nullable(),
+})
+
+export function findReconcileScheduleChanges(before: string | null) {
+  const page = before === null ? '' : `&before=${encodeURIComponent(before)}`
+  return call('payment', `${reconcileSchedulePath}/changes?size=50${page}`, reconcileScheduleChangesSchema)
 }
 
 export function changeReconcileSchedule({ everySeconds, ...evidence }: ReconcileScheduleRequest) {

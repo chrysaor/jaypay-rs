@@ -2376,6 +2376,7 @@ impl ReconcileSchedule {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleChange {
+    pub change_id: i64,
     pub every_before: i64,
     pub every_after: i64,
     pub reason_code: String,
