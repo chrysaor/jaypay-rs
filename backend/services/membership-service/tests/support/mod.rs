@@ -508,10 +508,19 @@ impl Membership {
 
     pub async fn stored(&self, membership_id: i64) -> Option<Stored> {
         sqlx::query_as::<_, Stored>(
-            "SELECT name, email, address, is_valid, is_corp, refresh_token FROM membership WHERE membership_id = $1",
+            "SELECT name, email, address, is_valid, is_corp FROM membership WHERE membership_id = $1",
         )
         .bind(membership_id)
         .fetch_optional(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    pub async fn columns(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT column_name::text FROM information_schema.columns WHERE table_name = 'membership' ORDER BY column_name",
+        )
+        .fetch_all(self.database.pool())
         .await
         .unwrap()
     }
@@ -561,7 +570,6 @@ pub struct Stored {
     pub address: Option<String>,
     pub is_valid: bool,
     pub is_corp: bool,
-    pub refresh_token: Option<String>,
 }
 
 pub fn password() -> String {

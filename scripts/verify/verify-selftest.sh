@@ -177,12 +177,12 @@ perl -pi -e 's/a database for each of 7 services/a database for each of 8 servic
 expect docs fail "$dir" "overview.svg differs from what scripts/verify/check-docs.py draws"
 
 dir=$(copy_repo docs-overview-alt)
-perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
-expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
+perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/docs/system-reference.md"
+expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/overview.svg differs from its description"
 
-dir=$(copy_repo readme-memory)
-perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/README.md"
-expect docs fail "$dir" "README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
+dir=$(copy_repo stack-memory)
+perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
+expect docs fail "$dir" "infra/docker/README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -191,6 +191,10 @@ expect docs fail "$dir" "money-query-service calls banking-service"
 dir=$(copy_repo docs-port)
 perl -pi -e 's/127\.0\.0\.1:8094:8094/127.0.0.1:8095:8094/' "$dir/infra/docker/compose.yaml"
 expect docs fail "$dir" "gateway: Host port says"
+
+dir=$(copy_repo docs-service-row)
+perl -ni -e 'print unless /^\| \[wallet-service\]\(services\.md#wallet-service\)/' "$dir/docs/system-reference.md"
+expect docs fail "$dir" "docs/system-reference.md: the Service table has no row wallet-service"
 
 dir=$(copy_repo docs-memory)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "$dir/infra/docker/compose.yaml"
