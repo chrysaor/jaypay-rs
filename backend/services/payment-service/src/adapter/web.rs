@@ -20,6 +20,7 @@ use jaypay_common::{
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
+    paging::{Mark, QueuePage, sends_no_page},
     staff::{self, ReasonSent, STAFF_HEADER},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -41,7 +42,7 @@ use crate::{
         Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
         ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
         RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
-        StoredMismatch, UnpaidPayment,
+        StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -955,9 +956,47 @@ async fn request<S: PaymentUseCases>(
     }
 }
 
-async fn payable<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    match web.payments.payable().await {
-        Ok(payable) => payments(&payable),
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayableQueue<'a> {
+    payments: Vec<PaymentDetail<'a>>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+fn payment_mark(payment: &Payment) -> Mark {
+    Mark {
+        since: payment.requested_at,
+        id: payment.id,
+    }
+}
+
+async fn payable<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if sends_no_page(&pairs) {
+        return match web.payments.payable().await {
+            Ok(payable) => payments(&payable),
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match web.payments.payable_page(after, page.one_more()).await {
+        Ok((found, total)) => {
+            let queued = page.cut(found, payment_mark);
+            Json(PayableQueue {
+                payments: queued.items.iter().map(PaymentDetail::from).collect(),
+                next_after: queued.next_after,
+                total,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
@@ -1132,10 +1171,86 @@ impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
     }
 }
 
-async fn unpaid<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    match web.payments.unpaid().await {
-        Ok(unpaid) => {
-            Json(unpaid.iter().map(UnpaidDetail::from).collect::<Vec<_>>()).into_response()
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnpaidOfReasonDetail {
+    reason: &'static str,
+    payments: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnpaidQueue<'a> {
+    payments: Vec<UnpaidDetail<'a>>,
+    next_after: Option<String>,
+    total: i64,
+    by_reason: Vec<UnpaidOfReasonDetail>,
+}
+
+fn unpaid_reason_asked(asked: &Asked) -> Result<Option<UnpaidReason>, Box<Response>> {
+    let unknown = || {
+        Box::new(
+            rejected(
+                "UNPAID_REASON_UNKNOWN",
+                "Send reason as one of the reasons the list of the unpaid payments answers, or leave it out for every reason.",
+            )
+            .into_response(),
+        )
+    };
+    match asked.one("reason") {
+        Ok(None) => Ok(None),
+        Ok(Some(name)) => UnpaidReason::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == name)
+            .map(Some)
+            .ok_or_else(unknown),
+        Err(_) => Err(unknown()),
+    }
+}
+
+async fn unpaid<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if sends_no_page(&pairs) {
+        return match web.payments.unpaid().await {
+            Ok(unpaid) => {
+                Json(unpaid.iter().map(UnpaidDetail::from).collect::<Vec<_>>()).into_response()
+            }
+            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        };
+    }
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let reason = match unpaid_reason_asked(&Asked(pairs)) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    match web
+        .payments
+        .unpaid_page(reason, after, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let queued = page.cut(found.payments, |unpaid| payment_mark(&unpaid.payment));
+            Json(UnpaidQueue {
+                payments: queued.items.iter().map(UnpaidDetail::from).collect(),
+                next_after: queued.next_after,
+                total: found.total,
+                by_reason: found
+                    .by_reason
+                    .into_iter()
+                    .map(|(reason, payments)| UnpaidOfReasonDetail {
+                        reason: reason.as_str(),
+                        payments,
+                    })
+                    .collect(),
+            })
+            .into_response()
         }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
