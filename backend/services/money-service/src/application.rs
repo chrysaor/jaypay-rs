@@ -2093,7 +2093,7 @@ pub async fn carry_top_up<B: Books>(
     ) && (stored_as(books, &released).await?
         || stored_as(
             books,
-            &Entry::recharge_released_under_the_prefix(request_id, change.amount),
+            &Entry::recharge_released_by_the_release_before(request_id, change.amount),
         )
         .await?);
     let step = match top_up_rule(command.step, change.status, released_before) {

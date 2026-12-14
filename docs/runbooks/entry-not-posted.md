@@ -18,14 +18,14 @@ The code built an entry that cannot be posted. Find the builder of that entry an
 
 ## `KEY_OF_ANOTHER_ENTRY`
 
-The builder is right, and another entry holds its key with other lines. Until [#569](https://github.com/chrysaor/jaypay-rs/issues/569), a balance change whose request id ends like the hold or the release of a top-up, `{requestId}-held` or `{requestId}-released`, can take that key first.
+The builder is right, and another entry holds its key with other lines. Before 0.20.0, [#569](https://github.com/chrysaor/jaypay-rs/issues/569), the hold and the release of a top-up were posted under `{requestId}-held` and `{requestId}-released`, so a balance change whose request id ends like them can have taken that key first. Since 0.20.0 they are posted under `held:{requestId}` and `released:{requestId}`, which no request id can take, and a top-up held before keeps its hold under the old key.
 
 1. Read the lines under the key: `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1`.
-2. Find the top-up whose entry it is, the request id before `-held` or `-released`, and its state in `wallet_change`.
+2. Find the top-up whose entry it is, the request id after `held:` or `released:`, or before `-held` or `-released`, and its state in `wallet_change`.
 3. Settle that top-up with the bank by hand and keep the reference.
 4. Close the row with the reference.
 
-The recharge saga tries the step again, so a closed row of a top-up opens again with the next attempt and the alert fires again, until #569 gives the top-up keys no request id can take. A request answers 500 `ENTRY_NOT_POSTABLE` once for each attempt and leaves no step behind.
+The recharge saga tries the step again, so a closed row of a top-up opens again with the next attempt and the alert fires again. A top-up that met this before 0.20.0 posts its release under `released:{requestId}` once 0.20.0 runs, so its next attempt goes through. A request answers 500 `ENTRY_NOT_POSTABLE` once for each attempt and leaves no step behind.
 
 A release of a top-up posted without its hold, which the code before 0.19.0 could do when a change took the key of the hold, leaves the suspense account of the top-up below 0. Nothing corrects the ledger yet, see [#34](https://github.com/chrysaor/jaypay-rs/issues/34). Report it with the key.
 

@@ -692,6 +692,44 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 }
 
 #[tokio::test]
+async fn a_comparison_counts_again_the_sums_a_release_before_counted_as_held_by_the_end_of_a_key() {
+    let books = Books::start().await;
+    books.banking.answer(
+        "2026-01-08",
+        reconciled("2026-01-10", 500, [0, 0, 500], [0, 0]),
+    );
+    books
+        .booked_into_the_bank("order-1-held", "2026-01-05T10:00:00Z", 500)
+        .await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
+               ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
+               remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
+             VALUES ('2026-01-08', 'EXPLAINED', 1, '2026-01-08 15:00:00+00', 1, 500, 0, 0, now(), \
+               '2026-01-07 15:00:00+00', 0, 0, 0, 0, 500)",
+        )
+        .await;
+
+    books.compare().await;
+
+    let summed: Vec<(String, i64, i64, bool)> = sqlx::query_as(
+        "SELECT day::text, other_summed, recharges_held_summed, held_summed_by_suspense \
+         FROM bank_balance_comparison ORDER BY day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        summed,
+        [
+            ("2026-01-08".to_owned(), 0, 500, false),
+            ("2026-01-10".to_owned(), 500, 0, true)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_comparison_that_does_not_read_the_ledger_in_time_is_kept_as_not_compared_and_tried_again()
  {
     let books = Books::start().await;

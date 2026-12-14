@@ -216,9 +216,9 @@ impl PgBalances {
                bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
                payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at, \
                statement_revision, summed_until, openings_summed, remittances_summed, payouts_summed, \
-               other_summed, recharges_held_summed) \
+               other_summed, recharges_held_summed, held_summed_by_suspense) \
              VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $14, $15, $16, \
-               $17, $18, $19) \
+               $17, $18, $19, true) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
                ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
@@ -233,7 +233,8 @@ impl PgBalances {
                summed_until = EXCLUDED.summed_until, openings_summed = EXCLUDED.openings_summed, \
                remittances_summed = EXCLUDED.remittances_summed, \
                payouts_summed = EXCLUDED.payouts_summed, other_summed = EXCLUDED.other_summed, \
-               recharges_held_summed = EXCLUDED.recharges_held_summed",
+               recharges_held_summed = EXCLUDED.recharges_held_summed, \
+               held_summed_by_suspense = EXCLUDED.held_summed_by_suspense",
         )
         .bind(day)
         .bind(comparison.outcome.name())
@@ -373,7 +374,8 @@ impl Summed {
 const LAST_SUM: &str = "\
 SELECT summed_until, openings_summed AS openings, remittances_summed AS remittances, \
   payouts_summed AS payouts, other_summed AS other, recharges_held_summed AS recharges_held \
-FROM bank_balance_comparison WHERE summed_until IS NOT NULL AND day < $1 ORDER BY day DESC LIMIT 1";
+FROM bank_balance_comparison WHERE summed_until IS NOT NULL AND held_summed_by_suspense AND day < $1 \
+ORDER BY day DESC LIMIT 1";
 
 const LEDGER_SINCE_THE_LAST_SUM: &str = "\
 WITH bank AS ( \
