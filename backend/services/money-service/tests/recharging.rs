@@ -658,6 +658,12 @@ async fn move_entry(money: &Money, from: &str, to: &str) {
         .execute(&mut *transaction)
         .await
         .unwrap();
+    sqlx::query("UPDATE ledger_command SET entry_keys = array_replace(entry_keys, $1, $2)")
+        .bind(from)
+        .bind(to)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM ledger_entry WHERE entry_key = $1")
         .bind(from)
         .execute(&mut *transaction)
@@ -696,6 +702,33 @@ async fn a_top_up_held_by_the_release_before_is_released_under_the_new_key_and_h
     assert_eq!(
         keys,
         [format!("{failed}-held"), format!("released:{failed}")]
+    );
+}
+
+#[tokio::test]
+async fn a_top_up_held_by_the_release_before_and_failed_without_its_release_is_not_held_again() {
+    let money = Money::start().await;
+    let member = new_member();
+    let failed = requested(&money, &member, 700).await;
+    carry(&money, TopUpStep::Void, &failed, &member, 700).await;
+    carry(&money, HOLD_REFUND_UNCONFIRMED, &failed, &member, 700).await;
+    move_entry(&money, &format!("held:{failed}"), &format!("{failed}-held")).await;
+    sqlx::query("UPDATE wallet_change SET status = 'FAILED' WHERE request_id = $1")
+        .bind(&failed)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+
+    let held = carry(&money, HOLD_REFUND_UNCONFIRMED, &failed, &member, 700).await;
+
+    assert_eq!(
+        status(&held),
+        ("now", Some(ChangeStatus::RollbackUnconfirmed))
+    );
+    assert_eq!(suspense(&money).await["balance"], 700);
+    assert_eq!(
+        command_of(&money, &failed).await.3,
+        vec![format!("{failed}-held")]
     );
 }
 
