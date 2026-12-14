@@ -307,3 +307,36 @@ describe('the bank balance', () => {
     })
   })
 })
+
+describe('the lists of the bank statement', () => {
+  test('each pages on its own from a cursor kept in the address', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [differencesRoute]: { body: { differences: [{ ...difference, differenceId: 8, requestId: 'r-new' }], nextBefore: 8 } },
+      [`${differencesRoute}?before=8`]: { body: { differences: [{ ...difference, requestId: 'r-old' }], nextBefore: null } },
+      [runsRoute]: { body: { runs: [{ ...run, runId: 5, day: '2026-11-21' }], nextBefore: 5 } },
+      [`${runsRoute}?before=5`]: { body: { runs: [{ ...run, day: '2026-11-20' }], nextBefore: null } },
+      [balanceDifferencesRoute]: { body: { differences: [{ ...balanceDifference, differenceId: 6, day: '2026-11-11' }], nextBefore: 6 } },
+      [`${balanceDifferencesRoute}?before=6`]: { body: { differences: [{ ...balanceDifference, day: '2026-11-10' }], nextBefore: null } },
+      [comparisonsRoute]: { body: { comparisons: [{ ...comparison, comparisonId: 12, day: '2026-11-01' }], nextBefore: 12 } },
+      [`${comparisonsRoute}?before=12`]: { body: { comparisons: [{ ...comparison, day: '2026-10-31' }], nextBefore: null } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    const older = async (name: string) => {
+      await user.click(within(await screen.findByRole('navigation', { name })).getByRole('button', { name: 'Older' }))
+    }
+
+    expect(await screen.findByRole('row', { name: /r-new/ })).toBeInTheDocument()
+    await older('Pages of the unresolved differences')
+    expect(await screen.findByRole('row', { name: /r-old/ })).toBeInTheDocument()
+    await older('Pages of the days')
+    expect(await screen.findByRole('row', { name: /2026-11-20/ })).toBeInTheDocument()
+    await older('Pages of the unresolved balance differences')
+    expect(await screen.findByRole('row', { name: /2026-11-10/ })).toBeInTheDocument()
+    await older('Pages of the compared days')
+    expect(await screen.findByRole('row', { name: /2026-10-31/ })).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /r-old/ })).toBeInTheDocument()
+    expect(received.filter((request) => request.url.includes('?before='))).toHaveLength(4)
+  })
+})

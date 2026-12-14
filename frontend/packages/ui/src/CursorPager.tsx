@@ -1,11 +1,11 @@
 import type { useTrail } from './trail'
 
-type Props = { trail: ReturnType<typeof useTrail>; nextBefore: number | null | undefined; busy: boolean }
+type Props = { trail: ReturnType<typeof useTrail>; nextBefore: number | null | undefined; busy: boolean; label?: string }
 
-export function CursorPager({ trail, nextBefore, busy }: Props) {
+export function CursorPager({ trail, nextBefore, busy, label = 'Pages' }: Props) {
   if (trail.page === 1 && (nextBefore === null || nextBefore === undefined)) return null
   return (
-    <nav className="pager" aria-label="Pages">
+    <nav className="pager" aria-label={label}>
       <button type="button" disabled={trail.page === 1 || busy} onClick={trail.newest}>
         Newest
       </button>

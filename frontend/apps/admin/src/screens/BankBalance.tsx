@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useQuery } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   actOnBalanceDifference,
@@ -47,8 +49,18 @@ function explanation(comparison: BalanceComparison) {
 export function BankBalance({ onDone }: { onDone: (message: string) => void }) {
   const { editMembers } = useAccess()
   const [shown, setShown] = useState<number | null>(null)
-  const comparisons = useQuery({ queryKey: ['bank-statement', 'balance', 'comparisons'], queryFn: findBalanceComparisons })
-  const differences = useQuery({ queryKey: ['bank-statement', 'balance', 'differences'], queryFn: findBalanceDifferences })
+  const comparedTrail = useTrail('comparedTrail')
+  const comparisons = useQuery({
+    queryKey: [...['bank-statement', 'balance', 'comparisons'], comparedTrail.before],
+    queryFn: () => findBalanceComparisons(comparedTrail.before),
+    placeholderData: keepPreviousData,
+  })
+  const balanceTrail = useTrail('balanceTrail')
+  const differences = useQuery({
+    queryKey: [...['bank-statement', 'balance', 'differences'], balanceTrail.before],
+    queryFn: () => findBalanceDifferences(balanceTrail.before),
+    placeholderData: keepPreviousData,
+  })
   const days = comparisons.data?.comparisons ?? []
   const open = differences.data?.differences ?? []
   return (
@@ -117,6 +129,7 @@ export function BankBalance({ onDone }: { onDone: (message: string) => void }) {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={balanceTrail} nextBefore={differences.data?.nextBefore} busy={differences.isFetching} label="Pages of the unresolved balance differences" />
       <h3>Compared days</h3>
       <ErrorNotice error={comparisons.error} />
       {comparisons.data && days.length === 0 ? <p className="empty">No day has been compared yet.</p> : null}
@@ -152,6 +165,7 @@ export function BankBalance({ onDone }: { onDone: (message: string) => void }) {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={comparedTrail} nextBefore={comparisons.data?.nextBefore} busy={comparisons.isFetching} label="Pages of the compared days" />
     </>
   )
 }

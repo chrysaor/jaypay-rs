@@ -1,4 +1,5 @@
 import { call, parse, postJson, request, ServerError } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
 
@@ -73,17 +74,17 @@ export async function findMerchant(merchantId: string) {
   }
 }
 
-export async function findMerchantChanges(merchantId: string) {
+export async function findMerchantChanges(merchantId: string, before: number | null) {
   try {
-    return parse(await request('payment', `${merchantPath(merchantId)}/changes`), changesSchema)
+    return parse(await request('payment', `${merchantPath(merchantId)}/changes${beforeOf(before)}`), changesSchema)
   } catch (error) {
     if (error instanceof ServerError && error.status === 404) return null
     throw error
   }
 }
 
-export function findApiKeyChanges(merchantId: string) {
-  return call('payment', `${merchantPath(merchantId)}/api-key-changes`, keyChangesSchema)
+export function findApiKeyChanges(merchantId: string, before: number | null) {
+  return call('payment', `${merchantPath(merchantId)}/api-key-changes${beforeOf(before)}`, keyChangesSchema)
 }
 
 export function changeMerchant({ merchantId, feeRateBasisPoints, merchantStatus, reasonCode, reason, reference }: MerchantTermsChange) {
