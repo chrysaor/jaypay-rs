@@ -7,6 +7,10 @@ How the workloads of JayPay fit together: the request path, the calls between se
 - One gateway, Envoy Gateway, is the entry of the sites and forwards `/api/<service>/...` to the services.
 - Keycloak signs staff in for the admin console and the settlement site and customers in for the customer site and the partner test site.
 
+## Overview
+
+![A browser opens one of the 6 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097, the demo shop on port 8098, the developer site on port 8099. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and payment-service reads the reports of the settlement site from it. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.](diagrams/overview.svg)
+
 ## Request path
 
 The browser calls only its own site, and each site is a port of the gateway: 8090 for the customer site, 8091 for the admin console, 8094 for the partner test site, 8097 for the settlement site, 8098 for the demo shop and 8099 for the developer site. The demo shop and the developer site have no sign-in, and the gateway forwards none of their requests to a JayPay service: `/api/` of the demo shop goes to shop-server, the server of the shop, which opens and reads checkout sessions on port 8090 with its API key, as the server of a company outside JayPay does.
@@ -41,7 +45,28 @@ money-service runs the top-up saga on the crate outlast in its own database and 
 
 ## Components
 
-Every service and site has a section in [services.md](services.md) with what it is responsible for, its data, calls, messaging, memory limit and configuration keys, and the [README](../README.md#services) lists them with their host ports.
+Every service and site has a section in [services.md](services.md) with what it is responsible for, its data, calls, messaging, memory limit and configuration keys. This table lists them with their host ports.
+
+| Service | Role | Host port |
+| --- | --- | --- |
+| [membership-service](services.md#membership-service) | Members and their customer accounts in Keycloak | none |
+| [banking-service](services.md#banking-service) | Bank accounts and firm banking against a fake bank | none |
+| [money-service](services.md#money-service) | Wallet balances, top-ups through a saga and the double-entry ledger | none |
+| [remittance-service](services.md#remittance-service) | Sends money to a member or a bank account | none |
+| [payment-service](services.md#payment-service) | Payments to merchants and their settlement every 30 seconds | none |
+| [money-aggregation-service](services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
+| [money-query-service](services.md#money-query-service) | Read model of top-ups per address | none |
+| [event-flow-service](services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |
+| [wallet-service](services.md#wallet-service) | Will own the top-up saga once it leaves money-service, a frame for now | none |
+| [traffic-generator](services.md#traffic-generator) | Keeps a few members topping up, sending and paying, so a quiet stack has data | none |
+| [frontend-web](services.md#frontend-web) | Customer site | none |
+| [frontend-admin](services.md#frontend-admin) | Admin console | none |
+| [frontend-partner](services.md#frontend-partner) | Partner test site, signs in with a JayPay account over OIDC or SAML | none |
+| [frontend-settlement](services.md#frontend-settlement) | Settlement site, payouts, reconciliation and the payout stop by role and group | none |
+| [frontend-shop](services.md#frontend-shop) | Demo shop, the site of a company outside JayPay that takes JayPay payments | none |
+| [shop-server](services.md#shop-server) | The server of the demo shop: holds its API key, opens a checkout session for each order and reads the result | none |
+| [frontend-developers](services.md#frontend-developers) | Developer site, the documentation a merchant takes payments with | none |
+| [gateway](services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097, 8098, 8099 |
 
 Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
 

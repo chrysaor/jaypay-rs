@@ -43,7 +43,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 | `scripts/stack/` | What starts, seeds, checks, drives and reads the Compose stack |
 | `scripts/cluster/` | What starts and checks a cluster |
 | `scripts/release/` | Release candidates, promotion, the charts and the merge of a Dependabot PR |
-| `docs/` | The documents that the [README](README.md#documents) lists |
+| `docs/` | The documents that [docs/README.md](docs/README.md) lists |
 
 `master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-rs-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
 
