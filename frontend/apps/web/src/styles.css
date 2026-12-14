@@ -424,32 +424,6 @@ select {
   }
 }
 
-@media (max-width: 760px) {
-  .console {
-    grid-template-columns: 1fr;
-  }
-
-  .sidebar {
-    position: static;
-    height: auto;
-  }
-
-  .sidebar nav {
-    display: flex;
-    overflow-x: auto;
-  }
-
-  .console-account {
-    grid-auto-flow: column;
-    margin-top: 0;
-  }
-
-  .console-content {
-    padding: 20px 16px;
-    overflow-x: auto;
-  }
-}
-
 .notice-warn {
   background: var(--warn-soft);
   color: var(--warn);
@@ -603,4 +577,30 @@ select {
   display: flex;
   gap: 8px;
   align-items: center;
+}
+
+@media (max-width: 760px) {
+  .console {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+  }
+
+  .sidebar nav {
+    display: flex;
+    overflow-x: auto;
+  }
+
+  .console-account {
+    grid-auto-flow: column;
+    margin-top: 0;
+  }
+
+  .console-content {
+    padding: 20px 16px;
+    overflow-x: auto;
+  }
 }
