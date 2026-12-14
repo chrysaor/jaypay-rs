@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use crate::{
-    application::{FlowStore, StoreFailed},
+    application::{FlowStore, FlowsAsked, StoreFailed},
     domain::{
         Flow, FlowRef, FlowStatus, FlowStep, FlowSummary, FlowType, Outcome, RecordedStep,
         ReportedStep,
@@ -179,19 +179,24 @@ impl FlowStore for PgFlows {
 
     async fn recent(
         &self,
-        flow_type: Option<FlowType>,
-        status: Option<FlowStatus>,
+        asked: &FlowsAsked,
         limit: i64,
     ) -> Result<Vec<FlowSummary>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
+        let (before_start, before_key) = asked.before.clone().unzip();
         sqlx::query(
             "SELECT flow_type, flow_id, status, membership_id, amount, started_at, updated_at, last_step, \
              failed_step, step_count FROM flow \
              WHERE ($1::varchar IS NULL OR flow_type = $1) AND ($2::varchar IS NULL OR status = $2) \
-             ORDER BY started_at DESC, flow_key LIMIT $3",
+             AND ($3::varchar IS NULL OR strpos(lower(flow_id), lower($3)) > 0 OR membership_id = $3) \
+             AND ($4::timestamptz IS NULL OR started_at < $4 OR (started_at = $4 AND flow_key > $5)) \
+             ORDER BY started_at DESC, flow_key LIMIT $6",
         )
-        .bind(flow_type.map(FlowType::as_str))
-        .bind(status.map(FlowStatus::as_str))
+        .bind(asked.flow_type.map(FlowType::as_str))
+        .bind(asked.status.map(FlowStatus::as_str))
+        .bind(asked.search.as_deref())
+        .bind(before_start)
+        .bind(before_key)
         .bind(limit)
         .fetch_all(&mut *connection)
         .await

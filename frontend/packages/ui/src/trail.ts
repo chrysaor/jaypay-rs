@@ -13,6 +13,30 @@ export function pageQuery(before: number | null) {
   return before === null ? '?size=50' : `?size=50&before=${String(before)}`
 }
 
+export function useMarkTrail(name = 'trail') {
+  const [params, setParams] = useSearchParams()
+  const trail = params.getAll(name).filter((mark) => mark !== '')
+  const move = (next: string[]) => {
+    const changed = new URLSearchParams(params)
+    changed.delete(name)
+    for (const mark of next) changed.append(name, mark)
+    setParams(changed)
+  }
+  return {
+    before: trail.at(-1) ?? null,
+    page: trail.length + 1,
+    newest: () => {
+      move([])
+    },
+    newer: () => {
+      move(trail.slice(0, -1))
+    },
+    older: (before: string) => {
+      move([...trail, before])
+    },
+  }
+}
+
 export function useTrail(name = 'trail') {
   const [params, setParams] = useSearchParams()
   const trail = trailOf(params.get(name))
