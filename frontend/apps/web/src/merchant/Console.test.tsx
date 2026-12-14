@@ -275,7 +275,7 @@ describe('the merchant console', () => {
   test('issues an API key with the scopes chosen and shows it once', async () => {
     const shownKey = `jp_${crypto.randomUUID()}`
     const requests = serve({
-      'GET /api/payment/merchants/1/api-keys': { body: [] },
+      'GET /api/payment/merchants/1/api-keys?size=50': { body: { keys: [], nextBefore: null } },
       'GET /api/payment/merchants/1/api-key-changes': { body: { changes: [] } },
       'POST /api/payment/merchants/1/api-keys': { body: { keyId: 5, key: shownKey, prefix: 'jp_abc', scopes: ['READ', 'WEBHOOK'], createdAt: '2026-11-04T00:00:00Z' } },
     })
@@ -332,13 +332,13 @@ describe('the merchant console', () => {
       'GET /api/payment/merchants/1/webhook-endpoints': { body: { endpoints: [] } },
       'GET /api/payment/merchants/1/webhook-deliveries': { body: { deliveries: [delivery(8)], nextBefore: 8 } },
       'GET /api/payment/merchants/1/webhook-deliveries?before=8': { body: { deliveries: [delivery(7)], nextBefore: null } },
-      'GET /api/payment/merchants/1/api-keys': { body: [] },
+      'GET /api/payment/merchants/1/api-keys?size=50': { body: { keys: [], nextBefore: null } },
       'GET /api/payment/merchants/1/api-key-changes': { body: { changes: [change(6, 'jp_new')], nextBefore: 6 } },
       'GET /api/payment/merchants/1/api-key-changes?before=6': { body: { changes: [change(5, 'jp_old')], nextBefore: null } },
     })
-    const older = async (name: string) => {
+    const older = async (name: string, pages = 'Pages') => {
       const card = await region(name)
-      await user.click(within(card.getByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+      await user.click(within(card.getByRole('navigation', { name: pages })).getByRole('button', { name: 'Older' }))
       return card
     }
     const user = renderApp('/merchant/refunds', { signedIn: true })
@@ -355,6 +355,31 @@ describe('the merchant console', () => {
 
     renderApp('/merchant/api-keys', { signedIn: true })
     expect(await (await region('Changes of the keys')).findByText(/jp_new/)).toBeInTheDocument()
-    expect(await (await older('Changes of the keys')).findByText(/jp_old/)).toBeInTheDocument()
+    expect(await (await older('Changes of the keys', 'Pages of the changes')).findByText(/jp_old/)).toBeInTheDocument()
+  })
+  test('pages the api keys newest first, apart from the changes of the keys', async () => {
+    const key = (keyId: number, prefix: string) => ({ keyId, prefix, scopes: ['READ'], createdAt: '2026-11-04T00:00:00Z', revokedAt: null })
+    serve({
+      'GET /api/payment/merchants/1/api-keys?size=50': { body: { keys: [key(9, 'jp_new')], nextBefore: 9 } },
+      'GET /api/payment/merchants/1/api-keys?size=50&before=9': { body: { keys: [key(8, 'jp_old')], nextBefore: null } },
+      'GET /api/payment/merchants/1/api-key-changes': { body: { changes: [], nextBefore: null } },
+    })
+    const user = renderApp('/merchant/api-keys', { signedIn: true })
+    const card = await region('API keys')
+    expect(await card.findByRole('rowheader', { name: 'jp_new...' })).toBeInTheDocument()
+    await user.click(within(card.getByRole('navigation', { name: 'Pages of the keys' })).getByRole('button', { name: 'Older' }))
+    expect(await card.findByRole('rowheader', { name: 'jp_old...' })).toBeInTheDocument()
+    expect(within(card.getByRole('navigation', { name: 'Pages of the keys' })).getByText('Page 2')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages of the changes' })).not.toBeInTheDocument()
+  })
+  test('an older page of the keys left empty does not say that the merchant has no keys', async () => {
+    serve({
+      'GET /api/payment/merchants/1/api-keys?size=50&before=4': { body: { keys: [], nextBefore: null } },
+      'GET /api/payment/merchants/1/api-key-changes': { body: { changes: [], nextBefore: null } },
+    })
+    renderApp('/merchant/api-keys?keysTrail=4', { signedIn: true })
+    const card = await region('API keys')
+    expect(await card.findByText('No key is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(card.queryByText('No keys yet.')).not.toBeInTheDocument()
   })
 })

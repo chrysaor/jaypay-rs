@@ -342,7 +342,12 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
   const { editMembers } = useAccess()
   const queryClient = useQueryClient()
   const [revoking, setRevoking] = useState<ApiKey | null>(null)
-  const keys = useQuery({ queryKey: ['api-keys', membershipId], queryFn: () => findApiKeys(membershipId) })
+  const trail = useTrail('keysTrail')
+  const keys = useQuery({
+    queryKey: ['api-keys', membershipId, trail.before],
+    queryFn: () => findApiKeys(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   const revoke = useMutation({
     mutationFn: revokeApiKey,
     onSuccess: () => {
@@ -357,8 +362,10 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
       <p className="muted">The merchant issues its keys in its console. Staff sees them by prefix and can revoke one.</p>
       {keys.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={keys.error} />
-      {keys.data?.length === 0 ? <p className="muted">No API key yet.</p> : null}
-      {keys.data?.length ? (
+      {keys.data?.keys.length === 0 ? (
+        <p className="muted">{trail.before === null ? 'No API key yet.' : 'No API key is left on this page. Newer pages may still hold some.'}</p>
+      ) : null}
+      {keys.data?.keys.length ? (
         <div className="table-scroll">
           <table>
             <thead>
@@ -371,7 +378,7 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
               </tr>
             </thead>
             <tbody>
-              {keys.data.map((key) => (
+              {keys.data.keys.map((key) => (
                 <tr key={key.keyId}>
                   <td>{shown(key)}</td>
                   <td>{key.scopes.join(', ')}</td>
@@ -396,6 +403,7 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
           </table>
         </div>
       ) : null}
+      <CursorPager trail={trail} nextBefore={keys.data?.nextBefore} busy={keys.isFetching} label="Pages of the API keys" />
       {revoking ? (
         <form
           className="stack"

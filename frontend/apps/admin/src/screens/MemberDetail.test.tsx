@@ -18,7 +18,7 @@ const membershipChangesRoute = 'GET /api/membership/memberships/1/changes'
 const accountChangesRoute = 'GET /api/banking/banking/account/1/changes'
 const keyChangesRoute = 'GET /api/payment/merchants/1/api-key-changes'
 
-const keysRoute = 'GET /api/payment/merchants/1/api-keys'
+const keysRoute = 'GET /api/payment/merchants/1/api-keys?size=50'
 const revokeKeyRoute = 'DELETE /api/payment/merchants/1/api-keys/4'
 
 const liveKey = { keyId: 4, prefix: 'jp_4a1b2c3d', scopes: ['CHECKOUT', 'READ'], createdAt: '2026-12-01T09:00:00.000Z', revokedAt: null }
@@ -31,7 +31,7 @@ const revokedKey = {
 }
 
 function merchantWithKeys(role: 'OPERATOR' | 'VIEWER', keys: object[]) {
-  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: keys } }
+  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: { keys, nextBefore: null } } }
 }
 
 function merchantChange(overrides: object) {
@@ -464,6 +464,31 @@ describe('member detail', () => {
     ])
   })
 
+  test('pages the API keys of a merchant newest first', async () => {
+    fakeRoutes({
+      ...merchantWithKeys('VIEWER', []),
+      [keysRoute]: { body: { keys: [liveKey], nextBefore: 4 } },
+      [`${keysRoute}&before=4`]: { body: { keys: [revokedKey], nextBefore: null } },
+    })
+    const user = userEvent.setup()
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    expect(await card.findByRole('cell', { name: 'jp_4a1b2c3d...' })).toBeInTheDocument()
+    await user.click(within(card.getByRole('navigation', { name: 'Pages of the API keys' })).getByRole('button', { name: 'Older' }))
+    expect(await card.findByRole('cell', { name: 'jp_9f8e7d6c...' })).toBeInTheDocument()
+    expect(card.queryByRole('cell', { name: 'jp_4a1b2c3d...' })).not.toBeInTheDocument()
+  })
+
+  test('an older page of the API keys left empty does not say that the merchant has no key', async () => {
+    fakeRoutes({ ...merchantWithKeys('VIEWER', []), [`${keysRoute}&before=4`]: { body: { keys: [], nextBefore: null } } })
+    renderApp('/members/1?keysTrail=4')
+
+    const card = await region('API keys')
+    expect(await card.findByText('No API key is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(card.queryByText('No API key yet.')).not.toBeInTheDocument()
+  })
+
   test('a viewer sees the API keys without a way to revoke one', async () => {
     fakeRoutes(merchantWithKeys('VIEWER', [liveKey]))
     renderApp('/members/1')
@@ -503,7 +528,7 @@ describe('member detail', () => {
     await user.selectOptions(form.getByLabelText('Reason code'), 'OTHER')
     await user.type(form.getByLabelText('Reason'), 'The merchant reported the key as leaked')
     await user.type(form.getByLabelText('Reference'), 'CASE-7')
-    routes[keysRoute] = { body: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }] }
+    routes[keysRoute] = { body: { keys: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }], nextBefore: null } }
     await user.click(form.getByRole('button', { name: 'Revoke the key' }))
 
     await waitFor(() => {

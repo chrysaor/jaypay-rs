@@ -91,6 +91,7 @@ const reconcileScheduleChangeSchema = z.object({
 })
 
 const payoutStopSchema = z.object({
+  stopId: z.number().nullable(),
   stopped: z.boolean(),
   stoppedAt: z.string().nullable(),
   reason: z.string().nullable(),
@@ -212,8 +213,11 @@ export function findPayoutStop() {
   return call('payment', '/settlement/payout-stop', payoutStopSchema)
 }
 
-export function findMerchantPayoutStops() {
-  return call('payment', '/settlement/payout-stop/merchants', z.array(payoutStopSchema))
+const merchantPayoutStopsSchema = z.object({ stops: z.array(payoutStopSchema), nextBefore: z.number().nullable() })
+
+export function findMerchantPayoutStops(before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
+  return call('payment', `/settlement/payout-stop/merchants?size=50${page}`, merchantPayoutStopsSchema)
 }
 
 export type StopPayouts = Evidence & { merchantId?: string }

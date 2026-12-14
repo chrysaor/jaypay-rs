@@ -116,8 +116,9 @@ function apiKeysPath(merchantId: string) {
   return `${merchantPath(merchantId)}/api-keys`
 }
 
-export function findApiKeys(merchantId: string) {
-  return call('payment', apiKeysPath(merchantId), z.array(apiKeySchema))
+export function findApiKeys(merchantId: string, before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
+  return call('payment', `${apiKeysPath(merchantId)}?size=50${page}`, z.object({ keys: z.array(apiKeySchema), nextBefore: z.number().nullable() }))
 }
 
 export function revokeApiKey({ merchantId, keyId, reasonCode, reason, reference }: ApiKeyRevocation) {

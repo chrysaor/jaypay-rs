@@ -135,3 +135,76 @@ async fn the_refunds_of_a_status_page_newest_first_from_a_cursor() {
     )
     .await;
 }
+
+async fn pages_newest_first_by(service: &Payment, list: &str, rows_under: &str, id: &str) {
+    let all = listed(service, &format!("{list}?size=50")).await;
+    let every = ids(&all[rows_under], id);
+    assert_eq!(every.len(), 3, "{all}");
+    assert!(every.is_sorted_by(|newer, older| newer > older), "{all}");
+    assert_eq!(all["nextBefore"], Value::Null, "{all}");
+    let first = listed(service, &format!("{list}?size=2")).await;
+    assert_eq!(ids(&first[rows_under], id), every[..2]);
+    assert_eq!(first["nextBefore"], every[1]);
+    let rest = listed(service, &format!("{list}?size=2&before={}", every[1])).await;
+    assert_eq!(ids(&rest[rows_under], id), every[2..]);
+    assert_eq!(rest["nextBefore"], Value::Null);
+    for wrong in ["size=0", "size=201", "before=0", "before=x"] {
+        let (status, body) = service.get(&format!("{list}?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_PAGE", "{wrong}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_keys_of_a_merchant_page_newest_first_and_without_a_page_are_the_list_before_paging() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    for _ in 0..3 {
+        let (status, issued) = service
+            .send(
+                service.by_staff(
+                    service
+                        .client()
+                        .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{issued}");
+    }
+    let list = format!("/merchants/{merchant}/api-keys");
+
+    pages_newest_first_by(&service, &list, "keys", "keyId").await;
+    let before_paging = listed(&service, &list).await;
+    let oldest_first = ids(&before_paging, "keyId");
+    assert_eq!(oldest_first.len(), 3, "{before_paging}");
+    assert!(oldest_first.is_sorted(), "{before_paging}");
+}
+
+#[tokio::test]
+async fn the_payout_stops_of_merchants_page_newest_first_and_without_a_page_are_the_list_before_paging()
+ {
+    let service = Payment::start().await;
+    execute(
+        &service,
+        "INSERT INTO payout_stop (stopped_at, reason, cause, merchant_id, stopped_by, reason_code) \
+         SELECT now(), 'Asked by the bank', 'STAFF', merchant, 'operator-kim', 'OTHER' \
+         FROM unnest(ARRAY[30, 10, 20]::bigint[]) AS merchant",
+    )
+    .await;
+
+    pages_newest_first_by(
+        &service,
+        "/settlement/payout-stop/merchants",
+        "stops",
+        "stopId",
+    )
+    .await;
+    let before_paging = listed(&service, "/settlement/payout-stop/merchants").await;
+    let merchants: Vec<&str> = before_paging
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stop| stop["merchantId"].as_str().unwrap())
+        .collect();
+    assert_eq!(merchants, ["10", "20", "30"], "{before_paging}");
+}

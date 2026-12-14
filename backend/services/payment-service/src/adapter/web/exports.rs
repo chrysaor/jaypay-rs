@@ -123,6 +123,7 @@ const MERCHANT_PAYOUT_STOPS: Export = Export {
     view: "payout-stop",
     list: "payout-stop-merchants",
     columns: &[
+        "stopId",
         "merchantId",
         "stopped",
         "cause",

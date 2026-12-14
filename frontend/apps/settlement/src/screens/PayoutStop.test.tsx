@@ -6,10 +6,11 @@ import { renderApp, signedInAs } from '../test/render'
 
 const stopRoute = 'GET /api/payment/settlement/payout-stop'
 const stopPayoutsRoute = 'POST /api/payment/settlement/payout-stop'
-const merchantStopsRoute = 'GET /api/payment/settlement/payout-stop/merchants'
+const merchantStopsRoute = 'GET /api/payment/settlement/payout-stop/merchants?size=50'
 const liftRoute = 'POST /api/payment/settlement/payout-stop/lift'
 
 const stopped = {
+  stopId: 1,
   stopped: true,
   stoppedAt: '2026-12-07T01:00:00.000Z',
   reason: 'the ledger does not reconcile: difference 50, unbalancedEntries 0, mismatchedWalletCount 0',
@@ -26,6 +27,7 @@ const stopped = {
 }
 
 const running = {
+  stopId: null,
   stopped: false,
   stoppedAt: null,
   reason: null,
@@ -42,6 +44,7 @@ const running = {
 }
 
 const merchantStop = {
+  stopId: 4,
   stopped: true,
   stoppedAt: '2026-12-07T03:00:00.000Z',
   reason: 'The merchant is under review',
@@ -62,7 +65,7 @@ describe('the payout stop', () => {
     fakeRoutes({
       ...signedInAs('settlement-viewer', ['risk']),
       [stopRoute]: { body: stopped },
-      [merchantStopsRoute]: { body: [{ ...merchantStop, merchantId: '10••••01' }] },
+      [merchantStopsRoute]: { body: { stops: [{ ...merchantStop, merchantId: '10••••01' }], nextBefore: null } },
     })
     renderApp('/payout-stop')
 
@@ -93,7 +96,7 @@ describe('the payout stop', () => {
           liftReference: 'CASE-36',
         },
       },
-      [merchantStopsRoute]: { body: [] },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
     })
     renderApp('/payout-stop')
 
@@ -113,7 +116,7 @@ describe('the payout stop', () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager', ['finance']),
       [stopRoute]: { body: stopped },
-      [merchantStopsRoute]: { body: [] },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
       [liftRoute]: {
         body: { ...stopped, stopped: false, liftedAt: '2026-12-07T02:00:00.000Z', liftedBy: 'jay', liftReason: 'The entry was fixed' },
       },
@@ -137,7 +140,7 @@ describe('the payout stop', () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager', ['risk']),
       [stopRoute]: { body: running },
-      [merchantStopsRoute]: { body: [] },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
       [stopPayoutsRoute]: { body: { ...merchantStop, merchantId: null } },
     })
     renderApp('/payout-stop')
@@ -166,7 +169,7 @@ describe('the payout stop', () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager', ['finance']),
       [stopRoute]: { body: running },
-      [merchantStopsRoute]: { body: [merchantStop] },
+      [merchantStopsRoute]: { body: { stops: [merchantStop], nextBefore: null } },
       [stopPayoutsRoute]: { body: merchantStop },
       [liftRoute]: { body: { ...merchantStop, stopped: false, liftedBy: 'jay', liftReason: 'Cleared' } },
     })
@@ -186,5 +189,32 @@ describe('the payout stop', () => {
     await user.click(within(merchants).getByRole('button', { name: 'Lift the stop of merchant 1009001' }))
     const lifted = received.find((request) => `${request.method} ${request.url}` === liftRoute)
     expect(jsonBody(lifted)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Cleared', merchantId: '1009001' })
+  })
+
+  test('pages the stopped merchants newest first', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: running },
+      [merchantStopsRoute]: { body: { stops: [{ ...merchantStop, stopId: 9, merchantId: '1009002' }], nextBefore: 9 } },
+      [`${merchantStopsRoute}&before=9`]: { body: { stops: [merchantStop], nextBefore: null } },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('row', { name: /1009002/ })).toBeInTheDocument()
+    await user.click(within(await screen.findByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /1009001/ })).toBeInTheDocument()
+    expect(received.some((request) => request.url.endsWith('&before=9'))).toBe(true)
+  })
+
+  test('an older page emptied by lifts does not say that no merchant is stopped', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: running },
+      [`${merchantStopsRoute}&before=4`]: { body: { stops: [], nextBefore: null } },
+    })
+    renderApp('/payout-stop?trail=4')
+    expect(await screen.findByText('No merchant on this page has its payouts stopped any more. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(screen.queryByText('No merchant has its payouts stopped.')).not.toBeInTheDocument()
   })
 })

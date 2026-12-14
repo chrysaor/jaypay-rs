@@ -263,8 +263,12 @@ export function resendDelivery(merchantId: string, deliveryId: number, change: C
   return call('payment', `${merchantPath(merchantId)}/webhook-deliveries/${String(deliveryId)}/resend`, z.unknown(), postJson(change))
 }
 
-export function findKeys(merchantId: string) {
-  return call('payment', `${merchantPath(merchantId)}/api-keys`, z.array(keySchema))
+export function findKeys(merchantId: string, page: PageAsked) {
+  return call(
+    'payment',
+    `${merchantPath(merchantId)}/api-keys${query({ size: 50, before: page.before })}`,
+    z.object({ keys: z.array(keySchema), nextBefore: z.number().nullable() }),
+  )
 }
 
 export function issueKey(merchantId: string, scopes: readonly string[]) {

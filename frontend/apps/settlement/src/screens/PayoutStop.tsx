@@ -1,6 +1,8 @@
+import { CursorPager } from '@jaypay/ui/CursorPager'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   findMerchantPayoutStops,
@@ -141,14 +143,25 @@ function LiftMerchant({ merchantId }: { merchantId: string }) {
 function MerchantStops() {
   const { acts } = useAccess()
   const memberId = useMemberId()
-  const stops = useQuery({ queryKey: ['payout-stop-merchants'], queryFn: findMerchantPayoutStops })
-  const rows = (stops.data ?? []).filter((stop): stop is Stop & { merchantId: string } => stop.merchantId !== null)
+  const trail = useTrail()
+  const stops = useQuery({
+    queryKey: ['payout-stop-merchants', trail.before],
+    queryFn: () => findMerchantPayoutStops(trail.before),
+    placeholderData: keepPreviousData,
+  })
+  const rows = (stops.data?.stops ?? []).filter((stop): stop is Stop & { merchantId: string } => stop.merchantId !== null)
   return (
     <section className="stack">
       <h2>Merchants whose payouts are stopped</h2>
       <ExportMenu what="the stopped merchants" path={exportPaths.merchantPayoutStops} />
       <ErrorNotice error={stops.error} />
-      {stops.data?.length === 0 ? <p className="empty">No merchant has its payouts stopped.</p> : null}
+      {stops.data?.stops.length === 0 ? (
+        <p className="empty">
+          {trail.before === null
+            ? 'No merchant has its payouts stopped.'
+            : 'No merchant on this page has its payouts stopped any more. Newer pages may still hold some.'}
+        </p>
+      ) : null}
       {rows.length > 0 ? (
         <table aria-label="Merchants whose payouts are stopped">
           <thead>
@@ -164,7 +177,7 @@ function MerchantStops() {
           </thead>
           <tbody>
             {rows.map((stop) => (
-              <tr key={stop.merchantId}>
+              <tr key={stop.stopId ?? stop.merchantId}>
                 <td>{memberId(stop.merchantId)}</td>
                 <td>{stop.stoppedAt === null ? '-' : formatDateTime(stop.stoppedAt)}</td>
                 <td>{stop.stoppedBy ?? '-'}</td>
@@ -181,6 +194,7 @@ function MerchantStops() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={stops.data?.nextBefore} busy={stops.isFetching} />
     </section>
   )
 }
