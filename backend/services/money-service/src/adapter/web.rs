@@ -1,8 +1,5 @@
 use jaypay_common::instant::text;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{sync::Arc, time::SystemTime};
 use time::OffsetDateTime;
 
 use axum::{
@@ -84,6 +81,9 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/top-ups/{membershipId}", get(top_ups))
         .route("/money/reviews", get(reviews))
         .route("/money/late-work", get(late_work))
+        .route("/money/late-work/deadlines", get(late_deadlines))
+        .route("/money/late-work/messages", get(late_messages))
+        .route("/money/late-work/set-aside", get(set_aside_messages))
         .route(
             "/money/late-work/deadlines/{deadlineId}/run-again",
             post(run_deadline_again),
@@ -1009,7 +1009,7 @@ impl From<SetAsideMessage> for SetAsideDetail {
             membership_id: message.membership_id,
             attempts: message.attempts,
             last_error: message.last_error,
-            set_aside_at: ago(message.set_aside),
+            set_aside_at: text(message.since),
             age_seconds: message.set_aside.as_secs(),
         }
     }
@@ -1023,11 +1023,6 @@ struct LateWorkDetail {
     set_aside: Vec<SetAsideDetail>,
 }
 
-fn ago(age: Duration) -> String {
-    let now = SystemTime::now();
-    instant(now.checked_sub(age).unwrap_or(now))
-}
-
 impl From<LateDeadline> for LateDeadlineDetail {
     fn from(deadline: LateDeadline) -> Self {
         Self {
@@ -1036,7 +1031,7 @@ impl From<LateDeadline> for LateDeadlineDetail {
             kind: deadline.kind,
             attempts: deadline.attempts,
             last_error: deadline.last_error,
-            due_at: ago(deadline.late),
+            due_at: text(deadline.since),
             age_seconds: deadline.late.as_secs(),
             failed: deadline.failed,
         }
@@ -1051,7 +1046,7 @@ impl From<LateMessage> for LateMessageDetail {
             kind: message.kind,
             attempts: message.attempts,
             last_error: message.last_error,
-            published_at: ago(message.waited),
+            published_at: text(message.since),
             age_seconds: message.waited.as_secs(),
         }
     }
@@ -1070,6 +1065,83 @@ impl From<LateWork> for LateWorkDetail {
 async fn late_work(State(money): Service, uri: Uri) -> Response {
     let answer = async { Ok(LateWorkDetail::from(money.late_work().await?)) };
     answered(uri.path(), answer.await)
+}
+
+fn late_mark(since: OffsetDateTime, id: &str) -> Mark<Uuid> {
+    Mark {
+        since,
+        id: Uuid::parse_str(id).unwrap_or_default(),
+    }
+}
+
+async fn late_queue<T, D, Load>(
+    pairs: &[(String, String)],
+    uri: &Uri,
+    field: &str,
+    mark: impl Fn(&T) -> Mark<Uuid>,
+    load: impl FnOnce(Option<(OffsetDateTime, Uuid)>, i64) -> Load,
+) -> Response
+where
+    D: Serialize + From<T>,
+    Load: Future<Output = Result<(Vec<T>, i64), StoreFailed>>,
+{
+    let page: QueuePage<Uuid> = match QueuePage::asked(pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    let answer = async {
+        let (found, total) = load(after, page.one_more()).await?;
+        let queued = page.cut(found, mark);
+        let rows: Vec<D> = queued.items.into_iter().map(D::from).collect();
+        Ok(json!({ field: rows, "nextAfter": queued.next_after, "total": total }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn late_deadlines(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, LateDeadlineDetail, _>(
+        &pairs,
+        &uri,
+        "deadlines",
+        |deadline: &LateDeadline| late_mark(deadline.since, &deadline.deadline_id),
+        |after, limit| money.late_deadlines(after, limit),
+    )
+    .await
+}
+
+async fn late_messages(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, LateMessageDetail, _>(
+        &pairs,
+        &uri,
+        "messages",
+        |message: &LateMessage| late_mark(message.since, &message.message_id),
+        |after, limit| money.late_messages(after, limit),
+    )
+    .await
+}
+
+async fn set_aside_messages(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, SetAsideDetail, _>(
+        &pairs,
+        &uri,
+        "setAside",
+        |message: &SetAsideMessage| late_mark(message.since, &message.message_id),
+        |after, limit| money.set_aside_messages(after, limit),
+    )
+    .await
 }
 
 #[derive(Serialize)]

@@ -4,6 +4,17 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
+type LateRows = { deadlines: object[]; messages: object[]; setAside: object[] }
+
+function lateRoutes({ deadlines, messages, setAside }: LateRows) {
+  const queue = (field: string, rows: object[]) => ({ body: { [field]: rows, nextAfter: null, total: rows.length } })
+  return {
+    'GET /api/money/money/late-work/deadlines?size=50': queue('deadlines', deadlines),
+    'GET /api/money/money/late-work/messages?size=50': queue('messages', messages),
+    'GET /api/money/money/late-work/set-aside?size=50': queue('setAside', setAside),
+  }
+}
+
 function queued<T>(reviews: T[]) {
   return { reviews, nextAfter: null, total: reviews.length }
 }
@@ -12,7 +23,6 @@ const topUpsRoute = 'GET /api/money/money/reviews?size=50'
 const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
-const lateRoute = 'GET /api/money/money/late-work'
 const pendingRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
@@ -21,7 +31,7 @@ const nothingWaits = {
   [directRoute]: { body: [] },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
-  [lateRoute]: { body: { deadlines: [], messages: [], setAside: [] } },
+  ...lateRoutes({ deadlines: [], messages: [], setAside: [] }),
   [pendingRoute]: { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
@@ -83,8 +93,7 @@ const everySource = {
       },
     ]),
   },
-  [lateRoute]: {
-    body: {
+  ...lateRoutes({
       deadlines: [
         {
           deadlineId: '0b0e7c7e-6f0a-4a43-9d39-1d6b0c1f2a11',
@@ -99,8 +108,7 @@ const everySource = {
       ],
       messages: [],
       setAside: [],
-    },
-  },
+    }),
   [pendingRoute]: {
     body: {
       pendingAccounts: [{ membershipId: '12', name: 'Park', pendingSince: '2026-12-06T03:00:00.000Z', checks: 5, givenUp: true }],
@@ -171,7 +179,7 @@ describe('waiting work', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
 
     await waitFor(() => {
-      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2, 2])
+      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2, 2, 2, 2])
     })
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   })
