@@ -82,11 +82,34 @@ describe('the merchant console', () => {
     expect(await screen.findByRole('heading', { name: 'Merchant console' })).toBeInTheDocument()
   })
 
+  test('opens in a console shell with its menu on the left and a way back to the wallet', async () => {
+    serve({ 'GET /api/payment/merchants/1/statement': { body: statement } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const menu = await screen.findByRole('navigation', { name: 'Merchant menu' })
+    expect(within(menu).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'Overview',
+      'Payments and payouts',
+      'Statement',
+      'Refunds',
+      'Webhooks',
+      'API keys',
+    ])
+    expect(menu.closest('aside')).not.toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Main menu' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    await user.click(within(menu).getByRole('link', { name: 'Statement' }))
+    expect(await region('Statement')).toBeTruthy()
+    await user.click(screen.getByRole('link', { name: 'Back to wallet' }))
+    expect(await screen.findByRole('heading', { name: 'Wallet' })).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Main menu' })).toBeInTheDocument()
+  })
+
   test('tells a member that is not a merchant so', async () => {
     serve({ 'GET /api/payment/merchants/1': { status: 404, body: { error: 'MERCHANT_NOT_FOUND', message: 'No merchant.' } } }, false)
     renderApp('/merchant', { signedIn: true })
     expect(await region('Not a merchant')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: 'Merchant' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Merchant menu' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to wallet' })).toBeInTheDocument()
   })
 
   test('shows the summary against the period before, and the statistics as a chart and as a table with the same numbers', async () => {
