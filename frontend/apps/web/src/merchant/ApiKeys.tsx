@@ -17,7 +17,12 @@ const scopeText: Record<(typeof keyScopes)[number], string> = {
 export function ApiKeys() {
   const merchantId = useMerchant()
   const queryClient = useQueryClient()
-  const keys = useQuery({ queryKey: ['api-keys', merchantId], queryFn: () => findKeys(merchantId) })
+  const keysTrail = useTrail('keysTrail')
+  const keys = useQuery({
+    queryKey: ['api-keys', merchantId, keysTrail.before],
+    queryFn: () => findKeys(merchantId, { before: keysTrail.before }),
+    placeholderData: keepPreviousData,
+  })
   const trail = useTrail()
   const changes = useQuery({
     queryKey: ['api-key-changes', merchantId, trail.before],
@@ -76,7 +81,7 @@ export function ApiKeys() {
               </tr>
             </thead>
             <tbody>
-              {keys.data.map((key) => (
+              {keys.data.keys.map((key) => (
                 <tr key={key.keyId}>
                   <th scope="row">{key.prefix}...</th>
                   <td>{key.scopes.join(', ')}</td>
@@ -94,7 +99,10 @@ export function ApiKeys() {
             </tbody>
           </table>
         ) : null}
-        {keys.data?.length === 0 ? <p className="muted">No keys yet.</p> : null}
+        {keys.data?.keys.length === 0 ? (
+          <p className="muted">{keysTrail.before === null ? 'No keys yet.' : 'No key is left on this page. Newer pages may still hold some.'}</p>
+        ) : null}
+        <CursorPager trail={keysTrail} nextBefore={keys.data?.nextBefore} busy={keys.isFetching} label="Pages of the keys" />
       </Card>
       <Card title="Changes of the keys">
         <ErrorNotice error={changes.error} />
@@ -105,7 +113,7 @@ export function ApiKeys() {
             </li>
           ))}
         </ul>
-        <CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} />
+        <CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the changes" />
       </Card>
     </>
   )

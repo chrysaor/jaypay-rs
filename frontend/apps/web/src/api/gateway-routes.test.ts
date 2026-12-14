@@ -54,7 +54,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   rotateSigningSecret: () => merchant.rotateSigningSecret('1', 3, change),
   findDeliveries: () => merchant.findDeliveries('1', {}),
   resendDelivery: () => merchant.resendDelivery('1', 4, change),
-  findKeys: () => merchant.findKeys('1'),
+  findKeys: () => merchant.findKeys('1', { before: null }),
   issueKey: () => merchant.issueKey('1', ['READ']),
   revokeKey: () => merchant.revokeKey('1', 5),
   findKeyChanges: () => merchant.findKeyChanges('1', {}),
