@@ -692,33 +692,34 @@ def picture_problems(text, document, link, description):
         f"{document}: the text of {link} differs from its description, which scripts/verify/check-docs.py draws:\n{description}"]
 
 
-def check_readme(root, m, descriptions):
-    text = read(os.path.join(root, "README.md"))
-    alt_problems = picture_problems(text, "README.md", f"{DIAGRAM_DIR}/{OVERVIEW}", descriptions[OVERVIEW])
-    alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+def check_system_reference(root, m, descriptions):
+    text = read(os.path.join(root, ARCHITECTURE_DOC))
+    alt_problems = picture_problems(text, ARCHITECTURE_DOC, f"{os.path.basename(DIAGRAM_DIR)}/{OVERVIEW}", descriptions[OVERVIEW])
+    alt_problems += picture_problems(text, ARCHITECTURE_DOC,
                                      f"{os.path.basename(DIAGRAM_DIR)}/{REQUEST_PATH}", descriptions[REQUEST_PATH])
     if KAFKA in descriptions:
-        alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+        alt_problems += picture_problems(text, ARCHITECTURE_DOC,
                                          f"{os.path.basename(DIAGRAM_DIR)}/{KAFKA}", descriptions[KAFKA])
     header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
     if not header:
-        return alt_problems + ["README.md: no table that starts with | Service |"]
+        return alt_problems + [f"{ARCHITECTURE_DOC}: no table that starts with | Service |"]
     columns = [c.strip() for c in header.group(1).split("|")]
     if "Host port" not in columns:
-        return alt_problems + ["README.md: the Service table has no Host port column"]
+        return alt_problems + [f"{ARCHITECTURE_DOC}: the Service table has no Host port column"]
     index = columns.index("Host port")
     rows = table_rows(text[header.start():])
     problems = alt_problems
     for name in m["services"] + m["sites"] + m["edge"]:
-        row = rows.get(f"[{name}](docs/services.md#{name})") or rows.get(name)
+        row = rows.get(f"[{name}](services.md#{name})") or rows.get(name)
         if row is None:
-            problems.append(f"README.md: the Service table has no row {name}")
+            problems.append(f"{ARCHITECTURE_DOC}: the Service table has no row {name}")
         elif row[index] != expected_port(m["info"][name]["port"]):
-            problems.append(f"README.md: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
+            problems.append(f"{ARCHITECTURE_DOC}: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
     return problems
 
 
 MEMORY_UNITS = {"m": 1, "g": 1024}
+STACK_DOC = os.path.join("infra", "docker", "README.md")
 MEMORY_SENTENCE = re.compile(r"The (\d+) containers of the stack have memory limits that add up to ([\d,]+) MiB")
 
 
@@ -728,11 +729,11 @@ def check_memory_of_the_stack(root):
     if without:
         return [f"infra/docker/compose.yaml: {name} has no mem_limit" for name in without]
     total = sum(int(entry["mem_limit"][:-1]) * MEMORY_UNITS[entry["mem_limit"][-1]] for entry in containers.values())
-    said = MEMORY_SENTENCE.search(read(os.path.join(root, "README.md")))
+    said = MEMORY_SENTENCE.search(read(os.path.join(root, STACK_DOC)))
     if not said:
-        return ["README.md: no sentence says how many containers the stack has and what their memory limits add up to"]
+        return [f"{STACK_DOC}: no sentence says how many containers the stack has and what their memory limits add up to"]
     if (int(said.group(1)), int(said.group(2).replace(",", ""))) != (len(containers), total):
-        return [f"README.md: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
+        return [f"{STACK_DOC}: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
     return []
 
 
@@ -970,14 +971,14 @@ def main():
         if name not in known:
             problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/verify/check-docs.py")
     problems += check_services_doc(root, m)
-    problems += check_readme(root, m, descriptions)
+    problems += check_system_reference(root, m, descriptions)
     problems += check_memory_of_the_stack(root)
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)
     problems += check_error_codes(root)
     problems += check_cluster_state(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources")
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the Service table of the system reference, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,16 @@ Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v`
 
 `postgres/initdb.d/01-databases.sql` creates one database per service and the `keycloak` database when the `jaypay_postgres-18-data` volume is new. PostgreSQL runs that directory only on an empty volume, so `postgres/create-databases.sh` runs as the `post_start` hook of the container on every start, waits for the server and creates any database from `01-databases.sql` that the volume lacks. An existing volume therefore gains the `keycloak` database on the next `make up`. The PostgreSQL healthcheck connects to `keycloak`, so Keycloak starts only after that database exists. The `auth` database of earlier versions stays in an old volume unused.
 
+## Resources
+
+| Docker gets | What runs |
+| --- | --- |
+| 10 GiB of memory | The stack of `make up` |
+| 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
+| 6 CPUs, 16 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
+
+The 31 containers of the stack have memory limits that add up to 7,360 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
+
 ## Container privileges
 
 Every container runs as a numeric non-root user, drops every Linux capability, sets `no-new-privileges` and, except Keycloak, has a read-only root file system. The one exception is `otel-collector`, which runs as `0:0` to read the Docker log files, with no capability, a read-only root file system, `/var/lib/docker/containers` mounted read-only and its own volume, see [docs/observability.md](../../docs/observability.md#the-collector-reads-the-stdout-of-a-rust-service). A container writes only to its named volume and to the `tmpfs` mounts that `compose.yaml` lists for it, which the local cluster mirrors as `emptyDir` volumes. `make verify` fails when a published port binds to another address than `127.0.0.1`, when a container lacks one of these settings, or when the cluster runs a container with another user, root file system or set of scratch paths than Compose. The Collector is the one container whose user may differ.
