@@ -18,4 +18,4 @@ The setup fits inside 10 seconds on a laptop and on a quiet runner, where the te
 
 ## What changed so it is caught next time
 
-No other test of the backend writes more than a few thousand rows in its setup. A test that fills a table with that much data writes it with `sql_without_time_limit` or a transaction of its own that sets `statement_timeout`, so the limit of the service only bounds what the test is about.
+One other test of the backend writes as much in its setup: the export above the row limit in `payment-service/tests/exports.rs` writes 50,000 rows, and it now writes them without the limit too. The next largest writes 5,000. A test that fills a table with that much data writes it with `sql_without_time_limit` or a transaction of its own that sets `statement_timeout`, so the limit of the service only bounds what the test is about.
