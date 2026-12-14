@@ -1,13 +1,14 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
-const moneyRoute = 'GET /api/money-query/money/query/parked-records'
-const flowRoute = 'GET /api/event-flow/flows/parked-records'
-const nothing = { body: { count: 0, records: [] } }
+const moneyRoute = 'GET /api/money-query/money/query/parked-records?size=50'
+const flowRoute = 'GET /api/event-flow/flows/parked-records?size=50'
+const nothing = { body: { records: [], nextAfter: null, total: 0 } }
 const oneParked = {
-  count: 1,
+  nextAfter: null,
+  total: 1,
   records: [
     {
       topic: 'jaypay.wallet.recharged',
@@ -82,5 +83,29 @@ describe('parked records', () => {
     await screen.findByRole('status')
     const sent = requests.find((r) => r.url.endsWith('/close'))
     expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'Not a recharge' })
+  })
+
+  test('each reader pages its parked records oldest first with its own mark', async () => {
+    const later = { ...oneParked.records[0], offset: 42 }
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [moneyRoute]: { body: { ...oneParked, nextAfter: 'mark-41', total: 2 } },
+      [`${moneyRoute}&after=mark-41`]: { body: { records: [later], nextAfter: null, total: 2 } },
+      [flowRoute]: nothing,
+    })
+    const user = renderApp('/parked-records')
+
+    const pages = await screen.findByRole('navigation', { name: 'Pages of the records money-query-service parked' })
+    expect(screen.getByText(/2 records of money-query-service are parked/)).toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByRole('cell', { name: '42' })).toBeInTheDocument()
+    expect(screen.queryByRole('cell', { name: '41' })).not.toBeInTheDocument()
+    expect(within(pages).getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(screen.queryByRole('navigation', { name: 'Pages of the records event-flow-service parked' })).not.toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+
+    expect(await screen.findByRole('cell', { name: '41' })).toBeInTheDocument()
+    expect(requests.map((r) => r.url)).toContain('/api/money-query/money/query/parked-records?size=50&after=mark-41')
   })
 })

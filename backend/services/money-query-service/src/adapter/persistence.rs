@@ -226,7 +226,11 @@ impl RegionTotals for PgRegionTotals {
         Ok(())
     }
 
-    async fn waiting(&self, at_most: i64) -> Result<WaitingList, StoreFailed> {
+    async fn waiting(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        at_most: i64,
+    ) -> Result<WaitingList, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM recharge_waiting_for_address WHERE added_at IS NULL AND closed_at IS NULL",
@@ -237,8 +241,12 @@ impl RegionTotals for PgRegionTotals {
         let rows: Vec<WaitingRow> = sqlx::query_as(
             "SELECT message_id, recharging_request_id, membership_id, amount, recharged_at, reason, \
              waiting_since, tries, tried_at FROM recharge_waiting_for_address \
-             WHERE added_at IS NULL AND closed_at IS NULL ORDER BY waiting_since, message_id LIMIT $1",
+             WHERE added_at IS NULL AND closed_at IS NULL \
+             AND ($1::timestamptz IS NULL OR (waiting_since, message_id) > ($1, $2)) \
+             ORDER BY waiting_since, message_id LIMIT $3",
         )
+        .bind(after.map(|(since, _)| since))
+        .bind(after.map(|(_, id)| id))
         .bind(at_most)
         .fetch_all(&mut *connection)
         .await

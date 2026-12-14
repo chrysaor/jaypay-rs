@@ -34,9 +34,21 @@ export const flowTypeSchema = z.enum(['RECHARGE', 'REMITTANCE', 'PAYMENT', 'SETT
 
 export type FlowType = z.output<typeof flowTypeSchema>
 
-export function findFlows(status: Outcome | null, flowType: FlowType | null) {
-  const query = new URLSearchParams({ ...(flowType ? { flowType } : {}), ...(status ? { status } : {}) }).toString()
-  return call('event-flow', query ? `/flows?${query}` : '/flows', z.array(flowSchema))
+export const flowPageSchema = z.object({ flows: z.array(flowSchema), nextBefore: z.string().nullable() })
+
+export const flowsPerPage = 20
+
+export type FlowsAsked = { status: Outcome | null; flowType: FlowType | null; q: string; before: string | null }
+
+export function findFlows({ status, flowType, q, before }: FlowsAsked) {
+  const query = new URLSearchParams({
+    size: String(flowsPerPage),
+    ...(flowType ? { flowType } : {}),
+    ...(status ? { status } : {}),
+    ...(q ? { q } : {}),
+    ...(before ? { before } : {}),
+  })
+  return call('event-flow', `/flows?${query.toString()}`, flowPageSchema)
 }
 
 export function findFlow(flowType: string, flowId: string) {
