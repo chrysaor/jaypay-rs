@@ -287,6 +287,42 @@ describe('history', () => {
     expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
   })
 
+  test('reads on by itself when every row of a page of a list has the time the page ends on', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      [topUpsRoute]: {
+        body: topUpPage(
+          [topUp({ requestId: 't-1', requestedAt: minutesBefore(3) }), topUp({ requestId: 't-2', requestedAt: minutesBefore(3) })],
+          'mark-2',
+        ),
+      },
+      [`${topUpsRoute}&before=mark-2`]: { body: topUpPage([topUp({ requestId: 't-3', amount: 7000, requestedAt: minutesBefore(3) })]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([]) },
+    })
+    renderApp('/history', { signedIn: true })
+
+    const history = await region('Your history')
+    await waitFor(() => {
+      expect(history.getAllByRole('listitem')).toHaveLength(3)
+    })
+    expect(history.queryByText(/Nothing has happened in your wallet yet/)).not.toBeInTheDocument()
+  })
+
+  test('a list that ends on a time that cannot be read still shows the rest of the history', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      ...names,
+      [topUpsRoute]: { body: topUpPage([topUp({ requestId: 't-1', requestedAt: 'not a time' })], 'mark-1') },
+      [remittancesRoute]: { body: remittancePage([remittance({ requestedAt: minutesBefore(2) })]) },
+      [paymentsRoute]: { body: paymentPage([]) },
+    })
+    renderApp('/history', { signedIn: true })
+
+    const history = await region('Your history')
+    expect(await history.findByText('Sent to Kim Minji')).toBeInTheDocument()
+  })
+
   test('names a member without a name by the member id', async () => {
     fakeRoutes({
       ...signedInRoutes,

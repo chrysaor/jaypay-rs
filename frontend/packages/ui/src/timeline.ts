@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export type Source<T> = {
   rows: readonly (readonly T[])[]
   more: boolean
   fetchMore: () => Promise<unknown>
   fetching: boolean
+  failed: boolean
 }
 
 export function historyQuery(before: string | null) {
@@ -20,7 +21,9 @@ export function timelinePages<T>(sources: readonly Pick<Source<T>, 'rows' | 'mor
       const taken = read[index] ?? 0
       if (taken >= source.rows.length && !source.more) return Number.NEGATIVE_INFINITY
       const oldest = source.rows.slice(0, taken).flat().at(-1)
-      return oldest === undefined ? Number.POSITIVE_INFINITY : at(oldest)
+      if (oldest === undefined) return Number.POSITIVE_INFINITY
+      const time = at(oldest)
+      return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time
     })
     const frontier = Math.max(Number.NEGATIVE_INFINITY, ...ends)
     if (frontier === Number.POSITIVE_INFINITY) return { pages, fetch: [] }
@@ -31,6 +34,7 @@ export function timelinePages<T>(sources: readonly Pick<Source<T>, 'rows' | 'mor
     if (rows.length > 0) pages.push(rows)
     if (frontier === Number.NEGATIVE_INFINITY) return { pages, fetch: [] }
     const older = ends.flatMap((end, index) => (end === frontier ? [index] : []))
+    if (older.length === 0) return { pages, fetch: [] }
     const unread = older.filter((index) => (read[index] ?? 0) >= (sources[index]?.rows.length ?? 0))
     if (unread.length > 0) return { pages, fetch: unread }
     for (const index of older) read[index] = (read[index] ?? 0) + 1
@@ -43,22 +47,27 @@ export function useTimeline<T>(sources: readonly Source<T>[], at: (row: T) => nu
   const { pages, fetch } = timelinePages(sources, at)
   const page = Math.max(1, Math.min(wanted, pages.length))
   const busy = sources.some((source) => source.fetching)
-  const olderLoaded = page < pages.length
+  const failed = sources.some((source) => source.failed)
+  const reading = wanted > pages.length && fetch.length > 0 && !failed
+  useEffect(() => {
+    if (!reading || busy) return
+    for (const index of fetch) void sources[index]?.fetchMore()
+  }, [reading, busy, fetch, sources])
   return {
     shown: pages[page - 1] ?? [],
     page,
-    busy,
+    busy: busy || reading,
     hasNewer: page > 1,
-    hasOlder: olderLoaded || fetch.length > 0,
+    hasOlder: page < pages.length || fetch.length > 0,
     newest: () => {
       setWanted(1)
     },
     newer: () => {
       setWanted(page - 1)
     },
-    older: async () => {
-      if (!olderLoaded) await Promise.all(fetch.flatMap((index) => sources[index]?.fetchMore() ?? []))
+    older: () => {
       setWanted(page + 1)
+      if (failed && page >= pages.length) for (const index of fetch) void sources[index]?.fetchMore()
     },
   }
 }

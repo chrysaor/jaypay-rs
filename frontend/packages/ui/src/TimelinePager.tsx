@@ -16,9 +16,7 @@ export function TimelinePager({ timeline, label }: Props) {
       <button
         type="button"
         disabled={!timeline.hasOlder || timeline.busy}
-        onClick={() => {
-          void timeline.older()
-        }}
+        onClick={timeline.older}
       >
         Older
       </button>

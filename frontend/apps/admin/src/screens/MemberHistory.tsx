@@ -150,6 +150,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
             more: topUps.hasNextPage,
             fetchMore: topUps.fetchNextPage,
             fetching: topUps.isFetchingNextPage,
+            failed: topUps.isFetchNextPageError,
           },
           {
             rows: (remittances.data?.pages ?? []).map((page) =>
@@ -158,12 +159,14 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
             more: remittances.hasNextPage,
             fetchMore: remittances.fetchNextPage,
             fetching: remittances.isFetchingNextPage,
+            failed: remittances.isFetchNextPageError,
           },
           {
             rows: (payments.data?.pages ?? []).map((page) => page.payments.map(paymentEntry)),
             more: payments.hasNextPage,
             fetchMore: payments.fetchNextPage,
             fetching: payments.isFetchingNextPage,
+            failed: payments.isFetchNextPageError,
           },
         ],
     timeOf,
@@ -177,7 +180,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
         <ErrorNotice key={index} error={source.error} />
       ))}
       {loading ? <p className="muted">Loading...</p> : null}
-      {!loading && !failed && entries.length === 0 ? <p className="empty">No top-ups, remittances or payments yet.</p> : null}
+      {!loading && !failed && !timeline.hasOlder && entries.length === 0 ? <p className="empty">No top-ups, remittances or payments yet.</p> : null}
       {!loading && entries.length > 0 ? (
         <div className="table-scroll">
           <table>

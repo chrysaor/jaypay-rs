@@ -176,6 +176,7 @@ export function History() {
             more: topUps.hasNextPage,
             fetchMore: topUps.fetchNextPage,
             fetching: topUps.isFetchingNextPage,
+            failed: topUps.isFetchNextPageError,
           },
           {
             rows: (remittances.data?.pages ?? []).map((page) =>
@@ -184,6 +185,7 @@ export function History() {
             more: remittances.hasNextPage,
             fetchMore: remittances.fetchNextPage,
             fetching: remittances.isFetchingNextPage,
+            failed: remittances.isFetchNextPageError,
           },
           {
             rows: (payments.data?.pages ?? []).map((page) =>
@@ -192,6 +194,7 @@ export function History() {
             more: payments.hasNextPage,
             fetchMore: payments.fetchNextPage,
             fetching: payments.isFetchingNextPage,
+            failed: payments.isFetchNextPageError,
           },
         ],
     timeOf,
@@ -228,7 +231,7 @@ export function History() {
         {sources.map((source, index) => (
           <ErrorNotice key={index} error={source.error} />
         ))}
-        {!loading && !unanswered && entries.length === 0 ? (
+        {!loading && !unanswered && !timeline.hasOlder && entries.length === 0 ? (
           <p className="muted">
             Nothing has happened in your wallet yet. <Link to="/">Add money</Link>, then send it or pay a merchant.
           </p>
