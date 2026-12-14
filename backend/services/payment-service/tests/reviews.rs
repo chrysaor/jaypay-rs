@@ -705,3 +705,56 @@ async fn the_payments_to_review_page_oldest_first_after_a_mark_and_a_request_wit
         assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
     }
 }
+
+#[tokio::test]
+async fn the_history_and_the_merchant_list_say_how_far_the_confirmation_of_a_payment_got() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(payer.clone()));
+    let (status, _) = service
+        .post(&payment(&request_id, &payer, &merchant, "3000"))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let confirmation = async |service: &Payment| {
+        let (status, history) = service.get(&format!("/payment/history/{payer}")).await;
+        assert_eq!(status, StatusCode::OK, "{history}");
+        let (status, received) = service
+            .get(&format!("/merchants/{merchant}/payments"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{received}");
+        let made = &history[0];
+        let paid = &received["payments"][0];
+        assert_eq!(
+            (&made["confirmation"], &made["sweepAttempts"]),
+            (&paid["confirmation"], &paid["sweepAttempts"]),
+            "{history} {received}"
+        );
+        (made["confirmation"].clone(), made["sweepAttempts"].clone())
+    };
+
+    assert_eq!(
+        confirmation(&service).await,
+        (json!("CONFIRMING"), json!(0))
+    );
+    service.sweep().await;
+    assert_eq!(confirmation(&service).await, (json!("RETRYING"), json!(1)));
+    service.sweep().await;
+    service.sweep().await;
+    assert_eq!(confirmation(&service).await, (json!("IN_REVIEW"), json!(3)));
+
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&payer));
+    let (status, paid) = service
+        .post(&payment(&request_id, &payer, &merchant, "3000"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!(paid["paymentStatus"], "PAID");
+    assert_eq!(paid["confirmation"], Value::Null, "{paid}");
+    assert_eq!(confirmation(&service).await, (Value::Null, json!(3)));
+}

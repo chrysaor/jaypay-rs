@@ -956,6 +956,8 @@ impl UnpaidPage {
 }
 
 pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
+    fn review_after_attempts(&self) -> i32;
+
     fn request(
         &self,
         requested: NewPayment,
@@ -2149,6 +2151,10 @@ where
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,
 {
+    fn review_after_attempts(&self) -> i32 {
+        self.sweep.attempts
+    }
+
     async fn request(&self, requested: NewPayment) -> Result<Payment, PaymentRefused> {
         let (payment, earlier) = match self.store.find_by_request_id(&requested.request_id).await? {
             Some(payment) => (payment, true),

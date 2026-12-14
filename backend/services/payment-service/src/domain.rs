@@ -878,6 +878,24 @@ pub struct Payment {
     pub refunded: Refunded,
     pub payout: Option<StartedPayout>,
     pub order_id: Option<OrderId>,
+    pub sweep_attempts: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation {
+    Confirming,
+    Retrying,
+    InReview,
+}
+
+impl Confirmation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirming => "CONFIRMING",
+            Self::Retrying => "RETRYING",
+            Self::InReview => "IN_REVIEW",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -907,6 +925,14 @@ pub struct Refunded {
 }
 
 impl Payment {
+    pub fn confirmation(&self, review_after_attempts: i32) -> Option<Confirmation> {
+        (self.status == PaymentStatus::Requested).then_some(match self.sweep_attempts {
+            0 => Confirmation::Confirming,
+            attempts if attempts < review_after_attempts => Confirmation::Retrying,
+            _ => Confirmation::InReview,
+        })
+    }
+
     pub fn refundable(&self) -> i64 {
         self.request.price.amount() - self.refunded.amount
     }
@@ -2753,6 +2779,7 @@ mod tests {
             refunded: Refunded::default(),
             payout: None,
             order_id: Some(session.order.order_id.clone()),
+            sweep_attempts: 0,
         }
     }
 
@@ -3268,6 +3295,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_requested_payment_is_confirming_then_retrying_then_in_review_and_a_concluded_one_has_no_confirmation()
+     {
+        let requested = |sweep_attempts| Payment {
+            status: PaymentStatus::Requested,
+            sweep_attempts,
+            ..paid_for(3000, 90, Refunded::default())
+        };
+        assert_eq!(
+            [0, 1, 4, 5, 6].map(|attempts| requested(attempts).confirmation(5)),
+            [
+                Some(Confirmation::Confirming),
+                Some(Confirmation::Retrying),
+                Some(Confirmation::Retrying),
+                Some(Confirmation::InReview),
+                Some(Confirmation::InReview),
+            ]
+        );
+        for status in [
+            PaymentStatus::Paid,
+            PaymentStatus::Failed,
+            PaymentStatus::Settled,
+        ] {
+            let concluded = Payment {
+                status,
+                sweep_attempts: 5,
+                ..paid_for(3000, 90, Refunded::default())
+            };
+            assert_eq!(concluded.confirmation(5), None);
+        }
+    }
+
     fn paid_for(price: i64, fee: i64, refunded: Refunded) -> Payment {
         Payment {
             id: 1,
@@ -3288,6 +3347,7 @@ mod tests {
             refunded,
             payout: None,
             order_id: None,
+            sweep_attempts: 0,
         }
     }
 

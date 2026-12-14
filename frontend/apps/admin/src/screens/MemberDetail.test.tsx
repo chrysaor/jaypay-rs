@@ -400,6 +400,42 @@ describe('member detail', () => {
     expect(topUp.getByRole('link', { name: 'top-up-1' })).toHaveAttribute('href', '/event-flow?flowType=RECHARGE&flowId=top-up-1')
   })
 
+  test('a payment not confirmed yet says how far its confirmation got', async () => {
+    const requested = (requestId: string, confirmation: string, sweepAttempts: number) => ({
+      paymentId: sweepAttempts + 20,
+      requestId,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'REQUESTED',
+      confirmation,
+      sweepAttempts,
+      approvedAt: null,
+      requestedAt: `2026-11-24T12:0${String(sweepAttempts)}:00.000Z`,
+    })
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [paymentsRoute]: {
+        body: paymentPage([requested('pay-in-review', 'IN_REVIEW', 5), requested('pay-retrying', 'RETRYING', 2), requested('pay-confirming', 'CONFIRMING', 0)]),
+      },
+    })
+    renderApp('/members/1')
+
+    const history = await region('History')
+    const outcomeOf = async (requestId: string) => {
+      const link = await history.findByRole('link', { name: requestId })
+      return within(link.closest('tr') as HTMLElement)
+    }
+    expect((await outcomeOf('pay-in-review')).getByText('In review after 5 attempts')).toBeInTheDocument()
+    expect((await outcomeOf('pay-retrying')).getByText('Retrying, 2 attempts')).toBeInTheDocument()
+    expect((await outcomeOf('pay-confirming')).getByText('Confirming')).toBeInTheDocument()
+  })
+
   test('a member without a wallet, a bank account or any history says so', async () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),

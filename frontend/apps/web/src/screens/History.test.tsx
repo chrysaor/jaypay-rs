@@ -130,6 +130,25 @@ describe('history', () => {
     await expectEntries(['Added money', 'Failed'], ['Sent to Kim Minji', 'Returned to your wallet'], ['Paid Jay Coffee', 'Declined'])
   })
 
+  test('tells a payment being confirmed from one that support checks', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      ...names,
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: {
+        body: paymentPage([
+          payment({ paymentId: 13, paymentStatus: 'REQUESTED', confirmation: 'IN_REVIEW', sweepAttempts: 5, approvedAt: null, requestedAt: '2026-11-24T10:03:00.000Z' }),
+          payment({ paymentId: 12, paymentStatus: 'REQUESTED', confirmation: 'RETRYING', sweepAttempts: 2, approvedAt: null, requestedAt: '2026-11-24T10:02:00.000Z' }),
+          payment({ paymentId: 11, paymentStatus: 'REQUESTED', confirmation: 'CONFIRMING', sweepAttempts: 0, approvedAt: null, requestedAt: '2026-11-24T10:01:00.000Z' }),
+        ]),
+      },
+    })
+    renderApp('/history', { signedIn: true })
+
+    await expectEntries(['Paid Jay Coffee', 'Being checked by support'], ['Paid Jay Coffee', 'Being confirmed'], ['Paid Jay Coffee', 'Being confirmed'])
+  })
+
   test('says that support settled a remittance whose refund the ledger refused', async () => {
     fakeRoutes({
       ...signedInRoutes,

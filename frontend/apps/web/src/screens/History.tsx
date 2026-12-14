@@ -48,6 +48,18 @@ const paymentOutcomes: Record<MadePayment['paymentStatus'], Outcome> = {
   FAILED: declined,
 }
 
+const beingConfirmed: Outcome = { label: 'Being confirmed', tone: 'warn', moved: true }
+
+const confirmationOutcomes: Record<NonNullable<MadePayment['confirmation']>, Outcome> = {
+  CONFIRMING: beingConfirmed,
+  RETRYING: beingConfirmed,
+  IN_REVIEW: { label: 'Being checked by support', tone: 'warn', moved: true },
+}
+
+function paymentOutcome(payment: MadePayment): Outcome {
+  return payment.confirmation ? confirmationOutcomes[payment.confirmation] : paymentOutcomes[payment.paymentStatus]
+}
+
 type Entry = { key: string; at: string | number; title: string; amount: number; incoming: boolean; outcome: Outcome }
 
 type Activity =
@@ -92,7 +104,7 @@ function paymentEntry(payment: MadePayment, merchantOf: NameOf): Entry {
     title: `Paid ${merchantOf(payment.franchiseId)}`,
     amount: payment.requestPrice,
     incoming: false,
-    outcome: paymentOutcomes[payment.paymentStatus],
+    outcome: paymentOutcome(payment),
   }
 }
 
