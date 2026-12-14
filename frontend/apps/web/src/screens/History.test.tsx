@@ -174,6 +174,33 @@ describe('history', () => {
     expect(await history.findByText('Paid Jay Coffee')).toBeInTheDocument()
   })
 
+  test('asks for the names of more than 200 merchants 200 at a time', async () => {
+    const merchantIds = Array.from({ length: 201 }, (_, index) => String(1000 + index))
+    const named = (ids: string[]) => ({
+      body: { merchants: ids.map((id) => ({ membershipId: id, name: `Shop ${id}`, corp: true })), nextBefore: null },
+    })
+    const requests = fakeRoutes({
+      ...signedInRoutes,
+      [`${merchantsRoute}?ids=${merchantIds.slice(0, 200).join(',')}`]: named(merchantIds.slice(0, 200)),
+      [`${merchantsRoute}?ids=${merchantIds.slice(200).join(',')}`]: named(merchantIds.slice(200)),
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: {
+        body: paymentPage(
+          merchantIds.map((id, index) =>
+            payment({ paymentId: index + 1, requestId: `r-${id}`, franchiseId: id, requestedAt: minutesBefore(index) }),
+          ),
+        ),
+      },
+    })
+    renderApp('/history', { signedIn: true })
+
+    const history = await region('Your history')
+    expect(await history.findByText('Paid Shop 1000')).toBeInTheDocument()
+    expect(await history.findByText('Paid Shop 1200')).toBeInTheDocument()
+    expect(nameRequests(requests).filter((url) => url.includes('/merchants?'))).toHaveLength(2)
+  })
+
   test('money that did not move shows its amount without a sign', async () => {
     fakeRoutes({
       ...signedInRoutes,

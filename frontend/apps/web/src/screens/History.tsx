@@ -95,6 +95,16 @@ function paymentEntry(payment: MadePayment, merchantOf: NameOf): Entry {
   }
 }
 
+const merchantsAskedAtOnce = 200
+
+async function findMerchantsOf(ids: readonly string[]) {
+  const batches = Array.from({ length: Math.ceil(ids.length / merchantsAskedAtOnce) }, (_, index) =>
+    ids.slice(index * merchantsAskedAtOnce, (index + 1) * merchantsAskedAtOnce),
+  )
+  const found = await Promise.all(batches.map((batch) => findMerchantsWith(batch)))
+  return found.flatMap((answer) => answer.merchants)
+}
+
 function timeOf(activity: Activity) {
   return new Date(activity.at).getTime()
 }
@@ -192,11 +202,11 @@ export function History() {
   ].toSorted((one, other) => Number(one) - Number(other))
   const merchants = useQuery({
     queryKey: ['merchants', 'with', shownMerchants],
-    queryFn: () => findMerchantsWith(shownMerchants),
+    queryFn: () => findMerchantsOf(shownMerchants),
     enabled: shownMerchants.length > 0,
   })
   const merchantOf = (franchiseId: string) =>
-    merchants.data?.merchants.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
+    merchants.data?.find((merchant) => merchant.membershipId === franchiseId)?.name ?? `member ${franchiseId}`
   const entries = activities.map((activity) => {
     switch (activity.kind) {
       case 'top-up':
