@@ -324,12 +324,23 @@ def network_policies(root, rendered_dir, write):
     return problems
 
 
+def env_namespace(root, env):
+    return re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
+
+
 def admission_policies(root, rendered_dir):
     problems, owners = [], {}
+    for env in admission_policy.REFUSING_ENVS:
+        namespace = env_namespace(root, env)
+        rendered = os.path.join(rendered_dir, f"environment-repository-{env}.json")
+        manifests = network_policy.load(rendered) if os.path.isfile(rendered) else []
+        problems += [f"{env} of the environment repository: {problem}"
+                     for problem in admission_policy.problems(namespace, manifests) + admission_policy.action_problems(namespace, manifests, "Deny")]
     for env in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
         manifests = network_policy.load(os.path.join(rendered_dir, f"{env}.json"))
-        namespace = re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
+        namespace = env_namespace(root, env)
         problems += [f"{env}: {problem}" for problem in admission_policy.problems(namespace, manifests)]
+        problems += [f"{env}: {problem}, and the local cluster runs the values of this repository" for problem in admission_policy.action_problems(namespace, manifests, "Warn")]
         for kind in (admission_policy.POLICY, admission_policy.BINDING):
             for name in admission_policy.named(manifests, kind):
                 if owners.setdefault((kind, name), env) != env:
@@ -595,7 +606,7 @@ def main():
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
-    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, every environment binds the three pod rules to its namespace, the image policies check the provenance of the images of this repository, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
+    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, every environment binds the three pod rules to its namespace, warns in this repository and refuses in the environment repository, the image policies check the provenance of the images of this repository, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
 
 
 if __name__ == "__main__":

@@ -575,6 +575,14 @@ dir=$(copy_repo charts-admission-deny-and-warn)
 perl -pi -e 's/^validationActions: .*/validationActions: [Deny, Warn]/' "$dir/deploy/envs/local/admission-policy.yaml"
 expect_later charts fail "$dir" "validationActions"
 
+dir=$(copy_repo charts-admission-local-refuses)
+perl -pi -e 's/^validationActions: .*/validationActions: [Deny, Audit]/' "$dir/deploy/envs/local/admission-policy.yaml"
+expect_later charts fail "$dir" "local: the binding jaypay-local-pinned-image has the actions .*, not Warn"
+
+dir=$(copy_repo charts-admission-environment-repository-warns)
+perl -pi -e 's/^REFUSAL = .*/REFUSAL = "validationActions: [Warn, Audit]"/' "$dir/scripts/release/promotion.py"
+expect_later charts fail "$dir" "dev of the environment repository: the binding jaypay-dev-pinned-image has the actions .*, not Deny"
+
 dir=$(copy_repo charts-admission-ephemeral)
 perl -pi -e 's/resources: \[pods, pods\/ephemeralcontainers\]/resources: [pods]/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
 expect_later charts fail "$dir" "the policy jaypay-local-pinned-image must match the creation and the update of pods and pods/ephemeralcontainers"

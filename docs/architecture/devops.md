@@ -40,6 +40,7 @@ Current.
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image. The tag refuses a candidate without one, and `make deploy-dev` and `make promote-prod` a digest without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
 | The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
+| The cluster refuses a pod that breaks a pod rule | Implemented | `make deploy-dev` and `make promote-prod` write the refusal next to the digests in the environment repository, and the local cluster warns, [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
 | A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
@@ -51,7 +52,6 @@ Current.
 
 - The environment repository holds the Argo CD configuration, and the charts go out by version, [#194](https://github.com/chrysaor/jaypay-rs/issues/194).
 - A release candidate is published in half the time: one run of the gate and images built once, [#396](https://github.com/chrysaor/jaypay-rs/issues/396).
-- The environments on AWS refuse a pod that breaks a rule, [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
 - Proposed, not decided: a candidate opens the deployment pull request for `dev` by itself, the smoke test runs after the sync, and a record in the environment repository names the commit of each repository and the digest of each workload of a deployment.
 
 ## Architecture Evolution
@@ -66,7 +66,7 @@ Current.
 | 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md) |
+| 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 
 ## Next Steps
 

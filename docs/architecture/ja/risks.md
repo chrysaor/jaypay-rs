@@ -11,7 +11,7 @@ JayPay は実際のお金で運用するには安全ではありません。銀�
 | PostgreSQL のデータボリュームを複製していない | ボリュームとともにすべての行とすべてのアカウントを失います | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | 発行されたが読まれていないレコードが Kafka のボリュームとともに消える | 読み取りモデルに抜けができ、何も知らせません | [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | EKS が NetworkPolicy を適用しない | pod が、ポリシーの禁じたサービスに届きます。サービストークンは引き続き拒否します | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
-| API サーバーが規則に反した pod に警告するだけ | digest のないイメージや root のユーザーが起動します | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
+| 規則に反した pod の拒否が AWS でまだ動いていない | それまでは digest のないイメージや root のユーザーがそこで起動することがあります | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service と remittance-service が負荷の下でメモリの上限に達する | 再起動します | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | 一つの加盟店への決済がその残高の行を待つ | 毎秒 500 件に追いつきません | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
 | 照合の仕事が実行のたびにテーブル全体を読む | 元帳が大きくなるほど遅くなり、一度は outbox を止めました | [#457](https://github.com/chrysaor/jaypay-rs/issues/457)、[#465](https://github.com/chrysaor/jaypay-rs/issues/465) |

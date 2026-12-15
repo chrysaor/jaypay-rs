@@ -40,6 +40,7 @@ flowchart LR
 | イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付きます。証明のない候補はタグが、証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | イメージが中身の一覧を持つ | Implemented | プラットフォームごとに一覧二種類(CycloneDX と SPDX)を digest への証明として付けます。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | 有効な証明のないイメージをクラスターが拒否する | Implemented | AWS の環境では Kyverno が拒否し、ローカルクラスターでは警告します。[0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)。AWS ではまだ動いていません |
+| 規則に反した pod をクラスターが拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリの digest の隣に拒否を書き、ローカルクラスターは警告します。[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |
 | デプロイを戻す | Implemented | [デプロイの案内](../../../deploy/README.md#gitops)の手順。実際に行った記録はここにありません |
 | 候補が人手なしで `dev` に上がる | Not Implemented | 人が `make deploy-dev` を実行し、pull request を開きます |
 | 反映の後でデプロイを確認する | Partial | `make k8s-smoke` があり、人が実行します |
@@ -51,7 +52,6 @@ flowchart LR
 
 - 環境リポジトリが Argo CD の設定を持ち、チャートはバージョンで出ます。[#194](https://github.com/chrysaor/jaypay-rs/issues/194)
 - リリース候補を半分の時間で公開します。gate は一度、イメージのビルドも一度。[#396](https://github.com/chrysaor/jaypay-rs/issues/396)
-- AWS の環境は規則に反した pod を拒否します。[#386](https://github.com/chrysaor/jaypay-rs/issues/386)
 - 提案の段階で、決まっていないもの: 候補が `dev` へのデプロイの pull request を自分で開き、反映の後に smoke 試験が走り、環境リポジトリの記録がデプロイごとにリポジトリ別の commit と workload 別の digest を残すこと。
 
 ## 変遷
@@ -66,7 +66,7 @@ flowchart LR
 | 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md) |
+| 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 
 ## 次のステップ
 
