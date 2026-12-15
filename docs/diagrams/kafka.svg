@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 420" width="836" height="420" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay Kafka topics</title>
-<desc id="desc">money-service, payment-service, remittance-service, wallet-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.</desc>
+<desc id="desc">money-service, payment-service, remittance-service, wallet-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which wallet-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -54,6 +54,10 @@
 <path class="purplef" d="M292 277 L292 287 L300 282 Z"/>
 <rect class="purplebox" x="300" y="264" width="250" height="36" rx="18"/>
 <text class="t" x="425" y="286">jaypay.ledger.entries</text>
+<path class="purple" d="M550 282 H640"/>
+<path class="purplef" d="M632 277 L632 287 L640 282 Z"/>
+<rect class="box" x="640" y="264" width="180" height="36" rx="8"/>
+<text class="t" x="730" y="286">wallet-service</text>
 <text class="l purplef" text-anchor="middle" x="425" y="258">one record for each posted entry</text>
 <rect class="box" x="16" y="360" width="210" height="36" rx="8"/>
 <text class="t" x="121" y="382">money-service</text>

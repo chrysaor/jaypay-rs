@@ -1,6 +1,7 @@
 use std::{collections::HashMap, convert::Infallible, fmt, time::Duration};
 
 use jaypay_common::trace_context::{carried, continued};
+use outlast::inbox::Receipt;
 use outlast::outbox::{BoxError, Message, Transport};
 use outlast::saga::{Delivery, Saga, Step, deliver};
 use serde::{Deserialize, Serialize};
@@ -154,6 +155,7 @@ impl Stage {
             M::ChargeInquired { .. } => matches!(self, S::AskingAboutCharge),
             M::RolledBack { .. } => matches!(self, S::RollingBack { .. } | S::Asking { .. }),
             M::LedgerAnswered { step, .. } => waits_for_the_ledger(self, *step),
+            M::EntryPosted { posted, .. } => posted.awaited_by(self).is_some(),
             _ => false,
         }
     }
@@ -175,6 +177,53 @@ pub struct LedgerOrder {
     pub step: LedgerStep,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Posted {
+    Credit,
+    Hold,
+    Release,
+}
+
+impl Posted {
+    pub fn awaited_by(self, stage: &Stage) -> Option<LedgerStep> {
+        use Stage as S;
+        match (self, stage) {
+            (Self::Credit, S::Crediting) => Some(LedgerStep::Credit),
+            (Self::Hold, S::HoldingToAsk) => Some(LedgerStep::Hold(Held::RefundUnconfirmed)),
+            (
+                Self::Hold,
+                S::HoldingForReview {
+                    reason: Review::ChargeRefusedButMoved,
+                    ..
+                },
+            ) => Some(LedgerStep::Hold(Held::RefusedCharge)),
+            (Self::Hold, S::HoldingForReview { .. }) => {
+                Some(LedgerStep::Hold(Held::RefundUnconfirmed))
+            }
+            (Self::Release, S::Releasing) => Some(LedgerStep::Release(Held::RefundUnconfirmed)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopUpFact {
+    pub request_id: String,
+    pub posted: Posted,
+    pub member: Option<String>,
+    pub amount: i64,
+}
+
+impl TopUpOrder {
+    pub fn told_by(&self, fact: &TopUpFact) -> bool {
+        self.amount == fact.amount
+            && fact
+                .member
+                .as_ref()
+                .is_none_or(|member| *member == self.member)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +254,10 @@ pub enum TopUpMessage {
         step: LedgerStep,
         answer: LedgerAnswer,
     },
+    EntryPosted {
+        request_id: String,
+        posted: Posted,
+    },
 }
 
 impl TopUpMessage {
@@ -216,7 +269,8 @@ impl TopUpMessage {
             | Self::Charged { request_id, .. }
             | Self::ChargeInquired { request_id, .. }
             | Self::RolledBack { request_id, .. }
-            | Self::LedgerAnswered { request_id, .. } => request_id,
+            | Self::LedgerAnswered { request_id, .. }
+            | Self::EntryPosted { request_id, .. } => request_id,
         }
     }
 }
@@ -534,6 +588,10 @@ impl Saga for TopUp {
                     },
                 )),
             },
+            (stage, M::EntryPosted { posted, .. }) => match posted.awaited_by(&stage) {
+                Some(step) => self.carried(order, stage, step),
+                None => Step::to(at(order, stage)),
+            },
             (stage, _) => Step::to(at(order, stage)),
         }
     }
@@ -741,16 +799,209 @@ async fn awaited(
     transaction: &mut PgTransaction<'_>,
     answered: &Answered,
 ) -> Result<bool, BoxError> {
+    Ok(locked(transaction, &answered.order.request_id)
+        .await?
+        .is_some_and(|state| state.stage.awaits(&answered.reply)))
+}
+
+async fn locked(
+    transaction: &mut PgTransaction<'_>,
+    request_id: &str,
+) -> Result<Option<TopUpState>, BoxError> {
     let stored: Option<Value> =
         sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2 FOR UPDATE")
             .bind(TopUp::KIND)
-            .bind(&answered.order.request_id)
+            .bind(request_id)
             .fetch_optional(&mut **transaction)
             .await?;
     Ok(match stored {
-        Some(stored) => serde_json::from_value::<TopUpState>(stored)?
-            .stage
-            .awaits(&answered.reply),
-        None => false,
+        Some(stored) => Some(serde_json::from_value(stored)?),
+        None => None,
     })
+}
+
+pub const INBOX_CONSUMER: &str = "ledger-entries";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    Moved,
+    Ignored,
+    Repeated,
+}
+
+#[derive(Clone)]
+pub struct Facts {
+    pool: PgPool,
+    saga: TopUp,
+    flow: Flow,
+}
+
+impl Facts {
+    pub fn new(pool: PgPool, saga: TopUp, flow: Flow) -> Self {
+        Self { pool, saga, flow }
+    }
+
+    pub async fn take(&self, event_id: Uuid, fact: Option<TopUpFact>) -> Result<Taken, BoxError> {
+        let mut transaction = self.pool.begin().await?;
+        if outlast::inbox::receive(&mut *transaction, INBOX_CONSUMER, event_id).await?
+            == Receipt::AlreadyProcessed
+        {
+            return Ok(Taken::Repeated);
+        }
+        let Some(fact) = fact else {
+            transaction.commit().await?;
+            return Ok(Taken::Ignored);
+        };
+        let reply = TopUpMessage::EntryPosted {
+            request_id: fact.request_id.clone(),
+            posted: fact.posted,
+        };
+        let awaited = match locked(&mut transaction, &fact.request_id).await? {
+            Some(state) if !state.order.told_by(&fact) => {
+                warn!(
+                    request_id = fact.request_id,
+                    %event_id,
+                    posted = ?fact.posted,
+                    amount = fact.amount,
+                    member = fact.member,
+                    "An entry of the ledger names a top-up with another amount or member, so it moves nothing"
+                );
+                None
+            }
+            Some(state) if state.stage.awaits(&reply) => Some(state.order),
+            _ => None,
+        };
+        let Some(order) = awaited else {
+            transaction.commit().await?;
+            return Ok(Taken::Ignored);
+        };
+        let delivery = deliver(&mut transaction, &self.saga, event_id, &reply).await?;
+        transaction.commit().await?;
+        if delivery != Delivery::Handled {
+            return Ok(Taken::Ignored);
+        }
+        info!(
+            request_id = order.request_id,
+            %event_id,
+            posted = ?fact.posted,
+            "The fact of an entry of the ledger moved a top-up before the answer of the ledger did"
+        );
+        self.flow.told(&Answered {
+            order,
+            failure: None,
+            reply,
+        });
+        Ok(Taken::Moved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn told(posted: Posted) -> TopUpMessage {
+        TopUpMessage::EntryPosted {
+            request_id: "r-1".to_owned(),
+            posted,
+        }
+    }
+
+    fn fact(member: Option<&str>, amount: i64) -> TopUpFact {
+        TopUpFact {
+            request_id: "r-1".to_owned(),
+            posted: Posted::Credit,
+            member: member.map(str::to_owned),
+            amount,
+        }
+    }
+
+    #[test]
+    fn each_fact_moves_only_the_stage_that_waits_for_its_step_and_as_that_step() {
+        use Stage as S;
+        let review = |reason| S::HoldingForReview {
+            attempts: 2,
+            reason,
+        };
+        let awaited = [
+            (Posted::Credit, S::Crediting, LedgerStep::Credit),
+            (
+                Posted::Hold,
+                S::HoldingToAsk,
+                LedgerStep::Hold(Held::RefundUnconfirmed),
+            ),
+            (
+                Posted::Hold,
+                review(Review::ChargeRefusedButMoved),
+                LedgerStep::Hold(Held::RefusedCharge),
+            ),
+            (
+                Posted::Hold,
+                review(Review::RefundRefused),
+                LedgerStep::Hold(Held::RefundUnconfirmed),
+            ),
+            (
+                Posted::Hold,
+                review(Review::RefundUnconfirmed),
+                LedgerStep::Hold(Held::RefundUnconfirmed),
+            ),
+            (
+                Posted::Release,
+                S::Releasing,
+                LedgerStep::Release(Held::RefundUnconfirmed),
+            ),
+        ];
+        for (posted, stage, step) in &awaited {
+            assert_eq!(
+                posted.awaited_by(stage),
+                Some(*step),
+                "{posted:?} {stage:?}"
+            );
+            assert!(stage.awaits(&told(*posted)), "{posted:?} {stage:?}");
+            assert!(waits_for_the_ledger(stage, *step), "{posted:?} {stage:?}");
+        }
+        let stages = [
+            S::CheckingMembership,
+            S::CheckingAccount,
+            S::Charging,
+            S::AskingAboutCharge,
+            S::Crediting,
+            S::Voiding(Failure::ChargeRefused),
+            S::VoidingBeforeRollback,
+            S::RollingBack { sent: 1 },
+            S::HoldingToAsk,
+            S::Asking { asked: 1 },
+            S::Releasing,
+            review(Review::RefundRefused),
+            S::Recharged,
+            S::Failed(Failure::ChargeRefused),
+            S::RolledBack,
+            S::ReviewNeeded {
+                attempts: 1,
+                reason: Review::RefundRefused,
+            },
+            S::LedgerRefused {
+                step: LedgerStep::Credit,
+                error: "TOP_UP_STEP_REFUSED".to_owned(),
+            },
+        ];
+        for posted in [Posted::Credit, Posted::Hold, Posted::Release] {
+            for stage in &stages {
+                let listed = awaited
+                    .iter()
+                    .any(|(fact, waiting, _)| *fact == posted && waiting == stage);
+                assert_eq!(stage.awaits(&told(posted)), listed, "{posted:?} {stage:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fact_with_another_amount_or_member_does_not_tell_the_order() {
+        let order = TopUpOrder::new("r-1", "42", 7000, "bank", "1234");
+
+        assert!(order.told_by(&fact(Some("42"), 7000)));
+        assert!(order.told_by(&fact(None, 7000)));
+        assert!(!order.told_by(&fact(Some("43"), 7000)));
+        assert!(!order.told_by(&fact(Some("42"), 7001)));
+        assert!(!order.told_by(&fact(None, 6999)));
+    }
 }

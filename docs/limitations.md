@@ -67,6 +67,8 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 ### wallet-service
 
 - A deadline of a top-up that used all its attempts, and a top-up that ended waiting for a person, have no action of a person yet: no page lists them and nothing runs such a deadline again. `DeadlineFailed` says how many deadlines gave up, and [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md) says how to read them.
+- A fact of `jaypay.ledger.entries` names its top-up only by the `requestId` in its entry, so a credit another flow posted under the same `requestId`, with the same member and amount, would move a top-up of wallet-service that waits for its credit. The ledger refuses a top-up step of wallet-service for a `requestId` another flow opened, and no customer reaches wallet-service before the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572). Nothing yet compares the ids of the facts it took with the ids the ledger published, [#453](https://github.com/chrysaor/jaypay-rs/issues/453).
+- The parked records of wallet-service are not on the Parked records page of the admin console, because the gateway does not route wallet-service yet. An operator calls `GET /wallet/parked-records` on the service, see [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md).
 
 ### money-service
 

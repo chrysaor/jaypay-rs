@@ -3,6 +3,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use jaypay_common::top_up_entries::{
+    HELD_BEFORE_SUFFIX, HELD_PREFIX, RELEASED_BEFORE_SUFFIX, RELEASED_PREFIX,
+};
 use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -18,11 +21,6 @@ const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
-
-const HELD_PREFIX: &str = "held:";
-const RELEASED_PREFIX: &str = "released:";
-const RELEASED_BEFORE_SUFFIX: &str = "-released";
-const HELD_BEFORE_SUFFIX: &str = "-held";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())

@@ -4205,6 +4205,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "jaypay-common",
+ "money-service",
  "outlast",
  "reqwest",
  "serde",

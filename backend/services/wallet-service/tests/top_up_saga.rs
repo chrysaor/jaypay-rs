@@ -14,21 +14,27 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    consumer::{Handler, Refused},
     flow::{FlowEvents, FlowOutcome, FlowStepEvent, WaitingSteps},
     http_client::Url,
     metrics::Metrics,
 };
+use money_service::{adapter::facts::EntryPosted, domain::Entry};
 use outlast::deadline::{DeadlineWorker, Outcome as Woken};
 use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig, Outcome as Sent};
 use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Postgres, serve};
+use time::OffsetDateTime;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 use wallet_service::{
     Settings,
-    adapter::top_up::{Begun, Calls, Stage, StartError, TopUp, TopUpOrder, TopUpTiming},
+    adapter::{
+        entries::LedgerEntryRecords,
+        top_up::{Begun, Calls, INBOX_CONSUMER, Stage, StartError, TopUp, TopUpOrder, TopUpTiming},
+    },
 };
 
 const BANK: &str = "jaypay-bank";
@@ -424,9 +430,49 @@ impl Stack {
             .unwrap()
     }
 
+    fn entries(&self) -> LedgerEntryRecords {
+        wallet_service::ledger_entries(self.pool.clone(), &self.settings, self.flow.clone())
+    }
+
+    async fn told_by_the_ledger(&self, record: &[u8]) {
+        assert_eq!(self.entries().handle(Some(record)).await, Ok(()));
+    }
+
+    fn the_ledger_does_not_answer(&self, times: usize) {
+        self.world.with(|script| {
+            for _ in 0..times {
+                script
+                    .ledger_answers
+                    .push_back((StatusCode::BAD_GATEWAY, json!({})));
+            }
+        });
+    }
+
+    async fn taken(&self) -> Vec<Uuid> {
+        sqlx::query_scalar(
+            "SELECT message_id FROM outlast_inbox WHERE consumer = $1 ORDER BY received_at",
+        )
+        .bind(INBOX_CONSUMER)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
     async fn stop(self) {
         self.postgres.container.stop().await.unwrap();
     }
+}
+
+fn posted_entry(entry: &Entry) -> (Uuid, Vec<u8>) {
+    let id = Uuid::new_v4();
+    let envelope = EntryPosted::of(entry, OffsetDateTime::now_utc())
+        .envelope(&id.to_string())
+        .unwrap();
+    (id, serde_json::to_vec(&envelope).unwrap())
+}
+
+fn credited(request_id: &str, member: &str) -> (Uuid, Vec<u8>) {
+    posted_entry(&Entry::bank_to_wallet(request_id, member, AMOUNT))
 }
 
 fn order(request_id: &str, member: &str) -> TopUpOrder {
@@ -1273,11 +1319,290 @@ async fn a_running_instance_counts_the_deadlines_that_gave_up_and_the_steps_that
     for name in [
         "jaypay_outbox_messages ",
         "jaypay_outbox_oldest_message_age_seconds ",
+        "jaypay_kafka_parked_records ",
     ] {
         assert!(
             text.lines().any(|line| line.starts_with(name)),
             "{name} in {text}"
         );
     }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_credit_the_ledger_posted_ends_the_top_up_as_recharged_when_its_answer_was_lost() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.the_ledger_does_not_answer(1);
+    stack.start_top_up(&request_id, &member).await;
+    assert!(matches!(
+        stack.settle().await,
+        Some(Sent::Retrying { attempt: 1, .. })
+    ));
+    assert_eq!(stack.state(&request_id).await, (json!("Crediting"), false));
+
+    let (event_id, record) = credited(&request_id, &member);
+    stack.told_by_the_ledger(&record).await;
+
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.taken().await, [event_id]);
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(
+        stack.told.named(&request_id),
+        [
+            "MEMBERSHIP_CHECKED",
+            "BANK_ACCOUNT_CHECKED",
+            "BANK_CHARGED",
+            "WALLET_INCREASED"
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_fact_received_twice_and_at_once_moves_the_top_up_once() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.the_ledger_does_not_answer(1);
+    stack.start_top_up(&request_id, &member).await;
+    stack.settle().await;
+    let (event_id, record) = credited(&request_id, &member);
+    let (one, other) = (stack.entries(), stack.entries());
+
+    let (first, second) = tokio::join!(one.handle(Some(&record)), other.handle(Some(&record)));
+    stack.told_by_the_ledger(&record).await;
+
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.taken().await, [event_id]);
+    assert_eq!(
+        stack
+            .told
+            .named(&request_id)
+            .iter()
+            .filter(|step| *step == "WALLET_INCREASED")
+            .count(),
+        1
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fact_that_comes_after_the_answer_of_the_ledger_changes_nothing_and_is_kept_as_taken() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.start_top_up(&request_id, &member).await;
+    assert_eq!(stack.settle().await, None);
+    let before = stack.stored(&request_id).await;
+
+    let (event_id, record) = credited(&request_id, &member);
+    stack.told_by_the_ledger(&record).await;
+
+    assert_eq!(stack.stored(&request_id).await, before);
+    assert_eq!(stack.taken().await, [event_id]);
+    assert_eq!(
+        stack.told.named(&request_id),
+        [
+            "MEMBERSHIP_CHECKED",
+            "BANK_ACCOUNT_CHECKED",
+            "BANK_CHARGED",
+            "WALLET_INCREASED"
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entries_of_other_flows_and_of_another_order_leave_a_top_up_that_waits_for_its_credit() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.the_ledger_does_not_answer(1);
+    stack.start_top_up(&request_id, &member).await;
+    stack.settle().await;
+    let before = stack.stored(&request_id).await;
+
+    let others = [
+        credited(&new_request_id(), &member),
+        posted_entry(&Entry::recharge_released(&request_id, AMOUNT)),
+        posted_entry(&Entry::recharge_held(&request_id, AMOUNT)),
+        posted_entry(&Entry::direct_top_up(&request_id, &member, AMOUNT)),
+        posted_entry(&Entry::bank_to_wallet(&request_id, &member, AMOUNT + 1)),
+        credited(&request_id, &new_member()),
+    ];
+    for (_, record) in &others {
+        stack.told_by_the_ledger(record).await;
+    }
+
+    assert_eq!(stack.stored(&request_id).await, before);
+    assert_eq!(stack.state(&request_id).await, (json!("Crediting"), false));
+    assert_eq!(
+        stack.taken().await.len(),
+        others.len(),
+        "every entry read is kept as taken"
+    );
+    assert!(matches!(
+        stack.entries().handle(Some(b"not json")).await,
+        Err(Refused::Never(_))
+    ));
+    assert!(
+        !stack
+            .told
+            .named(&request_id)
+            .contains(&"WALLET_INCREASED".to_owned())
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_of_a_charge_refused_although_the_money_moved_ends_in_review_by_its_fact() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script
+            .charges
+            .push_back(json!({"status": 0, "bankDecision": "REFUSED", "moneyMoved": true}))
+    });
+    stack.the_ledger_does_not_answer(1);
+    stack.start_top_up(&request_id, &member).await;
+    stack.settle().await;
+
+    let (_, record) = posted_entry(&Entry::recharge_held(&request_id, AMOUNT));
+    stack.told_by_the_ledger(&record).await;
+
+    assert_eq!(
+        stack.state(&request_id).await,
+        (
+            json!({"ReviewNeeded": {"attempts": 0, "reason": "ChargeRefusedButMoved"}}),
+            true
+        )
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_and_a_release_of_an_unconfirmed_refund_move_the_top_up_by_their_facts() {
+    let stack = Stack::start_with(TopUpTiming {
+        rollback_attempts: 1,
+        asks: 2,
+        ..TopUpTiming::default()
+    })
+    .await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script.charges.push_back(json!({"status": 2}));
+        script.rollbacks.push_back("UNCONFIRMED");
+    });
+    stack.start_top_up(&request_id, &member).await;
+    assert_eq!(stack.settle().await, None);
+    stack.deadline_passes().await;
+    assert_eq!(stack.settle().await, None);
+    stack.deadline_passes().await;
+    stack.the_ledger_does_not_answer(1);
+    stack.settle().await;
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!("HoldingToAsk"), false)
+    );
+
+    let (_, held) = posted_entry(&Entry::recharge_held_by_the_release_before(
+        &request_id,
+        AMOUNT,
+    ));
+    stack.told_by_the_ledger(&held).await;
+    assert_eq!(
+        stack.state(&request_id).await.0["Asking"]["asked"],
+        json!(0)
+    );
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(
+        stack.state(&request_id).await.0["Asking"]["asked"],
+        json!(0)
+    );
+    stack.deadline_passes().await;
+    stack.the_ledger_does_not_answer(1);
+    stack.settle().await;
+    assert_eq!(stack.state(&request_id).await, (json!("Releasing"), false));
+
+    let (_, released) = posted_entry(&Entry::recharge_released(&request_id, AMOUNT));
+    stack.told_by_the_ledger(&released).await;
+
+    assert_eq!(stack.state(&request_id).await, (json!("RolledBack"), true));
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.state(&request_id).await, (json!("RolledBack"), true));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_parked_for_the_entries_of_the_ledger_is_listed_and_taken_again_by_its_route() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.the_ledger_does_not_answer(1);
+    stack.start_top_up(&request_id, &member).await;
+    stack.settle().await;
+    let (_, record) = credited(&request_id, &member);
+    sqlx::query(
+        "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
+         VALUES ('wallet-service', 'jaypay.ledger.entries', 0, 7, $1, 'The handler asked 8 times to get the record again later', 8)",
+    )
+    .bind(&record)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+
+    let listed: Value = client
+        .get(format!("{}/wallet/parked-records", stack.route))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let taken = client
+        .post(format!(
+            "{}/wallet/parked-records/jaypay.ledger.entries/0/7/process-again",
+            stack.route
+        ))
+        .header("x-jaypay-staff", "operator-1")
+        .json(&json!({"reasonCode": "SYSTEM_FAULT", "reason": "PostgreSQL was away"}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(listed["count"], json!(1));
+    assert_eq!(
+        listed["records"][0]["topic"],
+        json!("jaypay.ledger.entries")
+    );
+    assert_eq!(taken.status(), StatusCode::OK);
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_entries_taken_long_ago_are_forgotten_and_the_recent_ones_kept() {
+    let stack = Stack::start().await;
+    let (old, recent) = (Uuid::new_v4(), Uuid::new_v4());
+    for (id, age) in [(old, "31 days"), (recent, "1 day")] {
+        sqlx::query(
+            "INSERT INTO outlast_inbox (consumer, message_id, received_at) VALUES ($1, $2, now() - $3::interval)",
+        )
+        .bind(INBOX_CONSUMER)
+        .bind(id)
+        .bind(age)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    }
+
+    let forgotten =
+        wallet_service::forget_taken_entries(&stack.pool, wallet_service::KEEP_TAKEN_ENTRIES)
+            .await
+            .unwrap();
+
+    assert_eq!(forgotten, 1);
+    assert_eq!(stack.taken().await, [recent]);
     stack.stop().await;
 }

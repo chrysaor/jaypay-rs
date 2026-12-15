@@ -120,6 +120,8 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-refused-refund` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | wallet-service | `POST /wallet/top-ups` | Exempt | Moves money. `outlast_saga` keeps each top-up under its request id with its order and its state, and the ledger keeps the credit or the void with the request id |
+| wallet-service | `POST /wallet/parked-records/{topic}/{partition}/{offset}/process-again` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
+| wallet-service | `POST /wallet/parked-records/{topic}/{partition}/{offset}/close` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
 | shop-server | `POST /api/orders` | Exempt | The demo shop stands for a company outside JayPay. Its orders live in its memory and change nothing JayPay holds, and the checkout session it opens is kept by payment-service |
 | shop-server | `POST /api/orders/{orderId}/confirm` | Exempt | Reads the checkout session from JayPay and changes only the order in the memory of the demo shop |
 
