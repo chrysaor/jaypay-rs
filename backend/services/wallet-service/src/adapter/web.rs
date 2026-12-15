@@ -6,13 +6,15 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use jaypay_common::{
     bank_ids::LONGEST_RECHARGE_REQUEST_ID,
     body::{self, BodyRefused, Sent, Whole},
+    consumer::Handler,
     database,
     error::default_error,
+    parked::{self, ParkedRecords},
 };
 use outlast::outbox::Wake;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,20 @@ pub fn routes(top_ups: Arc<TopUps>) -> Router {
     Router::new()
         .route("/wallet/top-ups", post(start_top_up))
         .with_state(top_ups)
+}
+
+pub fn parked<H: Handler>(records: ParkedRecords, handler: Arc<H>) -> Router {
+    Router::new()
+        .route("/wallet/parked-records", get(parked::open::<H>))
+        .route(
+            "/wallet/parked-records/{topic}/{partition}/{offset}/process-again",
+            post(parked::process_again::<H>),
+        )
+        .route(
+            "/wallet/parked-records/{topic}/{partition}/{offset}/close",
+            post(parked::close::<H>),
+        )
+        .with_state(parked::Reader::new(records, handler))
 }
 
 #[derive(Serialize)]

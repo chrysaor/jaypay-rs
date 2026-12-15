@@ -1,6 +1,7 @@
 use std::fmt;
 
 pub mod banking;
+pub mod entries;
 pub mod flow;
 pub mod ledger;
 pub mod membership;

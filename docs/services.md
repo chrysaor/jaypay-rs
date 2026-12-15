@@ -207,20 +207,20 @@ The service that will own the top-up saga, its deadlines, its calls to banking-s
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no database of another service, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
+| Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no database of another service, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them, and `kafka_parked_record` |
 | Calls | `membership-service`: the member check; `banking-service`: the account check, the charge, the question about a charge and the refund; `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}` |
 | Called by | none: the gateway does not route `POST /wallet/top-ups` yet |
-| Kafka | produces `jaypay.flow.events`, one record for each step of a top-up it runs. It does not produce `jaypay.wallet.recharged`: the credit it sends records the event that money-service tells the topic from, so a top-up is told once |
+| Kafka | produces `jaypay.flow.events`, one record for each step of a top-up it runs. It does not produce `jaypay.wallet.recharged`: the credit it sends records the event that money-service tells the topic from, so a top-up is told once. Consumes `jaypay.ledger.entries` in the group `wallet-service`, the event `ledger.entry-posted` of [events.md](events.md), the first reader of the facts of the ledger |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `SERVICE_MONEY_URL`, `WALLET_TOP_UPS_OPEN`, `true` where its route starts top-ups and not set before, so that no top-up starts here while the ledger refuses its steps, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
 The code is in `backend/services/wallet-service`. The HTTP server, the database pool, the management port, the check of the caller's identity, the metrics and the logs come from `backend/libs/common`.
 
 - **Responsibility**: the top-ups started on its route: it checks the member and the account, charges the bank and sends the steps of each top-up to the ledger of money-service under the identity of the top-up, see [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
-- **Owns**: the tables of the row Database: the saga of each top-up, its waiting calls and its deadline.
-- **Interface**: [`POST /wallet/top-ups`](api-contract.md#wallet-service) and the management port.
-- **Guarantees**: a top-up starts once per `requestId`, also when several instances take the same request at once, and a repeat answers the first top-up as it stands. Its workers run in every instance, and a call of a step is made by one of them at a time.
-- **When something fails**: a call that gets no answer is sent again, and a deadline ends a top-up the bank does not answer, as in money-service. It reports `DOWN` on `/health/ready` while PostgreSQL does not answer. A top-up the ledger refuses stays `LEDGER_REFUSED` in its saga, and one that needs a person `REVIEW_NEEDED`, until [#572](https://github.com/chrysaor/jaypay-rs/issues/572) gives them a review.
+- **Owns**: the tables of the row Database: the saga of each top-up, its waiting calls and its deadline, the ids of the facts of the ledger it took and the records it parked.
+- **Interface**: [`POST /wallet/top-ups`](api-contract.md#wallet-service), the parked records under `/wallet/parked-records`, the Kafka topic of the row Kafka and the management port.
+- **Guarantees**: a top-up starts once per `requestId`, also when several instances take the same request at once, and a repeat answers the first top-up as it stands. Its workers run in every instance, and a call of a step is made by one of them at a time. A step on the ledger moves the saga by its answer or by the fact of its entry on `jaypay.ledger.entries`, whichever comes first, and only once.
+- **When something fails**: a call that gets no answer is sent again, and a deadline ends a top-up the bank does not answer, as in money-service. A credit, hold or release whose answer was lost moves the saga once its fact arrives, and a void, which posts no entry, only by its answer. A record of `jaypay.ledger.entries` it cannot read is parked in `kafka_parked_record`. It reports `DOWN` on `/health/ready` while PostgreSQL does not answer. A top-up the ledger refuses stays `LEDGER_REFUSED` in its saga, and one that needs a person `REVIEW_NEEDED`, until [#572](https://github.com/chrysaor/jaypay-rs/issues/572) gives them a review.
 - **Read more**: [decision 0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md).
 
 ## frontend-web

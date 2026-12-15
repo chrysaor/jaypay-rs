@@ -46,6 +46,7 @@ PRODUCERS = {
 CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
     "consume_wallet_recharges": "jaypay.wallet.recharged",
+    "consume_ledger_entries": "jaypay.ledger.entries",
 }
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site",
               "frontend-shop": "demo shop", "frontend-developers": "developer site"}

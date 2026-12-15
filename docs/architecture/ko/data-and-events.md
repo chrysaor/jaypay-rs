@@ -19,7 +19,7 @@ flowchart LR
 - **소유**: 서비스는 자기 데이터베이스만 읽고 씁니다. 다른 서비스는 HTTP로 묻거나 이벤트를 따라갑니다.
 - **원장**: money-service가 복식부기 분개장을 갖고 있고, 모든 잔액의 기준은 분개장입니다. 지갑은 잔액이 바뀐 이유마다 이벤트도 남깁니다. hold는 분개 없이 지갑의 금액을 따로 잡아 두고, 차감은 잔액에서 잡아 둔 금액을 뺀 만큼만 가져갑니다. hold의 확정은 hold를 끝내는 거래 안에서 분개를 기록합니다. 기한까지 아무도 끝내지 않은 hold는 money-service의 주기 작업이 만료시키고, 잡아 둔 금액을 다시 쓸 수 있게 돌려놓습니다.
 - **변경의 식별자**: 돈을 바꾸는 모든 변경에는 요청 id가 있고, 이 id는 행을 지우지 않는 테이블의 키입니다. 그래서 얼마나 오래 뒤에 다시 와도 아무것도 움직이지 않습니다. 원장에 보낸 명령은 내용의 지문과 함께 저장되고, 같은 id에 다른 내용이 오면 거절합니다.
-- **원장의 사실**: 기록된 분개마다 그 사실 `ledger.entry-posted`를 같은 트랜잭션에서 outbox에 쓰고 이벤트 id를 남기며, 사실은 적어도 한 번 `jaypay.ledger.entries`에 도착합니다. 명령의 답을 잃은 호출자는 명령의 식별자로 원장에 결과를 묻습니다.
+- **원장의 사실**: 기록된 분개마다 그 사실 `ledger.entry-posted`를 같은 트랜잭션에서 outbox에 쓰고 이벤트 id를 남기며, 사실은 적어도 한 번 `jaypay.ledger.entries`에 도착합니다. 명령의 답을 잃은 호출자는 명령의 식별자로 원장에 결과를 묻습니다. wallet-service가 사실의 첫 독자입니다: 충전 saga는 credit, hold, release의 사실을 inbox로 받아 답과 같은 전이로 넘기고, 둘 중 먼저 온 것이 충전을 진행시킵니다.
 - **두 가지 보장**: 잃으면 돈이 달라지는 메시지는 같은 트랜잭션에서 쓴 테이블에서 기다리다가 적어도 한 번 보내집니다. 흐름 단계는 일어난 일을 보여 줄 뿐이어서 Kafka가 받지 않으면 버립니다.
 - **독자**: 독자는 inbox로 두 번째 사본을 거절하고, 읽을 수 없는 레코드는 테이블에 따로 세워 두고 계속 갑니다.
 - **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
@@ -42,6 +42,7 @@ flowchart LR
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
 | 이전 릴리스가 새 스키마에서 돈다 | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes)의 규칙입니다. 이전 이미지를 새 스키마에서 띄워 보는 검사는 없습니다 |
+| 원장의 답과 분개의 사실 중 무엇이 먼저 오든 충전은 한 번만 진행되고, 같은 사실이 다시 와도 아무것도 바꾸지 않는다 | Verified | PostgreSQL에서 도는 wallet-service의 `tests/top_up_saga.rs`, 레코드는 money-service가 쓰는 타입으로 만든다 |
 | 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | 데이터베이스를 특정 시점으로 복구한다 | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). 지금은 데이터 볼륨을 복사하는 것이 없습니다. [클러스터 상태](../../cluster-state.md#gaps) 참고 |
 

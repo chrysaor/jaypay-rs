@@ -6,7 +6,7 @@ use crate::NAME;
 use super::{
     banking::{ChargeAnswer, RefundAnswer},
     ledger::{LedgerAnswer, LedgerStep},
-    top_up::{Answered, Failure, TopUpMessage, TopUpOrder},
+    top_up::{Answered, Failure, Posted, TopUpMessage, TopUpOrder},
 };
 
 const REFUSED_BUT_MOVED: &str =
@@ -77,6 +77,10 @@ impl Flow {
             M::LedgerAnswered {
                 step: LedgerStep::Credit,
                 answer: LedgerAnswer::Carried,
+                ..
+            }
+            | M::EntryPosted {
+                posted: Posted::Credit,
                 ..
             } => ("WALLET_INCREASED", FlowOutcome::Succeeded, None),
             M::LedgerAnswered {

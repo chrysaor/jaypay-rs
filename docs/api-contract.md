@@ -231,9 +231,12 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/confirm-bank-mismatch` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
+| wallet-service | GET | `/wallet/parked-records` |
+| wallet-service | POST | `/wallet/parked-records/{topic}/{partition}/{offset}/close` |
+| wallet-service | POST | `/wallet/parked-records/{topic}/{partition}/{offset}/process-again` |
 | wallet-service | POST | `/wallet/top-ups` |
 
-133 endpoints.
+136 endpoints.
 
 ## banking-service
 
@@ -5660,6 +5663,66 @@ Response body: `object`
 | `toMembershipId` | `string` |
 
 ## wallet-service
+
+### GET `/wallet/parked-records`
+
+The records of `jaypay.ledger.entries` the reader of wallet-service parked because its handler does not take them, and how many there are. A record leaves the list when it is processed again or closed. The gateway does not route the three endpoints of the parked records of wallet-service until the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572), so an operator calls them on the service itself, see [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md).
+
+It pages and answers as [`GET /money/query/parked-records`](#get-moneyqueryparked-records) does.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string` |
+| `records` | `list of object` |
+| `records[].error` | `string` |
+| `records[].offset` | `int64` |
+| `records[].parkedAt` | `string`, a time |
+| `records[].partition` | `int32` |
+| `records[].topic` | `string` |
+| `records[].tries` | `int32`, how often the handler got the record |
+| `records[].value` | `string`, the value of the record as text |
+| `total` | `int64` |
+
+### POST `/wallet/parked-records/{topic}/{partition}/{offset}/close`
+
+A staff member ends a parked record without processing it. The staff member is the header `X-JayPay-Staff`. The row stays, with the name, the reason and the evidence.
+
+The request body and the response body are those of `process-again` below, with `endedHow` `CLOSED`.
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN` for a record that was processed again or closed before.
+
+### POST `/wallet/parked-records/{topic}/{partition}/{offset}/process-again`
+
+A staff member hands a parked record to its handler again. A fact that was taken before moves no top-up again, because its event id is in the inbox, and a fact a top-up no longer waits for moves nothing. When the handler takes it, the record leaves the list. When it does not, the row keeps the new error and one more try.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `endedBy` | `string` |
+| `endedHow` | `string`: `PROCESSED` |
+| `offset` | `int64` |
+| `partition` | `int32` |
+| `topic` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN`, 409 `RECORD_STILL_REFUSED` when the handler still does not take the record.
 
 ### POST `/wallet/top-ups`
 

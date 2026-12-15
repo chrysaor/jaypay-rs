@@ -93,6 +93,13 @@
         "$ref": "#/channels/ledgerEntries"
       },
       "x-service": "money-service"
+    },
+    "walletServiceReadsLedgerEntryPosted": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/ledgerEntries"
+      },
+      "x-service": "wallet-service"
     }
   },
   "components": {
