@@ -179,6 +179,8 @@ fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
 const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
 const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
 
+const GATING_FOUND: &str = "MISMATCH";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LedgerReconciliation {
@@ -188,6 +190,8 @@ struct LedgerReconciliation {
     unbalanced_entries: Option<i64>,
     #[serde(default)]
     mismatched_wallet_count: Option<i64>,
+    #[serde(default)]
+    result: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -528,12 +532,14 @@ impl Wallet for MoneyService {
                     difference: Some(difference),
                     unbalanced_entries: Some(unbalanced_entries),
                     mismatched_wallet_count: Some(mismatched_wallet_count),
+                    result,
                 }) = reply.body
                 {
                     return Some(Reconciliation {
                         difference,
                         unbalanced_entries,
                         mismatched_wallet_count,
+                        gating_found: result.as_deref() == Some(GATING_FOUND),
                     });
                 }
                 warn!(

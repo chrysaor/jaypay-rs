@@ -2056,17 +2056,28 @@ pub struct Reconciliation {
     pub difference: i64,
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
+    pub gating_found: bool,
 }
 
 impl Reconciliation {
     pub fn balanced(&self) -> bool {
-        self.difference == 0 && self.unbalanced_entries == 0 && self.mismatched_wallet_count == 0
+        self.difference == 0
+            && self.unbalanced_entries == 0
+            && self.mismatched_wallet_count == 0
+            && !self.gating_found
     }
 
     pub fn problem(&self) -> String {
         format!(
-            "the ledger does not reconcile: difference {}, unbalancedEntries {}, mismatchedWalletCount {}",
-            self.difference, self.unbalanced_entries, self.mismatched_wallet_count
+            "the ledger does not reconcile: difference {}, unbalancedEntries {}, mismatchedWalletCount {}{}",
+            self.difference,
+            self.unbalanced_entries,
+            self.mismatched_wallet_count,
+            if self.gating_found {
+                ", result MISMATCH"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -3009,8 +3020,18 @@ mod tests {
                 difference,
                 unbalanced_entries,
                 mismatched_wallet_count,
+                gating_found: false,
             };
         assert!(reconciliation(0, 0, 0).balanced());
+        let found = Reconciliation {
+            gating_found: true,
+            ..reconciliation(0, 0, 0)
+        };
+        assert!(!found.balanced());
+        assert_eq!(
+            found.problem(),
+            "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 0, result MISMATCH"
+        );
         for off in [
             reconciliation(-500, 0, 0),
             reconciliation(0, 1, 0),

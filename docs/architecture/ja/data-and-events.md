@@ -37,6 +37,7 @@ flowchart LR
 | inbox は、ブローカーがレコードを保持する期間より長くメッセージを覚えている | Verified | ブローカーに保持期間がないか、その期間が短くなければ gate が失敗します |
 | イベントのスキーマが、発行側の書く内容と合っている | Verified | `tests/event_schemas.rs`、`tests/shapes.rs`、そして `docs` ステップの `scripts/verify/events.py` |
 | 毎分すべてのインスタンスを通じて一つの実行が元帳を照合し、終わらなかった実行は合格にならない | Verified | money-service の `tests/reconciliation_runs.rs`、[0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 通貨ごとにその通貨の行だけで合計が 0 になり、行のない entry と未知の account type の行を検出し、すべての account type が自分の統制を明示する | Verified | money-service の `tests/reconciliation_invariants.rs`、[0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
 | 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | すべてのイベントが封筒に入って書かれる | Partial | 読み手は二つの形を両方読みます。発行側がどこまで進んだかは[イベント](../../events.md)にあります。[#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | リリース済みのマイグレーションは変わらない | Verified | gate の `migrations` ステップ |

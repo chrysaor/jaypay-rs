@@ -23,7 +23,7 @@ use sqlx::PgPool;
 
 use crate::{
     adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
-    domain::{Clearing, ControlResult, Reconciliation, RunOutcome, RunReason, SumsState},
+    domain::{Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState},
 };
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
@@ -389,6 +389,7 @@ struct Runs {
     ends: Ends,
     fenced: u64,
     state: Option<RunsState>,
+    found: Vec<(&'static str, String, i64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -456,6 +457,19 @@ impl ReconciliationMetrics {
     pub fn counted(&self, state: RunsState) {
         self.runs().state = Some(state);
     }
+
+    pub fn found(&self, findings: &[Finding]) {
+        self.runs().found = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.invariant.name(),
+                    finding.currency.clone(),
+                    finding.counted,
+                )
+            })
+            .collect();
+    }
 }
 
 impl Collector for ReconciliationMetrics {
@@ -490,6 +504,18 @@ impl Collector for ReconciliationMetrics {
             .encode(durations.encode_family(&[("reason", RunReason::Scheduled.name())])?)?;
         self.on_demand
             .encode(durations.encode_family(&[("reason", RunReason::OnDemand.name())])?)?;
+        let mut found = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_findings",
+            "What the latest completed reconciliation of the ledger of any instance found, by invariant and currency, absent for what it did not find",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (invariant, currency, counted) in &runs.found {
+            ConstGauge::new(*counted).encode(
+                found
+                    .encode_family(&[("invariant", *invariant), ("currency", currency.as_str())])?,
+            )?;
+        }
         let Some(state) = runs.state else {
             return Ok(());
         };

@@ -1,6 +1,6 @@
 # Reconciliation of the ledger
 
-money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decision [0163](../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md). This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
+money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decisions [0163](../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) and [0164](../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
 
 ## Read the runs
 
@@ -15,6 +15,16 @@ money-service keeps every reconciliation of the ledger as a run, see [flow-state
 4. When there are no new runs at all, follow the next section.
 
 The payouts stay stopped while no run completes, because payment-service reads the reconciliation before it pays. Nothing needs to be lifted by hand for this: the next run that completes with `PASS` is read by the next settlement run.
+
+## A run finds a broken invariant, `LedgerInvariantBroken`
+
+Read the newest completed run in `GET /ledger/reconciliation/runs`. Each finding names its `invariant`, its `currency`, how many it counted and a `sample` of up to 50.
+
+1. `JOURNAL_NOT_ZERO`: the lines of the currency add up to `amount` and not to 0. The finding `UNBALANCED_ENTRY` of the same currency names the entries in its `sample`. An entry whose lines of two currencies cancel each other is found in both currencies. Find the flow that wrote the entries and post a correcting entry.
+2. `EMPTY_ENTRY`: the entries of `sample` have no line. Find the flow that names the key of each entry to learn what it stands for, and post its lines with a correcting entry when money moved.
+3. `UNKNOWN_ACCOUNT_TYPE`: `sample` names the account types the running code does not know, and `ledger_reconciliation_total` of the run holds their sums. They come from a newer release that was rolled back, from an instance of the earlier release that claimed the run while a release that adds a type rolls out, or from a write past the service. During a rollout the finding ends once every instance runs the new release; otherwise roll forward to the release that knows the type, or correct the lines. The settlement stops the payouts on it until a settlement manager lifts the stop.
+
+The run is `MISMATCH` while one of them is found.
 
 ## Minutes not claimed, `LedgerReconciliationSlotsMissed`
 

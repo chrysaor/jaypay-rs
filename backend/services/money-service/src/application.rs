@@ -11,10 +11,10 @@ use uuid::Uuid;
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
-    ControlResult, DeadlineRunAgain, DebitMismatch, Entry, KeptRun, LateDeadline, LateMessage,
-    LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
-    MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee, PaymentRefund,
-    Posting, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
+    ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding, KeptRun, LateDeadline,
+    LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
+    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee,
+    PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
     RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, RunOutcome, RunReason,
     SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
     WalletEventMismatches, debit_of_the_remittance,
@@ -2419,6 +2419,7 @@ pub struct OnDemand {
     pub read_at: OffsetDateTime,
     pub result: ControlResult,
     pub reconciliation: Reconciliation,
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2583,6 +2584,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                 read_at: read.read_at,
                 result,
                 reconciliation: read.ledger.reconciliation(),
+                findings: read.ledger.findings(),
             }),
             (_, Err(Unread::Busy(_))) => Err(ReadRefused::Busy),
             (_, Err(Unread::Failed(_))) => Err(ReadRefused::Failed),

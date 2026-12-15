@@ -37,6 +37,7 @@ flowchart LR
 | inbox는 브로커가 레코드를 보관하는 기간보다 오래 메시지를 기억한다 | Verified | 브로커에 보관 기간이 없거나 그 기간이 더 짧지 않으면 gate가 실패합니다 |
 | 이벤트 스키마가 발행자가 쓰는 내용과 맞는다 | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, 그리고 `docs` 단계의 `scripts/verify/events.py` |
 | 매분 모든 인스턴스를 통틀어 한 번의 실행이 원장을 대사하고, 끝나지 않은 실행은 통과하지 않는다 | Verified | money-service의 `tests/reconciliation_runs.rs`, [0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
 | 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |

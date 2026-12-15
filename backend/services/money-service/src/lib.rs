@@ -43,6 +43,7 @@ pub mod failpoints {
     pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
     pub const RECONCILE_AFTER_CLAIM: &str = "reconcile-after-claim";
     pub const RECONCILE_AFTER_READ: &str = "reconcile-after-read";
+    pub const RECONCILE_BEFORE_COMMIT: &str = "reconcile-before-commit";
 
     static NOT_POSTABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -555,21 +556,21 @@ pub fn reconciliations(
     pool_size: u32,
     timing: ReconciliationTiming,
 ) -> Reconciliations {
-    let reconciliations = Reconciliations::new(
-        PgReconciliations::new(
-            database.pool().clone(),
-            reconciliation_pool(database, pool_size),
-            instance,
-            LedgerGauges::new(metrics),
-            ReconciliationMetrics::new(metrics),
-        ),
-        timing,
+    let store = PgReconciliations::new(
+        database.pool().clone(),
+        reconciliation_pool(database, pool_size),
+        instance,
+        LedgerGauges::new(metrics),
+        ReconciliationMetrics::new(metrics),
     );
     #[cfg(feature = "failpoints")]
-    let reconciliations = reconciliations.with_failpoints(settings.failpoints.clone());
+    return Reconciliations::new(store.with_failpoints(settings.failpoints.clone()), timing)
+        .with_failpoints(settings.failpoints.clone());
     #[cfg(not(feature = "failpoints"))]
-    let _ = settings;
-    reconciliations
+    {
+        let _ = settings;
+        Reconciliations::new(store, timing)
+    }
 }
 
 const SLOT_WAKES_AFTER_ITS_START_AT_MOST: Duration = Duration::from_secs(5);

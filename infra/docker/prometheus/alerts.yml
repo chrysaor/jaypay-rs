@@ -141,6 +141,13 @@ groups:
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} entries whose lines do not add up to 0
+      - alert: LedgerInvariantBroken
+        labels:
+          severity: critical
+          service: money-service
+        expr: jaypay_ledger_reconciliation_findings{invariant=~"JOURNAL_NOT_ZERO|EMPTY_ENTRY|UNKNOWN_ACCOUNT_TYPE"} > 0
+        annotations:
+          summary: The ledger that {{ $labels.instance }} reconciled breaks {{ $labels.invariant }} with a count of {{ $value }}, and GET /ledger/reconciliation/runs shows the finding of the latest run
       - alert: AccountBalanceRowDiffersFromItsLines
         labels:
           severity: warning

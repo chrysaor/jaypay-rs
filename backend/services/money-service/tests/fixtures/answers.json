@@ -40,6 +40,7 @@
         "items": 3
       },
       "feeRevenue": 90,
+      "findings": [],
       "merchantPayables": 0,
       "merchantReceivables": 0,
       "mismatchedAccountBalanceCount": 0,

@@ -1734,7 +1734,7 @@ async fn open_holds(
             .and_then(|kind| match kind {
                 None => Some(None),
                 Some(kind) => AccountType::named(kind)
-                    .filter(|kind| NewHold::HELD.contains(kind))
+                    .filter(|kind| kind.reserves_holds())
                     .map(Some),
             })
             .ok_or_else(|| {
@@ -1965,7 +1965,7 @@ async fn recount_balance_row(
         let account = kind
             .as_deref()
             .and_then(AccountType::named)
-            .filter(|kind| AccountType::WITH_A_BALANCE_ROW.contains(kind))
+            .filter(|kind| kind.keeps_a_balance_row())
             .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
         let (Some(account), Some(currency)) = (account, currency) else {
             return Err(Refused::Rejected(Rejection::new(
@@ -2979,7 +2979,7 @@ impl From<Clearing> for ClearingDetail {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountBalanceDetail {
-    account_type: &'static str,
+    account_type: String,
     account_owner: String,
     currency: String,
     booked: i64,
@@ -2991,7 +2991,7 @@ struct AccountBalanceDetail {
 impl From<AccountBalanceMismatch> for AccountBalanceDetail {
     fn from(mismatch: AccountBalanceMismatch) -> Self {
         Self {
-            account_type: mismatch.account_type.name(),
+            account_type: mismatch.account_type,
             account_owner: mismatch.account_owner,
             currency: mismatch.currency,
             booked: mismatch.booked,
@@ -3006,6 +3006,7 @@ impl From<AccountBalanceMismatch> for AccountBalanceDetail {
 #[serde(rename_all = "camelCase")]
 struct MismatchDetail {
     membership_id: String,
+    currency: String,
     wallet_balance: i64,
     ledger_balance: i64,
 }
@@ -3014,6 +3015,7 @@ impl From<WalletMismatch> for MismatchDetail {
     fn from(mismatch: WalletMismatch) -> Self {
         Self {
             membership_id: mismatch.membership_id,
+            currency: mismatch.currency,
             wallet_balance: mismatch.wallet_balance,
             ledger_balance: mismatch.ledger_balance,
         }
@@ -3047,12 +3049,14 @@ struct ReconciliationDetail {
     run_id: i64,
     result: &'static str,
     read_at: String,
+    findings: Vec<FindingView>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReservedDetail {
     membership_id: String,
+    currency: String,
     reserved: i64,
     open_holds: i64,
 }
@@ -3064,6 +3068,7 @@ impl From<OnDemand> for ReconciliationDetail {
             run_id: read.run_id,
             result: read.result.name(),
             read_at: text(read.read_at),
+            findings: read.findings.into_iter().map(Into::into).collect(),
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
@@ -3097,6 +3102,7 @@ impl From<OnDemand> for ReconciliationDetail {
                 .into_iter()
                 .map(|wallet| ReservedDetail {
                     membership_id: wallet.membership_id,
+                    currency: wallet.currency,
                     reserved: wallet.reserved,
                     open_holds: wallet.open_holds,
                 })

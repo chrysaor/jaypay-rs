@@ -288,6 +288,33 @@ pub struct Money {
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
     client: reqwest::Client,
+    _warnings: WarningsOnFailure,
+}
+
+pub struct WarningsOnFailure(usize);
+
+impl Default for WarningsOnFailure {
+    fn default() -> Self {
+        Self(warnings_so_far())
+    }
+}
+
+impl Drop for WarningsOnFailure {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let warned = WARNINGS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let since = warned.get(self.0..).unwrap_or_default();
+            eprintln!(
+                "--- {} warnings and errors logged since this test started, with those of tests running beside it ---",
+                since.len()
+            );
+            for line in since {
+                eprint!("{line}");
+            }
+        }
+    }
 }
 
 pub struct Process {
@@ -410,6 +437,7 @@ impl Money {
         settings: Settings,
         steps_poll_every: Option<Duration>,
     ) -> (Self, Option<Dispatcher<Calls>>) {
+        let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
@@ -469,6 +497,7 @@ impl Money {
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
             client: reqwest::Client::new(),
+            _warnings: warnings,
         };
         (money, steps)
     }
@@ -856,15 +885,54 @@ impl Write for WriterOfThisThread {
     }
 }
 
-pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Warnings;
+
+impl Write for Warnings {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        WARNINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(String::from_utf8_lossy(bytes).into_owned());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn one_subscriber() {
+    use tracing_subscriber::{Layer, filter::LevelFilter, layer::SubscriberExt};
     ONE_SUBSCRIBER.call_once(|| {
-        tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(|| WriterOfThisThread)
-                .finish(),
-        )
-        .unwrap();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::registry()
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(|| WriterOfThisThread)
+                        .with_filter(LevelFilter::INFO),
+                )
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_ansi(false)
+                        .with_writer(|| Warnings)
+                        .with_filter(LevelFilter::WARN),
+                ),
+        );
     });
+}
+
+fn warnings_so_far() -> usize {
+    one_subscriber();
+    WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
+
+pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    one_subscriber();
     let output = Captured::default();
     CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
     let result = work.await;

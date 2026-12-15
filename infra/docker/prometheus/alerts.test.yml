@@ -163,6 +163,32 @@ tests:
         alertname: LedgerEntryUnbalanced
         exp_alerts: []
 
+  - name: an entry without lines raises the alert and a watched finding does not
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_findings{instance="money-service:9080", job="jaypay", service="money-service", invariant="EMPTY_ENTRY"}'
+        values: '_x30 2x60 _x30'
+      - series: 'jaypay_ledger_reconciliation_findings{instance="money-service:9080", job="jaypay", service="money-service", invariant="RESERVED_DIFFERS", currency="KRW"}'
+        values: '3x120'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LedgerInvariantBroken
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LedgerInvariantBroken
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+              invariant: EMPTY_ENTRY
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled breaks EMPTY_ENTRY with a count of 2, and GET /ledger/reconciliation/runs shows the finding of the latest run
+      - eval_time: 25m
+        alertname: LedgerInvariantBroken
+        exp_alerts: []
+
   - name: a balance row that differs from its lines for 10 minutes raises the alert
     interval: 10s
     input_series:
