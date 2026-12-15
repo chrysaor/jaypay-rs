@@ -1238,6 +1238,9 @@ Response body: `object`
 | `comparisons[].attempts` | `int32` |
 | `comparisons[].bankBalance` | `int64` |
 | `comparisons[].bookedAfterTheCutOff` | `int64` |
+| `comparisons[].builtOnComparisonId` | `int64` |
+| `comparisons[].builtOnSumsState` | `one of VERIFIED, UNVERIFIED, VERIFICATION_FAILED, SUM_MISMATCH` |
+| `comparisons[].builtOnVerificationId` | `int64` |
 | `comparisons[].comparedAt` | `instant` |
 | `comparisons[].comparisonId` | `int64` |
 | `comparisons[].cutOff` | `instant` |

@@ -4,7 +4,7 @@ use jaypay_common::{database::Database, http_client::Reply, instant};
 use serde::Deserialize;
 use sqlx::{FromRow, Postgres, Transaction};
 use time::{Date, Month, OffsetDateTime};
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     NAME,
@@ -18,8 +18,8 @@ use crate::{
     },
     domain::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
-        BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, ComparedDay,
-        ComparisonOutcome, LedgerSide, Reason, SumsRun, VerificationTiming, VerifyWhen,
+        BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
+        ComparisonOutcome, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming, VerifyWhen,
         compare_balances,
     },
 };
@@ -156,15 +156,26 @@ impl PgBalances {
         }
     }
 
-    async fn ledger_not_read(&self, day: Date) -> Result<(), StoreFailed> {
+    async fn ledger_not_read(
+        &self,
+        day: Date,
+        built_on: Option<BuiltOn>,
+    ) -> Result<(), StoreFailed> {
         sqlx::query(
-            "INSERT INTO bank_balance_comparison (day, outcome, attempts) \
-             VALUES ($1, 'LEDGER_NOT_READ', 1) \
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts, built_on_comparison_id, \
+               built_on_sums_state, built_on_verification_id) \
+             VALUES ($1, 'LEDGER_NOT_READ', 1, $2, $3, $4) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
-               attempts = bank_balance_comparison.attempts + 1, last_tried_at = now() \
+               attempts = bank_balance_comparison.attempts + 1, last_tried_at = now(), \
+               built_on_comparison_id = EXCLUDED.built_on_comparison_id, \
+               built_on_sums_state = EXCLUDED.built_on_sums_state, \
+               built_on_verification_id = EXCLUDED.built_on_verification_id \
              WHERE bank_balance_comparison.compared_at IS NULL",
         )
         .bind(day)
+        .bind(built_on.map(|on| on.comparison_id))
+        .bind(built_on.map(|on| on.sums.name()))
+        .bind(built_on.and_then(|on| on.verification_id))
         .execute(self.database.pool())
         .await
         .map_err(failed)?;
@@ -176,7 +187,7 @@ impl PgBalances {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> Result<Option<BalanceComparison>, StoreFailed> {
+    ) -> Result<Option<BalanceComparison>, NotRead> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT set_config('statement_timeout', $1, true)")
             .bind(
@@ -188,7 +199,7 @@ impl PgBalances {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        sqlx::query(sum_verification::LOCK_OF_THE_COMPARISON)
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
@@ -202,36 +213,92 @@ impl PgBalances {
         if compared == Some(true) {
             return Ok(None);
         }
-        let before: Summed = sqlx::query_as(LAST_SUM)
+        let before: Option<Summed> = sqlx::query_as(LAST_SUM)
             .bind(day)
             .fetch_optional(&mut *transaction)
             .await
-            .map_err(failed)?
-            .unwrap_or_default();
+            .map_err(failed)?;
+        let built_on = match &before {
+            Some(before) => {
+                sum_verification::state_of_the_kept_sums(
+                    &mut *transaction,
+                    Some(before.comparison_id),
+                )
+                .await?
+                .built_on
+            }
+            None => None,
+        };
+        let comparison = Self::compared_on(
+            &mut transaction,
+            Day { day, cut_off, bank },
+            before.unwrap_or_default(),
+            built_on,
+        )
+        .await
+        .map_err(|StoreFailed| NotRead(built_on))?;
+        transaction
+            .commit()
+            .await
+            .map_err(failed)
+            .map_err(|StoreFailed| NotRead(built_on))?;
+        Ok(Some(comparison))
+    }
+
+    async fn compared_on(
+        transaction: &mut Transaction<'_, Postgres>,
+        Day { day, cut_off, bank }: Day,
+        before: Summed,
+        built_on: Option<BuiltOn>,
+    ) -> Result<BalanceComparison, StoreFailed> {
         let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
-        let since: LedgerRow = sqlx::query_as(LEDGER_SINCE_THE_LAST_SUM)
+        let sums = built_on.map(|on| on.sums);
+        let (ledger, summed) = if sums.is_some_and(SumsState::quarantines) {
+            warn!(
+                %day,
+                built_on = ?built_on,
+                "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
+            );
+            let summed_again: SummedAgainRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT again.openings, again.remittances, again.payouts, again.other, \
+                   again.recharges_held, since.payouts_not_confirmed, since.remittances_not_sent, \
+                   since.remittances_not_confirmed, since.top_ups_not_credited \
+                 FROM ({}) again CROSS JOIN ({LEDGER_SINCE_THE_LAST_SUM}) since",
+                sum_verification::LEDGER_SUMMED_FROM_ITS_START
+            )))
             .bind(cut_off)
             .bind(in_flight_since)
-            .bind(before.summed_until)
-            .fetch_one(&mut *transaction)
+            .bind(in_flight_since)
+            .fetch_one(&mut **transaction)
             .await
             .map_err(failed)?;
-        let ledger = before.ledger_with(&since);
-        let summed = before.with_the_settled_of(
-            &since,
-            before
-                .summed_until
-                .map_or(in_flight_since, |until| until.max(in_flight_since)),
-        );
+            (summed_again.ledger(), None)
+        } else {
+            let since: LedgerRow = sqlx::query_as(LEDGER_SINCE_THE_LAST_SUM)
+                .bind(cut_off)
+                .bind(in_flight_since)
+                .bind(before.summed_until)
+                .fetch_one(&mut **transaction)
+                .await
+                .map_err(failed)?;
+            let summed = before.with_the_settled_of(
+                &since,
+                before
+                    .summed_until
+                    .map_or(in_flight_since, |until| until.max(in_flight_since)),
+            );
+            (before.ledger_with(&since), Some(summed))
+        };
         let comparison = compare_balances(&bank, &ledger);
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, ledger_balance, \
                bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
                payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at, \
                statement_revision, summed_until, openings_summed, remittances_summed, payouts_summed, \
-               other_summed, recharges_held_summed, held_summed_by_suspense) \
+               other_summed, recharges_held_summed, held_summed_by_suspense, built_on_comparison_id, \
+               built_on_sums_state, built_on_verification_id) \
              VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $14, $15, $16, \
-               $17, $18, $19, true) \
+               $17, $18, $19, true, $20, $21, $22) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
                ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
@@ -247,7 +314,10 @@ impl PgBalances {
                remittances_summed = EXCLUDED.remittances_summed, \
                payouts_summed = EXCLUDED.payouts_summed, other_summed = EXCLUDED.other_summed, \
                recharges_held_summed = EXCLUDED.recharges_held_summed, \
-               held_summed_by_suspense = EXCLUDED.held_summed_by_suspense",
+               held_summed_by_suspense = EXCLUDED.held_summed_by_suspense, \
+               built_on_comparison_id = EXCLUDED.built_on_comparison_id, \
+               built_on_sums_state = EXCLUDED.built_on_sums_state, \
+               built_on_verification_id = EXCLUDED.built_on_verification_id",
         )
         .bind(day)
         .bind(comparison.outcome.name())
@@ -262,13 +332,16 @@ impl PgBalances {
         .bind(comparison.top_ups_in_flight)
         .bind(comparison.unexplained)
         .bind(bank.statement_revision)
-        .bind(summed.summed_until)
-        .bind(summed.openings)
-        .bind(summed.remittances)
-        .bind(summed.payouts)
-        .bind(summed.other)
-        .bind(summed.recharges_held)
-        .execute(&mut *transaction)
+        .bind(summed.as_ref().and_then(|summed| summed.summed_until))
+        .bind(summed.as_ref().map(|summed| summed.openings))
+        .bind(summed.as_ref().map(|summed| summed.remittances))
+        .bind(summed.as_ref().map(|summed| summed.payouts))
+        .bind(summed.as_ref().map(|summed| summed.other))
+        .bind(summed.as_ref().map(|summed| summed.recharges_held))
+        .bind(built_on.map(|on| on.comparison_id))
+        .bind(built_on.map(|on| on.sums.name()))
+        .bind(built_on.and_then(|on| on.verification_id))
+        .execute(&mut **transaction)
         .await
         .map_err(failed)?;
         if comparison.unexplained != 0 {
@@ -278,7 +351,7 @@ impl PgBalances {
             )
             .bind(day)
             .bind(comparison.unexplained)
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut **transaction)
             .await
             .map_err(failed)?;
             let reason = format!(
@@ -286,16 +359,8 @@ impl PgBalances {
                 day_text(day),
                 comparison.unexplained
             );
-            system_change(
-                &mut transaction,
-                difference_id,
-                "FOUND",
-                None,
-                "OPEN",
-                &reason,
-            )
-            .await?;
-        } else {
+            system_change(transaction, difference_id, "FOUND", None, "OPEN", &reason).await?;
+        } else if SumsState::lets_a_day_close_differences(sums) {
             let closed: Vec<(i64, String)> = sqlx::query_as(
                 "UPDATE bank_balance_difference later SET state = 'RESOLVED', \
                    resolution = 'CLOSED_BY_A_LATER_DAY', closed_by_day = $1, resolved_at = now() \
@@ -305,7 +370,7 @@ impl PgBalances {
                  RETURNING later.difference_id, earlier.state",
             )
             .bind(day)
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(failed)?;
             let reason = format!(
@@ -314,7 +379,7 @@ impl PgBalances {
             );
             for (difference_id, before) in closed {
                 system_change(
-                    &mut transaction,
+                    transaction,
                     difference_id,
                     "CLOSED_BY_A_LATER_DAY",
                     Some(&before),
@@ -323,9 +388,57 @@ impl PgBalances {
                 )
                 .await?;
             }
+        } else {
+            info!(
+                %day,
+                built_on = ?built_on,
+                "The day agrees on sums that are not verified, so it closes no difference of an earlier day"
+            );
         }
-        transaction.commit().await.map_err(failed)?;
-        Ok(Some(comparison))
+        Ok(comparison)
+    }
+}
+
+struct Day {
+    day: Date,
+    cut_off: OffsetDateTime,
+    bank: BankSide,
+}
+
+struct NotRead(Option<BuiltOn>);
+
+impl From<StoreFailed> for NotRead {
+    fn from(StoreFailed: StoreFailed) -> Self {
+        Self(None)
+    }
+}
+
+#[derive(FromRow)]
+struct SummedAgainRow {
+    openings: i64,
+    remittances: i64,
+    payouts: i64,
+    other: i64,
+    recharges_held: i64,
+    payouts_not_confirmed: i64,
+    remittances_not_sent: i64,
+    remittances_not_confirmed: i64,
+    top_ups_not_credited: i64,
+}
+
+impl SummedAgainRow {
+    fn ledger(&self) -> LedgerSide {
+        LedgerSide {
+            openings: self.openings,
+            remittances: self.remittances,
+            payouts: self.payouts,
+            other: self.other,
+            payouts_not_confirmed: self.payouts_not_confirmed,
+            remittances_not_sent: self.remittances_not_sent,
+            remittances_not_confirmed: self.remittances_not_confirmed,
+            top_ups_not_credited: self.top_ups_not_credited,
+            recharges_held: self.recharges_held,
+        }
     }
 }
 
@@ -349,6 +462,7 @@ struct LedgerRow {
 
 #[derive(Default, FromRow)]
 struct Summed {
+    comparison_id: i64,
     summed_until: Option<OffsetDateTime>,
     openings: i64,
     remittances: i64,
@@ -360,6 +474,7 @@ struct Summed {
 impl Summed {
     fn with_the_settled_of(&self, row: &LedgerRow, until: OffsetDateTime) -> Self {
         Self {
+            comparison_id: self.comparison_id,
             summed_until: Some(until),
             openings: self.openings + row.openings_settled,
             remittances: self.remittances + row.remittances_settled,
@@ -385,7 +500,7 @@ impl Summed {
 }
 
 const LAST_SUM: &str = "\
-SELECT summed_until, openings_summed AS openings, remittances_summed AS remittances, \
+SELECT comparison_id, summed_until, openings_summed AS openings, remittances_summed AS remittances, \
   payouts_summed AS payouts, other_summed AS other, recharges_held_summed AS recharges_held \
 FROM bank_balance_comparison WHERE summed_until IS NOT NULL AND held_summed_by_suspense AND day < $1 \
 ORDER BY day DESC LIMIT 1";
@@ -448,7 +563,7 @@ macro_rules! comparison_columns {
         "comparison_id, day, outcome, attempts, cut_off, statement_revision, ledger_balance, bank_balance, \
          opening_balances, statement_differences, booked_after_the_cut_off, payouts_in_flight, \
          remittances_in_flight, top_ups_in_flight, unexplained, first_tried_at, last_tried_at, \
-         compared_at"
+         compared_at, built_on_comparison_id, built_on_sums_state, built_on_verification_id"
     };
 }
 
@@ -478,6 +593,9 @@ struct ComparisonRow {
     first_tried_at: OffsetDateTime,
     last_tried_at: OffsetDateTime,
     compared_at: Option<OffsetDateTime>,
+    built_on_comparison_id: Option<i64>,
+    built_on_sums_state: Option<String>,
+    built_on_verification_id: Option<i64>,
 }
 
 impl TryFrom<ComparisonRow> for ComparedDay {
@@ -500,6 +618,15 @@ impl TryFrom<ComparisonRow> for ComparedDay {
                 outcome,
             })
         })();
+        let built_on = match (row.built_on_comparison_id, row.built_on_sums_state) {
+            (Some(comparison_id), Some(sums)) => Some(BuiltOn {
+                comparison_id,
+                sums: SumsState::named(&sums)
+                    .ok_or_else(|| unknown("state of the sums a day is built on", &sums))?,
+                verification_id: row.built_on_verification_id,
+            }),
+            _ => None,
+        };
         Ok(Self {
             comparison_id: row.comparison_id,
             day: row.day,
@@ -508,6 +635,7 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             cut_off: row.cut_off,
             statement_revision: row.statement_revision,
             figures,
+            built_on,
             first_tried_at: row.first_tried_at,
             last_tried_at: row.last_tried_at,
             compared_at: row.compared_at,
@@ -648,11 +776,11 @@ impl BalanceBooks for PgBalances {
         bank: BankSide,
     ) -> Result<Option<BalanceComparison>, StoreFailed> {
         match self.compared(day, cut_off, bank).await {
-            Err(StoreFailed) => {
-                self.ledger_not_read(day).await?;
+            Err(NotRead(built_on)) => {
+                self.ledger_not_read(day, built_on).await?;
                 Err(StoreFailed)
             }
-            compared => compared,
+            Ok(compared) => Ok(compared),
         }
     }
     async fn recount(&self) -> Result<(), StoreFailed> {
@@ -663,11 +791,11 @@ impl BalanceBooks for PgBalances {
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)?;
-        let sums = sum_verification::state_of_the_kept_sums(self.database.pool()).await?;
+        let sums = sum_verification::state_of_the_kept_sums(self.database.pool(), None).await?;
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
-            sums: sums.state,
+            sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
         });
         Ok(())

@@ -1871,6 +1871,7 @@ pub struct ComparedDay {
     pub cut_off: Option<OffsetDateTime>,
     pub statement_revision: Option<i32>,
     pub figures: Option<BalanceComparison>,
+    pub built_on: Option<BuiltOn>,
     pub first_tried_at: OffsetDateTime,
     pub last_tried_at: OffsetDateTime,
     pub compared_at: Option<OffsetDateTime>,
@@ -1959,6 +1960,21 @@ impl SumsState {
             last_run_of_them.unwrap_or(Self::Unverified)
         }
     }
+
+    pub fn quarantines(self) -> bool {
+        self == Self::SumMismatch
+    }
+
+    pub fn lets_a_day_close_differences(built_on: Option<Self>) -> bool {
+        matches!(built_on, None | Some(Self::Verified))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltOn {
+    pub comparison_id: i64,
+    pub sums: SumsState,
+    pub verification_id: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2694,6 +2710,18 @@ mod tests {
             state(Some(SumsState::Verified), Some(SumsState::Verified)),
             SumsState::Verified
         );
+    }
+
+    #[test]
+    fn only_mismatched_sums_quarantine_and_only_verified_or_no_sums_let_a_day_close_differences() {
+        for state in SumsState::ALL {
+            assert_eq!(state.quarantines(), state == SumsState::SumMismatch);
+            assert_eq!(
+                SumsState::lets_a_day_close_differences(Some(state)),
+                state == SumsState::Verified
+            );
+        }
+        assert!(SumsState::lets_a_day_close_differences(None));
     }
 
     #[test]
