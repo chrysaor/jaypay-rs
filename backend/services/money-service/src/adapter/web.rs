@@ -3433,6 +3433,9 @@ struct ComparisonView {
     first_tried_at: String,
     last_tried_at: String,
     compared_at: Option<String>,
+    built_on_comparison_id: Option<i64>,
+    built_on_sums_state: Option<&'static str>,
+    built_on_verification_id: Option<i64>,
 }
 
 impl From<ComparedDay> for ComparisonView {
@@ -3457,6 +3460,9 @@ impl From<ComparedDay> for ComparisonView {
             first_tried_at: text(compared.first_tried_at),
             last_tried_at: text(compared.last_tried_at),
             compared_at: compared.compared_at.map(text),
+            built_on_comparison_id: compared.built_on.map(|on| on.comparison_id),
+            built_on_sums_state: compared.built_on.map(|on| on.sums.name()),
+            built_on_verification_id: compared.built_on.and_then(|on| on.verification_id),
         }
     }
 }

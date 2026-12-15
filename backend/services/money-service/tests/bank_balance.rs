@@ -253,6 +253,111 @@ impl Books {
         .await;
     }
 
+    async fn a_mismatch_is_found_while_the_next_day_is_compared(&self, next_day: Value) {
+        let mut comparison = self.database.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        self.banking.answer("2026-01-10", next_day);
+        let balances = self.balances.clone();
+        let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+        self.until_waiting_for_the_lock_of_the_comparison(1).await;
+        let balances = self.balances.clone();
+        let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+        self.until_waiting_for_the_lock_of_the_comparison(2).await;
+        assert!(self.verifications().await.is_empty());
+        comparison.commit().await.unwrap();
+        comparing.await.unwrap().unwrap();
+        assert_eq!(
+            verifying.await.unwrap(),
+            Ok(SumsRun::Ended(SumsState::SumMismatch))
+        );
+        self.compare().await;
+    }
+
+    async fn until_waiting_for_the_lock_of_the_comparison(&self, statements: i64) {
+        self.until(
+            "a statement waiting for the lock of the comparison",
+            &format!(
+                "SELECT count(*) = {statements} FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            ),
+        )
+        .await;
+    }
+
+    async fn until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout(&self) {
+        self.until_waiting_for_the_lock_of_the_comparison(1).await;
+        self.until(
+            "a statement that gave up or waited for the lock of the comparison over the lock timeout",
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND waitstart > clock_timestamp() - interval '1500 milliseconds')",
+        )
+        .await;
+    }
+
+    async fn until_a_statement_waited_for_a_row_and_gave_up(&self) {
+        self.until(
+            "a statement waiting for a row",
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)",
+        )
+        .await;
+        self.until(
+            "a statement giving up a row it waited for",
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)",
+        )
+        .await;
+    }
+
+    async fn holding_the_rows_of(&self, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut holder = self.database.pool().begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {table} FOR UPDATE"
+        )))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        holder
+    }
+
+    async fn holding_the_lock_of_the_comparison(
+        &self,
+    ) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut comparison = self.database.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        comparison
+    }
+
+    async fn sums_quarantined_on_the_tenth(&self) -> (i64, i64) {
+        self.a_ledger_of_every_kind_compared_on_the_tenth().await;
+        self.kept_sums_become("other_summed = other_summed + 500")
+            .await;
+        assert_eq!(self.verify().await, SumsRun::Ended(SumsState::SumMismatch));
+        sqlx::query_as("SELECT comparison_id, verification_id FROM bank_balance_sum_verification")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn comparison_ids(&self) -> Vec<i64> {
+        sqlx::query_scalar("SELECT comparison_id FROM bank_balance_comparison ORDER BY day")
+            .fetch_all(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn rows_with_kept_sums(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM bank_balance_comparison WHERE summed_until IS NOT NULL",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+
     async fn a_ledger_of_every_kind_compared_on_the_tenth(&self) {
         self.banking
             .answer("", reconciled("2026-01-10", 0, [0, 0, 0], [0, 0]));
@@ -592,13 +697,15 @@ async fn a_later_day_that_agrees_closes_the_open_differences_before_it() {
     books
         .banking
         .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    books.compare().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
     books.banking.answer(
         "2026-01-10",
         reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
     );
-    books
-        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
-        .await;
 
     books.compare().await;
 
@@ -1299,15 +1406,17 @@ async fn sums_a_comparison_adds_to_mismatched_ones_stay_a_mismatch_until_newer_s
     books
         .kept_sums_become("other_summed = other_summed + 1")
         .await;
-    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::SumMismatch));
-
-    books
-        .banking
-        .answer("2026-01-10", reconciled("2026-01-11", 0, [0, 0, 0], [0, 0]));
     books
         .booked_into_the_bank("top-up-3", "2026-01-09T11:00:00Z", 40)
         .await;
-    books.compare().await;
+    books
+        .a_mismatch_is_found_while_the_next_day_is_compared(reconciled(
+            "2026-01-11",
+            0,
+            [0, 0, 0],
+            [0, 0],
+        ))
+        .await;
 
     let kept: Vec<i64> = sqlx::query_scalar(
         "SELECT comparison_id FROM bank_balance_comparison WHERE summed_until IS NOT NULL ORDER BY day",
@@ -1316,7 +1425,9 @@ async fn sums_a_comparison_adds_to_mismatched_ones_stay_a_mismatch_until_newer_s
     .await
     .unwrap();
     assert_eq!(kept.len(), 2);
-    assert_eq!(books.verifications().await.len(), 1);
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].comparison_id, kept[0]);
     assert_eq!(
         books.gauge(&sums_state("SUM_MISMATCH", "")),
         sums_state("SUM_MISMATCH", "1.0")
@@ -1447,34 +1558,34 @@ async fn a_verification_sums_up_to_the_sums_it_began_with_when_a_comparison_keep
  {
     let books = Books::start().await;
     books.a_ledger_of_every_kind_compared_on_the_tenth().await;
-    let record = books.locked("bank_balance_sum_verification").await;
+    books
+        .booked_into_the_bank("top-up-3", "2026-01-09T11:00:00Z", 40)
+        .await;
+    let ledger = books.locked("ledger_line").await;
     let balances = books.balances.clone();
     let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::WhenDue).await });
-    books
-        .until_a_statement_waits_for("bank_balance_sum_verification")
-        .await;
+    books.until_a_statement_waits_for("ledger_line").await;
 
     books
         .banking
         .answer("2026-01-10", reconciled("2026-01-11", 0, [0, 0, 0], [0, 0]));
-    books
-        .booked_into_the_bank("top-up-3", "2026-01-09T11:00:00Z", 40)
-        .await;
     let balances = books.balances.clone();
     let comparing = tokio::spawn(async move { balances.compare_due_days().await });
     books
         .until(
-            "the comparison of the next day",
-            "SELECT count(*) = 2 FROM bank_balance_comparison WHERE summed_until IS NOT NULL",
+            "the comparison of the next day waiting for the ledger under its lock",
+            "SELECT count(*) = 2 FROM pg_locks WHERE NOT granted AND relation = 'ledger_line'::regclass",
         )
         .await;
-    record.rollback().await.unwrap();
+    assert!(books.verifications().await.is_empty());
+    ledger.rollback().await.unwrap();
 
     assert_eq!(
         verifying.await.unwrap(),
         Ok(SumsRun::Ended(SumsState::Verified))
     );
     comparing.await.unwrap().unwrap();
+    books.compare().await;
     let kept: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT comparison_id, summed_until::text, other_summed FROM bank_balance_comparison ORDER BY day",
     )
@@ -1539,6 +1650,489 @@ async fn the_worker_verifies_the_sums_when_it_starts_and_again_when_they_are_due
 
     let verified = books.verifications().await;
     assert!(verified.iter().all(|run| run.state == "VERIFIED"));
+}
+
+fn the_ledger_as_the_wrong_sums_have_it(day: &str) -> Value {
+    reconciled(day, 7041, [-70, -300, 2411], [0, 0])
+}
+
+fn the_ledger_as_it_is(day: &str) -> Value {
+    reconciled(day, 6541, [-70, -300, 1911], [0, 0])
+}
+
+fn built_on(compared: &Value) -> Value {
+    json!([
+        compared["builtOnComparisonId"],
+        compared["builtOnSumsState"],
+        compared["builtOnVerificationId"]
+    ])
+}
+
+#[tokio::test]
+async fn a_day_on_mismatched_sums_is_compared_with_the_whole_ledger_though_the_bank_agrees_with_the_wrong_sums()
+ {
+    let books = Books::start().await;
+    let (tenth, mismatch) = books.sums_quarantined_on_the_tenth().await;
+    books.banking.answer(
+        "2026-01-10",
+        the_ledger_as_the_wrong_sums_have_it("2026-01-11"),
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared[0]["ledgerBalance"], 6541);
+    assert_eq!(compared[0]["bankBalance"], 7041);
+    assert_eq!(compared[0]["unexplained"], -500);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([tenth, "SUM_MISMATCH", mismatch])
+    );
+    assert_eq!(built_on(&compared[1]), json!([null, null, null]));
+    let open = books.differences("unresolved").await;
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert_eq!(open[0]["day"], "2026-01-11");
+    assert_eq!(open[0]["amount"], -500);
+    assert_eq!(books.rows_with_kept_sums().await, 1);
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+}
+
+#[tokio::test]
+async fn days_on_mismatched_sums_keep_no_sums_and_close_no_difference_until_the_sums_are_verified_again()
+ {
+    let books = Books::start().await;
+    let (tenth, mismatch) = books.sums_quarantined_on_the_tenth().await;
+    books
+        .banking
+        .answer("2026-01-10", the_ledger_as_it_is("2026-01-11"));
+    books
+        .banking
+        .answer("2026-01-11", the_ledger_as_it_is("2026-01-12"));
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 3, "{compared:?}");
+    for day in &compared[..2] {
+        assert_eq!(day["outcome"], "AGREES", "{day}");
+        assert_eq!(day["ledgerBalance"], 6541);
+        assert_eq!(built_on(day), json!([tenth, "SUM_MISMATCH", mismatch]));
+    }
+    assert_eq!(books.rows_with_kept_sums().await, 1);
+    let open = books.differences("unresolved").await;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["day"], "2026-01-10");
+
+    books
+        .kept_sums_become("other_summed = other_summed - 500")
+        .await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let verified: i64 =
+        sqlx::query_scalar("SELECT max(verification_id) FROM bank_balance_sum_verification")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books
+        .booked_into_the_bank("top-up-3", "2026-01-12T10:00:00Z", 40)
+        .await;
+    books.banking.answer(
+        "2026-01-12",
+        reconciled("2026-01-13", 6581, [-70, -300, 1951], [0, 0]),
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-13");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(built_on(&compared[0]), json!([tenth, "VERIFIED", verified]));
+    assert_eq!(books.rows_with_kept_sums().await, 2);
+    assert!(books.differences("unresolved").await.is_empty());
+    let all = books.differences("all").await;
+    assert_eq!(all[0]["closedByDay"], "2026-01-13");
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let verified = books.verifications().await;
+    assert_eq!(
+        verified.last().unwrap().kept,
+        [5000, -70, -300, 1911, 900],
+        "{verified:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_day_on_mismatched_sums_whose_whole_ledger_is_not_summed_in_time_is_not_compared_and_no_difference()
+ {
+    let books = Books::start().await;
+    let (tenth, mismatch) = books.sums_quarantined_on_the_tenth().await;
+    books.banking.answer(
+        "2026-01-10",
+        the_ledger_as_the_wrong_sums_have_it("2026-01-11"),
+    );
+    let hurried = Books::balances_reading_for(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        Duration::from_millis(300),
+    );
+    let ledger = books.locked("ledger_line").await;
+
+    let in_a_hurry = hurried.compare_due_days().await;
+
+    ledger.rollback().await.unwrap();
+    assert!(in_a_hurry.is_err());
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 2, "{compared:?}");
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    assert_eq!(compared[0]["comparedAt"], Value::Null);
+    assert_eq!(compared[0]["unexplained"], Value::Null);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([tenth, "SUM_MISMATCH", mismatch])
+    );
+    let all = books.differences("all").await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["day"], "2026-01-10");
+
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    let before_the_state_is_read = hurried.compare_due_days().await;
+    comparison.rollback().await.unwrap();
+
+    assert!(before_the_state_is_read.is_err());
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([tenth, "SUM_MISMATCH", mismatch])
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared[0]["attempts"], 3);
+    assert_eq!(compared[0]["unexplained"], -500);
+    assert_eq!(books.rows_with_kept_sums().await, 1);
+}
+
+#[tokio::test]
+async fn a_day_on_sums_not_verified_agrees_and_closes_a_difference_only_once_sums_are_verified() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    let days = books.comparison_ids().await;
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(built_on(&compared[0]), json!([days[0], "UNVERIFIED", null]));
+    assert_eq!(compared[1]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(books.differences("unresolved").await.len(), 1);
+
+    let ledger = books.locked("ledger_line").await;
+    assert_eq!(
+        hurried.verify_sums(VerifyWhen::Now).await,
+        Ok(SumsRun::Ended(SumsState::VerificationFailed))
+    );
+    ledger.rollback().await.unwrap();
+    let failed: i64 =
+        sqlx::query_scalar("SELECT max(verification_id) FROM bank_balance_sum_verification")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books.banking.answer(
+        "2026-01-11",
+        reconciled("2026-01-12", 1000, [0, 0, 1000], [0, 0]),
+    );
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-12");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([days[1], "VERIFICATION_FAILED", failed])
+    );
+    assert_eq!(books.differences("unresolved").await.len(), 1);
+
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let verified: i64 =
+        sqlx::query_scalar("SELECT max(verification_id) FROM bank_balance_sum_verification")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books.banking.answer(
+        "2026-01-12",
+        reconciled("2026-01-13", 1000, [0, 0, 1000], [0, 0]),
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    let days = books.comparison_ids().await;
+    assert_eq!(compared[0]["day"], "2026-01-13");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([days[2], "VERIFIED", verified])
+    );
+    assert!(books.differences("unresolved").await.is_empty());
+    let all = books.differences("all").await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["resolution"], "CLOSED_BY_A_LATER_DAY");
+    assert_eq!(all[0]["closedByDay"], "2026-01-13");
+    assert_eq!(
+        books.changes(&all[0]["differenceId"]).await,
+        changes(&[("FOUND", "SYSTEM"), ("CLOSED_BY_A_LATER_DAY", "SYSTEM")])
+    );
+}
+
+#[tokio::test]
+async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_is_no_failure() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(600),
+            ..BALANCE_TIMING
+        },
+    ));
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+
+    let waiting = hurried.clone();
+    let verifying = tokio::spawn(async move { waiting.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    let waited_too_long = verifying.await.unwrap();
+
+    assert_eq!(waited_too_long, Ok(SumsRun::ComparisonRuns));
+    assert_eq!(VerifyWhen::Now.after(&waited_too_long), VerifyWhen::Now);
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "VERIFIED");
+
+    comparison.rollback().await.unwrap();
+    assert_eq!(
+        hurried.verify_sums(VerifyWhen::Now).await,
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].state, "VERIFIED");
+}
+
+#[tokio::test]
+async fn a_verification_waits_for_a_comparison_longer_than_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout()
+        .await;
+    assert!(books.verifications().await.is_empty());
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(
+        verifying.await.unwrap(),
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_comparison_waits_for_another_one_longer_than_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+
+    let balances = books.balances.clone();
+    let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+    books
+        .until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout()
+        .await;
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(comparing.await.unwrap().map(|days| days.len()), Ok(1));
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1, "{compared:?}");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(compared[0]["attempts"], 1);
+}
+
+#[tokio::test]
+async fn a_comparison_that_holds_its_lock_gives_up_a_row_after_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    books.compare().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    let holder = books.holding_the_rows_of("bank_balance_difference").await;
+
+    let balances = books.balances.clone();
+    let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+    books.until_a_statement_waited_for_a_row_and_gave_up().await;
+    comparing.await.unwrap().ok();
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    holder.rollback().await.unwrap();
+
+    books.compare().await;
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(books.differences("all").await[0]["state"], "RESOLVED");
+}
+
+#[tokio::test]
+async fn a_verification_that_holds_the_lock_of_the_comparison_gives_up_a_row_after_the_lock_timeout_of_the_pool()
+ {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let holder = books.holding_the_rows_of("bank_balance_comparison").await;
+
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_a_statement_waited_for_a_row_and_gave_up().await;
+    assert!(verifying.await.unwrap().is_err());
+    assert!(books.verifications().await.is_empty());
+    holder.rollback().await.unwrap();
+
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+}
+
+#[tokio::test]
+async fn two_instances_comparing_at_once_on_mismatched_sums_compare_the_day_once_with_the_whole_ledger()
+ {
+    let books = Books::start().await;
+    let (tenth, mismatch) = books.sums_quarantined_on_the_tenth().await;
+    books.banking.answer(
+        "2026-01-10",
+        the_ledger_as_the_wrong_sums_have_it("2026-01-11"),
+    );
+    let other = books.other_instance();
+
+    let (first, second) = tokio::join!(books.balances.compare_due_days(), other.compare_due_days());
+
+    let mut compared = 0;
+    for run in [first, second] {
+        compared += match run {
+            Ok(days) => days.len(),
+            Err(_) => other.compare_due_days().await.unwrap().len(),
+        };
+    }
+    assert_eq!(compared, 1);
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 2, "{compared:?}");
+    assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared[0]["attempts"], 1);
+    assert_eq!(compared[0]["unexplained"], -500);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([tenth, "SUM_MISMATCH", mismatch])
+    );
+    let all = books.differences("all").await;
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(
+        books.changes(&all[0]["differenceId"]).await,
+        changes(&[("FOUND", "SYSTEM")])
+    );
+    assert_eq!(books.rows_with_kept_sums().await, 1);
+}
+
+#[tokio::test]
+async fn a_mismatch_found_while_a_day_is_compared_is_written_after_that_day_and_holds_for_the_sums_it_kept()
+ {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    books
+        .kept_sums_become("other_summed = other_summed + 500")
+        .await;
+    books
+        .a_mismatch_is_found_while_the_next_day_is_compared(the_ledger_as_the_wrong_sums_have_it(
+            "2026-01-11",
+        ))
+        .await;
+    let (tenth, mismatch): (i64, i64) =
+        sqlx::query_as("SELECT comparison_id, verification_id FROM bank_balance_sum_verification")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(built_on(&compared[0]), json!([tenth, "UNVERIFIED", null]));
+    assert_eq!(books.rows_with_kept_sums().await, 2);
+    assert_eq!(books.differences("unresolved").await.len(), 1);
+
+    books.banking.answer(
+        "2026-01-11",
+        the_ledger_as_the_wrong_sums_have_it("2026-01-12"),
+    );
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-12");
+    assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared[0]["unexplained"], -500);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([compared[1]["comparisonId"], "SUM_MISMATCH", mismatch])
+    );
+    assert_eq!(books.rows_with_kept_sums().await, 2);
 }
 
 const BANK: &str = "BANK";

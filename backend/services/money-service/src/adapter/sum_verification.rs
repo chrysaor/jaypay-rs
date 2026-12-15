@@ -1,21 +1,25 @@
 use std::time::Duration;
 
 use jaypay_common::database::Database;
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use time::OffsetDateTime;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     adapter::bank_balance::{failed, unknown},
     application::StoreFailed,
-    domain::{BankSums, LastVerification, SumsRun, SumsState, VerificationTiming, VerifyWhen},
+    domain::{
+        BankSums, BuiltOn, LastVerification, SumsRun, SumsState, VerificationTiming, VerifyWhen,
+    },
 };
 
 const LONGEST_FAILURE: usize = 1000;
+const STATEMENT_ENDED: &str = "57014";
+const LOCK_NOT_GIVEN: &str = "55P03";
 
 #[derive(Clone, Copy, Debug)]
 pub struct KeptSumsState {
-    pub state: Option<SumsState>,
+    pub built_on: Option<BuiltOn>,
     pub not_verified_seconds: f64,
 }
 
@@ -67,6 +71,33 @@ impl SummedAgain {
     }
 }
 
+pub(super) async fn lock_of_the_comparison(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    waits_for_at_most: Duration,
+    statements_then_take_at_most: Duration,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+    )
+    .bind(waits_for_at_most.as_millis().to_string())
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query(LOCK_OF_THE_COMPARISON)
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(statements_then_take_at_most.as_millis().to_string())
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+const LOCK_OF_THE_COMPARISON: &str =
+    "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
+
 const KEPT_SUMS: &str = "\
 SELECT comparison_id, summed_until, held_summed_by_suspense, openings_summed AS openings, \
   remittances_summed AS remittances, payouts_summed AS payouts, other_summed AS other, \
@@ -79,7 +110,7 @@ SELECT state, comparison_id = $1 AS of_the_same_sums, \
   greatest(extract(epoch FROM clock_timestamp() - started_at), 0)::float8 AS seconds_ago \
 FROM bank_balance_sum_verification ORDER BY verification_id DESC LIMIT 1";
 
-const LEDGER_SUMMED_FROM_ITS_START: &str = "\
+pub(super) const LEDGER_SUMMED_FROM_ITS_START: &str = "\
 WITH entry_of_the_bank AS ( \
   SELECT entry.entry_key, \
     sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
@@ -117,51 +148,82 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 const STATE_OF_THE_KEPT_SUMS: &str = "\
 WITH kept AS ( \
   SELECT comparison_id, day FROM bank_balance_comparison \
-  WHERE summed_until IS NOT NULL AND held_summed_by_suspense ORDER BY day DESC LIMIT 1 \
+  WHERE summed_until IS NOT NULL AND held_summed_by_suspense \
+    AND ($1::bigint IS NULL OR comparison_id = $1) \
+  ORDER BY day DESC LIMIT 1 \
 ), run AS ( \
   SELECT verified.verification_id, verified.state, verified.comparison_id \
   FROM bank_balance_sum_verification verified \
   JOIN bank_balance_comparison compared USING (comparison_id) \
   WHERE compared.day <= (SELECT day FROM kept) \
 ) \
-SELECT EXISTS (SELECT 1 FROM kept) AS kept, \
-  (SELECT state FROM run WHERE comparison_id = (SELECT comparison_id FROM kept) \
-     ORDER BY verification_id DESC LIMIT 1) AS last_run_of_them, \
-  (SELECT state FROM run WHERE state <> 'VERIFICATION_FAILED' \
-     ORDER BY verification_id DESC LIMIT 1) AS last_run_that_summed_the_ledger, \
+SELECT (SELECT comparison_id FROM kept) AS comparison_id, \
+  of_them.state AS last_run_of_them, of_them.verification_id AS last_run_of_them_id, \
+  summed.state AS last_run_that_summed_the_ledger, \
+  summed.verification_id AS last_run_that_summed_the_ledger_id, \
   coalesce(greatest(extract(epoch FROM clock_timestamp() - coalesce( \
     (SELECT max(started_at) FROM bank_balance_sum_verification WHERE state = 'VERIFIED'), \
     (SELECT min(compared_at) FROM bank_balance_comparison \
-       WHERE summed_until IS NOT NULL AND held_summed_by_suspense))), 0), 0)::float8 AS not_verified_seconds";
+       WHERE summed_until IS NOT NULL AND held_summed_by_suspense))), 0), 0)::float8 AS not_verified_seconds \
+FROM (SELECT 1) once \
+LEFT JOIN LATERAL (SELECT state, verification_id FROM run \
+  WHERE comparison_id = (SELECT comparison_id FROM kept) \
+  ORDER BY verification_id DESC LIMIT 1) of_them ON true \
+LEFT JOIN LATERAL (SELECT state, verification_id FROM run WHERE state <> 'VERIFICATION_FAILED' \
+  ORDER BY verification_id DESC LIMIT 1) summed ON true";
+
+#[derive(FromRow)]
+struct StateRow {
+    comparison_id: Option<i64>,
+    last_run_of_them: Option<String>,
+    last_run_of_them_id: Option<i64>,
+    last_run_that_summed_the_ledger: Option<String>,
+    last_run_that_summed_the_ledger_id: Option<i64>,
+    not_verified_seconds: f64,
+}
 
 fn state_named(name: &str) -> Result<SumsState, StoreFailed> {
     SumsState::named(name).ok_or_else(|| unknown("state of a verification", name))
 }
 
-pub(super) async fn state_of_the_kept_sums(pool: &PgPool) -> Result<KeptSumsState, StoreFailed> {
-    let (kept, last_run_of_them, last_run_that_summed_the_ledger, not_verified_seconds): (
-        bool,
-        Option<String>,
-        Option<String>,
-        f64,
-    ) = sqlx::query_as(STATE_OF_THE_KEPT_SUMS)
-        .fetch_one(pool)
+pub(super) async fn state_of_the_kept_sums(
+    executor: impl sqlx::PgExecutor<'_>,
+    of_comparison: Option<i64>,
+) -> Result<KeptSumsState, StoreFailed> {
+    let row: StateRow = sqlx::query_as(STATE_OF_THE_KEPT_SUMS)
+        .bind(of_comparison)
+        .fetch_one(executor)
         .await
         .map_err(failed)?;
-    let state = if kept {
-        Some(SumsState::of_kept_sums(
-            last_run_of_them.as_deref().map(state_named).transpose()?,
-            last_run_that_summed_the_ledger
-                .as_deref()
-                .map(state_named)
-                .transpose()?,
-        ))
-    } else {
-        None
+    let built_on = match row.comparison_id {
+        Some(comparison_id) => {
+            let sums = SumsState::of_kept_sums(
+                row.last_run_of_them
+                    .as_deref()
+                    .map(state_named)
+                    .transpose()?,
+                row.last_run_that_summed_the_ledger
+                    .as_deref()
+                    .map(state_named)
+                    .transpose()?,
+            );
+            Some(BuiltOn {
+                comparison_id,
+                sums,
+                verification_id: match sums {
+                    SumsState::Unverified => None,
+                    SumsState::SumMismatch => row
+                        .last_run_that_summed_the_ledger_id
+                        .or(row.last_run_of_them_id),
+                    SumsState::Verified | SumsState::VerificationFailed => row.last_run_of_them_id,
+                },
+            })
+        }
+        None => None,
     };
     Ok(KeptSumsState {
-        state,
-        not_verified_seconds,
+        built_on,
+        not_verified_seconds: row.not_verified_seconds,
     })
 }
 
@@ -201,6 +263,7 @@ pub(super) async fn verify(
     database: &Database,
     timing: VerificationTiming,
     at_most: Duration,
+    waits_for_a_comparison_for_at_most: Duration,
     when: VerifyWhen,
 ) -> Result<SumsRun, StoreFailed> {
     let mut transaction = database.begin().await.map_err(failed)?;
@@ -252,6 +315,28 @@ pub(super) async fn verify(
         .await;
     match summed_again {
         Ok(summed_again) => {
+            if let Err(not_locked) = lock_of_the_comparison(
+                &mut transaction,
+                waits_for_a_comparison_for_at_most,
+                at_most,
+            )
+            .await
+            {
+                let waited_too_long = not_locked
+                    .as_database_error()
+                    .and_then(|database| database.code())
+                    .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN);
+                if !waited_too_long {
+                    return Err(failed(not_locked));
+                }
+                warn!(
+                    comparison_id = kept.comparison_id,
+                    summed_until = %kept.summed_until,
+                    "The whole ledger was summed again, and the result was not written because a comparison of the bank balance held its lock for too long; the sums are verified again at the next look"
+                );
+                transaction.rollback().await.map_err(failed)?;
+                return Ok(SumsRun::ComparisonRuns);
+            }
             let state = SumsState::counted_again(&kept.sums(), &summed_again.sums());
             if state == SumsState::SumMismatch {
                 error!(

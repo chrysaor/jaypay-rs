@@ -117,6 +117,7 @@ pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(3
 pub const VERIFY_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 pub const VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE: Duration = Duration::from_secs(60 * 60);
 pub const BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST: Duration = Duration::from_secs(60);
+pub const A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST: Duration = Duration::from_secs(60);
 pub const LOOK_AT_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(60);
 pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
     reads_the_ledger_for_at_most: BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
@@ -125,6 +126,8 @@ pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
         again_after_a_failure: VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE,
     },
     verifies_the_sums_for_at_most: BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST,
+    a_verification_waits_for_a_comparison_for_at_most:
+        A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST,
 };
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
