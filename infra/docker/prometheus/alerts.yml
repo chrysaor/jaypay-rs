@@ -385,6 +385,20 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time'
+      - alert: BankBalanceSumsMismatch
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_sums_state{state="SUM_MISMATCH"}) > 0
+        annotations:
+          summary: 'The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank'
+      - alert: BankBalanceSumsNotVerified
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_sums_not_verified_seconds) > 172800
+        annotations:
+          summary: 'No sums of the comparison of the bank balance were verified against the whole ledger for {{ $value | humanizeDuration }}, because the verification failed or did not run'
       - alert: FlowStepsDropped
         labels:
           severity: warning
