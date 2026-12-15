@@ -4,21 +4,26 @@
   "type": "module",
   "exports": {
     "./Card": "./src/Card.tsx",
+    "./console.css": "./src/console.css",
     "./CursorPager": "./src/CursorPager.tsx",
     "./ErrorNotice": "./src/ErrorNotice.tsx",
-    "./Pager": "./src/Pager.tsx",
-    "./Sending": "./src/Sending.tsx",
-    "./console.css": "./src/console.css",
     "./form": "./src/form.ts",
     "./format": "./src/format.ts",
+    "./ids": "./src/ids.ts",
+    "./Pager": "./src/Pager.tsx",
     "./pages": "./src/pages.ts",
-    "./QueuePager": "./src/QueuePager.tsx",
+    "./PublicId": "./src/PublicId.tsx",
     "./queueMark": "./src/queueMark.ts",
+    "./QueuePager": "./src/QueuePager.tsx",
+    "./Sending": "./src/Sending.tsx",
     "./theme.css": "./src/theme.css",
-    "./TimelinePager": "./src/TimelinePager.tsx",
     "./timeline": "./src/timeline.ts",
+    "./TimelinePager": "./src/TimelinePager.tsx",
     "./trail": "./src/trail.ts",
     "./words": "./src/words.ts"
+  },
+  "scripts": {
+    "test": "vitest run"
   },
   "dependencies": {
     "react": "19.3.1",
