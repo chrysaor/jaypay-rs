@@ -36,6 +36,7 @@ Current.
 | A merchant whose books and ledger disagree is held, and only that merchant | Verified | `tests/merchant_reconciliation.rs` and `tests/settlement.rs` of payment-service |
 | The inbox keeps a message longer than the broker keeps a record | Verified | The gate fails when a broker names no retention or one that is not shorter than the kept period |
 | The schemas of the events match what the producers write | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, and `scripts/verify/events.py` in the `docs` step |
+| Each minute one run reconciles the ledger over every instance, and a run that does not complete never passes | Verified | `tests/reconciliation_runs.rs` of money-service, [0163](../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
 | The ledger is compared with the balance of the bank | Implemented | [0080](../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). It reads the whole ledger, [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | Every event is written in the envelope | Partial | Readers take both shapes. [Events](../events.md) says where the producers stand, [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | A released migration does not change | Verified | The `migrations` step of the gate |

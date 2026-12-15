@@ -1,6 +1,7 @@
 use std::{
+    collections::BTreeMap,
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -12,14 +13,19 @@ use jaypay_common::metrics::Metrics;
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
-    metrics::{MetricType, gauge::ConstGauge},
+    metrics::{
+        MetricType,
+        counter::ConstCounter,
+        gauge::ConstGauge,
+        histogram::{Histogram, exponential_buckets},
+    },
 };
 
 use sqlx::PgPool;
 
 use crate::{
     adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
-    domain::{Clearing, Reconciliation, SumsState},
+    domain::{Clearing, ControlResult, Reconciliation, RunOutcome, RunReason, SumsState},
 };
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
@@ -34,12 +40,11 @@ impl LedgerGauges {
         gauges
     }
 
-    pub fn reconciled(&self, reconciliation: Reconciliation) {
+    pub fn reconciled(&self, reconciliation: Reconciliation, at: SystemTime) {
         *self
             .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((reconciliation, SystemTime::now()));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((reconciliation, at));
     }
 }
 
@@ -133,7 +138,7 @@ impl Collector for LedgerGauges {
         gauge(
             &mut encoder,
             "jaypay_ledger_reconciled_timestamp_seconds",
-            "Time of the last reconciliation of the ledger that succeeded",
+            "End of the latest reconciliation of the ledger that any instance completed, as the database keeps it",
             millis as f64 / 1000.0,
         )
     }
@@ -387,6 +392,162 @@ impl Collector for GaveUpGauges {
             "jaypay_entries_not_posted",
             "Entries the code built that cannot be posted and that no staff member closed, each a defect of the service",
             found.entries_not_posted as f64,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunsState {
+    pub scheduled_at: Option<f64>,
+    pub on_demand_at: Option<f64>,
+    pub unverified_seconds: Option<f64>,
+    pub slots_missed: i64,
+    pub running: i64,
+}
+
+type Ends = BTreeMap<(&'static str, &'static str, &'static str), u64>;
+
+#[derive(Debug, Default)]
+struct Runs {
+    ends: Ends,
+    fenced: u64,
+    state: Option<RunsState>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReconciliationMetrics {
+    runs: Arc<Mutex<Runs>>,
+    scheduled: Histogram,
+    on_demand: Histogram,
+}
+
+impl Default for ReconciliationMetrics {
+    fn default() -> Self {
+        Self {
+            runs: Arc::default(),
+            scheduled: Histogram::new(exponential_buckets(0.01, 2.0, 14)),
+            on_demand: Histogram::new(exponential_buckets(0.01, 2.0, 14)),
+        }
+    }
+}
+
+impl ReconciliationMetrics {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    fn runs(&self) -> std::sync::MutexGuard<'_, Runs> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn ended(
+        &self,
+        reason: RunReason,
+        outcome: RunOutcome,
+        result: ControlResult,
+        took: Duration,
+    ) {
+        *self
+            .runs()
+            .ends
+            .entry((reason.name(), outcome.name(), result.name()))
+            .or_default() += 1;
+        match reason {
+            RunReason::Scheduled => self.scheduled.observe(took.as_secs_f64()),
+            RunReason::OnDemand => self.on_demand.observe(took.as_secs_f64()),
+        }
+    }
+
+    pub fn abandoned(&self, reason: RunReason) {
+        *self
+            .runs()
+            .ends
+            .entry((
+                reason.name(),
+                RunOutcome::Abandoned.name(),
+                ControlResult::Incomplete.name(),
+            ))
+            .or_default() += 1;
+    }
+
+    pub fn fenced(&self) {
+        self.runs().fenced += 1;
+    }
+
+    pub fn counted(&self, state: RunsState) {
+        self.runs().state = Some(state);
+    }
+}
+
+impl Collector for ReconciliationMetrics {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let runs = self.runs();
+        let mut ends = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_runs",
+            "Reconciliations of the ledger this instance ended, by reason, outcome and control result",
+            None,
+            MetricType::Counter,
+        )?;
+        for ((reason, outcome, result), count) in &runs.ends {
+            ConstCounter::new(*count).encode(ends.encode_family(&[
+                ("reason", *reason),
+                ("outcome", *outcome),
+                ("result", *result),
+            ])?)?;
+        }
+        ConstCounter::new(runs.fenced).encode(encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_fenced",
+            "Reads of the ledger this instance ended after their run was already marked abandoned, whose result was not kept",
+            None,
+            MetricType::Counter,
+        )?)?;
+        let mut durations = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_duration_seconds",
+            "Time from the start of a reconciliation of the ledger to its end on this instance, by reason",
+            None,
+            MetricType::Histogram,
+        )?;
+        self.scheduled
+            .encode(durations.encode_family(&[("reason", RunReason::Scheduled.name())])?)?;
+        self.on_demand
+            .encode(durations.encode_family(&[("reason", RunReason::OnDemand.name())])?)?;
+        let Some(state) = runs.state else {
+            return Ok(());
+        };
+        let mut successes = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_last_success_timestamp_seconds",
+            "End of the latest completed reconciliation of the ledger of any instance, by reason, absent while none completed",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (reason, at) in [
+            (RunReason::Scheduled, state.scheduled_at),
+            (RunReason::OnDemand, state.on_demand_at),
+        ] {
+            if let Some(at) = at {
+                ConstGauge::new(at)
+                    .encode(successes.encode_family(&[("reason", reason.name())])?)?;
+            }
+        }
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_unverified_age_seconds",
+            "Seconds since the read of the latest reconciliation of the ledger that passed, counted from the first run while none passed, 0 while none ran",
+            state.unverified_seconds.unwrap_or_default(),
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_slots_missed",
+            "Scheduled slots of the last hour, since the first scheduled run, that no instance claimed",
+            state.slots_missed as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_running",
+            "Reconciliations of the ledger the database holds as running",
+            state.running as f64,
         )
     }
 }

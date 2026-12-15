@@ -13,6 +13,18 @@ macro_rules! failpoint {
     ($recharge:expr, $name:ident) => {};
 }
 
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint_in {
+    ($registry:expr, $name:ident) => {
+        fail_parallel::fail_point!($registry.clone(), $crate::failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint_in {
+    ($registry:expr, $name:ident) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
@@ -29,6 +41,8 @@ pub mod failpoints {
     pub const MONEY_BEFORE_COMMIT: &str = "money-before-commit";
     pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
     pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
+    pub const RECONCILE_AFTER_CLAIM: &str = "reconcile-after-claim";
+    pub const RECONCILE_AFTER_READ: &str = "reconcile-after-read";
 
     static NOT_POSTABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -92,19 +106,30 @@ use crate::{
         facts::LedgerFacts,
         flow::Flow,
         membership::MembershipService,
+        metrics::ReconciliationMetrics,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
+        reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         web,
     },
-    application::{BankBalances, MoneyService},
+    application::{BankBalances, MoneyService, ReconciliationTiming},
     domain::{VerificationTiming, VerifyWhen},
 };
 
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const SCHEDULED_RECONCILIATION_BUDGET: Duration = Duration::from_secs(25);
+pub const ON_DEMAND_RECONCILIATION_BUDGET: Duration = Duration::from_secs(8);
+pub const RECONCILIATION_ABANDONED_AFTER: Duration = Duration::from_secs(5);
+pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
+    every: RECONCILE_EVERY,
+    scheduled_budget: SCHEDULED_RECONCILIATION_BUDGET,
+    on_demand_budget: ON_DEMAND_RECONCILIATION_BUDGET,
+    abandoned_after: RECONCILIATION_ABANDONED_AFTER,
+};
 pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -135,6 +160,7 @@ pub const EXPIRE_HOLDS_EVERY: Duration = Duration::from_secs(30);
 
 pub type Money = web::Money;
 pub type Balances = web::Balances;
+pub type Reconciliations = web::Reconciliations;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -237,10 +263,17 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { deadlines.run(pending()).await }
         },
     );
-    let ledger = LedgerGauges::new(&metrics);
-    let reconciling = money.clone();
+    let reconciliations = Arc::new(reconciliations(
+        &database,
+        &settings,
+        &metrics,
+        &instance(),
+        config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
+        RECONCILIATION_TIMING,
+    ));
+    let reconciling = reconciliations.clone();
     workers.start("reconcile", RESTART_AFTER, move || {
-        reconcile_every(reconciling.clone(), ledger.clone(), RECONCILE_EVERY)
+        reconcile_every(reconciling.clone())
     });
     let balances = Arc::new(bank_balances(
         database.clone(),
@@ -275,7 +308,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         approvals_every(swept.clone(), APPROVALS_EVERY)
     });
     Ok(App::with_database(
-        router(money, approving, &settings).merge(web::bank_balance_routes(balances)),
+        router(money, approving, &settings)
+            .merge(web::bank_balance_routes(balances))
+            .merge(web::reconciliation_routes(reconciliations)),
         metrics,
         database,
     ))
@@ -504,12 +539,61 @@ pub async fn watch_what_gave_up_every(pool: PgPool, gauges: GaveUpGauges, every:
     }
 }
 
-pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Duration) {
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn reconciliations(
+    database: &Database,
+    settings: &Settings,
+    metrics: &Metrics,
+    instance: &str,
+    pool_size: u32,
+    timing: ReconciliationTiming,
+) -> Reconciliations {
+    let reconciliations = Reconciliations::new(
+        PgReconciliations::new(
+            database.pool().clone(),
+            reconciliation_pool(database, pool_size),
+            instance,
+            LedgerGauges::new(metrics),
+            ReconciliationMetrics::new(metrics),
+        ),
+        timing,
+    );
+    #[cfg(feature = "failpoints")]
+    let reconciliations = reconciliations.with_failpoints(settings.failpoints.clone());
+    #[cfg(not(feature = "failpoints"))]
+    let _ = settings;
+    reconciliations
+}
+
+const SLOT_WAKES_AFTER_ITS_START_AT_MOST: Duration = Duration::from_secs(5);
+
+pub fn until_the_next_slot(every: Duration, now: Duration) -> Duration {
+    let every_millis = every.as_millis().max(1);
+    let to_the_start = every_millis - now.as_millis() % every_millis;
+    let past_the_start = (every / 10).min(SLOT_WAKES_AFTER_ITS_START_AT_MOST);
+    Duration::from_millis(u64::try_from(to_the_start).unwrap_or(0)) + past_the_start
+}
+
+pub async fn reconcile_every(reconciliations: Arc<Reconciliations>) {
+    let every = reconciliations.timing().every;
     loop {
-        if let Ok(reconciliation) = money.reconcile().await {
-            gauges.reconciled(reconciliation);
+        if reconciliations.run_slot().await.is_err() {
+            tracing::warn!("Could not run the scheduled reconciliation of the ledger");
         }
-        sleep(every).await;
+        if reconciliations.recount().await.is_err() {
+            tracing::warn!("Could not read the latest reconciliation of the ledger for its gauges");
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        sleep(until_the_next_slot(every, now)).await;
     }
 }
 

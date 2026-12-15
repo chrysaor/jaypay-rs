@@ -18,7 +18,7 @@ def max_connections(args):
 
 def pool_of(env):
     if ON_POSTGRES.match(env.get("DATABASE_URL", "")):
-        return int(env.get("DATABASE_POOL_SIZE", DEFAULT_POOL))
+        return int(env.get("DATABASE_POOL_SIZE", DEFAULT_POOL)) + int(env.get("DATABASE_RECONCILIATION_POOL_SIZE", 0))
     return int(env.get("KC_DB_POOL_MAX_SIZE", 0))
 
 

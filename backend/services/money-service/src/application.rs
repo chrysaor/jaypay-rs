@@ -1,18 +1,23 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use time::{Date, OffsetDateTime};
+use tokio::sync::watch;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
-    DeadlineRunAgain, DebitMismatch, Entry, LateDeadline, LateMessage, LateWork,
-    MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-    MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee, PaymentRefund, Posting, Reason,
-    RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
-    Review, ReviewAction, ReviewActionKind, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding,
-    Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    ControlResult, DeadlineRunAgain, DebitMismatch, Entry, KeptRun, LateDeadline, LateMessage,
+    LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+    MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee, PaymentRefund,
+    Posting, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
+    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, RunOutcome, RunReason,
+    SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
+    WalletEventMismatches, debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -388,11 +393,6 @@ pub trait Store: Send + Sync {
         after: Option<(OffsetDateTime, Uuid)>,
         limit: i64,
     ) -> impl Future<Output = Result<(Vec<SetAsideMessage>, i64), StoreFailed>> + Send;
-
-    fn reconcile(
-        &self,
-        mismatches_shown: i64,
-    ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
     fn wallets_not_matching_events(
         &self,
@@ -1695,10 +1695,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(named)
     }
 
-    pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
-        self.store.reconcile(MISMATCHES_SHOWN).await
-    }
-
     pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
         self.store
             .wallets_not_matching_events(None, MISMATCHES_SHOWN)
@@ -2366,5 +2362,267 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         let acted = self.store.act(difference_id, action, by).await?;
         self.store.recount().await?;
         Ok(acted)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconciliationTiming {
+    pub every: Duration,
+    pub scheduled_budget: Duration,
+    pub on_demand_budget: Duration,
+    pub abandoned_after: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub run_id: i64,
+    pub reason: RunReason,
+    pub started: Instant,
+    pub budget: Duration,
+}
+
+impl Claim {
+    pub fn left(&self) -> Duration {
+        self.budget.saturating_sub(self.started.elapsed())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub ledger: LedgerRead,
+    pub read_at: OffsetDateTime,
+    pub snapshot_xmin: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    TimedOut(String),
+    Busy(String),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Kept(RunOutcome, ControlResult),
+    Fenced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotRun {
+    ClaimedElsewhere,
+    Ended(Ended),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDemand {
+    pub run_id: i64,
+    pub read_at: OffsetDateTime,
+    pub result: ControlResult,
+    pub reconciliation: Reconciliation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRefused {
+    Busy,
+    TimedOut,
+    Failed,
+}
+
+pub trait ReconciliationBooks: Send + Sync + 'static {
+    fn sweep(
+        &self,
+        abandoned_after: Duration,
+    ) -> impl Future<Output = Result<u64, StoreFailed>> + Send;
+
+    fn claim_slot(
+        &self,
+        every: Duration,
+        budget: Duration,
+    ) -> impl Future<Output = Result<Option<Claim>, StoreFailed>> + Send;
+
+    fn start(&self, budget: Duration) -> impl Future<Output = Result<Claim, StoreFailed>> + Send;
+
+    fn read(&self, claim: &Claim) -> impl Future<Output = Result<Read, Unread>> + Send;
+
+    fn finish(
+        &self,
+        claim: &Claim,
+        read: &Read,
+    ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
+
+    fn not_read(
+        &self,
+        claim: &Claim,
+        unread: &Unread,
+    ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
+
+    fn recount(&self, every: Duration) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn kept(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<KeptRun>, StoreFailed>> + Send;
+
+    fn kept_run(
+        &self,
+        run_id: i64,
+    ) -> impl Future<Output = Result<Option<KeptRun>, StoreFailed>> + Send;
+}
+
+type Answer = watch::Receiver<Option<Result<OnDemand, ReadRefused>>>;
+
+pub struct LedgerReconciliations<S> {
+    store: S,
+    timing: ReconciliationTiming,
+    reading: Mutex<Option<Answer>>,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+}
+
+struct ReadEnds<S: ReconciliationBooks>(Arc<LedgerReconciliations<S>>);
+
+impl<S: ReconciliationBooks> Drop for ReadEnds<S> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+impl<S: ReconciliationBooks> LedgerReconciliations<S> {
+    pub fn new(store: S, timing: ReconciliationTiming) -> Self {
+        Self {
+            store,
+            timing,
+            reading: Mutex::default(),
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    #[must_use]
+    pub fn with_failpoints(
+        mut self,
+        failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = failpoints;
+        self
+    }
+
+    pub fn timing(&self) -> ReconciliationTiming {
+        self.timing
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub async fn run_slot(&self) -> Result<SlotRun, StoreFailed> {
+        let abandoned = self.store.sweep(self.timing.abandoned_after).await?;
+        if abandoned > 0 {
+            error!(
+                abandoned,
+                "Reconciliations of the ledger did not end by their deadline and are marked abandoned"
+            );
+        }
+        let Some(claim) = self
+            .store
+            .claim_slot(self.timing.every, self.timing.scheduled_budget)
+            .await?
+        else {
+            return Ok(SlotRun::ClaimedElsewhere);
+        };
+        failpoint_in!(self.failpoints, RECONCILE_AFTER_CLAIM);
+        Ok(SlotRun::Ended(self.read_and_keep(&claim).await?.0))
+    }
+
+    pub async fn recount(&self) -> Result<(), StoreFailed> {
+        self.store.recount(self.timing.every).await
+    }
+
+    pub async fn read_now(self: &Arc<Self>) -> Result<OnDemand, ReadRefused> {
+        let mut answer = {
+            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(answer) = reading.as_ref() {
+                answer.clone()
+            } else {
+                let (tell, answer) = watch::channel(None);
+                *reading = Some(answer.clone());
+                let ends = ReadEnds(self.clone());
+                tokio::spawn(async move {
+                    let read = ends.0.read_on_demand().await;
+                    drop(ends);
+                    let _ = tell.send(Some(read));
+                });
+                answer
+            }
+        };
+        match answer.wait_for(Option::is_some).await {
+            Ok(read) => read.clone().unwrap_or(Err(ReadRefused::Failed)),
+            Err(_) => Err(ReadRefused::Failed),
+        }
+    }
+
+    async fn read_on_demand(&self) -> Result<OnDemand, ReadRefused> {
+        let claim = self
+            .store
+            .start(self.timing.on_demand_budget)
+            .await
+            .map_err(|StoreFailed| ReadRefused::Failed)?;
+        let (ended, read) = self
+            .read_and_keep(&claim)
+            .await
+            .map_err(|StoreFailed| ReadRefused::Failed)?;
+        match (ended, read) {
+            (Ended::Kept(RunOutcome::Completed, result), Ok(read)) => Ok(OnDemand {
+                run_id: claim.run_id,
+                read_at: read.read_at,
+                result,
+                reconciliation: read.ledger.reconciliation(),
+            }),
+            (_, Err(Unread::Busy(_))) => Err(ReadRefused::Busy),
+            (_, Err(Unread::Failed(_))) => Err(ReadRefused::Failed),
+            _ => Err(ReadRefused::TimedOut),
+        }
+    }
+
+    async fn read_and_keep(
+        &self,
+        claim: &Claim,
+    ) -> Result<(Ended, Result<Read, Unread>), StoreFailed> {
+        match self.store.read(claim).await {
+            Ok(read) => {
+                failpoint_in!(self.failpoints, RECONCILE_AFTER_READ);
+                let ended = self.store.finish(claim, &read).await?;
+                if ended == Ended::Fenced {
+                    warn!(
+                        run_id = claim.run_id,
+                        "A reconciliation of the ledger read the ledger after it was marked abandoned, so its result is not kept"
+                    );
+                }
+                Ok((ended, Ok(read)))
+            }
+            Err(unread) => {
+                warn!(
+                    run_id = claim.run_id,
+                    reason = claim.reason.name(),
+                    unread = ?unread,
+                    "A reconciliation of the ledger did not read the ledger"
+                );
+                Ok((self.store.not_read(claim, &unread).await?, Err(unread)))
+            }
+        }
+    }
+
+    pub async fn kept(&self, before: Option<i64>, limit: i64) -> Result<Vec<KeptRun>, StoreFailed> {
+        self.store.kept(before, limit).await
+    }
+
+    pub async fn kept_run(&self, run_id: i64) -> Result<Option<KeptRun>, StoreFailed> {
+        self.store.kept_run(run_id).await
     }
 }

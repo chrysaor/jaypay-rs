@@ -21,7 +21,7 @@ Current.
 
 - **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request.
 - **Alerts**: every rule has a severity. `critical` means money moved wrongly or stopped for everyone and a person acts now, `warning` means work waits for a person. Alertmanager groups, holds back what another alert explains, and delivers to Slack and Discord.
-- **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of a merchant, refund controls and approval by amount.
+- **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of the ledger, the reconciliation of a merchant, refund controls and approval by amount.
 - **Health**: readiness follows PostgreSQL and liveness does not, so a database that stops takes a pod out of traffic without a restart.
 - **Protection**: a service refuses work over 64 requests at once, and a request that gets no connection or no lock is told to come again.
 - **Traffic**: a generator keeps making top-ups, remittances and payments in every environment but production, so the dashboards and alerts have something to show.
