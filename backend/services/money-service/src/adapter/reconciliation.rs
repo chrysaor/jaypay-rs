@@ -106,6 +106,10 @@ SELECT \
      SELECT 1 FROM ledger_reconciliation_run run WHERE run.reason = 'SCHEDULED' AND run.slot = slots.slot)) AS slots_missed, \
   (SELECT count(*) FROM ledger_reconciliation_run WHERE outcome = 'RUNNING') AS running";
 
+const SNAPSHOT_TAKEN: &str = "\
+SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, statement_timestamp(), \
+  set_config('statement_timeout', $1, true)";
+
 const DEBITS: &str = "\
 SELECT account_type, currency, sum(amount)::bigint AS total, count(*) AS lines \
 FROM ledger_line GROUP BY account_type, currency";
@@ -500,13 +504,11 @@ async fn read_ledger(
     transaction: &mut Transaction<'static, Postgres>,
     claim: &Claim,
 ) -> Result<Read, Unread> {
-    within_budget(transaction, claim).await?;
-    let (snapshot_xmin, read_at): (i64, OffsetDateTime) =
-        sqlx::query_as("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, now()")
-            .fetch_one(&mut **transaction)
-            .await
-            .map_err(unread)?;
-    within_budget(transaction, claim).await?;
+    let (snapshot_xmin, read_at, _): (i64, OffsetDateTime, String) = sqlx::query_as(SNAPSHOT_TAKEN)
+        .bind(claim.left().as_millis().max(1).to_string())
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(unread)?;
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
         .await
