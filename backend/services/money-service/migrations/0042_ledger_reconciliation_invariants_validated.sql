@@ -1,0 +1,2 @@
+ALTER TABLE ledger_reconciliation_finding
+    VALIDATE CONSTRAINT ledger_reconciliation_finding_invariant_check;

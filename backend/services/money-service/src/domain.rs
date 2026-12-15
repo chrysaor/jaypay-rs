@@ -2479,10 +2479,10 @@ impl LedgerRead {
     }
 
     pub fn reconciliation(&self) -> Reconciliation {
-        let mut debits: HashMap<AccountType, i64> = HashMap::new();
+        let mut debits: HashMap<AccountType, i128> = HashMap::new();
         let mut open_items: HashMap<AccountType, OpenItems> = HashMap::new();
         for total in &self.totals {
-            *debits.entry(total.account_type).or_default() += total.total;
+            *debits.entry(total.account_type).or_default() += i128::from(total.total);
             if total.open_items > 0 {
                 let open = open_items.entry(total.account_type).or_default();
                 open.count += total.open_items;
@@ -2491,7 +2491,10 @@ impl LedgerRead {
             }
         }
         Reconciliation::of(
-            &debits,
+            &debits
+                .into_iter()
+                .map(|(kind, sum)| (kind, at_most_its_edge(sum)))
+                .collect(),
             &open_items,
             self.wallet_balances,
             self.bank_claims,
@@ -2510,7 +2513,7 @@ impl LedgerRead {
     }
 
     fn journal(&self) -> BTreeMap<&str, i64> {
-        let mut sums: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut sums: BTreeMap<&str, i128> = BTreeMap::new();
         let known = self
             .totals
             .iter()
@@ -2520,9 +2523,11 @@ impl LedgerRead {
             .iter()
             .map(|total| (total.currency.as_str(), total.total));
         for (currency, total) in known.chain(unknown) {
-            *sums.entry(currency).or_default() += total;
+            *sums.entry(currency).or_default() += i128::from(total);
         }
-        sums
+        sums.into_iter()
+            .map(|(currency, sum)| (currency, at_most_its_edge(sum)))
+            .collect()
     }
 
     fn unknown_account_types(&self) -> impl Iterator<Item = Finding> + '_ {
@@ -2580,6 +2585,10 @@ impl LedgerRead {
         });
         findings
     }
+}
+
+fn at_most_its_edge(sum: i128) -> i64 {
+    i64::try_from(sum).unwrap_or(if sum > 0 { i64::MAX } else { i64::MIN })
 }
 
 impl ControlResult {
@@ -3596,6 +3605,60 @@ mod tests {
             ]
         );
         assert_eq!(findings[3].sample, ["MYSTERY", "RIDDLE"]);
+    }
+
+    #[test]
+    fn the_journal_of_large_totals_that_cancel_is_zero_and_one_past_the_range_is_found_at_its_edge()
+    {
+        const LARGE: i64 = 6_000_000_000_000_000_000;
+        let cancelling = LedgerRead {
+            totals: vec![
+                total(AccountType::Bank, "KRW", LARGE),
+                total(AccountType::MerchantReceivables, "KRW", LARGE),
+                total(AccountType::MerchantPayables, "KRW", -LARGE),
+                total(AccountType::FeeRevenue, "KRW", -LARGE),
+            ],
+            ..LedgerRead::default()
+        };
+        let past_the_range = LedgerRead {
+            totals: vec![
+                total(AccountType::Bank, "KRW", LARGE),
+                total(AccountType::Bank, "USD", -LARGE),
+            ],
+            unknown_totals: vec![UnknownTotal {
+                account_type: "MYSTERY".to_owned(),
+                currency: "KRW".to_owned(),
+                total: LARGE,
+                lines: 1,
+            }],
+            ..LedgerRead::default()
+        };
+
+        let journal = |read: &LedgerRead| -> Vec<(String, Option<i64>)> {
+            read.findings()
+                .into_iter()
+                .filter(|finding| finding.invariant == Invariant::JournalNotZero)
+                .map(|finding| (finding.currency, finding.amount))
+                .collect()
+        };
+
+        assert_eq!(journal(&cancelling), []);
+        let in_two_currencies = LedgerRead {
+            totals: vec![
+                total(AccountType::Bank, "KRW", LARGE),
+                total(AccountType::Bank, "USD", LARGE),
+                total(AccountType::Bank, "JPY", -LARGE),
+            ],
+            ..LedgerRead::default()
+        };
+        assert_eq!(in_two_currencies.reconciliation().bank, LARGE);
+        assert_eq!(
+            journal(&past_the_range),
+            [
+                ("KRW".to_owned(), Some(i64::MAX)),
+                ("USD".to_owned(), Some(-LARGE))
+            ]
+        );
     }
 
     #[test]
