@@ -1,0 +1,17 @@
+use std::fmt;
+
+pub mod banking;
+pub mod ledger;
+pub mod membership;
+pub mod top_up;
+
+#[derive(Debug)]
+pub struct NotAnswered(String);
+
+impl fmt::Display for NotAnswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotAnswered {}

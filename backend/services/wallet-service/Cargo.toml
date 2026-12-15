@@ -8,7 +8,13 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 jaypay-common.workspace = true
+outlast = { workspace = true, features = ["deadline", "outbox", "saga"] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 outlast = { workspace = true, features = ["outbox", "inbox", "deadline", "saga"] }
