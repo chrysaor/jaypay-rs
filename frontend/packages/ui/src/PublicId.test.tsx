@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pastedId, shortened, useCopyIdShortcut } from './ids'
@@ -118,6 +118,21 @@ describe('PublicId', () => {
 
     await screen.findByText('The browser refused to copy. Press Ctrl+C or ⌘C to copy the selected id.')
     expect(window.getSelection()?.toString()).toBe('4182')
+  })
+
+  it('selects the id again on each Copy the clipboard refuses', async () => {
+    const user = userEvent.setup()
+    clipboard(() => Promise.reject(new Error('refused')))
+    render(<PublicId id={PAYMENT} />)
+    await user.click(screen.getByRole('button', { name: 'Copy public id' }))
+    await screen.findByRole('dialog', { name: 'Public id' })
+    window.getSelection()?.removeAllRanges()
+
+    await user.click(screen.getByRole('button', { name: 'Copy' }))
+
+    await waitFor(() => {
+      expect(window.getSelection()?.toString()).toBe(PAYMENT)
+    })
   })
 
   it('gives the focus back to the id when Esc closes the popover from inside it', async () => {

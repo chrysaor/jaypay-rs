@@ -22,6 +22,7 @@ function CopyIcon({ done }: { done: boolean }) {
 export function PublicId({ id, internal, whole = false }: { id: string | null; internal?: number; whole?: boolean }) {
   const [open, setOpen] = useState(false)
   const [refused, setRefused] = useState<'public' | 'internal' | null>(null)
+  const [refusals, setRefusals] = useState(0)
   const [justCopied, setJustCopied] = useState(false)
   const [said, setSaid] = useState('')
   const root = useRef<HTMLSpanElement>(null)
@@ -64,7 +65,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
     const selection = window.getSelection()
     selection?.removeAllRanges()
     selection?.addRange(range)
-  }, [open, refused])
+  }, [open, refused, refusals])
 
   if (id === null) {
     return internal === undefined ? (
@@ -83,6 +84,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
       setSaid(`Copied ${shown}`)
     } else {
       setRefused(which)
+      setRefusals((count) => count + 1)
       setOpen(true)
     }
   }
