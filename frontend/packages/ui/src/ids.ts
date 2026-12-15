@@ -44,10 +44,24 @@ function listen(pick: (target: EventTarget | null, internal: boolean) => string 
   return () => { document.removeEventListener('keydown', copy); }
 }
 
+function idOf(shown: HTMLElement | null | undefined, wantsInternal: boolean): string | null {
+  if (!shown) return null
+  return (wantsInternal ? shown.dataset.internalId : shown.dataset.publicId) ?? null
+}
+
+function focusedIn(target: EventTarget | null): HTMLElement | null {
+  return target instanceof Element ? target.closest<HTMLElement>('[data-public-id]') : null
+}
+
 export function useCopyIdShortcut(id: string | null, internal?: number): string {
   const [said, setSaid] = useState('')
   useEffect(
-    () => listen((_, wantsInternal) => (wantsInternal ? (internal === undefined ? null : String(internal)) : id), setSaid),
+    () =>
+      listen((target, wantsInternal) => {
+        const focused = focusedIn(target)
+        if (focused) return idOf(focused, wantsInternal)
+        return wantsInternal ? (internal === undefined ? null : String(internal)) : id
+      }, setSaid),
     [id, internal],
   )
   return said
@@ -59,10 +73,7 @@ export function useRowIdShortcut(): string {
     () =>
       listen((target, wantsInternal) => {
         if (!(target instanceof Element)) return null
-        const shown =
-          target.closest<HTMLElement>('[data-public-id]') ?? target.closest('tr, li')?.querySelector<HTMLElement>('[data-public-id]')
-        if (!shown) return null
-        return (wantsInternal ? shown.dataset.internalId : shown.dataset.publicId) ?? null
+        return idOf(focusedIn(target) ?? target.closest('tr, li')?.querySelector<HTMLElement>('[data-public-id]'), wantsInternal)
       }, setSaid),
     [],
   )

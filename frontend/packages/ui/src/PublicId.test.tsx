@@ -204,6 +204,7 @@ function Page({ id, internal }: { id: string | null; internal?: number }) {
     <div>
       <input aria-label="Note" />
       <p>page</p>
+      <PublicId id={REFUND} internal={77} />
       <p role="status">{said}</p>
     </div>
   )
@@ -214,6 +215,18 @@ describe('useCopyIdShortcut', () => {
 
   beforeEach(() => {
     writeText = clipboard(() => Promise.resolve())
+  })
+
+  it('copies the id that has the focus over the id of the page', () => {
+    render(<Page id={PAYMENT} internal={4182} />)
+    const refund = screen.getByRole('button', { name: REFUND })
+
+    refund.focus()
+    fireEvent.keyDown(refund, { key: 'i', ctrlKey: true })
+    fireEvent.keyDown(refund, { key: 'I', ctrlKey: true, shiftKey: true })
+
+    expect(writeText).toHaveBeenNthCalledWith(1, REFUND)
+    expect(writeText).toHaveBeenNthCalledWith(2, '77')
   })
 
   it('copies the public id on Ctrl+I or Cmd+I and the internal id with Shift', () => {
