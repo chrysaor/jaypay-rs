@@ -101,6 +101,36 @@ impl Bare {
             .unwrap()
     }
 
+    async fn overdue(&self, run_id: i64) {
+        sqlx::query(
+            "UPDATE ledger_reconciliation_run SET started_at = clock_timestamp() - interval '2 seconds', \
+             deadline_at = clock_timestamp() - interval '1 second' WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn run_of(&self, instance: &str) -> i64 {
+        sqlx::query_scalar("SELECT run_id FROM ledger_reconciliation_run WHERE instance = $1")
+            .bind(instance)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn away_from_the_end_of_a_minute(&self) {
+        let second: f64 =
+            sqlx::query_scalar("SELECT extract(second FROM clock_timestamp())::float8")
+                .fetch_one(self.database.pool())
+                .await
+                .unwrap();
+        if second > 50.0 {
+            sleep(Duration::from_secs_f64(61.0 - second)).await;
+        }
+    }
+
     async fn lock_the_ledger(&self) -> PgConnection {
         let mut locker = PgConnection::connect(&self.postgres.url).await.unwrap();
         sqlx::raw_sql("BEGIN; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
@@ -184,11 +214,14 @@ async fn readers_at_once_share_one_read_and_use_at_most_two_connections() {
         let reconciliations = reconciliations.clone();
         async move { reconciliations.run_slot().await }
     });
+    let waiting_until = Instant::now() + Duration::from_secs(3);
     let mut most = 0;
-    for _ in 0..5 {
-        sleep(Duration::from_millis(60)).await;
+    while most < 2 && Instant::now() < waiting_until {
+        sleep(Duration::from_millis(20)).await;
         most = most.max(bare.scalar(RECONCILIATION_CONNECTIONS).await);
     }
+    sleep(Duration::from_millis(200)).await;
+    most = most.max(bare.scalar(RECONCILIATION_CONNECTIONS).await);
     locker.close().await.unwrap();
     let mut runs = Vec::new();
     for reader in readers {
@@ -211,7 +244,7 @@ async fn readers_at_once_share_one_read_and_use_at_most_two_connections() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_past_its_budget_ends_timed_out_and_keeps_no_transaction_open() {
     let bare = Bare::start().await;
-    let reconciliations = bare.instance("late", timing(Duration::from_millis(300)));
+    let reconciliations = bare.instance("late", timing(Duration::from_secs(1)));
     let address = serve(reconciliation_routes(reconciliations.clone())).await;
     let locker = bare.lock_the_ledger().await;
     let started = Instant::now();
@@ -222,7 +255,7 @@ async fn a_read_past_its_budget_ends_timed_out_and_keeps_no_transaction_open() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "LEDGER_RECONCILIATION_TIMED_OUT");
-    assert!(took < Duration::from_millis(900), "{took:?}");
+    assert!(took < Duration::from_millis(2500), "{took:?}");
     let run_id = bare
         .scalar("SELECT max(run_id) FROM ledger_reconciliation_run")
         .await;
@@ -240,7 +273,7 @@ async fn an_instance_that_dies_after_its_claim_leaves_a_run_the_sweep_abandons()
     fail_parallel::cfg(failpoints.clone(), RECONCILE_AFTER_CLAIM, "panic").unwrap();
     let dying = bare.instance_measured(
         "dying",
-        timing(Duration::from_millis(300)),
+        timing(Duration::from_secs(5)),
         &Metrics::default(),
         failpoints,
     );
@@ -249,9 +282,10 @@ async fn an_instance_that_dies_after_its_claim_leaves_a_run_the_sweep_abandons()
     let running = bare
         .scalar("SELECT count(*) FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
         .await;
-    sleep(Duration::from_millis(700)).await;
+    let run_id = bare.run_of("dying").await;
+    bare.overdue(run_id).await;
     let ran = bare
-        .instance("survivor", timing(Duration::from_millis(300)))
+        .instance("survivor", timing(Duration::from_secs(5)))
         .run_slot()
         .await
         .unwrap();
@@ -259,9 +293,6 @@ async fn an_instance_that_dies_after_its_claim_leaves_a_run_the_sweep_abandons()
     assert!(died.unwrap_err().is_panic());
     assert_eq!(running, 1);
     assert_eq!(ran, SlotRun::ClaimedElsewhere);
-    let run_id = bare
-        .scalar("SELECT max(run_id) FROM ledger_reconciliation_run")
-        .await;
     assert_eq!(
         bare.run(run_id).await,
         ("ABANDONED".to_owned(), Some("INCOMPLETE".to_owned()))
@@ -275,22 +306,20 @@ async fn an_instance_that_dies_after_its_read_keeps_no_result_and_the_sweep_aban
     fail_parallel::cfg(failpoints.clone(), RECONCILE_AFTER_READ, "panic").unwrap();
     let dying = bare.instance_measured(
         "dying",
-        timing(Duration::from_millis(300)),
+        timing(Duration::from_secs(5)),
         &Metrics::default(),
         failpoints,
     );
 
     let died = tokio::spawn(async move { dying.run_slot().await }).await;
-    sleep(Duration::from_millis(700)).await;
-    bare.instance("survivor", timing(Duration::from_millis(300)))
+    let run_id = bare.run_of("dying").await;
+    bare.overdue(run_id).await;
+    bare.instance("survivor", timing(Duration::from_secs(5)))
         .run_slot()
         .await
         .unwrap();
 
     assert!(died.unwrap_err().is_panic());
-    let run_id = bare
-        .scalar("SELECT max(run_id) FROM ledger_reconciliation_run")
-        .await;
     assert_eq!(
         bare.run(run_id).await,
         ("ABANDONED".to_owned(), Some("INCOMPLETE".to_owned()))
@@ -305,16 +334,16 @@ async fn an_instance_that_dies_after_its_read_keeps_no_result_and_the_sweep_aban
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_that_comes_after_its_run_was_abandoned_is_not_kept() {
     let bare = Bare::start().await;
-    let late = bare.instance("late", timing(Duration::from_millis(300)));
+    let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_slot(AN_HOUR, Duration::from_millis(300))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     let read = late.store().read(&claim).await.unwrap();
 
-    sleep(Duration::from_millis(700)).await;
+    bare.overdue(claim.run_id).await;
     let swept = late
         .store()
         .sweep(Duration::from_millis(200))
@@ -333,16 +362,16 @@ async fn a_result_that_comes_after_its_run_was_abandoned_is_not_kept() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_result_that_comes_after_its_deadline_is_kept_as_timed_out() {
     let bare = Bare::start().await;
-    let late = bare.instance("late", timing(Duration::from_millis(300)));
+    let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_slot(AN_HOUR, Duration::from_millis(300))
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
     let read = late.store().read(&claim).await.unwrap();
 
-    sleep(Duration::from_millis(400)).await;
+    bare.overdue(claim.run_id).await;
     let ended = late.store().finish(&claim, &read).await.unwrap();
 
     assert_eq!(
@@ -380,6 +409,7 @@ async fn a_run_that_failed_cannot_be_kept_as_passed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn slots_no_instance_claimed_are_counted_as_missed() {
     let bare = Bare::start().await;
+    bare.away_from_the_end_of_a_minute().await;
     sqlx::query(
         "INSERT INTO ledger_reconciliation_run \
          (reason, slot, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \

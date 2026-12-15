@@ -2303,10 +2303,6 @@ impl LedgerRead {
         .flatten()
         .collect()
     }
-
-    pub fn result(&self) -> ControlResult {
-        ControlResult::of(&self.findings(), self.lines())
-    }
 }
 
 impl ControlResult {

@@ -43,6 +43,7 @@ A unique slot with fencing, as the owner decided.
 - Runs are kept without a limit until the issue of retention decides one.
 - An instance reads only its own requests together. Requests to two instances read twice.
 - Findings are not split by currency yet: `currency` is empty until pull request 2.
+- Asked-for runs have no rate limit yet beyond sharing one read: each request that does not join a read keeps a run. The limit comes with the settlement gate in pull request 3.
 
 ## When to decide again
 

@@ -2597,7 +2597,20 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         match self.store.read(claim).await {
             Ok(read) => {
                 failpoint_in!(self.failpoints, RECONCILE_AFTER_READ);
-                let ended = self.store.finish(claim, &read).await?;
+                let ended = match self.store.finish(claim, &read).await {
+                    Ok(ended) => ended,
+                    Err(not_kept) => {
+                        let unkept =
+                            Unread::Failed("The result of the read could not be kept".to_owned());
+                        if self.store.not_read(claim, &unkept).await.is_err() {
+                            warn!(
+                                run_id = claim.run_id,
+                                "A reconciliation of the ledger could not be marked failed after its result was not kept"
+                            );
+                        }
+                        return Err(not_kept);
+                    }
+                };
                 if ended == Ended::Fenced {
                     warn!(
                         run_id = claim.run_id,

@@ -104,7 +104,7 @@ FROM ledger_line GROUP BY account_type, currency";
 
 const OPEN_ITEMS: &str = "\
 SELECT account_type, currency, count(*) AS items, \
-  floor(extract(epoch FROM now() - min(opened_at)))::bigint AS oldest FROM ( \
+  greatest(floor(extract(epoch FROM now() - min(opened_at))), 0)::bigint AS oldest FROM ( \
     SELECT line.account_type, line.currency, line.account_owner, min(entry.recorded_at) AS opened_at \
     FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
     WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING', 'RECHARGE_SUSPENSE') \
@@ -324,6 +324,10 @@ impl PgReconciliations {
             .execute(&mut *transaction)
             .await
             .map_err(unread)?;
+        sqlx::query("SET LOCAL lock_timeout = 0")
+            .execute(&mut *transaction)
+            .await
+            .map_err(unread)?;
         let read = read_ledger(&mut transaction, claim).await;
         if let Err(not_rolled_back) = transaction.rollback().await {
             jaypay_common::database::noted(&not_rolled_back);
@@ -481,12 +485,11 @@ async fn read_ledger(
     claim: &Claim,
 ) -> Result<Read, Unread> {
     within_budget(transaction, claim).await?;
-    let (snapshot_xmin, read_at): (i64, OffsetDateTime) = sqlx::query_as(
-        "SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, clock_timestamp()",
-    )
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(unread)?;
+    let (snapshot_xmin, read_at): (i64, OffsetDateTime) =
+        sqlx::query_as("SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint, now()")
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(unread)?;
     within_budget(transaction, claim).await?;
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
