@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -33,7 +36,6 @@ use crate::domain::{
 pub const HISTORY_SIZE: i64 = 50;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
-pub const ACCOUNTS_UNANSWERED_IN_A_ROW: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -123,11 +125,8 @@ impl From<StoreFailed> for StatisticsRefused {
 #[derive(Debug, PartialEq, Eq)]
 pub struct MembershipNotConfirmed;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BankNotAnswered {
-    Unreached,
-    Unclear,
-}
+#[derive(Debug, PartialEq, Eq)]
+pub struct BankNotAnswered;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PaymentRefused {
@@ -1301,6 +1300,7 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
 pub struct PayoutPolicy {
     pub processing_alert: Duration,
     pub review_after: Duration,
+    pub account_lookups: Duration,
 }
 
 impl Default for PayoutPolicy {
@@ -1308,6 +1308,7 @@ impl Default for PayoutPolicy {
         Self {
             processing_alert: Duration::from_secs(3600),
             review_after: Duration::from_secs(3600),
+            account_lookups: Duration::from_secs(30),
         }
     }
 }
@@ -1641,29 +1642,27 @@ where
         }
         let payable = self.store.payable().await?;
         let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
-        let mut unanswered_in_a_row = 0;
+        let mut looked_up = Duration::ZERO;
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
-                None if unanswered_in_a_row >= ACCOUNTS_UNANSWERED_IN_A_ROW => {
+                None if looked_up >= self.payouts.account_lookups => {
                     warn!(
                         merchant_id = merchant.as_str(),
-                        "Settlement did not ask about the account of merchant {}, because banking-service could not be reached, so no payment of it is paid out in this run",
-                        merchant.as_str()
+                        "Settlement did not ask about the account of merchant {}, because the lookups of this run took {:?}, so no payment of it is paid out in this run",
+                        merchant.as_str(),
+                        looked_up
                     );
                     accounts.insert(merchant.clone(), None);
                     None
                 }
                 None => {
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
+                    let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
+                    looked_up += asked.elapsed();
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
-                    if account == Err(BankNotAnswered::Unreached) {
-                        unanswered_in_a_row += 1;
-                    } else {
-                        unanswered_in_a_row = 0;
-                    }
                     let account = account.ok();
                     if account.is_none() {
                         warn!(
@@ -1671,11 +1670,6 @@ where
                             "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
                             merchant.as_str()
                         );
-                        if unanswered_in_a_row == ACCOUNTS_UNANSWERED_IN_A_ROW {
-                            warn!(
-                                "banking-service could not be reached about {ACCOUNTS_UNANSWERED_IN_A_ROW} accounts in a row, so this run asks about no other account"
-                            );
-                        }
                     }
                     accounts.insert(merchant.clone(), account.clone());
                     account
@@ -2602,7 +2596,7 @@ where
                     .hold(payment.id, SettlementHold::BankAccountNotValid)
                     .await?
             }
-            Err(_) => {}
+            Err(BankNotAnswered) => {}
         }
         self.store
             .find(payment_id)

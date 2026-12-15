@@ -2,7 +2,6 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use payment_service::application::ACCOUNTS_UNANSWERED_IN_A_ROW;
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{Captured, Payment, error, jaypay::BALANCED, logged};
@@ -1233,12 +1232,9 @@ async fn a_merchant_whose_account_is_not_answered_waits_and_the_merchants_after_
 }
 
 #[tokio::test]
-async fn a_run_asks_about_no_other_account_after_three_lookups_in_a_row_reached_no_banking_service()
-{
+async fn a_run_asks_about_no_other_account_once_its_lookups_took_their_time() {
     let service = Payment::start().await;
-    let hanging: Vec<String> = (0..ACCOUNTS_UNANSWERED_IN_A_ROW)
-        .map(|_| merchant_with(&service, FIRST))
-        .collect();
+    let hanging: Vec<String> = (0..3).map(|_| merchant_with(&service, FIRST)).collect();
     let after = merchant_with(&service, SECOND);
     let mut paid = Vec::new();
     for merchant in &hanging {
@@ -1254,7 +1250,7 @@ async fn a_run_asks_about_no_other_account_after_three_lookups_in_a_row_reached_
     assert_eq!(hold_of(&service, last).await, None);
     assert_eq!(
         service.jaypay.with(|ledger| ledger.account_lookups.clone()),
-        hanging
+        hanging[..2]
     );
     assert!(output.lines().iter().any(|line| line.contains(&format!(
         "did not ask about the account of merchant {after}"
@@ -1271,9 +1267,7 @@ async fn a_run_asks_about_no_other_account_after_three_lookups_in_a_row_reached_
 async fn merchants_whose_accounts_banking_service_refuses_do_not_stop_the_lookups_of_the_merchants_after_them()
  {
     let service = Payment::start().await;
-    let failing: Vec<String> = (0..=ACCOUNTS_UNANSWERED_IN_A_ROW)
-        .map(|_| merchant_with(&service, FIRST))
-        .collect();
+    let failing: Vec<String> = (0..4).map(|_| merchant_with(&service, FIRST)).collect();
     let after = merchant_with(&service, SECOND);
     for merchant in &failing {
         service.paid(merchant, 100).await;

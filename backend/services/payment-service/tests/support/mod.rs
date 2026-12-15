@@ -57,7 +57,10 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
-        payouts: PayoutPolicy::default(),
+        payouts: PayoutPolicy {
+            account_lookups: Duration::from_secs(3),
+            ..PayoutPolicy::default()
+        },
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),

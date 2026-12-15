@@ -404,6 +404,7 @@ pub fn payout_policy(
             unanswered_review,
             unset.review_after,
         )?,
+        account_lookups: unset.account_lookups,
     })
 }
 
