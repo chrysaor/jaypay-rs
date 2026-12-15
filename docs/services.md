@@ -201,7 +201,7 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 
 ## wallet-service
 
-The service that will own the top-up saga, its deadlines, its calls to banking-service and membership-service and the reviews of top-ups, once they leave money-service, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). It is a frame for now: it answers no route, and money-service still runs every top-up.
+The service that will own the top-up saga, its deadlines, its calls to banking-service and membership-service and the reviews of top-ups, once they leave money-service, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). It holds the top-up saga, with its calls to membership-service and banking-service and its steps on the ledger, but its process does not run it yet: it answers no route, and money-service still runs every top-up until the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
 
 | | |
 | --- | --- |

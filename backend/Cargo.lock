@@ -4207,10 +4207,13 @@ dependencies = [
  "jaypay-common",
  "outlast",
  "reqwest",
+ "serde",
  "serde_json",
  "sqlx",
  "testcontainers",
  "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
