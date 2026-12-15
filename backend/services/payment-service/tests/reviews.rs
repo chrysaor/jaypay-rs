@@ -1,8 +1,11 @@
 mod support;
 
+use jaypay_common::metrics::Metrics;
+use payment_service::{CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP, watch_close_rules};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, payment, request_id};
+use time::OffsetDateTime;
 
 const STAFF: &str = "operator-kim";
 
@@ -757,4 +760,85 @@ async fn the_history_and_the_merchant_list_say_how_far_the_confirmation_of_a_pay
     assert_eq!(paid["paymentStatus"], "PAID");
     assert_eq!(paid["confirmation"], Value::Null, "{paid}");
     assert_eq!(confirmation(&service).await, (Value::Null, json!(3)));
+}
+
+impl Stuck {
+    async fn close_requested_at(&self) -> Option<OffsetDateTime> {
+        sqlx::query_scalar("SELECT close_requested_at FROM payment WHERE payment_id = $1")
+            .bind(self.id)
+            .fetch_one(self.service.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn close_rules_disagreeing(&self) -> String {
+        let metrics = Metrics::default();
+        let gauge = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
+        watch_close_rules(&self.service.payments, &gauge).await;
+        metrics
+            .encode()
+            .lines()
+            .find(|line| line.starts_with(&format!("{CLOSE_RULES_DISAGREE} ")))
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn a_late_answer_of_an_earlier_close_is_written(&self) {
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome) \
+             VALUES ($1, 'CLOSE', 'REQUESTED', 'SYSTEM_FAULT', 'late', 'CASE-9', $2, 'VOID_NOT_CONFIRMED')",
+        )
+        .bind(self.id)
+        .bind(STAFF)
+        .execute(self.service.database.pool())
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_the_close_and_a_disagreement_with_the_history_is_counted()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    assert_eq!(stuck.close_requested_at().await, None);
+
+    let refused = stuck.close().await;
+    let asked = stuck.close_requested_at().await;
+    let refused_again = stuck.close().await;
+    let kept = stuck.close_requested_at().await;
+    let agreeing_while_closing = stuck.close_rules_disagreeing().await;
+
+    assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(refused_again.1["error"], "VOID_NOT_CONFIRMED");
+    assert!(asked.is_some());
+    assert_eq!(kept, asked);
+    assert_eq!(agreeing_while_closing, format!("{CLOSE_RULES_DISAGREE} 0"));
+
+    let tried = stuck
+        .retry(json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "The customer wants to pay"}))
+        .await;
+    assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 0")
+    );
+
+    stuck.a_late_answer_of_an_earlier_close_is_written().await;
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 1")
+    );
+
+    stuck.money_service_answers_again();
+    let closed = stuck.close().await;
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 0")
+    );
 }
