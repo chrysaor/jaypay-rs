@@ -1,7 +1,6 @@
 use jaypay_common::{
     consumer::{Handler, Refused},
     event,
-    top_up_entries::{HELD_BEFORE_SUFFIX, HELD_PREFIX, RELEASED_BEFORE_SUFFIX, RELEASED_PREFIX},
 };
 use serde::Deserialize;
 use tracing::warn;
@@ -16,6 +15,10 @@ pub const NEWEST_VERSION: u32 = 1;
 const BANK: &str = "BANK";
 const WALLET: &str = "WALLET";
 const RECHARGE_SUSPENSE: &str = "RECHARGE_SUSPENSE";
+const HELD_PREFIX: &str = "held:";
+const RELEASED_PREFIX: &str = "released:";
+const HELD_BEFORE_SUFFIX: &str = "-held";
+const RELEASED_BEFORE_SUFFIX: &str = "-released";
 
 pub const NOT_AN_ENTRY: &str = "The record has no event id or no entry that can be read";
 

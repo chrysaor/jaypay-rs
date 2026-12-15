@@ -21,7 +21,6 @@ pub mod producer;
 pub mod server;
 pub mod service_identity;
 pub mod staff;
-pub mod top_up_entries;
 pub mod trace_context;
 pub mod work;
 pub mod workers;
