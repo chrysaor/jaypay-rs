@@ -87,12 +87,36 @@ pub struct Postgres {
 
 impl Postgres {
     pub async fn start() -> Self {
+        Self::start_as(["postgres"]).await
+    }
+
+    pub async fn start_logging_every_statement() -> Self {
+        Self::start_as(["postgres", "-c", "log_statement=all"]).await
+    }
+
+    pub async fn statements(&self) -> Vec<(String, String)> {
+        let log = String::from_utf8(self.container.stderr_to_vec().await.unwrap()).unwrap();
+        log.lines()
+            .filter_map(|line| {
+                let (before, logged) = line.split_once("] LOG:  ")?;
+                let (_, backend) = before.rsplit_once('[')?;
+                let statement = match logged.strip_prefix("statement: ") {
+                    Some(statement) => statement,
+                    None => logged.strip_prefix("execute ")?.split_once(": ")?.1,
+                };
+                Some((backend.to_owned(), statement.to_owned()))
+            })
+            .collect()
+    }
+
+    async fn start_as<const N: usize>(command: [&str; N]) -> Self {
         let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
             .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
             .with_env_var("POSTGRES_DB", "money")
+            .with_cmd(command)
             .with_startup_timeout(Duration::from_secs(120))
             .start()
             .await
