@@ -373,6 +373,12 @@ pub trait Store: Send + Sync {
         shown: i64,
     ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
 
+    fn request_id_taken(
+        &self,
+        request_id: &str,
+        caller: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn reviews(
         &self,
         after: Option<(OffsetDateTime, String)>,
@@ -631,6 +637,7 @@ pub struct MoneyService<S, M, A, F> {
 pub enum OldTopUpsAsked {
     After(Option<String>),
     Only(String),
+    OfMember { member: i64, after: Option<String> },
 }
 
 impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
@@ -1106,6 +1113,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         shown: i64,
     ) -> Result<Vec<OldTopUp>, StoreFailed> {
         self.store.old_top_ups(asked, shown).await
+    }
+
+    pub async fn request_id_taken(
+        &self,
+        request_id: &str,
+        caller: &str,
+    ) -> Result<bool, StoreFailed> {
+        self.store.request_id_taken(request_id, caller).await
     }
 
     pub async fn top_up_page(

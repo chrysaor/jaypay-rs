@@ -28,7 +28,7 @@ use super::{
     banking::BankingService,
     flow::Flow,
     history::{self, Known, Listed},
-    old_top_ups::OldTopUps,
+    old_top_ups::{OldTopUps, UsedByMoneyService},
     top_up::{Begun, Failure, StartError, TopUp, TopUpOrder},
 };
 
@@ -37,7 +37,7 @@ pub const TOP_UPS_SHOWN: i64 = 50;
 pub const START_TOP_UP_ROUTE: &str = "/money/increase-eda";
 pub const TOP_UPS_ROUTE: &str = "/money/top-ups/{membershipId}";
 const INCREASE: u8 = 1;
-const LOOKS_AT_MOST: usize = 2;
+const LOOKS_AT_MOST: usize = 3;
 const LONGEST_NUMBER: usize = 18;
 const LONGEST_BANK_FIELD: usize = 100;
 
@@ -242,6 +242,18 @@ async fn started(
         return Err(not_open());
     }
     let order = order_of(body::read(headers, sent).map_err(Refused::Body)?)?;
+    let known = history::find(&top_ups.pool, &order.request_id)
+        .await
+        .map_err(not_read)?;
+    if known.is_none()
+        && used_by_money_service(top_ups, &order.request_id).await? != UsedByMoneyService::No
+    {
+        info!(
+            request_id = order.request_id,
+            "A top-up was refused, because money-service used its requestId"
+        );
+        return Err(reused());
+    }
     let unavailable = |failure: sqlx::Error| {
         database::noted(&failure);
         error!(error = %failure, "A top-up could not be recorded");
@@ -424,26 +436,33 @@ async fn started_from_the_registered_account(
     if !top_ups.open {
         return Err(not_open());
     }
+    let mut read_again = false;
     for _ in 0..LOOKS_AT_MOST {
         if let Some(known) = history::find(&top_ups.pool, &asked.request_id)
             .await
             .map_err(not_read)?
         {
+            if known.copied && !known.status.settled() && !read_again {
+                read_again = true;
+                match top_ups.old.used_by_money_service(&asked.request_id).await {
+                    Ok(_) => continue,
+                    Err(failure) => {
+                        warn!(request_id = asked.request_id, %failure, "money-service did not say how a top-up it started stands, so the repeat is answered as it was copied");
+                    }
+                }
+            }
             return repeated(&asked, known);
         }
-        let old = top_ups
-            .old
-            .started_by_money_service(&asked.request_id)
-            .await
-            .map_err(|failure| {
-                warn!(request_id = asked.request_id, %failure, "money-service did not say whether it started a top-up, so the top-up was not started");
-                not_confirmed(
-                    "OLD_TOP_UP_NOT_CONFIRMED",
-                    "Whether money-service started this top-up could not be checked, so nothing changed. Send the same request again.",
-                )
-            })?;
-        if old {
-            continue;
+        match used_by_money_service(top_ups, &asked.request_id).await? {
+            UsedByMoneyService::ForATopUp => continue,
+            UsedByMoneyService::ForAnotherChange => {
+                info!(
+                    request_id = asked.request_id,
+                    "A top-up was refused, because money-service used its requestId for another change"
+                );
+                return Err(used_for_a_different_change());
+            }
+            UsedByMoneyService::No => {}
         }
         if begun(top_ups, &asked).await? {
             return Ok(ChangeAnswer::of(
@@ -460,6 +479,30 @@ async fn started_from_the_registered_account(
     Err(Refused::Unavailable)
 }
 
+async fn used_by_money_service(
+    top_ups: &TopUps,
+    request_id: &str,
+) -> Result<UsedByMoneyService, Refused> {
+    top_ups
+        .old
+        .used_by_money_service(request_id)
+        .await
+        .map_err(|failure| {
+            warn!(request_id, %failure, "money-service did not say whether it used a requestId, so the top-up was not started");
+            not_confirmed(
+                "OLD_TOP_UP_NOT_CONFIRMED",
+                "Whether money-service used this requestId could not be checked, so nothing changed. Send the same request again.",
+            )
+        })
+}
+
+fn used_for_a_different_change() -> Refused {
+    Refused::Conflict(Refusal {
+        error: "REQUEST_ID_REUSED",
+        message: "This requestId was already used for a different change.".to_owned(),
+    })
+}
+
 fn repeated(asked: &Asked, known: Known) -> Result<ChangeAnswer, Refused> {
     if (&known.member, known.amount) == (&asked.member, asked.amount) {
         Ok(ChangeAnswer::of(
@@ -472,10 +515,7 @@ fn repeated(asked: &Asked, known: Known) -> Result<ChangeAnswer, Refused> {
             request_id = known.request_id,
             "A top-up was refused, because its requestId names a top-up of another member or amount"
         );
-        Err(Refused::Conflict(Refusal {
-            error: "REQUEST_ID_REUSED",
-            message: "This requestId was already used for a different change.".to_owned(),
-        }))
+        Err(used_for_a_different_change())
     }
 }
 
@@ -594,6 +634,27 @@ async fn top_ups_of_a_member(
     }
 }
 
+async fn read_from_money_service_until_copied(
+    top_ups: &TopUps,
+    member: &str,
+) -> Result<(), Refused> {
+    if top_ups.old.copied().await.map_err(not_read)? {
+        return Ok(());
+    }
+    let Err(failure) = top_ups.old.read_those_of(member).await else {
+        return Ok(());
+    };
+    if top_ups.old.a_round_ran().await.map_err(not_read)? {
+        warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member, so the list answers them as they were copied");
+        return Ok(());
+    }
+    warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member and none is copied yet, so the list was not answered");
+    Err(not_confirmed(
+        "OLD_TOP_UP_NOT_CONFIRMED",
+        "The top-ups money-service started could not be read, so the list is not answered. Ask again.",
+    ))
+}
+
 async fn listed(
     top_ups: &TopUps,
     headers: &HeaderMap,
@@ -607,6 +668,7 @@ async fn listed(
             "Send the membershipId as a member number.",
         ));
     }
+    read_from_money_service_until_copied(top_ups, &member).await?;
     if sends_no_page(pairs) {
         let found = history::of_member(&top_ups.pool, &member, None, TOP_UPS_SHOWN)
             .await

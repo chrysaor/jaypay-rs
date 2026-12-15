@@ -26,11 +26,19 @@ struct Page {
     top_ups: Vec<Sent>,
     next: Option<String>,
     starts_top_ups: bool,
+    request_id_taken: bool,
 }
 
 pub struct Read {
     pub top_ups: Vec<OldTopUp>,
     pub next: Option<String>,
+    pub money_service_starts_top_ups: bool,
+    request_id_taken: bool,
+}
+
+pub struct Asked {
+    pub top_up: Option<OldTopUp>,
+    pub used_for_another_change: bool,
     pub money_service_starts_top_ups: bool,
 }
 
@@ -101,21 +109,39 @@ impl MoneyService {
             top_ups,
             next: page.next,
             money_service_starts_top_ups: page.starts_top_ups,
+            request_id_taken: page.request_id_taken,
         })
     }
 
-    pub async fn after(&self, after: Option<&str>) -> Result<Read, NotAnswered> {
-        match after {
-            Some(after) => self.ask(&[("after", after)]).await,
-            None => self.ask(&[]).await,
-        }
+    pub async fn after(
+        &self,
+        member: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<Read, NotAnswered> {
+        let query: Vec<(&str, &str)> = [("membershipId", member), ("after", after)]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        self.ask(&query).await
     }
 
-    pub async fn one(&self, request_id: &str) -> Result<Option<OldTopUp>, NotAnswered> {
+    pub async fn one(&self, request_id: &str) -> Result<Asked, NotAnswered> {
         let read = self.ask(&[("requestId", request_id)]).await?;
-        Ok(read
+        let top_up = read
             .top_ups
             .into_iter()
-            .find(|top_up| top_up.request_id == request_id))
+            .find(|top_up| top_up.request_id == request_id);
+        Ok(Asked {
+            used_for_another_change: read.request_id_taken && top_up.is_none(),
+            top_up,
+            money_service_starts_top_ups: read.money_service_starts_top_ups,
+        })
+    }
+
+    pub async fn starts_top_ups(&self) -> Result<bool, NotAnswered> {
+        Ok(self
+            .ask(&[("size", "1")])
+            .await?
+            .money_service_starts_top_ups)
     }
 }

@@ -52,6 +52,7 @@ pub struct Settings {
     pub timing: TopUpTiming,
     pub deadline_attempts: u32,
     pub top_ups_open: bool,
+    pub copy_old_top_ups_every: Duration,
 }
 
 impl Settings {
@@ -64,6 +65,7 @@ impl Settings {
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
             top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
+            copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
         })
     }
 }
@@ -159,8 +161,9 @@ pub fn running(
         },
     );
     let old = old_top_ups(database.pool().clone(), settings, metrics.clone())?;
+    let every = settings.copy_old_top_ups_every;
     workers.start("copy-old-top-ups", RESTART_AFTER, move || {
-        old.clone().copy_every(COPY_OLD_TOP_UPS_EVERY)
+        old.clone().copy_every(every)
     });
     serving(metrics, database, settings, flow, Some(wake))
 }

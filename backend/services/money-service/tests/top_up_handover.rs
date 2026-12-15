@@ -232,3 +232,118 @@ async fn before_the_handover_the_old_top_ups_say_that_money_service_still_starts
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["startsTopUps"], true);
 }
+
+#[tokio::test]
+async fn a_request_id_any_change_of_money_service_used_is_taken_and_one_wallet_service_opened_is_not()
+ {
+    let money = Money::start_after_the_handover().await;
+    let member = new_member();
+    let run = new_request_id();
+    let top_up = change(&money, &member, &format!("a-{run}"), "INCREASE", "FAILED").await;
+    let spent = change(
+        &money,
+        &member,
+        &format!("b-{run}"),
+        "DECREASE",
+        "SUCCEEDED",
+    )
+    .await;
+    let voided = change(&money, &member, &format!("c-{run}"), "INCREASE", "VOIDED").await;
+    let received = change(
+        &money,
+        &member,
+        &format!("remittance-{run}-increase"),
+        "INCREASE",
+        "SUCCEEDED",
+    )
+    .await;
+    let opened = change(
+        &money,
+        &member,
+        &format!("d-{run}"),
+        "INCREASE",
+        "SUCCEEDED",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, 'wallet-service')",
+    )
+    .bind(&opened)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+    let only_a_saga = format!("e-{run}");
+    saga(&money, &only_a_saga, true).await;
+
+    for (request_id, listed, taken) in [
+        (&top_up, true, true),
+        (&spent, false, true),
+        (&voided, false, true),
+        (&received, false, true),
+        (&only_a_saga, false, true),
+        (&opened, false, false),
+        (&format!("f-{run}"), false, false),
+    ] {
+        let (status, one) =
+            old_top_ups(&money, Some(CALLER), &format!("?requestId={request_id}")).await;
+        assert_eq!(status, StatusCode::OK, "{one}");
+        assert_eq!(ids(&one).len(), usize::from(listed), "{one}");
+        assert_eq!(one["requestIdTaken"], taken, "{request_id} {one}");
+    }
+    let (_, page) = old_top_ups(&money, Some(CALLER), "").await;
+    assert_eq!(page["requestIdTaken"], false, "{page}");
+}
+
+#[tokio::test]
+async fn the_old_top_ups_of_one_member_are_read_by_themselves_a_page_at_a_time() {
+    let money = Money::start_after_the_handover().await;
+    let (member, other) = (new_member(), new_member());
+    let run = new_request_id();
+    let first = change(
+        &money,
+        &member,
+        &format!("a-{run}"),
+        "INCREASE",
+        "SUCCEEDED",
+    )
+    .await;
+    change(&money, &other, &format!("b-{run}"), "INCREASE", "PENDING").await;
+    let second = change(
+        &money,
+        &member,
+        &format!("c-{run}"),
+        "INCREASE",
+        "ROLLBACK_UNCONFIRMED",
+    )
+    .await;
+
+    let (status, page) = old_top_ups(
+        &money,
+        Some(CALLER),
+        &format!("?membershipId={member}&size=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(ids(&page), [first.as_str()]);
+    assert_eq!(page["next"], first.as_str());
+    let (status, rest) = old_top_ups(
+        &money,
+        Some(CALLER),
+        &format!("?membershipId={member}&size=1&after={first}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    assert_eq!(ids(&rest), [second.as_str()]);
+    assert_eq!(rest["next"], Value::Null);
+
+    for query in [
+        "?membershipId=".to_owned(),
+        "?membershipId=x".to_owned(),
+        format!("?membershipId={member}&membershipId={member}"),
+        format!("?membershipId={member}&requestId={first}"),
+    ] {
+        let (status, refused) = old_top_ups(&money, Some(CALLER), &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {refused}");
+        assert_eq!(refused["error"], "INVALID_PAGE", "{query} {refused}");
+    }
+}

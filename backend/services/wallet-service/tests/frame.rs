@@ -30,6 +30,7 @@ async fn the_frame_reports_its_database_and_answers_only_its_routes() {
         timing: Default::default(),
         deadline_attempts: wallet_service::DEADLINE_ATTEMPTS,
         top_ups_open: false,
+        copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
     };
     let app = wallet_service::serving(metrics, database, &settings, FlowEvents::waiting().0, None)
         .unwrap();

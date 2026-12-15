@@ -44,6 +44,17 @@ impl Listed {
         }
     }
 
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed)
+    }
+
+    pub fn waits_for_a_person(self) -> bool {
+        matches!(
+            self,
+            Self::RollbackUnconfirmed | Self::ChargeRefusedButMoved
+        )
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|status| status.name() == name)
     }
@@ -84,6 +95,7 @@ pub struct Known {
     pub amount: i64,
     pub status: Listed,
     pub requested_at: OffsetDateTime,
+    pub copied: bool,
 }
 
 impl Known {
@@ -105,14 +117,20 @@ struct Row {
 
 impl Row {
     fn known(self) -> Result<Known, BoxError> {
-        let status = match (self.state, self.copied_status) {
-            (Some(state), _) => Listed::of(&serde_json::from_value::<TopUpState>(state)?.stage),
-            (None, Some(copied)) => Listed::named(&copied).ok_or_else(|| {
-                format!(
-                    "the copied top-up {} has the status {copied}, which nobody knows",
-                    self.request_id
-                )
-            })?,
+        let (status, copied) = match (self.state, self.copied_status) {
+            (Some(state), _) => (
+                Listed::of(&serde_json::from_value::<TopUpState>(state)?.stage),
+                false,
+            ),
+            (None, Some(copied)) => (
+                Listed::named(&copied).ok_or_else(|| {
+                    format!(
+                        "the copied top-up {} has the status {copied}, which nobody knows",
+                        self.request_id
+                    )
+                })?,
+                true,
+            ),
             (None, None) => {
                 return Err(format!(
                     "the top-up {} has neither a saga nor a copied status",
@@ -127,6 +145,7 @@ impl Row {
             amount: self.amount,
             status,
             requested_at: self.requested_at,
+            copied,
         })
     }
 }

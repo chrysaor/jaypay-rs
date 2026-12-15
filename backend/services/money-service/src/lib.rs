@@ -194,7 +194,7 @@ impl Settings {
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
             top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
-            starts_top_ups: config::switch("MONEY_TOP_UPS_OPEN")?,
+            starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })

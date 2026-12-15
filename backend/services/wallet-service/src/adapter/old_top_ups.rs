@@ -1,4 +1,4 @@
-use std::{future::pending, time::Duration};
+use std::time::Duration;
 
 use outlast::outbox::BoxError;
 use sqlx::PgPool;
@@ -13,13 +13,21 @@ const AGAIN_AFTER_A_FAILED_ROUND: Duration = Duration::from_secs(15);
 pub struct Round {
     pub copied: i64,
     pub running: i64,
+    pub waiting_for_a_person: i64,
     pub money_service_starts_top_ups: bool,
 }
 
 impl Round {
     pub fn finished(self) -> bool {
-        self.running == 0 && !self.money_service_starts_top_ups
+        self.running == 0 && self.waiting_for_a_person == 0 && !self.money_service_starts_top_ups
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsedByMoneyService {
+    No,
+    ForATopUp,
+    ForAnotherChange,
 }
 
 #[derive(Clone)]
@@ -39,6 +47,26 @@ impl OldTopUps {
             .await
     }
 
+    pub async fn a_round_ran(&self) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT rounds > 0 FROM old_top_up_copy")
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    async fn open_again(&self) -> Result<(), sqlx::Error> {
+        let opened = sqlx::query(
+            "UPDATE old_top_up_copy SET finished_at = NULL WHERE finished_at IS NOT NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        if opened.rows_affected() > 0 {
+            warn!(
+                "money-service starts top-ups again, so the copy of its top-ups is not finished any more"
+            );
+        }
+        Ok(())
+    }
+
     async fn keep(&self, old: &OldTopUp) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) VALUES ($1, $2, $3, $4, $5) \
@@ -54,78 +82,104 @@ impl OldTopUps {
         Ok(())
     }
 
-    pub async fn started_by_money_service(&self, request_id: &str) -> Result<bool, BoxError> {
-        if self.copied().await? {
-            return Ok(false);
+    pub async fn used_by_money_service(
+        &self,
+        request_id: &str,
+    ) -> Result<UsedByMoneyService, BoxError> {
+        let asked = self.source.one(request_id).await?;
+        if asked.money_service_starts_top_ups {
+            self.open_again().await?;
         }
-        let Some(old) = self.source.one(request_id).await? else {
-            return Ok(false);
-        };
-        self.keep(&old).await?;
-        Ok(true)
+        match asked.top_up {
+            Some(old) => {
+                self.keep(&old).await?;
+                Ok(UsedByMoneyService::ForATopUp)
+            }
+            None if asked.used_for_another_change => Ok(UsedByMoneyService::ForAnotherChange),
+            None => Ok(UsedByMoneyService::No),
+        }
     }
 
-    pub async fn round(&self) -> Result<Round, BoxError> {
+    pub async fn read_those_of(&self, member: &str) -> Result<(), BoxError> {
+        self.read(Some(member)).await?;
+        Ok(())
+    }
+
+    async fn read(&self, member: Option<&str>) -> Result<Round, BoxError> {
         let mut round = Round {
             copied: 0,
             running: 0,
+            waiting_for_a_person: 0,
             money_service_starts_top_ups: false,
         };
         let mut after: Option<String> = None;
         loop {
-            let read = self.source.after(after.as_deref()).await?;
+            let read = self.source.after(member, after.as_deref()).await?;
             round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
             for old in &read.top_ups {
                 self.keep(old).await?;
                 round.copied += 1;
                 round.running += i64::from(old.running);
+                round.waiting_for_a_person +=
+                    i64::from(!old.running && old.status.waits_for_a_person());
             }
             match read.next {
                 Some(next) => after = Some(next),
-                None => break,
+                None => return Ok(round),
             }
         }
+    }
+
+    pub async fn round(&self) -> Result<Round, BoxError> {
+        let round = self.read(None).await?;
         sqlx::query(
-            "UPDATE old_top_up_copy SET rounds = rounds + 1, copied = $1, running = $2, last_round_at = now(), \
-             finished_at = CASE WHEN $3 THEN coalesce(finished_at, now()) END",
+            "UPDATE old_top_up_copy SET rounds = rounds + 1, copied = $1, running = $2, waiting_for_a_person = $3, \
+             last_round_at = now(), finished_at = CASE WHEN $4 THEN coalesce(finished_at, now()) END",
         )
         .bind(round.copied)
         .bind(round.running)
+        .bind(round.waiting_for_a_person)
         .bind(round.finished())
         .execute(&self.pool)
         .await?;
         Ok(round)
     }
 
+    async fn turn(&self) -> Result<(), BoxError> {
+        if self.copied().await? {
+            if !self.source.starts_top_ups().await? {
+                return Ok(());
+            }
+            self.open_again().await?;
+        }
+        let round = self.round().await?;
+        if round.finished() {
+            info!(
+                copied = round.copied,
+                "money-service starts and runs no top-up any more and none of them waits for a person, and the top-ups it started are copied, so the list of top-ups answers from wallet-service alone"
+            );
+        } else {
+            info!(
+                copied = round.copied,
+                running = round.running,
+                waiting_for_a_person = round.waiting_for_a_person,
+                money_service_starts_top_ups = round.money_service_starts_top_ups,
+                "Copied the top-ups money-service started, and it still starts or runs some or one waits for a person, so they are copied again"
+            );
+        }
+        Ok(())
+    }
+
     pub async fn copy_every(self, every: Duration) {
         loop {
-            match self.copied().await {
-                Ok(true) => return pending().await,
-                Ok(false) => {}
-                Err(error) => {
-                    warn!(%error, "Could not read whether the top-ups of money-service are copied");
-                    sleep(every).await;
-                    continue;
-                }
-            }
-            match self.round().await {
-                Ok(round) if round.finished() => info!(
-                    copied = round.copied,
-                    "money-service runs no top-up any more, and the top-ups it started are copied, so the list of top-ups answers from wallet-service alone"
-                ),
-                Ok(round) => info!(
-                    copied = round.copied,
-                    running = round.running,
-                    money_service_starts_top_ups = round.money_service_starts_top_ups,
-                    "Copied the top-ups money-service started, and it still starts or runs some, so they are copied again"
-                ),
+            let pause = match self.turn().await {
+                Ok(()) => every,
                 Err(failure) => {
                     warn!(%failure, "Could not copy the top-ups money-service started, and tries again");
-                    sleep(every.min(AGAIN_AFTER_A_FAILED_ROUND)).await;
-                    continue;
+                    every.min(AGAIN_AFTER_A_FAILED_ROUND)
                 }
-            }
-            sleep(every).await;
+            };
+            sleep(pause).await;
         }
     }
 }

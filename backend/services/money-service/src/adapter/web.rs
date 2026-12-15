@@ -910,14 +910,16 @@ struct OldTopUpsPage {
     top_ups: Vec<OldTopUpDetail>,
     next: Option<String>,
     starts_top_ups: bool,
+    request_id_taken: bool,
 }
 
 fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
-    let (mut after, mut only, mut size) = (None, None, None);
+    let (mut after, mut only, mut size, mut member) = (None, None, None, None);
     for (key, value) in pairs {
         let slot = match key.as_str() {
             "after" => &mut after,
             "requestId" => &mut only,
+            "membershipId" => &mut member,
             "size" => &mut size,
             _ => continue,
         };
@@ -933,11 +935,22 @@ fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)
             .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
     };
     let named = |id: &str| well_formed_request_id(id).then(|| id.to_owned());
-    let asked = match (after, only) {
+    let after = match after {
+        Some(after) => Some(named(after)?),
+        None => None,
+    };
+    let asked = match (only, member) {
         (Some(_), Some(_)) => return None,
-        (None, Some(only)) => OldTopUpsAsked::Only(named(only)?),
-        (Some(after), None) => OldTopUpsAsked::After(Some(named(after)?)),
-        (None, None) => OldTopUpsAsked::After(None),
+        (Some(_), None) if after.is_some() => return None,
+        (Some(only), None) => OldTopUpsAsked::Only(named(only)?),
+        (None, Some(member)) => OldTopUpsAsked::OfMember {
+            member: member
+                .parse()
+                .ok()
+                .filter(|_| member.bytes().all(|byte| byte.is_ascii_digit()))?,
+            after,
+        },
+        (None, None) => OldTopUpsAsked::After(after),
     };
     Some((asked, size))
 }
@@ -949,10 +962,14 @@ async fn old_top_ups(
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        top_up_caller(&headers, "GET /money/old-top-ups")?;
+        let caller = top_up_caller(&headers, "GET /money/old-top-ups")?;
         let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(|| {
             Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)))
         })?;
+        let request_id_taken = match &asked {
+            OldTopUpsAsked::Only(request_id) => money.request_id_taken(request_id, caller).await?,
+            _ => false,
+        };
         let mut found = money.old_top_ups(&asked, size + 1).await?;
         let more = found.len() > usize::try_from(size).unwrap_or(usize::MAX);
         found.truncate(usize::try_from(size).unwrap_or(usize::MAX));
@@ -973,6 +990,7 @@ async fn old_top_ups(
                 .collect(),
             next,
             starts_top_ups: money.starts_top_ups(),
+            request_id_taken,
         })
     };
     answered(uri.path(), answer.await)

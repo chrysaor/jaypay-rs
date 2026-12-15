@@ -749,14 +749,29 @@ impl Store for PgMoney {
             .collect()
     }
 
+    async fn request_id_taken(&self, request_id: &str, caller: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE kind = $1 AND id = $2) \
+             OR (EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $2) \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened WHERE request_id = $2 AND opened_by = $3))",
+        )
+        .bind(Recharge::KIND)
+        .bind(request_id)
+        .bind(caller)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
     async fn old_top_ups(
         &self,
         asked: &OldTopUpsAsked,
         shown: i64,
     ) -> Result<Vec<OldTopUp>, StoreFailed> {
-        let (after, only) = match asked {
-            OldTopUpsAsked::After(after) => (after.as_deref(), None),
-            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
+        let (after, only, member) = match asked {
+            OldTopUpsAsked::After(after) => (after.as_deref(), None, None),
+            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str()), None),
+            OldTopUpsAsked::OfMember { member, after } => (after.as_deref(), None, Some(*member)),
         };
         let rows = sqlx::query_as::<_, OldTopUpRow>(
             "SELECT change.request_id, change.membership_id, change.amount, change.status, change.requested_at, \
@@ -766,12 +781,14 @@ impl Store for PgMoney {
              AND change.request_id NOT LIKE 'remittance-%' AND change.status <> 'VOIDED' \
              AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id) \
              AND ($2::text IS NULL OR change.request_id > $2) AND ($3::text IS NULL OR change.request_id = $3) \
+             AND ($5::bigint IS NULL OR change.membership_id = $5) \
              ORDER BY change.request_id LIMIT $4",
         )
         .bind(Recharge::KIND)
         .bind(after)
         .bind(only)
         .bind(shown)
+        .bind(member)
         .fetch_all(self.database.pool())
         .await
         .map_err(failed)?;
