@@ -1642,17 +1642,17 @@ where
         }
         let payable = self.store.payable().await?;
         let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
-        let mut looked_up = Duration::ZERO;
+        let mut unanswered_for = Duration::ZERO;
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
-                None if looked_up >= self.payouts.account_lookups => {
+                None if unanswered_for >= self.payouts.account_lookups => {
                     warn!(
                         merchant_id = merchant.as_str(),
-                        "Settlement did not ask about the account of merchant {}, because the lookups of this run took {:?}, so no payment of it is paid out in this run",
+                        "Settlement did not ask about the account of merchant {}, because the lookups banking-service did not answer in this run took {:?}, so no payment of it is paid out in this run",
                         merchant.as_str(),
-                        looked_up
+                        unanswered_for
                     );
                     accounts.insert(merchant.clone(), None);
                     None
@@ -1661,10 +1661,10 @@ where
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
                     let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
-                    looked_up += asked.elapsed();
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
                     let account = account.ok();
                     if account.is_none() {
+                        unanswered_for += asked.elapsed();
                         warn!(
                             merchant_id = merchant.as_str(),
                             "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",

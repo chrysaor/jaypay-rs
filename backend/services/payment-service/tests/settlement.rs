@@ -1264,6 +1264,26 @@ async fn a_run_asks_about_no_other_account_once_its_lookups_took_their_time() {
 }
 
 #[tokio::test]
+async fn lookups_banking_service_answers_slowly_do_not_stop_the_lookups_of_the_merchants_after_them()
+ {
+    let service = Payment::start().await;
+    let slow: Vec<String> = (0..3).map(|_| merchant_with(&service, FIRST)).collect();
+    let after = merchant_with(&service, SECOND);
+    let mut paid = Vec::new();
+    for merchant in &slow {
+        paid.push(service.paid(merchant, 100).await);
+    }
+    paid.push(service.paid(&after, 4825).await);
+    service
+        .jaypay
+        .with(|ledger| ledger.account_slow.extend(slow.iter().cloned()));
+
+    service.settle().await;
+
+    assert_eq!(statuses(&service, &paid).await, vec!["SETTLED"; paid.len()]);
+}
+
+#[tokio::test]
 async fn merchants_whose_accounts_banking_service_refuses_do_not_stop_the_lookups_of_the_merchants_after_them()
  {
     let service = Payment::start().await;

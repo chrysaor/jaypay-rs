@@ -17,7 +17,7 @@ use crate::{
 };
 
 pub const SETTLEMENT_RUNS: &str = "jaypay_settlement_runs";
-pub const SETTLEMENT_RUNS_HELP: &str = "Settlement runs since the start, by how each ended: PAID_OUT it reached every payable payment, ACCOUNTS_UNANSWERED it did but banking-service did not answer about the account of a merchant whose payments wait, or the lookups of the run took their time and it did not ask, NOTHING_TO_PAY, PAYOUTS_STOPPED a payout stop is in force, LEDGER_NOT_RECONCILED it stopped the payouts, LEDGER_UNREAD and MERCHANT_LEDGERS_UNREAD money-service did not answer the reconciliation or the ledger of each merchant so it paid nothing, STORE_FAILED the payment store failed and the run ended there";
+pub const SETTLEMENT_RUNS_HELP: &str = "Settlement runs since the start, by how each ended: PAID_OUT it reached every payable payment, ACCOUNTS_UNANSWERED it did but banking-service did not answer about the account of a merchant whose payments wait, or the lookups it did not get an answer to took their time and it did not ask, NOTHING_TO_PAY, PAYOUTS_STOPPED a payout stop is in force, LEDGER_NOT_RECONCILED it stopped the payouts, LEDGER_UNREAD and MERCHANT_LEDGERS_UNREAD money-service did not answer the reconciliation or the ledger of each merchant so it paid nothing, STORE_FAILED the payment store failed and the run ended there";
 
 #[derive(Clone, Debug, Default)]
 pub struct SettlementRuns(Arc<Mutex<BTreeMap<SettlementRun, u64>>>);
