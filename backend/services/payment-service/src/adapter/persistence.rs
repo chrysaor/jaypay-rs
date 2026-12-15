@@ -1405,6 +1405,15 @@ impl PgStore {
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        sqlx::query(
+            "UPDATE payment SET close_requested_at = CASE WHEN $2 = 'CLOSE' \
+             THEN coalesce(close_requested_at, now()) END WHERE payment_id = $1",
+        )
+        .bind(id)
+        .bind(action)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         payment(&row).map(Some)
     }
@@ -1455,7 +1464,7 @@ impl Payments for PgStore {
     async fn conclude(&self, id: i64, outcome: PaymentStatus) -> Result<bool, StoreFailed> {
         self.changed(
             sqlx::query(
-                "UPDATE payment SET payment_status = $2, \
+                "UPDATE payment SET payment_status = $2, close_requested_at = NULL, \
                  approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
                  WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
             )
@@ -1577,6 +1586,17 @@ impl Payments for PgStore {
             .await
     }
 
+    async fn close_rules_disagree(&self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND ",
+            close_unfinished!(),
+            " <> (close_requested_at IS NOT NULL)"
+        ))
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
     async fn close_unfinished(&self, id: i64) -> Result<bool, StoreFailed> {
         sqlx::query_scalar(concat!(
             "SELECT ",
@@ -1599,7 +1619,7 @@ impl Payments for PgStore {
         let moved = match debit.concludes() {
             Some(outcome) => {
                 sqlx::query(
-                    "UPDATE payment SET payment_status = $2, \
+                    "UPDATE payment SET payment_status = $2, close_requested_at = NULL, \
                      approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
                      WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
                 )
