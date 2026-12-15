@@ -2318,7 +2318,11 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
 
     pub async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
         let run = self.store.verify_sums(when).await;
-        self.store.recount().await?;
+        if self.store.recount().await.is_err() {
+            warn!(
+                "Could not count the gauges of the bank balance after the verification of its sums"
+            );
+        }
         run
     }
 

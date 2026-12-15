@@ -325,12 +325,11 @@ pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration
 pub async fn verify_bank_balance_sums_every(balances: Arc<Balances>, every: Duration) {
     let mut when = VerifyWhen::Now;
     loop {
-        match balances.verify_sums(when).await {
-            Ok(_) => when = VerifyWhen::WhenDue,
-            Err(_) => {
-                tracing::warn!("Could not verify the sums the comparison of the bank balance keeps")
-            }
+        let run = balances.verify_sums(when).await;
+        if run.is_err() {
+            tracing::warn!("Could not verify the sums the comparison of the bank balance keeps");
         }
+        when = when.after(&run);
         sleep(every).await;
     }
 }

@@ -116,16 +116,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
 const STATE_OF_THE_KEPT_SUMS: &str = "\
 WITH kept AS ( \
-  SELECT comparison_id FROM bank_balance_comparison \
+  SELECT comparison_id, day FROM bank_balance_comparison \
   WHERE summed_until IS NOT NULL AND held_summed_by_suspense ORDER BY day DESC LIMIT 1 \
 ), run AS ( \
-  SELECT verification_id, state FROM bank_balance_sum_verification \
-  WHERE comparison_id = (SELECT comparison_id FROM kept) \
+  SELECT verified.verification_id, verified.state, verified.comparison_id \
+  FROM bank_balance_sum_verification verified \
+  JOIN bank_balance_comparison compared USING (comparison_id) \
+  WHERE compared.day <= (SELECT day FROM kept) \
 ) \
 SELECT EXISTS (SELECT 1 FROM kept) AS kept, \
-  (SELECT state FROM run ORDER BY verification_id DESC LIMIT 1) AS last_run, \
+  (SELECT state FROM run WHERE comparison_id = (SELECT comparison_id FROM kept) \
+     ORDER BY verification_id DESC LIMIT 1) AS last_run_of_them, \
   (SELECT state FROM run WHERE state <> 'VERIFICATION_FAILED' \
-     ORDER BY verification_id DESC LIMIT 1) AS last_run_that_counted, \
+     ORDER BY verification_id DESC LIMIT 1) AS last_run_that_summed_the_ledger, \
   coalesce(greatest(extract(epoch FROM clock_timestamp() - coalesce( \
     (SELECT max(started_at) FROM bank_balance_sum_verification WHERE state = 'VERIFIED'), \
     (SELECT min(compared_at) FROM bank_balance_comparison \
@@ -136,7 +139,7 @@ fn state_named(name: &str) -> Result<SumsState, StoreFailed> {
 }
 
 pub(super) async fn state_of_the_kept_sums(pool: &PgPool) -> Result<KeptSumsState, StoreFailed> {
-    let (kept, last_run, last_run_that_counted, not_verified_seconds): (
+    let (kept, last_run_of_them, last_run_that_summed_the_ledger, not_verified_seconds): (
         bool,
         Option<String>,
         Option<String>,
@@ -147,8 +150,8 @@ pub(super) async fn state_of_the_kept_sums(pool: &PgPool) -> Result<KeptSumsStat
         .map_err(failed)?;
     let state = if kept {
         Some(SumsState::of_kept_sums(
-            last_run.as_deref().map(state_named).transpose()?,
-            last_run_that_counted
+            last_run_of_them.as_deref().map(state_named).transpose()?,
+            last_run_that_summed_the_ledger
                 .as_deref()
                 .map(state_named)
                 .transpose()?,

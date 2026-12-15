@@ -1293,6 +1293,114 @@ async fn a_failure_after_a_sum_mismatch_leaves_the_sums_a_mismatch() {
 }
 
 #[tokio::test]
+async fn sums_a_comparison_adds_to_mismatched_ones_stay_a_mismatch_until_newer_sums_are_verified() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    books
+        .kept_sums_become("other_summed = other_summed + 1")
+        .await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::SumMismatch));
+
+    books
+        .banking
+        .answer("2026-01-10", reconciled("2026-01-11", 0, [0, 0, 0], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-3", "2026-01-09T11:00:00Z", 40)
+        .await;
+    books.compare().await;
+
+    let kept: Vec<i64> = sqlx::query_scalar(
+        "SELECT comparison_id FROM bank_balance_comparison WHERE summed_until IS NOT NULL ORDER BY day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept.len(), 2);
+    assert_eq!(books.verifications().await.len(), 1);
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("UNVERIFIED", "")),
+        sums_state("UNVERIFIED", "0.0")
+    );
+
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    );
+    let ledger = books.locked("ledger_line").await;
+    let in_a_hurry = hurried.verify_sums(VerifyWhen::Now).await;
+    ledger.rollback().await.unwrap();
+
+    assert_eq!(
+        in_a_hurry,
+        Ok(SumsRun::Ended(SumsState::VerificationFailed))
+    );
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].comparison_id, kept[1]);
+    assert_eq!(verified[1].state, "VERIFICATION_FAILED");
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("VERIFICATION_FAILED", "")),
+        sums_state("VERIFICATION_FAILED", "0.0")
+    );
+
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::SumMismatch));
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+
+    books
+        .kept_sums_become("other_summed = other_summed - 1")
+        .await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    assert_eq!(books.verifications().await[3].comparison_id, kept[1]);
+    assert_eq!(
+        books.gauge(&sums_state("VERIFIED", "")),
+        sums_state("VERIFIED", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "0.0")
+    );
+}
+
+#[tokio::test]
+async fn a_verification_that_ended_is_its_result_though_the_gauges_were_not_counted_after_it() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    books
+        .sql("ALTER TABLE bank_balance_difference RENAME TO bank_balance_difference_away")
+        .await;
+
+    let run = books.balances.verify_sums(VerifyWhen::Now).await;
+
+    assert_eq!(run, Ok(SumsRun::Ended(SumsState::Verified)));
+    assert_eq!(VerifyWhen::Now.after(&run), VerifyWhen::WhenDue);
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+#[tokio::test]
 async fn two_instances_verifying_at_once_verify_the_sums_once() {
     let books = Books::start().await;
     books.a_ledger_of_every_kind_compared_on_the_tenth().await;

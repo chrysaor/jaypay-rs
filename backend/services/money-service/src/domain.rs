@@ -1949,11 +1949,14 @@ impl SumsState {
         }
     }
 
-    pub fn of_kept_sums(last_run: Option<Self>, last_run_that_counted: Option<Self>) -> Self {
-        if last_run_that_counted == Some(Self::SumMismatch) {
+    pub fn of_kept_sums(
+        last_run_of_them: Option<Self>,
+        last_run_that_summed_the_ledger: Option<Self>,
+    ) -> Self {
+        if last_run_that_summed_the_ledger == Some(Self::SumMismatch) {
             Self::SumMismatch
         } else {
-            last_run.unwrap_or(Self::Unverified)
+            last_run_of_them.unwrap_or(Self::Unverified)
         }
     }
 }
@@ -1988,6 +1991,15 @@ impl VerificationTiming {
 pub enum VerifyWhen {
     Now,
     WhenDue,
+}
+
+impl VerifyWhen {
+    pub fn after<E>(self, run: &Result<SumsRun, E>) -> Self {
+        match run {
+            Ok(_) => Self::WhenDue,
+            Err(_) => self,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2682,6 +2694,51 @@ mod tests {
             state(Some(SumsState::Verified), Some(SumsState::Verified)),
             SumsState::Verified
         );
+    }
+
+    #[test]
+    fn sums_added_to_mismatched_ones_are_a_mismatch_until_sums_are_verified() {
+        let state = SumsState::of_kept_sums;
+
+        assert_eq!(
+            state(None, Some(SumsState::SumMismatch)),
+            SumsState::SumMismatch
+        );
+        assert_eq!(
+            state(
+                Some(SumsState::VerificationFailed),
+                Some(SumsState::SumMismatch)
+            ),
+            SumsState::SumMismatch
+        );
+        assert_eq!(
+            state(None, Some(SumsState::Verified)),
+            SumsState::Unverified
+        );
+        assert_eq!(
+            state(Some(SumsState::Verified), Some(SumsState::Verified)),
+            SumsState::Verified
+        );
+    }
+
+    #[test]
+    fn the_worker_verifies_at_once_until_a_verification_ran_whatever_it_found() {
+        let failed: Result<SumsRun, ()> = Err(());
+
+        assert_eq!(VerifyWhen::Now.after(&failed), VerifyWhen::Now);
+        assert_eq!(VerifyWhen::WhenDue.after(&failed), VerifyWhen::WhenDue);
+        for run in [
+            SumsRun::NothingKept,
+            SumsRun::NotDue,
+            SumsRun::AnotherRuns,
+            SumsRun::Ended(SumsState::Verified),
+            SumsRun::Ended(SumsState::SumMismatch),
+            SumsRun::Ended(SumsState::VerificationFailed),
+        ] {
+            let ran: Result<SumsRun, ()> = Ok(run);
+            assert_eq!(VerifyWhen::Now.after(&ran), VerifyWhen::WhenDue);
+            assert_eq!(VerifyWhen::WhenDue.after(&ran), VerifyWhen::WhenDue);
+        }
     }
 
     #[test]
