@@ -12,7 +12,7 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 | Memory limit | `64m` |
 | Database | PostgreSQL `membership`, tables `membership` and `membership_change` |
 | Calls | none |
-| Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `gateway` |
+| Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `wallet-service`, `gateway` |
 | Kafka | none |
 | Other stores | Vault, KV version 2 mount `kv-v1/data/encrypt`, secret `dbkey`, field `key`, read once at startup |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `VAULT_ADDR`, `VAULT_TOKEN`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets are `DATABASE_PASSWORD`, `VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. `CUSTOMER_ACCOUNTS_REALM` is `customer` and `CUSTOMER_ACCOUNTS_CLIENT_ID` is `jaypay-membership-service` unless set. |
@@ -38,7 +38,7 @@ Registered bank accounts and firm banking requests against a fake bank.
 | Memory limit | `64m` |
 | Database | PostgreSQL `banking`, tables `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change` and `pretend_bank_booking_correction`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
 | Calls | `membership-service` |
-| Called by | `money-service`, `payment-service`, `remittance-service`, `gateway` |
+| Called by | `money-service`, `payment-service`, `remittance-service`, `wallet-service`, `gateway` |
 | Kafka | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `BANKING_BANK_ANSWER_SECONDS`, `BANKING_TRANSFER_LEASE_SECONDS`, `BANKING_STATEMENT_RECONCILE_AT`, `BANKING_STATEMENT_TIME_ZONE`, `BANKING_STATEMENT_RECHECK_DAYS`, the days back from the last due day on which a reconciled day is asked for again once a day, 5 when it is not set and 0 to 31, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
@@ -201,26 +201,26 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 
 ## wallet-service
 
-The service that will own the top-up saga, its deadlines, its calls to banking-service and membership-service and the reviews of top-ups, once they leave money-service, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). It holds the top-up saga, with its calls to membership-service and banking-service and its steps on the ledger, but its process does not run it yet: it answers no route, and money-service still runs every top-up until the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572).
+The service that will own the top-up saga, its deadlines, its calls to banking-service and membership-service and the reviews of top-ups, once they leave money-service, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). It runs the top-up saga, with its calls to membership-service and banking-service and its steps on the ledger, for a top-up started on its route `POST /wallet/top-ups`. Nothing routes a customer to it yet: the gateway sends every top-up to money-service until the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572), and the route answers only where `WALLET_TOP_UPS_OPEN` is `true`.
 
 | | |
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
 | Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no database of another service, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
-| Calls | `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}`, which no flow sends yet |
-| Called by | none |
-| Kafka | none |
+| Calls | `membership-service`: the member check; `banking-service`: the account check, the charge, the question about a charge and the refund; `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}` |
+| Called by | none: the gateway does not route `POST /wallet/top-ups` yet |
+| Kafka | produces `jaypay.flow.events`, one record for each step of a top-up it runs. It does not produce `jaypay.wallet.recharged`: the credit it sends records the event that money-service tells the topic from, so a top-up is told once |
 | Other stores | none |
-| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
+| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `SERVICE_MONEY_URL`, `WALLET_TOP_UPS_OPEN`, `true` where its route starts top-ups and not set before, so that no top-up starts here while the ledger refuses its steps, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
 The code is in `backend/services/wallet-service`. The HTTP server, the database pool, the management port, the check of the caller's identity, the metrics and the logs come from `backend/libs/common`.
 
-- **Responsibility**: none yet. It will run top-ups and send their ledger steps to money-service under the identity of each top-up, see [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
-- **Owns**: the tables of the row Database, empty until the saga moves.
-- **Interface**: the management port only.
-- **Guarantees**: none yet.
-- **When something fails**: it reports `DOWN` on `/health/ready` while PostgreSQL does not answer. Nothing else depends on it.
+- **Responsibility**: the top-ups started on its route: it checks the member and the account, charges the bank and sends the steps of each top-up to the ledger of money-service under the identity of the top-up, see [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
+- **Owns**: the tables of the row Database: the saga of each top-up, its waiting calls and its deadline.
+- **Interface**: [`POST /wallet/top-ups`](api-contract.md#wallet-service) and the management port.
+- **Guarantees**: a top-up starts once per `requestId`, also when several instances take the same request at once, and a repeat answers the first top-up as it stands. Its workers run in every instance, and a call of a step is made by one of them at a time.
+- **When something fails**: a call that gets no answer is sent again, and a deadline ends a top-up the bank does not answer, as in money-service. It reports `DOWN` on `/health/ready` while PostgreSQL does not answer. A top-up the ledger refuses stays `LEDGER_REFUSED` in its saga, and one that needs a person `REVIEW_NEEDED`, until [#572](https://github.com/chrysaor/jaypay-rs/issues/572) gives them a review.
 - **Read more**: [decision 0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md).
 
 ## frontend-web

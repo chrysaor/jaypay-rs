@@ -26,7 +26,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | membership-service | Members and their accounts in Keycloak |
 | banking-service | Registered bank accounts and every transfer to the bank, which is a stand-in |
 | money-service | Wallets, the top-up saga and the double-entry ledger |
-| wallet-service | Nothing yet: a frame with its own database and the outlast tables, which takes over the top-up saga from money-service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| wallet-service | The top-up saga on its own database: it runs the top-ups started on its route and sends their steps to the ledger, while money-service still runs every top-up of a customer until the handover, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | Remittances to a member or to a bank account |
 | payment-service | Payments, merchants, refunds, settlement and payouts |
 | money-aggregation-service | The sum of the wallets at one address, computed on request |

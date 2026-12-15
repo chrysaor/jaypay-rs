@@ -26,6 +26,8 @@ CALL_PURPOSES = {
     ("payment-service", "membership-service"): "payer and merchant check",
     ("payment-service", "money-service"): "wallet debit",
     ("wallet-service", "money-service"): "top-up steps",
+    ("wallet-service", "membership-service"): "member check",
+    ("wallet-service", "banking-service"): "account check, charge, refund",
     ("payment-service", "banking-service"): "merchant account, firm banking",
     ("money-aggregation-service", "membership-service"): "members by address",
     ("money-aggregation-service", "money-service"): "balances",
@@ -56,8 +58,8 @@ KAFKA = "kafka.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "system-reference.md")
 COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "alertmanager", "grafana"]
-FLOW_SERVICES = ["money-service", "payment-service", "remittance-service"]
-FLOW_CALL_ADAPTERS = ["banking.rs", "money.rs", "membership.rs"]
+FLOW_SERVICES = ["money-service", "payment-service", "remittance-service", "wallet-service"]
+FLOW_CALL_ADAPTERS = ["banking.rs", "ledger.rs", "money.rs", "membership.rs"]
 FLOW_CALL_ROUTE = re.compile(r'"(/(?:banking|money|ledger|memberships)(?:/[^"]*)?)"')
 FAILURE_PATHS = "## Failure paths between services"
 FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
@@ -867,7 +869,10 @@ def check_flow_step_series(root):
 def repeatable(root):
     requests = set()
     for service in FLOW_SERVICES:
-        application = read(os.path.join(root, "backend", "services", service, "src", "application.rs"))
+        path = os.path.join(root, "backend", "services", service, "src", "application.rs")
+        if not os.path.exists(path):
+            continue
+        application = read(path)
         names = re.search(r"impl Repeatable \{(.*?)\n\}", application, re.DOTALL)
         requests |= {(service, name) for name in re.findall(r'=> "([^"]+)"', names.group(1))} if names else set()
     return requests
