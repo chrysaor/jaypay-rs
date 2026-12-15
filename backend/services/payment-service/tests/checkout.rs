@@ -526,10 +526,11 @@ async fn opens_one_session_for_an_order_of_a_merchant() {
     assert_eq!(session["amount"], 3000);
     assert_eq!(session["returnUrl"], RETURN_URL);
     assert_eq!(session["paymentId"], Value::Null);
+    assert_eq!(session["paymentPublicId"], Value::Null);
     assert!(session["createdAt"].is_string(), "{session}");
     assert!(session["expiresAt"].is_string(), "{session}");
     assert_eq!(session["paymentStatus"], Value::Null);
-    assert_eq!(session.as_object().unwrap().len(), 11, "{session}");
+    assert_eq!(session.as_object().unwrap().len(), 12, "{session}");
     let id = session_id(&session);
     assert!(id.starts_with("cs_"), "{id}");
     assert_eq!(id.len(), 3 + 32, "{id}");
@@ -803,6 +804,8 @@ async fn an_approved_session_takes_the_price_once_and_reads_paid() {
     assert_eq!(history[0]["paymentId"], payment_id);
     assert_eq!(history[0]["franchiseId"], merchant.as_str());
     assert_eq!(history[0]["paymentStatus"], "PAID");
+    assert!(history[0]["publicId"].is_string(), "{history}");
+    assert_eq!(paid["paymentPublicId"], history[0]["publicId"], "{paid}");
 
     expire(&service, id).await;
     assert_eq!(

@@ -322,6 +322,7 @@ async fn a_session_tells_a_settled_payment_from_a_paid_one_and_keeps_its_status(
             "orderId",
             "orderName",
             "paymentId",
+            "paymentPublicId",
             "paymentStatus",
             "returnUrl",
             "sessionId",

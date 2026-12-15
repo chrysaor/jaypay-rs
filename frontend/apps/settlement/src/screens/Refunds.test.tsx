@@ -40,6 +40,23 @@ const negative = {
 }
 
 describe('refunds of the settlement site', () => {
+  test('shows the public ids of a refund and of its payment first and their internal ids next to them', async () => {
+    const publicId = 'rfd_019b2f6c7d8e7a1b9c3d4e5f11223344'
+    const paymentPublicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [requestedRoute]: { body: { refunds: [{ ...refund, publicId, paymentPublicId }], nextBefore: null } },
+      [negativeRoute]: { body: { merchants: [] } },
+    })
+    renderApp('/refunds')
+
+    const row = within(await screen.findByRole('row', { name: /#31 of payment .*#42/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('rfd_019b…11223344')
+    expect(row.getByRole('button', { name: paymentPublicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#31')).toBeInTheDocument()
+    expect(row.getByText('#42')).toBeInTheDocument()
+  })
+
   test('a settlement operator sees the refunds waiting for the ledger and the merchants that owe, with member ids masked and no action', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),

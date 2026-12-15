@@ -1,3 +1,5 @@
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { refundApprovalReasons, refundRefusalReasons, requesterKinds, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -130,6 +132,7 @@ export function Refunds() {
   })
   const rows = refunds.data?.refunds ?? []
   const buttons = actionsOf[status]
+  const said = useRowIdShortcut()
   return (
     <>
       <h1>Refunds</h1>
@@ -177,7 +180,8 @@ export function Refunds() {
             {rows.map((refund) => (
               <tr key={refund.refundId}>
                 <td>
-                  #{refund.refundId} of payment #{refund.paymentId}
+                  <PublicId id={refund.publicId ?? null} internal={refund.refundId} /> of payment{' '}
+                  <PublicId id={refund.paymentPublicId ?? null} internal={refund.paymentId} />
                   {refund.afterPayout ? ', after the payout' : ''}
                   {refund.ledgerDefectAt ? (
                     <p>
@@ -210,6 +214,7 @@ export function Refunds() {
       ) : null}
       <CursorPager trail={trail} nextBefore={refunds.data?.nextBefore} busy={refunds.isFetching} />
       <NegativeBalances />
+      <CopiedNotice said={said} />
     </>
   )
 }

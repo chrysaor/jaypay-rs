@@ -1,3 +1,5 @@
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { bankRefusalOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -126,6 +128,7 @@ export function Payouts() {
   })
   const rows = payouts.data?.payouts ?? []
   const acts = mayAct && rows.some((payout) => actionsOf(payout).length > 0)
+  const said = useRowIdShortcut()
   return (
     <>
       <div className="heading-row">
@@ -191,7 +194,10 @@ export function Payouts() {
           <tbody>
             {rows.map((payout) => (
               <tr key={payout.payoutId}>
-                <td>{payout.requestId}</td>
+                <td>
+                  <PublicId id={payout.publicId ?? null} internal={payout.payoutId} />{' '}
+                  <span className="muted">{payout.requestId}</span>
+                </td>
                 <td>
                   #{payout.paymentId}, attempt {payout.attempt}
                 </td>
@@ -221,6 +227,7 @@ export function Payouts() {
         </table>
       ) : null}
       <CursorPager trail={trail} nextBefore={payouts.data?.nextBefore} busy={payouts.isFetching} />
+      <CopiedNotice said={said} />
     </>
   )
 }

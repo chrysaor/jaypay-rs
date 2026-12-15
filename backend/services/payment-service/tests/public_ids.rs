@@ -312,3 +312,166 @@ async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_nu
         2
     );
 }
+
+async fn as_member_site(service: &Payment, member: &str, path: &str) -> (StatusCode, Value) {
+    service
+        .send(
+            service
+                .client()
+                .get(format!("{}{path}", service.service))
+                .header("x-jaypay-customer-site", "true")
+                .header("x-jaypay-member-id", member),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_finds_its_payment_by_the_public_id_and_another_merchant_does_not() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10_000);
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let other = service.jaypay.merchant_with_account("jaybank", "200-2");
+    let credential = key_of(&service, &merchant).await;
+    let other_credential = key_of(&service, &other).await;
+    let paid = service
+        .pay(&payment(&request_id(), &payer, &merchant, "1000"))
+        .await;
+    service
+        .pay(&payment(&request_id(), &payer, &merchant, "2000"))
+        .await;
+    let public_id = text(&paid["publicId"]);
+    let of_merchant = format!("/merchants/{merchant}/payments?publicId={public_id}");
+
+    let found = as_merchant(&service, &credential, &of_merchant).await;
+    let (status, on_the_site) = as_member_site(&service, &merchant, &of_merchant).await;
+
+    assert_eq!(found["payments"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["payments"][0]["paymentId"], paid["paymentId"]);
+    assert_eq!(found["payments"][0]["publicId"], paid["publicId"]);
+    assert_eq!(found["nextBefore"], Value::Null, "{found}");
+    assert_eq!(status, StatusCode::OK, "{on_the_site}");
+    assert_eq!(on_the_site["payments"], found["payments"]);
+    let elsewhere = as_merchant(
+        &service,
+        &other_credential,
+        &format!("/merchants/{other}/payments?publicId={public_id}"),
+    )
+    .await;
+    assert_eq!(elsewhere["payments"], json!([]), "{elsewhere}");
+    let (status, with_another_key) = service
+        .send(
+            service
+                .client()
+                .get(format!("{}{of_merchant}", service.service))
+                .bearer_auth(&other_credential),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{with_another_key}");
+    assert_eq!(with_another_key["error"], "NOT_YOUR_MERCHANT");
+    let (status, as_another_member) = as_member_site(&service, &other, &of_merchant).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{as_another_member}");
+    assert_eq!(as_another_member["error"], "NOT_YOUR_MEMBERSHIP");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_by_public_id_refuses_anything_but_the_public_id_of_a_payment() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10_000);
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let credential = key_of(&service, &merchant).await;
+    let paid = service
+        .pay(&payment(&request_id(), &payer, &merchant, "1000"))
+        .await;
+    let refunded = refund(
+        &service,
+        paid["paymentId"].as_i64().unwrap(),
+        &Uuid::new_v4().to_string(),
+    )
+    .await;
+    let public_id = text(&paid["publicId"]).to_owned();
+
+    for asked in [
+        paid["paymentId"].to_string(),
+        text(&refunded["publicId"]).to_owned(),
+        format!("pay_{}", Uuid::new_v4().simple()),
+        format!("%20{public_id}"),
+        format!("{public_id}&publicId={public_id}"),
+    ] {
+        let (status, refused) = service
+            .send(
+                service
+                    .client()
+                    .get(format!(
+                        "{}/merchants/{merchant}/payments?publicId={asked}",
+                        service.service
+                    ))
+                    .bearer_auth(&credential),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{asked} {refused}");
+        assert_eq!(refused["error"], "INVALID_PUBLIC_ID", "{asked}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_and_a_payout_carry_the_public_id_of_the_payment_they_cover() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10_000);
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let credential = key_of(&service, &merchant).await;
+    let refunded_payment = service
+        .pay(&payment(&request_id(), &payer, &merchant, "1000"))
+        .await;
+    let payment_id = refunded_payment["paymentId"].as_i64().unwrap();
+
+    let asked = refund(&service, payment_id, &Uuid::new_v4().to_string()).await;
+
+    assert_eq!(
+        asked["paymentPublicId"], refunded_payment["publicId"],
+        "{asked}"
+    );
+    let of_payment = as_merchant(
+        &service,
+        &credential,
+        &format!("/payments/{payment_id}/refunds"),
+    )
+    .await;
+    let of_merchant = as_merchant(
+        &service,
+        &credential,
+        &format!("/merchants/{merchant}/refunds"),
+    )
+    .await;
+    let in_settlement = read(&service, "/settlement/refunds?status=SUCCEEDED").await;
+    for listed in [&of_payment, &of_merchant, &in_settlement] {
+        assert_eq!(
+            listed["refunds"][0]["paymentPublicId"], refunded_payment["publicId"],
+            "{listed}"
+        );
+    }
+
+    let paid_out_payment = service
+        .pay(&payment(&request_id(), &payer, &merchant, "2000"))
+        .await;
+    service.settle().await;
+
+    let paid_out = as_merchant(
+        &service,
+        &credential,
+        &format!("/merchants/{merchant}/payouts"),
+    )
+    .await;
+    let covered = paid_out["payouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|payout| payout["payments"].as_array().unwrap().clone())
+        .collect::<Vec<_>>();
+    assert!(
+        covered.iter().any(
+            |payment| payment["paymentId"] == paid_out_payment["paymentId"]
+                && payment["publicId"] == paid_out_payment["publicId"]
+        ),
+        "{paid_out}"
+    );
+}

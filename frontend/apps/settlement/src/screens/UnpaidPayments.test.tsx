@@ -30,6 +30,16 @@ function queue<T extends { reason: string }>(payments: T[], nextAfter: string | 
 }
 
 describe('unpaid payments', () => {
+  test('shows the public id of a payment first and its internal id next to it', async () => {
+    const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([{ ...unpaid, publicId }]) })
+    renderApp('/unpaid-payments')
+
+    const row = within(await screen.findByRole('row', { name: /#41/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#41')).toBeInTheDocument()
+  })
+
   test('lists the paid payments that are not paid out with the reason and how long they wait', async () => {
     fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([unpaid, unconfirmedPayment, notValidPayment]) })
     renderApp('/unpaid-payments')

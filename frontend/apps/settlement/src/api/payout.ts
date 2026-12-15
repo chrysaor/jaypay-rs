@@ -13,6 +13,7 @@ export type ReasonCode = keyof typeof reasonCodes
 
 const unpaidPaymentSchema = z.object({
   paymentId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   franchiseId: z.string(),
   amount: z.number(),
@@ -25,6 +26,7 @@ const unpaidPaymentSchema = z.object({
 
 const payoutSchema = z.object({
   payoutId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   paymentId: z.number(),
   attempt: z.number(),

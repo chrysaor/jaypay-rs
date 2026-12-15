@@ -19,7 +19,17 @@ function CopyIcon({ done }: { done: boolean }) {
   )
 }
 
-export function PublicId({ id, internal, whole = false }: { id: string | null; internal?: number; whole?: boolean }) {
+export function PublicId({
+  id,
+  internal,
+  fallback,
+  whole = false,
+}: {
+  id: string | null
+  internal?: number
+  fallback?: number
+  whole?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [refused, setRefused] = useState<'public' | 'internal' | null>(null)
   const [refusals, setRefusals] = useState(0)
@@ -68,12 +78,13 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
   }, [open, refused, refusals])
 
   if (id === null) {
-    return internal === undefined ? (
+    const older = internal ?? fallback
+    return older === undefined ? (
       <span className="public-id-none" aria-label="No public id yet">
         —
       </span>
     ) : (
-      <span className="public-id">{internal}</span>
+      <span className="public-id">{internal === undefined ? older : `#${String(internal)}`}</span>
     )
   }
 
@@ -90,7 +101,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
   }
 
   return (
-    <span className="public-id" ref={root}>
+    <span className="public-id" ref={root} data-public-id={id} data-internal-id={internal}>
       {whole ? (
         <code className="public-id-whole">{id}</code>
       ) : (
@@ -116,6 +127,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
       >
         <CopyIcon done={justCopied} />
       </button>
+      {internal !== undefined && <span className="public-id-internal">#{internal}</span>}
       {open && (
         <span className="public-id-pop" role="dialog" aria-labelledby={title}>
           <span id={title} className="public-id-pop-title">
@@ -142,7 +154,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
           {refused !== null && <span className="public-id-refused">{REFUSED}</span>}
         </span>
       )}
-      <span className="visually-hidden" role="status">
+      <span className="visually-hidden" aria-live="polite">
         {said}
       </span>
     </span>
@@ -151,7 +163,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
 
 export function CopiedNotice({ said }: { said: string }) {
   return (
-    <span className="visually-hidden" role="status">
+    <span className="visually-hidden" aria-live="polite">
       {said}
     </span>
   )

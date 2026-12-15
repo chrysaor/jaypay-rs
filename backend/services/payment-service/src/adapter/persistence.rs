@@ -23,15 +23,15 @@ use crate::{
     },
     domain::{
         BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
-        CloseOutcome, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction,
-        KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout,
-        MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
-        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-        PayoutAttempt, PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price,
-        Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
-        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
-        StopCause, StoppedBy, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
-        UnpaidReason, unpaid_by_reason,
+        CloseOutcome, CoveredPayment, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey,
+        KeyAction, KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayments,
+        MerchantPayout, MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus,
+        Mismatch, NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus,
+        Payout, PayoutAttempt, PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period,
+        Price, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
+        RecordedChange, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold,
+        StatisticsUnit, StopCause, StoppedBy, StoredMismatch, Term, TermChange, TimeZoneName,
+        UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -237,7 +237,8 @@ macro_rules! refund_columns {
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
          sweep_attempts, after_payout, reference, approval_reason, ledger_defect_at, \
-         (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id"
+         (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id, \
+         (SELECT payment.public_id FROM payment WHERE payment.payment_id = refund.payment_id) AS payment_public_id"
     };
 }
 
@@ -623,6 +624,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         id: whole("refund_id")?,
         public_id: row.try_get("public_id").map_err(failed)?,
         payment_id: whole("payment_id")?,
+        payment_public_id: row.try_get("payment_public_id").map_err(failed)?,
         merchant: member(row, "merchant_id")?,
         payer: member(row, "payer_id")?,
         idempotency_key: text("idempotency_key")?,
@@ -807,6 +809,16 @@ fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
 
 fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
     let payment_ids: Vec<i64> = row.try_get("payment_ids").map_err(failed)?;
+    let public_ids = row
+        .try_get::<Vec<Option<uuid::Uuid>>, _>("payment_public_ids")
+        .map_err(failed)?
+        .into_iter()
+        .map(|uuid| {
+            uuid.map(PaymentPublicId::try_from)
+                .transpose()
+                .map_err(|_| unreadable("payment_public_ids"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let attempts: Vec<i32> = row.try_get("attempts").map_err(failed)?;
     Ok(MerchantPayout {
         id: row.try_get("payout_id").map_err(failed)?,
@@ -821,7 +833,16 @@ fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
         refusal_code: row.try_get("refusal_code").map_err(failed)?,
         requested_at: row.try_get("requested_at").map_err(failed)?,
         answered_at: row.try_get("answered_at").map_err(failed)?,
-        payments: payment_ids.into_iter().zip(attempts).collect(),
+        payments: payment_ids
+            .into_iter()
+            .zip(public_ids)
+            .zip(attempts)
+            .map(|((id, public_id), attempt)| CoveredPayment {
+                id,
+                public_id,
+                attempt,
+            })
+            .collect(),
     })
 }
 
@@ -1786,8 +1807,9 @@ impl Payments for PgStore {
                    AND ($3::timestamptz IS NULL OR requested_at < $3) \
                    AND ($4::text IS NULL OR payment_status = $4) \
                    AND ($5::text IS NULL OR order_id = $5) \
-                   AND ($6::bigint IS NULL OR payment_id < $6) \
-                 ORDER BY payment_id DESC LIMIT $7) listed \
+                   AND ($6::uuid IS NULL OR public_id = $6) \
+                   AND ($7::bigint IS NULL OR payment_id < $7) \
+                 ORDER BY payment_id DESC LIMIT $8) listed \
                  LEFT JOIN payout ON payout.payout_id = listed.last_payout_id \
                  ORDER BY listed.payment_id DESC"
             ))
@@ -1796,6 +1818,7 @@ impl Payments for PgStore {
             .bind(filter.period.to)
             .bind(filter.status.map(PaymentStatus::as_str))
             .bind(filter.order_id.as_ref().map(OrderId::as_str))
+            .bind(filter.public_id)
             .bind(before)
             .bind(limit),
         )
@@ -2244,6 +2267,10 @@ impl Payouts for PgStore {
                  ARRAY(SELECT payout_payment.payment_id FROM payout_payment \
                        WHERE payout_payment.payout_id = payout.payout_id \
                        ORDER BY payout_payment.payment_id, payout_payment.attempt) AS payment_ids, \
+                 ARRAY(SELECT payment.public_id FROM payout_payment \
+                       JOIN payment ON payment.payment_id = payout_payment.payment_id \
+                       WHERE payout_payment.payout_id = payout.payout_id \
+                       ORDER BY payout_payment.payment_id, payout_payment.attempt) AS payment_public_ids, \
                  ARRAY(SELECT payout_payment.attempt FROM payout_payment \
                        WHERE payout_payment.payout_id = payout.payout_id \
                        ORDER BY payout_payment.payment_id, payout_payment.attempt) AS attempts \

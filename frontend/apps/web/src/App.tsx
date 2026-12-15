@@ -3,6 +3,7 @@ import { MemberLayout, MemberShell } from './MemberLayout'
 import { ApiKeys } from './merchant/ApiKeys'
 import { MerchantLayout } from './merchant/MerchantLayout'
 import { Overview } from './merchant/Overview'
+import { PaymentDetail } from './merchant/PaymentDetail'
 import { Payments } from './merchant/Payments'
 import { Refunds } from './merchant/Refunds'
 import { StatementScreen } from './merchant/StatementScreen'
@@ -44,6 +45,7 @@ export function App() {
         <Route path="merchant" element={<MerchantLayout />}>
           <Route index element={<Overview />} />
           <Route path="payments" element={<Payments />} />
+          <Route path="payments/:publicId" element={<PaymentDetail />} />
           <Route path="statement" element={<StatementScreen />} />
           <Route path="refunds" element={<Refunds />} />
           <Route path="webhooks" element={<Webhooks />} />
