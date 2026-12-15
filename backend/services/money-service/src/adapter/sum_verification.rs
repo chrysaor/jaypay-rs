@@ -3,7 +3,7 @@ use std::time::Duration;
 use jaypay_common::database::Database;
 use sqlx::FromRow;
 use time::OffsetDateTime;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     adapter::bank_balance::{failed, unknown},
@@ -14,6 +14,7 @@ use crate::{
 };
 
 const LONGEST_FAILURE: usize = 1000;
+const STATEMENT_ENDED: &str = "57014";
 
 #[derive(Clone, Copy, Debug)]
 pub struct KeptSumsState {
@@ -237,6 +238,7 @@ pub(super) async fn verify(
     database: &Database,
     timing: VerificationTiming,
     at_most: Duration,
+    waits_for_a_comparison_for_at_most: Duration,
     when: VerifyWhen,
 ) -> Result<SumsRun, StoreFailed> {
     let mut transaction = database.begin().await.map_err(failed)?;
@@ -282,19 +284,36 @@ pub(super) async fn verify(
             return Ok(SumsRun::NotDue);
         }
     }
-    let summed_again = async {
-        let summed_again = sqlx::query_as::<_, SummedAgain>(LEDGER_SUMMED_FROM_ITS_START)
-            .bind(kept.summed_until)
-            .fetch_one(&mut *transaction)
-            .await?;
-        sqlx::query(LOCK_OF_THE_COMPARISON)
-            .execute(&mut *transaction)
-            .await?;
-        Ok::<_, sqlx::Error>(summed_again)
-    }
-    .await;
+    let summed_again = sqlx::query_as::<_, SummedAgain>(LEDGER_SUMMED_FROM_ITS_START)
+        .bind(kept.summed_until)
+        .fetch_one(&mut *transaction)
+        .await;
     match summed_again {
         Ok(summed_again) => {
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(waits_for_a_comparison_for_at_most.as_millis().to_string())
+                .execute(&mut *transaction)
+                .await
+                .map_err(failed)?;
+            if let Err(not_locked) = sqlx::query(LOCK_OF_THE_COMPARISON)
+                .execute(&mut *transaction)
+                .await
+            {
+                let waited_too_long = not_locked
+                    .as_database_error()
+                    .and_then(|database| database.code())
+                    .is_some_and(|code| code == STATEMENT_ENDED);
+                if !waited_too_long {
+                    return Err(failed(not_locked));
+                }
+                warn!(
+                    comparison_id = kept.comparison_id,
+                    summed_until = %kept.summed_until,
+                    "The whole ledger was summed again, and the result was not written because a comparison of the bank balance held its lock for too long; the sums are verified again at the next look"
+                );
+                transaction.rollback().await.map_err(failed)?;
+                return Ok(SumsRun::ComparisonRuns);
+            }
             let state = SumsState::counted_again(&kept.sums(), &summed_again.sums());
             if state == SumsState::SumMismatch {
                 error!(

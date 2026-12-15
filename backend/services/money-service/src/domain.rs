@@ -2012,8 +2012,8 @@ pub enum VerifyWhen {
 impl VerifyWhen {
     pub fn after<E>(self, run: &Result<SumsRun, E>) -> Self {
         match run {
+            Ok(SumsRun::ComparisonRuns) | Err(_) => self,
             Ok(_) => Self::WhenDue,
-            Err(_) => self,
         }
     }
 }
@@ -2023,6 +2023,7 @@ pub enum SumsRun {
     NothingKept,
     NotDue,
     AnotherRuns,
+    ComparisonRuns,
     Ended(SumsState),
 }
 
@@ -2767,6 +2768,9 @@ mod tests {
             assert_eq!(VerifyWhen::Now.after(&ran), VerifyWhen::WhenDue);
             assert_eq!(VerifyWhen::WhenDue.after(&ran), VerifyWhen::WhenDue);
         }
+        let not_written: Result<SumsRun, ()> = Ok(SumsRun::ComparisonRuns);
+        assert_eq!(VerifyWhen::Now.after(&not_written), VerifyWhen::Now);
+        assert_eq!(VerifyWhen::WhenDue.after(&not_written), VerifyWhen::WhenDue);
     }
 
     #[test]

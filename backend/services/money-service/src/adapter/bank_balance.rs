@@ -31,6 +31,7 @@ pub struct BalanceTiming {
     pub reads_the_ledger_for_at_most: Duration,
     pub verifies_the_sums: VerificationTiming,
     pub verifies_the_sums_for_at_most: Duration,
+    pub a_verification_waits_for_a_comparison_for_at_most: Duration,
 }
 
 pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
@@ -812,6 +813,8 @@ impl BalanceBooks for PgBalances {
             &self.database,
             self.timing.verifies_the_sums,
             self.timing.verifies_the_sums_for_at_most,
+            self.timing
+                .a_verification_waits_for_a_comparison_for_at_most,
             when,
         )
         .await

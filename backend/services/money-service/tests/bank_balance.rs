@@ -1872,6 +1872,48 @@ async fn a_day_on_sums_not_verified_agrees_and_closes_a_difference_only_once_sum
 }
 
 #[tokio::test]
+async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_is_no_failure() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(600),
+            ..BALANCE_TIMING
+        },
+    ));
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+
+    let waiting = hurried.clone();
+    let verifying = tokio::spawn(async move { waiting.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    let waited_too_long = verifying.await.unwrap();
+
+    assert_eq!(waited_too_long, Ok(SumsRun::ComparisonRuns));
+    assert_eq!(VerifyWhen::Now.after(&waited_too_long), VerifyWhen::Now);
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "VERIFIED");
+
+    comparison.rollback().await.unwrap();
+    assert_eq!(
+        hurried.verify_sums(VerifyWhen::Now).await,
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].state, "VERIFIED");
+}
+
+#[tokio::test]
 async fn two_instances_comparing_at_once_on_mismatched_sums_compare_the_day_once_with_the_whole_ledger()
  {
     let books = Books::start().await;
