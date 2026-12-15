@@ -29,7 +29,7 @@ The views are written in English here, in Korean in [ko/](ko/README.md) and in J
 
 ## The target we build toward
 
-On 2026-12-09 the owner set the target of JayPay: an event-driven financial platform with the ledger at its centre. Its review led to decisions [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) to [0119](../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md), on top of [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md). Development builds toward it: a new design and a new issue follow it, and a choice that departs from it says why in its issue or its decision record. The Target Architecture of each view holds the part of it that the view covers, and its Assessment says how far the code is.
+On 2026-12-09 the owner set the target of JayPay: an event-driven financial platform with the ledger at its centre. Its review led to decisions [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) to [0119](../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md), on top of [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md). Development builds toward it: a new design and a new issue follow it, and a choice that departs from it says why in its issue or its decision record. The Target Architecture of each view holds the part of it that the view covers, and its Assessment says how far the code is.
 
 ```mermaid
 flowchart LR

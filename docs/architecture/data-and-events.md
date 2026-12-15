@@ -36,7 +36,7 @@ Current.
 | A merchant whose books and ledger disagree is held, and only that merchant | Verified | `tests/merchant_reconciliation.rs` and `tests/settlement.rs` of payment-service |
 | The inbox keeps a message longer than the broker keeps a record | Verified | The gate fails when a broker names no retention or one that is not shorter than the kept period |
 | The schemas of the events match what the producers write | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, and `scripts/verify/events.py` in the `docs` step |
-| The ledger is compared with the balance of the bank | Implemented | [0080](../decisions/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). It reads the whole ledger, [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| The ledger is compared with the balance of the bank | Implemented | [0080](../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). It reads the whole ledger, [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | Every event is written in the envelope | Partial | Readers take both shapes. [Events](../events.md) says where the producers stand, [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | A released migration does not change | Verified | The `migrations` step of the gate |
 | The previous release runs on the new schema | Implemented | A rule of [CONTRIBUTING](../../CONTRIBUTING.md#schema-changes). No check starts the previous image on the new schema |
@@ -56,7 +56,7 @@ Current.
 | --- | --- | --- |
 | 0.10.0 | A credited top-up reaches Kafka through the outbox, at least once, and the reader counts it once through an inbox | [0013](../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md), [0014](../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
 | 0.13.0 | State is event sourced on an event store of our own in PostgreSQL | [0034](../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
-| 0.16.0 | The journal of the ledger is the authority | [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | The journal of the ledger is the authority | [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.16.0 | One envelope with a version, schemas as files, parked records, and a check of the kept periods | [0108](../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md), [0109](../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md), [0106](../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md), [0107](../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
 | 0.17.0 | The readers of a service are a Kafka consumer group | [0114](../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | The identity and the result of a financial command are kept as long as the record | [0118](../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |

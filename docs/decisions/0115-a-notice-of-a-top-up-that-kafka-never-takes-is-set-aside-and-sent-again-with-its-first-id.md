@@ -25,7 +25,7 @@ After money-service credited a top-up it writes a `wallet-recharged` message to 
 - An operator sends it again, with a reason. It is published to the outbox again and carries the id it was first published with, so a reader whose inbox holds that id, because an earlier send did reach Kafka, drops the repeat.
 - A reader may get a later top-up of a member before the one that was set aside. money-query-service adds each top-up to the total of a region and does not depend on their order. `rechargedAt` still tells when the top-up was credited.
 - A message that is set aside is listed by `GET /money/late-work` and on the Reviews page until it is sent again, counted by `jaypay_wallet_recharged_set_aside`, and raises `WalletRechargedSetAside` after an hour.
-- Only `wallet-recharged` is set aside. A call of a top-up is cancelled, decision [0061](0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md).
+- Only `wallet-recharged` is set aside. A call of a top-up is cancelled, decision [0061](archive/0051-0100/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md).
 
 ## What we gave up
 

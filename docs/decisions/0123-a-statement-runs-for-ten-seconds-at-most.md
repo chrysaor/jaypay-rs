@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Nothing limited how long a statement of a service ran, and nothing reported a transaction that stayed open. While measuring for [#450](https://github.com/chrysaor/jaypay-rs/issues/450) a query of money-service ran for 22 minutes, went on after the service was started again, and kept PostgreSQL from removing the dead rows of `outlast_outbox`, which made the outbox 15 times slower. No alert fired and no metric showed it. Decision [0100](0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) limits the wait for a lock and a transaction that stays idle, not a statement that runs.
+Nothing limited how long a statement of a service ran, and nothing reported a transaction that stayed open. While measuring for [#450](https://github.com/chrysaor/jaypay-rs/issues/450) a query of money-service ran for 22 minutes, went on after the service was started again, and kept PostgreSQL from removing the dead rows of `outlast_outbox`, which made the outbox 15 times slower. No alert fired and no metric showed it. Decision [0100](archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) limits the wait for a lock and a transaction that stays idle, not a statement that runs.
 
 [#458](https://github.com/chrysaor/jaypay-rs/issues/458) asks for a time limit on the connections of each service, a longer one where a job needs it, a metric and an alert for the oldest open transaction and for the dead rows of the queue tables, and a line in the report of `make load`.
 

@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-The owner asked in [#583](https://github.com/chrysaor/jaypay-rs/issues/583) whether the settlement site can read the numbers by domain. Its reports read the payments and the payouts of payment-service, by day and merchant, and nothing showed the top-ups, the refunds, the remittances or the adjustments side by side. `settlement-clickhouse` already copies `ledger_entry` and `ledger_line` every minute, decision [0088](0088-the-reports-of-the-settlement-site-read-copies-that-a-clickhouse-of-their-own-makes-from-postgresql.md). The report written for #583 named three ways, and the owner chose the first and allowed one new endpoint for it.
+The owner asked in [#583](https://github.com/chrysaor/jaypay-rs/issues/583) whether the settlement site can read the numbers by domain. Its reports read the payments and the payouts of payment-service, by day and merchant, and nothing showed the top-ups, the refunds, the remittances or the adjustments side by side. `settlement-clickhouse` already copies `ledger_entry` and `ledger_line` every minute, decision [0088](archive/0051-0100/0088-the-reports-of-the-settlement-site-read-copies-that-a-clickhouse-of-their-own-makes-from-postgresql.md). The report written for #583 named three ways, and the owner chose the first and allowed one new endpoint for it.
 
 ## Options
 

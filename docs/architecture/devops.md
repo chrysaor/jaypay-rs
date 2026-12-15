@@ -61,7 +61,7 @@ Current.
 | 0.10.0 | One Dockerfile builds every service as a static binary on distroless | [0002](../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
 | 0.10.0 | The local cluster runs on kind | [0016](../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
 | 0.14.0 | The environments are local, dev, staging and prod, and a candidate publishes its charts by version | [0043](../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | The stacks scan the images of others | [0084](../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.15.0 | The stacks scan the images of others | [0084](../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | CI runs the self-test when the checks can change, and the backend tests in three jobs | [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |

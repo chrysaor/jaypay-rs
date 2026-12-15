@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-The crate that gives the services their outbox, inbox, deadlines, sagas and event store was published as `durably` 0.1.0, see [decision 0086](0086-durably-is-one-crate-in-its-own-repository.md). The owner renamed it to `outlast`, and its tables are named `outlast_*` from 0.2.0 on. [#395](https://github.com/chrysaor/jaypay-rs/issues/395) moves the services to it. A schema change only goes forward and the previous release must run on the schema a release leaves, see `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md), and 0.16.0 reads and writes `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_saga` and `durably_event`.
+The crate that gives the services their outbox, inbox, deadlines, sagas and event store was published as `durably` 0.1.0, see [decision 0086](archive/0051-0100/0086-durably-is-one-crate-in-its-own-repository.md). The owner renamed it to `outlast`, and its tables are named `outlast_*` from 0.2.0 on. [#395](https://github.com/chrysaor/jaypay-rs/issues/395) moves the services to it. A schema change only goes forward and the previous release must run on the schema a release leaves, see `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md), and 0.16.0 reads and writes `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_saga` and `durably_event`.
 
 ## Decision
 
