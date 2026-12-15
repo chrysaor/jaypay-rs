@@ -10,6 +10,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { askRefund, findPaymentByPublicId, findRefundControls, findRefunds, type NewRefund } from '../api/merchant'
+import { paymentPath } from './paymentPath'
 import { orderText } from './order'
 import { refundStatusText } from './refundStatus'
 import { useMerchant } from './useMerchant'
@@ -136,11 +137,12 @@ export function Refunds() {
                   </th>
                   <td>
                     <PublicId id={refund.paymentPublicId ?? null} fallback={refund.paymentId} />
-                    {refund.paymentPublicId ? (
-                      <Link to={`/merchant/payments/${refund.paymentPublicId}`} aria-label={`Open payment ${refund.paymentPublicId}`}>
-                        Open
-                      </Link>
-                    ) : null}
+                    <Link
+                      to={paymentPath({ paymentId: refund.paymentId, publicId: refund.paymentPublicId })}
+                      aria-label={`Open payment ${refund.paymentPublicId ?? String(refund.paymentId)}`}
+                    >
+                      Open
+                    </Link>
                   </td>
                   <td>{orderText(refund.orderId)}</td>
                   <td>{formatWon(refund.amount)}</td>

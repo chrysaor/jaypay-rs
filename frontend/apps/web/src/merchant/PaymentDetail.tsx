@@ -5,7 +5,8 @@ import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { useCopyIdShortcut } from '@jaypay/ui/ids'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
-import { findPaymentByPublicId, findRefundsOfPayment, type Received } from '../api/merchant'
+import { findRefundsOfPayment, type Received } from '../api/merchant'
+import { findPayment } from './paymentPath'
 import { orderText } from './order'
 import { reasonText } from './reasons'
 import { refundStatusText } from './refundStatus'
@@ -60,7 +61,7 @@ export function PaymentDetail() {
   const { publicId = '' } = useParams()
   const found = useQuery({
     queryKey: ['merchant-payment', merchantId, publicId],
-    queryFn: () => findPaymentByPublicId(merchantId, publicId),
+    queryFn: () => findPayment(merchantId, publicId),
   })
   const payment = found.data ?? null
   const said = useCopyIdShortcut(payment?.publicId ?? null)

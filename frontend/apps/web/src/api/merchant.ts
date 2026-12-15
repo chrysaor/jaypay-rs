@@ -213,6 +213,12 @@ export async function findPaymentByPublicId(merchantId: string, publicId: string
   return found.payments[0] ?? null
 }
 
+export async function findPaymentById(merchantId: string, paymentId: number): Promise<Received | null> {
+  const found = await call('payment', `${merchantPath(merchantId)}/payments${query({ before: paymentId + 1, size: 1 })}`, receivedSchema)
+  const payment = found.payments[0] ?? null
+  return payment?.paymentId === paymentId ? payment : null
+}
+
 export function findPayouts(merchantId: string, period: Period, page: PageAsked) {
   return call('payment', `${merchantPath(merchantId)}/payouts${query({ ...period, before: page.before })}`, payoutsSchema)
 }

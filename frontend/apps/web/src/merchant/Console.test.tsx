@@ -339,6 +339,32 @@ describe('the merchant console', () => {
     expect(within(first).getByRole('link', { name: `Open payment ${PAYMENT}` })).toHaveAttribute('href', `/merchant/payments/${PAYMENT}`)
     expect(within(second).getByRole('rowheader')).toHaveTextContent('2')
     expect(within(second).getAllByRole('cell')[0]).toHaveTextContent('6')
+    expect(within(second).getByRole('link', { name: 'Open payment 6' })).toHaveAttribute('href', '/merchant/payments/6')
+  })
+
+  test('opens a payment made before public ids at its internal id, with its refunds', async () => {
+    const old = { paymentId: 6, publicId: null, orderId: null, amount: 3000, fee: 75, payout: 2925, paymentStatus: 'PAID', unpaidReason: null, requestedAt: '2026-11-01T01:00:00Z', refundedAmount: 1000, refundableAmount: 2000 }
+    serve({
+      'GET /api/payment/merchants/1/payments?before=7&size=1': { body: { payments: [old], nextBefore: null } },
+      'GET /api/payment/merchants/1/payments?before=8&size=1': { body: { payments: [old], nextBefore: null } },
+      'GET /api/payment/payments/6/refunds': { body: { refunds: [refundOf(2, 6, null, null)], nextBefore: null } },
+    })
+    renderApp('/merchant/payments/6', { signedIn: true })
+    const page = await region('Payment')
+    expect(await page.findByText('₩2,000')).toBeInTheDocument()
+    const refunds = await region('Refunds of this payment')
+    expect(await refunds.findByText('1 refunds', { exact: false })).toBeInTheDocument()
+  })
+
+  test('finds no payment at an internal id the merchant does not have', async () => {
+    serve({
+      'GET /api/payment/merchants/1/payments?before=8&size=1': {
+        body: { payments: [{ paymentId: 6, publicId: null, orderId: null, amount: 3000, fee: 75, payout: 2925, paymentStatus: 'PAID', unpaidReason: null, requestedAt: '2026-11-01T01:00:00Z', refundedAmount: 0, refundableAmount: 3000 }], nextBefore: null },
+      },
+    })
+    renderApp('/merchant/payments/7', { signedIn: true })
+    const page = await region('Payment')
+    expect(await page.findByText('No payment of yours has this id.')).toBeInTheDocument()
   })
 
   test('asks for a refund of a payment named by its pasted public id', async () => {

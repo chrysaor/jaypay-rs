@@ -255,6 +255,8 @@ describe('useCopyIdShortcut', () => {
 })
 
 const REFUND = 'rfd_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0d'
+const REFUND_OF_PAYMENT = 'rfd_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0e'
+const PAID = 'pay_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0f'
 
 function List() {
   const said = useRowIdShortcut()
@@ -271,6 +273,12 @@ function List() {
           <tr>
             <td>
               <PublicId id={REFUND} internal={77} />
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <PublicId id={REFUND_OF_PAYMENT} internal={78} />
+              <PublicId id={PAID} internal={4183} />
             </td>
           </tr>
           <tr>
@@ -308,6 +316,18 @@ describe('useRowIdShortcut', () => {
     await waitFor(() => {
       expect(screen.getAllByRole('status').at(-1)).toHaveTextContent('Copied 77')
     })
+  })
+
+  it('copies the id that has the focus in a row that shows two', () => {
+    render(<List />)
+    const payment = screen.getByRole('button', { name: PAID })
+
+    payment.focus()
+    fireEvent.keyDown(payment, { key: 'i', ctrlKey: true })
+    fireEvent.keyDown(payment, { key: 'I', ctrlKey: true, shiftKey: true })
+
+    expect(writeText).toHaveBeenNthCalledWith(1, PAID)
+    expect(writeText).toHaveBeenNthCalledWith(2, '4183')
   })
 
   it('leaves the keys to a field, to the page outside a row and to a row without a public id', () => {

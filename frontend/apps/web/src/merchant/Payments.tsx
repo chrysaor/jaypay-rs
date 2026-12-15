@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { findPayouts, findReceived } from '../api/merchant'
+import { paymentPath } from './paymentPath'
 import { orderText } from './order'
 import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
@@ -127,13 +128,9 @@ export function Payments() {
                   <td>{payment.paymentStatus}</td>
                   <td>{payment.unpaidReason ? reasonText(payment.unpaidReason) : '-'}</td>
                   <td>
-                    {payment.publicId ? (
-                      <Link to={`/merchant/payments/${payment.publicId}`} aria-label={`Open payment ${payment.publicId}`}>
-                        Open
-                      </Link>
-                    ) : (
-                      '-'
-                    )}
+                    <Link to={paymentPath(payment)} aria-label={`Open payment ${payment.publicId ?? String(payment.paymentId)}`}>
+                      Open
+                    </Link>
                   </td>
                 </tr>
               ))}

@@ -41,6 +41,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findSummary: () => merchant.findSummary('1', period),
   findStatistics: () => merchant.findStatistics('1', period, 'DAY', 'Asia/Seoul'),
   findReceived: () => merchant.findReceived('1', period, { before: 9 }),
+  findPaymentById: () => merchant.findPaymentById('1', 6),
   findPaymentByPublicId: () => merchant.findPaymentByPublicId('1', 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'),
   findPayouts: () => merchant.findPayouts('1', period, {}),
   findReconciliation: () => merchant.findReconciliation('1'),

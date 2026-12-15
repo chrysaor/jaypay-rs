@@ -59,7 +59,8 @@ export function useRowIdShortcut(): string {
     () =>
       listen((target, wantsInternal) => {
         if (!(target instanceof Element)) return null
-        const shown = target.closest('tr, li')?.querySelector<HTMLElement>('[data-public-id]')
+        const shown =
+          target.closest<HTMLElement>('[data-public-id]') ?? target.closest('tr, li')?.querySelector<HTMLElement>('[data-public-id]')
         if (!shown) return null
         return (wantsInternal ? shown.dataset.internalId : shown.dataset.publicId) ?? null
       }, setSaid),
