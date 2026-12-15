@@ -52,6 +52,7 @@ const PAYOUTS: Export = Export {
     list: "payouts",
     columns: &[
         "payoutId",
+        "publicId",
         "requestId",
         "paymentId",
         "attempt",
@@ -77,6 +78,7 @@ const UNPAID_PAYMENTS: Export = Export {
     list: "unpaid-payments",
     columns: &[
         "paymentId",
+        "publicId",
         "requestId",
         "franchiseId",
         "amount",
@@ -167,6 +169,7 @@ const REFUNDS: Export = Export {
     list: "refunds",
     columns: &[
         "refundId",
+        "publicId",
         "paymentId",
         "merchantId",
         "payerId",

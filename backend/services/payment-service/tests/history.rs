@@ -106,7 +106,7 @@ async fn answers_the_history_with_every_field_in_its_order() {
     assert_eq!(
         history,
         format!(
-            r#"[{{"paymentId":{stored},"requestId":"{request_id}","requestMembershipId":"{member}","franchiseId":"{merchant}","requestPrice":1000,"feeRateBasisPoints":300,"fee":30,"payout":970,"paymentStatus":"PAID","confirmation":null,"sweepAttempts":0,"requestedAt":"2026-05-28T20:26:40.120Z","approvedAt":"2026-05-28T20:26:40.120Z"}}]"#
+            r#"[{{"paymentId":{stored},"publicId":null,"requestId":"{request_id}","requestMembershipId":"{member}","franchiseId":"{merchant}","requestPrice":1000,"feeRateBasisPoints":300,"fee":30,"payout":970,"paymentStatus":"PAID","confirmation":null,"sweepAttempts":0,"requestedAt":"2026-05-28T20:26:40.120Z","approvedAt":"2026-05-28T20:26:40.120Z"}}]"#
         )
     );
 }

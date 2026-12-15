@@ -249,7 +249,7 @@ impl Remittances for PgRemittances {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REQUESTED', now(), now()) \
              ON CONFLICT (request_id) DO NOTHING",
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(request.request_id.as_str())
         .bind(request.from.number())
         .bind(kind)

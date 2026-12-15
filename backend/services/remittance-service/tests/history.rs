@@ -385,3 +385,19 @@ async fn a_member_pages_their_remittances_newest_first_before_a_mark_that_tells_
         assert_eq!(error(&body), "INVALID_PAGE", "{refused}");
     }
 }
+
+#[tokio::test]
+async fn a_new_remittance_gets_an_id_that_sorts_by_when_it_was_made() {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+
+    let made = remittance
+        .remit(&to_member(&request_id(), &member, &other, "1000"))
+        .await;
+
+    let made_id = Uuid::parse_str(id(&made)).unwrap();
+    assert_eq!(made_id.get_version_num(), 7, "{made}");
+}
