@@ -29,13 +29,15 @@ A run of settlement reads the account of each merchant from `GET /banking/accoun
 ## Decision
 
 - Only 404 `BANK_ACCOUNT_NOT_FOUND`, or a success without an account number, means no account and holds the payment as `NO_BANK_ACCOUNT`.
-- Any other answer, no answer and a body that is not JSON are no answer: no payment of that merchant is paid out or held in this run, the run logs a `WARN` that names the merchant and goes on with the next merchant, and the next run asks again.
+- A success with no body, any other answer, no answer and a body that is not JSON are no answer: no payment of that merchant is paid out or held in this run, the run logs a `WARN` that names the merchant and goes on with the next merchant, and the next run asks again.
+- After three lookups in a row without an answer, the run asks about no other account and pays no merchant it has not asked about, so a banking-service that hangs holds a run for about 30 seconds, not 10 seconds for every merchant.
 - The start of a payout takes the lock of the payouts of its merchant with `pg_try_advisory_xact_lock`. When another run holds it, the payment is not paid out in this run and the run goes on.
 - `settle_paid_payments` answers how the run ended, `settle_once` counts it in `jaypay_settlement_runs_total` by `outcome` and logs an `ERROR` when the store ended the run.
 
 ## What we gave up
 
-- When banking-service does not answer at all, a run asks for the account of every merchant that has a payment to pay, each up to the 10 seconds of the HTTP client, instead of stopping at the first. A run takes longer while banking-service is down, and pays nothing more for it.
+- When banking-service does not answer at all, a run waits for three lookups, each up to the 10 seconds of the HTTP client, instead of stopping at the first. A run takes longer while banking-service is down, and pays nothing more for it.
+- Three merchants in a row whose lookups fail alone stop the run for the merchants after them until a later run, as one did before for every merchant after it.
 
 ## When to decide again
 

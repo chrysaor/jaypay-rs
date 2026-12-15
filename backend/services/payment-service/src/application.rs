@@ -33,6 +33,7 @@ use crate::domain::{
 pub const HISTORY_SIZE: i64 = 50;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
+pub const ACCOUNTS_UNANSWERED_IN_A_ROW: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -1637,21 +1638,34 @@ where
         }
         let payable = self.store.payable().await?;
         let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
+        let mut unanswered_in_a_row = 0;
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
+                None if unanswered_in_a_row >= ACCOUNTS_UNANSWERED_IN_A_ROW => {
+                    accounts.insert(merchant.clone(), None);
+                    None
+                }
                 None => {
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
                     let account = account.ok();
                     if account.is_none() {
+                        unanswered_in_a_row += 1;
                         warn!(
                             merchant_id = merchant.as_str(),
                             "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
                             merchant.as_str()
                         );
+                        if unanswered_in_a_row == ACCOUNTS_UNANSWERED_IN_A_ROW {
+                            warn!(
+                                "banking-service did not answer about {ACCOUNTS_UNANSWERED_IN_A_ROW} accounts in a row, so this run asks about no other account"
+                            );
+                        }
+                    } else {
+                        unanswered_in_a_row = 0;
                     }
                     accounts.insert(merchant.clone(), account.clone());
                     account
