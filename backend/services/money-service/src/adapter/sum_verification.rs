@@ -15,6 +15,7 @@ use crate::{
 
 const LONGEST_FAILURE: usize = 1000;
 const STATEMENT_ENDED: &str = "57014";
+const LOCK_NOT_GIVEN: &str = "55P03";
 
 #[derive(Clone, Copy, Debug)]
 pub struct KeptSumsState {
@@ -68,6 +69,20 @@ impl SummedAgain {
             recharges_held: self.recharges_held,
         }
     }
+}
+
+pub(super) async fn waiting_for_the_lock_of_the_comparison_for_at_most(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    at_most: Duration,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+    )
+    .bind(at_most.as_millis().to_string())
+    .execute(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 pub(super) const LOCK_OF_THE_COMPARISON: &str =
@@ -290,11 +305,11 @@ pub(super) async fn verify(
         .await;
     match summed_again {
         Ok(summed_again) => {
-            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-                .bind(waits_for_a_comparison_for_at_most.as_millis().to_string())
-                .execute(&mut *transaction)
-                .await
-                .map_err(failed)?;
+            waiting_for_the_lock_of_the_comparison_for_at_most(
+                &mut transaction,
+                waits_for_a_comparison_for_at_most,
+            )
+            .await?;
             if let Err(not_locked) = sqlx::query(LOCK_OF_THE_COMPARISON)
                 .execute(&mut *transaction)
                 .await
@@ -302,7 +317,7 @@ pub(super) async fn verify(
                 let waited_too_long = not_locked
                     .as_database_error()
                     .and_then(|database| database.code())
-                    .is_some_and(|code| code == STATEMENT_ENDED);
+                    .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN);
                 if !waited_too_long {
                     return Err(failed(not_locked));
                 }

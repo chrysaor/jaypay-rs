@@ -196,16 +196,11 @@ impl PgBalances {
         bank: BankSide,
     ) -> Result<Option<BalanceComparison>, NotRead> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-            .bind(
-                self.timing
-                    .reads_the_ledger_for_at_most
-                    .as_millis()
-                    .to_string(),
-            )
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
+        sum_verification::waiting_for_the_lock_of_the_comparison_for_at_most(
+            &mut transaction,
+            self.timing.reads_the_ledger_for_at_most,
+        )
+        .await?;
         sqlx::query(sum_verification::LOCK_OF_THE_COMPARISON)
             .execute(&mut *transaction)
             .await

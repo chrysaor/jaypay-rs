@@ -286,6 +286,27 @@ impl Books {
         .await;
     }
 
+    async fn until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout(&self) {
+        self.until_waiting_for_the_lock_of_the_comparison(1).await;
+        self.until(
+            "a statement that gave up or waited for the lock of the comparison over the lock timeout",
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND waitstart > clock_timestamp() - interval '1500 milliseconds')",
+        )
+        .await;
+    }
+
+    async fn holding_the_lock_of_the_comparison(
+        &self,
+    ) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut comparison = self.database.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        comparison
+    }
+
     async fn sums_quarantined_on_the_tenth(&self) -> (i64, i64) {
         self.a_ledger_of_every_kind_compared_on_the_tenth().await;
         self.kept_sums_become("other_summed = other_summed + 500")
@@ -1911,6 +1932,52 @@ async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_
     let verified = books.verifications().await;
     assert_eq!(verified.len(), 2, "{verified:?}");
     assert_eq!(verified[1].state, "VERIFIED");
+}
+
+#[tokio::test]
+async fn a_verification_waits_for_a_comparison_longer_than_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout()
+        .await;
+    assert!(books.verifications().await.is_empty());
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(
+        verifying.await.unwrap(),
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_comparison_waits_for_another_one_longer_than_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+
+    let balances = books.balances.clone();
+    let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+    books
+        .until_a_statement_waited_for_the_lock_of_the_comparison_over_the_lock_timeout()
+        .await;
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(comparing.await.unwrap().map(|days| days.len()), Ok(1));
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1, "{compared:?}");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(compared[0]["attempts"], 1);
 }
 
 #[tokio::test]
