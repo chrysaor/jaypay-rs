@@ -611,7 +611,7 @@ async fn a_balance_that_stays_negative_longer_than_allowed_is_overdue_and_counte
     let small = paid_again(&service, &paid, 5000).await;
     let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
     assert_eq!(status, StatusCode::CREATED, "{after}");
-    payment_service::settle_once(&service.payments, &service.balances).await;
+    payment_service::settle_once(&service.payments, &service.gauges).await;
     let metrics = service.metrics().await;
     assert!(
         metrics.contains("jaypay_merchant_balances_negative 1\n"),
@@ -630,7 +630,7 @@ async fn a_balance_that_stays_negative_longer_than_allowed_is_overdue_and_counte
     .execute(service.database.pool())
     .await
     .unwrap();
-    payment_service::settle_once(&service.payments, &service.balances).await;
+    payment_service::settle_once(&service.payments, &service.gauges).await;
 
     assert_eq!(negative_balances(&service).await[0]["overdue"], true);
     assert_eq!(service.status_of(small).await, "PAID");

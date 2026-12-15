@@ -57,7 +57,10 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
-        payouts: PayoutPolicy::default(),
+        payouts: PayoutPolicy {
+            account_lookups: Duration::from_secs(3),
+            ..PayoutPolicy::default()
+        },
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
@@ -229,7 +232,7 @@ pub struct Payment {
     pub management: String,
     pub payments: Arc<Payments>,
     pub approvals: Arc<PaymentApprovals>,
-    pub balances: payment_service::BalanceGauges,
+    pub gauges: payment_service::SettlementGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -289,7 +292,7 @@ impl Payment {
             )
             .unwrap(),
         );
-        let balances = payment_service::BalanceGauges::new(&metrics);
+        let gauges = payment_service::SettlementGauges::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
             database.pool().clone(),
@@ -302,7 +305,7 @@ impl Payment {
             management: format!("http://{}", serve(app.management).await),
             payments,
             approvals,
-            balances,
+            gauges,
             database,
             jaypay,
             postgres,

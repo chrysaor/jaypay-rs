@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -293,21 +296,30 @@ impl From<StoreFailed> for ApprovalRefused {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RunStopped {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SettlementRun {
+    NothingToPay,
+    PayoutsStopped,
+    LedgerNotReconciled,
+    LedgerUnread,
+    MerchantLedgersUnread,
+    PaidOut,
+    AccountsUnanswered,
     StoreFailed,
-    BankNotAnswered,
 }
 
-impl From<StoreFailed> for RunStopped {
-    fn from(_: StoreFailed) -> Self {
-        Self::StoreFailed
-    }
-}
-
-impl From<BankNotAnswered> for RunStopped {
-    fn from(_: BankNotAnswered) -> Self {
-        Self::BankNotAnswered
+impl SettlementRun {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NothingToPay => "NOTHING_TO_PAY",
+            Self::PayoutsStopped => "PAYOUTS_STOPPED",
+            Self::LedgerNotReconciled => "LEDGER_NOT_RECONCILED",
+            Self::LedgerUnread => "LEDGER_UNREAD",
+            Self::MerchantLedgersUnread => "MERCHANT_LEDGERS_UNREAD",
+            Self::PaidOut => "PAID_OUT",
+            Self::AccountsUnanswered => "ACCOUNTS_UNANSWERED",
+            Self::StoreFailed => "STORE_FAILED",
+        }
     }
 }
 
@@ -1288,6 +1300,7 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
 pub struct PayoutPolicy {
     pub processing_alert: Duration,
     pub review_after: Duration,
+    pub account_lookups: Duration,
 }
 
 impl Default for PayoutPolicy {
@@ -1295,6 +1308,7 @@ impl Default for PayoutPolicy {
         Self {
             processing_alert: Duration::from_secs(3600),
             review_after: Duration::from_secs(3600),
+            account_lookups: Duration::from_secs(30),
         }
     }
 }
@@ -1595,11 +1609,11 @@ where
         Ok(concluded)
     }
 
-    pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
+    pub async fn settle_paid_payments(&self) -> Result<SettlementRun, StoreFailed> {
         self.ask_about_payouts_closed_without_the_bank().await?;
         self.claim_payouts_paid_twice().await?;
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
-            return Ok(());
+            return Ok(SettlementRun::PayoutsStopped);
         }
         if self.store.payable().await?.is_empty()
             && !self
@@ -1610,40 +1624,61 @@ where
                 .iter()
                 .any(|mismatch| mismatch.holds_payouts())
         {
-            return Ok(());
+            return Ok(SettlementRun::NothingToPay);
         }
         match self.ledger_reconciles().await? {
             Some(true) => {}
-            Some(false) => return Ok(()),
+            Some(false) => return Ok(SettlementRun::LedgerNotReconciled),
             None => {
                 warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
-                return Ok(());
+                return Ok(SettlementRun::LedgerUnread);
             }
         }
         if self.reconcile_merchants().await?.is_none() {
             warn!(
                 "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
             );
-            return Ok(());
+            return Ok(SettlementRun::MerchantLedgersUnread);
         }
         let payable = self.store.payable().await?;
-        let mut accounts: HashMap<MembershipId, AccountOnFile> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
+        let mut unanswered_for = Duration::ZERO;
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
+                None if unanswered_for >= self.payouts.account_lookups => {
+                    warn!(
+                        merchant_id = merchant.as_str(),
+                        "Settlement did not ask about the account of merchant {}, because the lookups banking-service did not answer in this run took {:?}, so no payment of it is paid out in this run",
+                        merchant.as_str(),
+                        unanswered_for
+                    );
+                    accounts.insert(merchant.clone(), None);
+                    None
+                }
                 None => {
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
+                    let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
-                    let account = account?;
+                    let account = account.ok();
+                    if account.is_none() {
+                        unanswered_for += asked.elapsed();
+                        warn!(
+                            merchant_id = merchant.as_str(),
+                            "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
+                            merchant.as_str()
+                        );
+                    }
                     accounts.insert(merchant.clone(), account.clone());
                     account
                 }
             };
             match account {
-                AccountOnFile::Valid(account) => self.settle(&payment, &account).await?,
-                AccountOnFile::Missing => {
+                None => {}
+                Some(AccountOnFile::Valid(account)) => self.settle(&payment, &account).await?,
+                Some(AccountOnFile::Missing) => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -1656,7 +1691,7 @@ where
                         .await?;
                     self.flow.waiting_for_account(&payment);
                 }
-                AccountOnFile::NotValid(account) => {
+                Some(AccountOnFile::NotValid(account)) => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -1672,7 +1707,11 @@ where
                 }
             }
         }
-        Ok(())
+        Ok(if accounts.values().any(Option::is_none) {
+            SettlementRun::AccountsUnanswered
+        } else {
+            SettlementRun::PaidOut
+        })
     }
 
     pub async fn reconcile_merchants_when_due(
@@ -1801,7 +1840,7 @@ where
         let Some(payment) = &self.store.start_payout(payable.id).await? else {
             info!(
                 payment_id = payable.id,
-                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, or it is refunded in full",
+                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, it is refunded in full, or another run is starting a payout of its merchant",
                 payable.id
             );
             return Ok(());

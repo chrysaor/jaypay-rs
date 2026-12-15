@@ -111,6 +111,26 @@ async fn payouts_of(service: &Payment, payment: i64) -> Vec<Value> {
     .unwrap()
 }
 
+async fn hold_of(service: &Payment, payment: i64) -> Option<String> {
+    sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
+        .bind(payment)
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap()
+}
+
+async fn runs(service: &Payment) -> Vec<String> {
+    let mut runs: Vec<String> = service
+        .metrics()
+        .await
+        .lines()
+        .filter(|line| line.starts_with("jaypay_settlement_runs_total{"))
+        .map(str::to_owned)
+        .collect();
+    runs.sort();
+    runs
+}
+
 async fn unlifted_stops(service: &Payment) -> i64 {
     service
         .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
@@ -1005,38 +1025,41 @@ async fn keeps_one_payout_for_each_transfer_with_the_payment_it_covers_its_amoun
 }
 
 #[tokio::test]
-async fn a_payment_whose_account_lookup_fails_with_5xx_stays_paid_and_the_next_run_pays_once() {
-    let service = Payment::start().await;
-    let merchant = merchant_with(&service, FIRST);
-    let payment = service.paid(&merchant, 9700).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.account_failing.insert(merchant.clone()));
+async fn an_account_lookup_that_banking_service_fails_is_no_answer_and_holds_nothing_as_without_an_account()
+ {
+    for status in [500, 502, 503, 401, 403, 429] {
+        let service = Payment::start().await;
+        let merchant = merchant_with(&service, FIRST);
+        let payment = service.paid(&merchant, 9700).await;
+        service
+            .jaypay
+            .with(|ledger| ledger.account_failing.insert(merchant.clone(), status));
 
-    let ((), output) = logged(service.settle()).await;
+        let ((), output) = logged(service.settle()).await;
 
-    assert_eq!(service.status_of(payment).await, "PAID");
-    assert!(service.jaypay.sent().is_empty());
-    assert_eq!(
-        reports(&service),
-        [format!("waiting for an account {payment}")]
-    );
-    assert_logged(
-        &output,
-        &[(
-            "ERROR",
-            &format!("Merchant {merchant} has no bank account, so payment {payment} stays paid"),
-        )],
-    );
+        assert_eq!(service.status_of(payment).await, "PAID", "{status}");
+        assert_eq!(hold_of(&service, payment).await, None, "{status}");
+        assert!(service.jaypay.sent().is_empty());
+        assert!(reports(&service).is_empty(), "{status}");
+        assert_logged(
+            &output,
+            &[(
+                "WARN",
+                &format!(
+                    "banking-service did not answer about the account of merchant {merchant}, so no payment of it is paid out in this run"
+                ),
+            )],
+        );
 
-    service
-        .jaypay
-        .with(|ledger| ledger.account_failing.remove(&merchant));
-    service.settle().await;
-    service.settle().await;
+        service
+            .jaypay
+            .with(|ledger| ledger.account_failing.remove(&merchant));
+        service.settle().await;
+        service.settle().await;
 
-    assert_eq!(service.status_of(payment).await, "SETTLED");
-    assert_eq!(service.jaypay.sent(), ["100-1:9700 SUCCEEDED"]);
+        assert_eq!(service.status_of(payment).await, "SETTLED", "{status}");
+        assert_eq!(service.jaypay.sent(), ["100-1:9700 SUCCEEDED"]);
+    }
 }
 
 #[tokio::test]
@@ -1150,34 +1173,242 @@ async fn a_refused_payout_lands_on_the_new_account_once_and_a_payout_already_sen
 }
 
 #[tokio::test]
-async fn a_run_whose_account_lookup_is_unreadable_stops_there_and_the_next_run_pays_once() {
+async fn a_merchant_whose_account_is_not_answered_waits_and_the_merchants_after_it_are_paid_in_the_same_run()
+ {
     let service = Payment::start().await;
+    let without_account = service.jaypay.merchant();
     let unreadable = merchant_with(&service, FIRST);
+    let failing = merchant_with(&service, NEW);
     let after = merchant_with(&service, SECOND);
+    let mut waiting = Vec::new();
+    for _ in 0..30 {
+        waiting.push(service.paid(&without_account, 100).await);
+    }
     let first = service.paid(&unreadable, 9700).await;
+    let again = service.paid(&unreadable, 50).await;
+    let third = service.paid(&failing, 300).await;
     let second = service.paid(&after, 4825).await;
+    service.jaypay.with(|ledger| {
+        ledger.account_unreadable.insert(unreadable.clone());
+        ledger.account_failing.insert(failing.clone(), 503);
+    });
+
+    service.settle().await;
+
+    assert_eq!(
+        statuses(&service, &[first, again, third, second]).await,
+        ["PAID", "PAID", "PAID", "SETTLED"]
+    );
+    assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
+    assert_eq!(hold_of(&service, first).await, None);
+    assert_eq!(
+        hold_of(&service, waiting[0]).await.as_deref(),
+        Some("NO_BANK_ACCOUNT")
+    );
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.account_lookups.clone()),
+        [without_account, unreadable.clone(), failing.clone(), after]
+    );
+
+    service.jaypay.with(|ledger| {
+        ledger.account_unreadable.remove(&unreadable);
+        ledger.account_failing.remove(&failing);
+    });
+    service.settle().await;
+
+    assert_eq!(
+        statuses(&service, &[first, again, third, second]).await,
+        ["SETTLED", "SETTLED", "SETTLED", "SETTLED"]
+    );
+    assert_eq!(
+        service.jaypay.sent(),
+        [
+            "200-2:4825 SUCCEEDED",
+            "100-1:9700 SUCCEEDED",
+            "100-1:50 SUCCEEDED",
+            "300-1:300 SUCCEEDED"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_run_asks_about_no_other_account_once_its_lookups_took_their_time() {
+    let service = Payment::start().await;
+    let hanging: Vec<String> = (0..3).map(|_| merchant_with(&service, FIRST)).collect();
+    let after = merchant_with(&service, SECOND);
+    let mut paid = Vec::new();
+    for merchant in &hanging {
+        paid.push(service.paid(merchant, 100).await);
+    }
+    let last = service.paid(&after, 4825).await;
     service
         .jaypay
-        .with(|ledger| ledger.account_unreadable.insert(unreadable.clone()));
+        .with(|ledger| ledger.account_hanging.extend(hanging.iter().cloned()));
+    let ((), output) = logged(service.settle()).await;
 
-    assert!(service.payments.settle_paid_payments().await.is_err());
+    assert_eq!(statuses(&service, &[last]).await, ["PAID"]);
+    assert_eq!(hold_of(&service, last).await, None);
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.account_lookups.clone()),
+        hanging[..2]
+    );
+    assert!(output.lines().iter().any(|line| line.contains(&format!(
+        "did not ask about the account of merchant {after}"
+    ))));
 
-    assert_eq!(statuses(&service, &[first, second]).await, ["PAID", "PAID"]);
-    assert!(service.jaypay.sent().is_empty());
-    assert!(reports(&service).is_empty());
+    service.jaypay.with(|ledger| ledger.account_hanging.clear());
+    service.settle().await;
 
+    assert_eq!(statuses(&service, &[last]).await, ["SETTLED"]);
+    assert_eq!(statuses(&service, &paid).await, vec!["SETTLED"; paid.len()]);
+}
+
+#[tokio::test]
+async fn lookups_banking_service_answers_slowly_do_not_stop_the_lookups_of_the_merchants_after_them()
+ {
+    let service = Payment::start().await;
+    let slow: Vec<String> = (0..3).map(|_| merchant_with(&service, FIRST)).collect();
+    let after = merchant_with(&service, SECOND);
+    let mut paid = Vec::new();
+    for merchant in &slow {
+        paid.push(service.paid(merchant, 100).await);
+    }
+    paid.push(service.paid(&after, 4825).await);
     service
         .jaypay
-        .with(|ledger| ledger.account_unreadable.remove(&unreadable));
+        .with(|ledger| ledger.account_slow.extend(slow.iter().cloned()));
+
+    service.settle().await;
+
+    assert_eq!(statuses(&service, &paid).await, vec!["SETTLED"; paid.len()]);
+}
+
+#[tokio::test]
+async fn merchants_whose_accounts_banking_service_refuses_do_not_stop_the_lookups_of_the_merchants_after_them()
+ {
+    let service = Payment::start().await;
+    let failing: Vec<String> = (0..4).map(|_| merchant_with(&service, FIRST)).collect();
+    let after = merchant_with(&service, SECOND);
+    for merchant in &failing {
+        service.paid(merchant, 100).await;
+    }
+    let last = service.paid(&after, 4825).await;
+    service.jaypay.with(|ledger| {
+        for (index, merchant) in failing.iter().enumerate() {
+            if index % 2 == 0 {
+                ledger.account_failing.insert(merchant.clone(), 500);
+            } else {
+                ledger.account_unreadable.insert(merchant.clone());
+            }
+        }
+    });
+
+    service.settle().await;
+
+    assert_eq!(statuses(&service, &[last]).await, ["SETTLED"]);
+    assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
+}
+
+#[tokio::test]
+async fn a_payment_whose_merchant_another_run_is_starting_a_payout_for_waits_and_the_run_goes_on() {
+    let service = Payment::start().await;
+    let busy = merchant_with(&service, FIRST);
+    let after = merchant_with(&service, SECOND);
+    let first = service.paid(&busy, 9700).await;
+    let second = service.paid(&after, 4825).await;
+    let mut other_run = service.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('merchant-payouts:' || $1, 0))")
+        .bind(busy.parse::<i64>().unwrap())
+        .execute(&mut *other_run)
+        .await
+        .unwrap();
+
+    let run = service.payments.settle_paid_payments().await;
+
+    assert!(run.is_ok());
+    assert_eq!(
+        statuses(&service, &[first, second]).await,
+        ["PAID", "SETTLED"]
+    );
+    assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
+
+    other_run.rollback().await.unwrap();
     service.settle().await;
 
     assert_eq!(
         statuses(&service, &[first, second]).await,
         ["SETTLED", "SETTLED"]
     );
+}
+
+#[tokio::test]
+async fn a_payout_whose_attempt_is_open_does_not_keep_the_payments_after_it_from_being_paid() {
+    let service = Payment::start().await;
+    let processing = merchant_with(&service, FIRST);
+    let after = merchant_with(&service, SECOND);
+    let first = service.paid(&processing, 9700).await;
+    let second = service.paid(&after, 4825).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.processing_accounts.insert(FIRST.1.to_owned()));
+
+    service.settle().await;
+    let third = service.paid(&after, 194).await;
+    service.settle().await;
+
     assert_eq!(
-        service.jaypay.sent(),
-        ["100-1:9700 SUCCEEDED", "200-2:4825 SUCCEEDED"]
+        statuses(&service, &[first, second, third]).await,
+        ["PAID", "SETTLED", "SETTLED"]
+    );
+    assert_eq!(service.jaypay.inquired().len(), 1);
+}
+
+#[tokio::test]
+async fn each_settlement_run_counts_its_outcome_and_a_run_the_store_stops_says_so() {
+    let service = Payment::start().await;
+    let settle_once = || payment_service::settle_once(&service.payments, &service.gauges);
+
+    settle_once().await;
+    let merchant = merchant_with(&service, FIRST);
+    let one = service.paid(&merchant, 9700).await;
+    service
+        .jaypay
+        .reconciliation_answers(503, r#"{"error":"LEDGER_RECONCILIATION_TIMED_OUT"}"#);
+    settle_once().await;
+    service.jaypay.with(|ledger| {
+        ledger.reconciliation = None;
+        ledger.merchant_ledgers_unanswered = true;
+    });
+    settle_once().await;
+    service.jaypay.with(|ledger| {
+        ledger.merchant_ledgers_unanswered = false;
+        ledger.account_failing.insert(merchant.clone(), 503);
+    });
+    settle_once().await;
+    service
+        .jaypay
+        .with(|ledger| ledger.account_failing.remove(&merchant));
+    service.the_store_fails_the_next_status_change().await;
+    let ((), output) = logged(settle_once()).await;
+    settle_once().await;
+
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert!(
+        output.lines().iter().any(|line| line.contains("ERROR")
+            && line.contains("Settlement stopped this run, because the payment store failed")),
+        "{:?}",
+        output.lines()
+    );
+    assert_eq!(
+        runs(&service).await,
+        [
+            r#"jaypay_settlement_runs_total{outcome="ACCOUNTS_UNANSWERED"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="LEDGER_UNREAD"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="MERCHANT_LEDGERS_UNREAD"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="NOTHING_TO_PAY"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="PAID_OUT"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="STORE_FAILED"} 1"#,
+        ]
     );
 }
 

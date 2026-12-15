@@ -49,7 +49,17 @@ remove_smoke_users() {
   fi
   rm -rf "$work"
 }
-trap remove_smoke_users EXIT
+keep_logs() {
+  local target=${SMOKE_LOGS_DIR:-$root/build/stack-logs/smoke-$(date -u +%Y%m%dT%H%M%SZ)}
+  [ "$stack" = compose ] || return 0
+  python3 "$root/scripts/stack/stack-logs.py" "$target" >&2 || echo "smoke: the logs of the services could not be written to $target" >&2
+}
+end_smoke() {
+  local status=$?
+  [ "$status" -eq 0 ] || keep_logs
+  remove_smoke_users
+}
+trap end_smoke EXIT
 : >"$work/last"
 http_status=000
 bearer=""
@@ -367,12 +377,12 @@ reports_match_postgres() {
 }
 
 postgres_memory_percent() {
-  local cgroup='cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max && sed -n "s/^inactive_file //p" /sys/fs/cgroup/memory.stat'
+  local cgroup='cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max && sed -n "s/^active_file //p; s/^inactive_file //p" /sys/fs/cgroup/memory.stat'
   if [ "$stack" = kubernetes ]; then
     cluster exec postgres-0 -- sh -c "$cgroup"
   else
     docker exec "$(docker compose -f "$compose_file" ps -q postgres)" sh -c "$cgroup"
-  fi | awk '{ v[NR] = $1 } END { if (NR != 3 || v[2] !~ /^[0-9]+$/) exit 1; printf "%d\n", (v[1] - v[3]) * 100 / v[2] }'
+  fi | awk '{ v[NR] = $1 } END { if (NR != 4 || v[2] !~ /^[0-9]+$/) exit 1; printf "%d %d\n", (v[1] - v[3] - v[4]) * 100 / v[2], (v[3] + v[4]) * 100 / v[2] }'
 }
 
 started_at() {
@@ -1518,10 +1528,10 @@ if [ "$stack" = kubernetes ]; then
   log "$(cat "$work/last")"
 fi
 
-log "PostgreSQL keeps at least a fifth of its memory limit free"
-postgres_memory_percent=$(postgres_memory_percent) || fail "could not read the memory of the postgres container"
-[ "$postgres_memory_percent" -le 80 ] || fail "PostgreSQL uses $postgres_memory_percent% of its memory limit"
-log "PostgreSQL uses $postgres_memory_percent% of its memory limit"
+log "PostgreSQL keeps at least a fifth of its memory limit free of what the kernel cannot reclaim, the cache of the files it read left out"
+read -r postgres_memory_percent postgres_cache_percent <<<"$(postgres_memory_percent)" && [ -n "$postgres_cache_percent" ] || fail "could not read the memory of the postgres container"
+[ "$postgres_memory_percent" -le 80 ] || fail "PostgreSQL uses $postgres_memory_percent% of its memory limit besides $postgres_cache_percent% for the cache of its files"
+log "PostgreSQL uses $postgres_memory_percent% of its memory limit besides $postgres_cache_percent% for the cache of its files"
 
 log "a staff account made in Keycloak signs in, and once disabled it can no longer sign in or refresh"
 new_staff="smoke-$run"

@@ -3747,11 +3747,16 @@ impl Refunds for PgStore {
         if !paid.owes_a_payout() {
             return Ok(None);
         }
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('merchant-payouts:' || $1, 0))")
-            .bind(paid.request.merchant.number())
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
+        let locked: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('merchant-payouts:' || $1, 0))",
+        )
+        .bind(paid.request.merchant.number())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if !locked {
+            return Ok(None);
+        }
         let row = sqlx::query(concat!(
             "SELECT ",
             refund_open!(),

@@ -155,8 +155,24 @@ impl Bank for BankingService {
                 warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the account of a merchant");
                 BankNotAnswered
             })?;
-        let Some(registered) = reply.body else {
+        if reply.status == StatusCode::NOT_FOUND {
             return Ok(AccountOnFile::Missing);
+        }
+        if !reply.status.is_success() {
+            warn!(
+                merchant_id = merchant.as_str(),
+                status = reply.status.as_u16(),
+                "banking-service did not answer about the account of a merchant"
+            );
+            return Err(BankNotAnswered);
+        }
+        let Some(registered) = reply.body else {
+            warn!(
+                merchant_id = merchant.as_str(),
+                status = reply.status.as_u16(),
+                "banking-service answered about the account of a merchant with no body"
+            );
+            return Err(BankNotAnswered);
         };
         let Some(account_number) = registered
             .bank_account_number
