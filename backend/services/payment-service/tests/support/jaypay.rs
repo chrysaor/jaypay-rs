@@ -61,6 +61,7 @@ pub struct Ledger {
     pub accounts: HashMap<String, (String, String)>,
     pub account_failing: HashMap<String, u16>,
     pub account_unreadable: HashSet<String>,
+    pub account_hanging: HashSet<String>,
     pub account_lookups: Vec<String>,
     pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
@@ -645,6 +646,11 @@ async fn reconciliation(State(jaypay): State<JayPay>) -> Response {
 }
 
 async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Response {
+    if jaypay.with(|ledger| ledger.account_hanging.contains(&member)) {
+        jaypay.with(|ledger| ledger.account_lookups.push(member.clone()));
+        sleep(Duration::from_secs(5)).await;
+        return respond(503, "");
+    }
     jaypay.with(|ledger| {
         ledger.account_lookups.push(member.clone());
         if let Some(status) = ledger.account_failing.get(&member) {

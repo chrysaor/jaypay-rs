@@ -123,8 +123,11 @@ impl From<StoreFailed> for StatisticsRefused {
 #[derive(Debug, PartialEq, Eq)]
 pub struct MembershipNotConfirmed;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct BankNotAnswered;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankNotAnswered {
+    Unreached,
+    Unclear,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PaymentRefused {
@@ -1644,6 +1647,11 @@ where
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
                 None if unanswered_in_a_row >= ACCOUNTS_UNANSWERED_IN_A_ROW => {
+                    warn!(
+                        merchant_id = merchant.as_str(),
+                        "Settlement did not ask about the account of merchant {}, because banking-service could not be reached, so no payment of it is paid out in this run",
+                        merchant.as_str()
+                    );
                     accounts.insert(merchant.clone(), None);
                     None
                 }
@@ -1651,9 +1659,13 @@ where
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
+                    if account == Err(BankNotAnswered::Unreached) {
+                        unanswered_in_a_row += 1;
+                    } else {
+                        unanswered_in_a_row = 0;
+                    }
                     let account = account.ok();
                     if account.is_none() {
-                        unanswered_in_a_row += 1;
                         warn!(
                             merchant_id = merchant.as_str(),
                             "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
@@ -1661,11 +1673,9 @@ where
                         );
                         if unanswered_in_a_row == ACCOUNTS_UNANSWERED_IN_A_ROW {
                             warn!(
-                                "banking-service did not answer about {ACCOUNTS_UNANSWERED_IN_A_ROW} accounts in a row, so this run asks about no other account"
+                                "banking-service could not be reached about {ACCOUNTS_UNANSWERED_IN_A_ROW} accounts in a row, so this run asks about no other account"
                             );
                         }
-                    } else {
-                        unanswered_in_a_row = 0;
                     }
                     accounts.insert(merchant.clone(), account.clone());
                     account
@@ -2592,7 +2602,7 @@ where
                     .hold(payment.id, SettlementHold::BankAccountNotValid)
                     .await?
             }
-            Err(BankNotAnswered) => {}
+            Err(_) => {}
         }
         self.store
             .find(payment_id)

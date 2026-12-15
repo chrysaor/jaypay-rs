@@ -1,4 +1,4 @@
-use jaypay_common::http_client::{HttpClient, Url};
+use jaypay_common::http_client::{HttpClient, Unanswered, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -153,7 +153,10 @@ impl Bank for BankingService {
             .await
             .map_err(|unanswered| {
                 warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the account of a merchant");
-                BankNotAnswered
+                match unanswered {
+                    Unanswered::Transport(_) => BankNotAnswered::Unreached,
+                    Unanswered::Unreadable(_) => BankNotAnswered::Unclear,
+                }
             })?;
         if reply.status == StatusCode::NOT_FOUND {
             return Ok(AccountOnFile::Missing);
@@ -164,7 +167,7 @@ impl Bank for BankingService {
                 status = reply.status.as_u16(),
                 "banking-service did not answer about the account of a merchant"
             );
-            return Err(BankNotAnswered);
+            return Err(BankNotAnswered::Unclear);
         }
         let Some(registered) = reply.body else {
             warn!(
@@ -172,7 +175,7 @@ impl Bank for BankingService {
                 status = reply.status.as_u16(),
                 "banking-service answered about the account of a merchant with no body"
             );
-            return Err(BankNotAnswered);
+            return Err(BankNotAnswered::Unclear);
         };
         let Some(account_number) = registered
             .bank_account_number
