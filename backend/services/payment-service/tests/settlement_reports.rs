@@ -254,6 +254,12 @@ impl Stack {
     async fn as_the_site(&self, sql: &str) -> (StatusCode, String) {
         self.as_user(reports::USER, &self.site_password, sql).await
     }
+
+    async fn now(&self) -> time::OffsetDateTime {
+        let (status, seconds) = self.as_the_site("SELECT toUnixTimestamp(now())").await;
+        assert_eq!(status, StatusCode::OK, "{seconds}");
+        time::OffsetDateTime::from_unix_timestamp(seconds.trim().parse().unwrap()).unwrap()
+    }
 }
 
 async fn rows_of(pool: &PgPool, question: &str) -> Vec<Value> {
@@ -424,7 +430,7 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
         .collect();
     assert_eq!(read, ["payment", "payout"]);
     let copied_at = jaypay_common::instant::parse(sales["copiedAt"].as_str().unwrap()).unwrap();
-    let age = (time::OffsetDateTime::now_utc() - copied_at).whole_seconds();
+    let age = (stack.now().await - copied_at).whole_seconds();
     assert!((0..180).contains(&age), "{sales}");
     assert!(sales["ageSeconds"].as_i64().unwrap() <= age + 5, "{sales}");
 
