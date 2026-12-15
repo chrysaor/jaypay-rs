@@ -14,11 +14,11 @@ const TABLES: [(&str, &str); 3] = [
     ("payout", "payout_id"),
 ];
 
-async fn rows_of_the_release_before(service: &Payment, payer: &str, merchant: &str, rows: i32) {
+async fn payments_of_the_release_before(service: &Payment, payer: &str, merchant: &str, rows: i32) {
     sqlx::query(
         "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
          fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
-         SELECT 'old-' || number, $1, $2, 1000, 300, 30, 970, 'PAID', now(), now() \
+         SELECT 'old-' || gen_random_uuid(), $1, $2, 1000, 300, 30, 970, 'PAID', now(), now() \
          FROM generate_series(1, $3) AS number",
     )
     .bind(payer.parse::<i64>().unwrap())
@@ -27,6 +27,10 @@ async fn rows_of_the_release_before(service: &Payment, payer: &str, merchant: &s
     .execute(service.database.pool())
     .await
     .unwrap();
+}
+
+async fn rows_of_the_release_before(service: &Payment, payer: &str, merchant: &str, rows: i32) {
+    payments_of_the_release_before(service, payer, merchant, rows).await;
     sqlx::query(
         "INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, \
          merchant_share, reason, requester_kind, requester, refund_status, requested_at, concluded_at) \
@@ -145,7 +149,7 @@ async fn a_row_with_a_public_id_keeps_it_however_often_the_fill_runs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn more_rows_than_a_batch_are_filled_over_several_runs_and_the_gauge_ends_at_zero() {
+async fn more_rows_than_a_batch_are_filled_over_several_runs_and_counted_once_the_pass_ends() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
     let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
@@ -158,7 +162,7 @@ async fn more_rows_than_a_batch_are_filled_over_several_runs_and_the_gauge_ends_
 
     assert_eq!(first, 9);
     for (table, _) in TABLES {
-        assert_eq!(missing(&metrics, table), Some(7), "{table}");
+        assert_eq!(missing(&metrics, table), None, "{table}");
     }
     let mut filled = first;
     for _ in 0..2 {
@@ -228,6 +232,72 @@ async fn two_instances_at_once_write_each_public_id_once() {
     for (table, key) in TABLES {
         let rows = public_ids(&service, table, key).await;
         assert_eq!(rows.len(), 200, "{table}");
+        assert!(
+            rows.iter().all(|(_, public_id)| public_id.is_some()),
+            "{table}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_skipped_while_another_transaction_holds_it_is_filled_by_the_next_pass_however_fast_rows_come()
+ {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10_000);
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    payments_of_the_release_before(&service, &payer, &merchant, 4).await;
+    let first: i64 = sqlx::query_scalar("SELECT min(payment_id) FROM payment")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    let mut holder = service.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+        .bind(first)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let metrics = Metrics::default();
+    let mut fill = fill(&service, &metrics, 3);
+    fill.step().await.unwrap();
+    holder.commit().await.unwrap();
+
+    for _ in 0..6 {
+        payments_of_the_release_before(&service, &payer, &merchant, 3).await;
+        fill.step().await.unwrap();
+    }
+
+    let held: Option<Uuid> =
+        sqlx::query_scalar("SELECT public_id FROM payment WHERE payment_id = $1")
+            .bind(first)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+    assert!(held.is_some(), "payment {first} has no public id");
+    assert!(missing(&metrics, "payment").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_table_the_fill_cannot_read_leaves_the_other_tables_filled() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10_000);
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    rows_of_the_release_before(&service, &payer, &merchant, 2).await;
+    sqlx::query("ALTER TABLE payment RENAME TO payment_away")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    let mut fill = fill(&service, &Metrics::default(), 100);
+
+    let failed = fill.step().await;
+
+    sqlx::query("ALTER TABLE payment_away RENAME TO payment")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    assert!(failed.is_err());
+    for (table, key) in [("refund", "refund_id"), ("payout", "payout_id")] {
+        let rows = public_ids(&service, table, key).await;
+        assert_eq!(rows.len(), 2, "{table}");
         assert!(
             rows.iter().all(|(_, public_id)| public_id.is_some()),
             "{table}"

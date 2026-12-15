@@ -184,7 +184,7 @@ impl Collector for MerchantReconciliationGauges {
 }
 
 pub const PUBLIC_IDS_MISSING: &str = "jaypay_payment_public_ids_missing";
-pub const PUBLIC_IDS_MISSING_HELP: &str = "Rows without a public id, by table, at the last count, which is made when the fill starts and each time it reaches the end of the table";
+pub const PUBLIC_IDS_MISSING_HELP: &str = "Rows without a public id, by table, counted each time the fill reaches the key that was last when its pass started";
 
 #[derive(Clone, Debug, Default)]
 pub struct PublicIdGauges(Arc<Mutex<Vec<(&'static str, i64)>>>);

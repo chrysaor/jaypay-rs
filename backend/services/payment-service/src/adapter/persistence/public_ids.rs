@@ -61,7 +61,7 @@ const TABLES: [Table; 3] = [
 #[derive(Clone, Copy, Default)]
 struct Pass {
     after: i64,
-    counted: bool,
+    end: Option<i64>,
 }
 
 pub struct PublicIdFill {
@@ -83,60 +83,58 @@ impl PublicIdFill {
 
     pub async fn step(&mut self) -> Result<u64, sqlx::Error> {
         let mut filled = 0;
-        for (table, index) in TABLES.iter().zip(0..) {
-            let Some(mut pass) = self.passes.get(index).copied() else {
-                continue;
-            };
-            let stepped = self.step_of(table, &mut pass).await;
-            if let Some(kept) = self.passes.get_mut(index) {
-                *kept = pass;
+        let mut failed = None;
+        for (table, pass) in TABLES.iter().zip(self.passes.iter_mut()) {
+            match step_of(&self.database, &self.gauges, self.batch, table, pass).await {
+                Ok(rows) => filled += rows,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
-            filled += stepped?;
         }
-        Ok(filled)
+        failed.map_or(Ok(filled), Err)
     }
+}
 
-    async fn step_of(&self, table: &'static Table, pass: &mut Pass) -> Result<u64, sqlx::Error> {
-        if !pass.counted {
-            self.count(table).await?;
-            pass.counted = true;
-        }
-        let last: Option<i64> = sqlx::query_scalar(table.last)
-            .fetch_one(self.database.pool())
+async fn step_of(
+    database: &Database,
+    gauges: &PublicIdGauges,
+    batch: i64,
+    table: &'static Table,
+    pass: &mut Pass,
+) -> Result<u64, sqlx::Error> {
+    if pass.after == 0 {
+        pass.end = sqlx::query_scalar(table.last)
+            .fetch_one(database.pool())
             .await?;
-        let upto = pass.after.saturating_add(self.batch);
-        let mut transaction = self.database.begin().await?;
-        let without: Vec<i64> = sqlx::query_scalar(table.claim)
-            .bind(pass.after)
-            .bind(upto)
-            .fetch_all(&mut *transaction)
-            .await?;
-        let filled = if without.is_empty() {
-            0
-        } else {
-            let made: Vec<Uuid> = without.iter().map(|_| (table.generate)()).collect();
-            sqlx::query(table.fill)
-                .bind(&without)
-                .bind(&made)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected()
-        };
-        transaction.commit().await?;
-        if last.is_none_or(|last| upto >= last) {
-            pass.after = 0;
-            self.count(table).await?;
-        } else {
-            pass.after = upto;
-        }
-        Ok(filled)
     }
-
-    async fn count(&self, table: &'static Table) -> Result<(), sqlx::Error> {
+    let upto = pass.after.saturating_add(batch);
+    let mut transaction = database.begin().await?;
+    let without: Vec<i64> = sqlx::query_scalar(table.claim)
+        .bind(pass.after)
+        .bind(upto)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let filled = if without.is_empty() {
+        0
+    } else {
+        let made: Vec<Uuid> = without.iter().map(|_| (table.generate)()).collect();
+        sqlx::query(table.fill)
+            .bind(&without)
+            .bind(&made)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected()
+    };
+    transaction.commit().await?;
+    if pass.end.is_none_or(|end| upto >= end) {
+        pass.after = 0;
         let missing: i64 = sqlx::query_scalar(table.missing)
-            .fetch_one(self.database.pool())
+            .fetch_one(database.pool())
             .await?;
-        self.gauges.report(table.name, missing);
-        Ok(())
+        gauges.report(table.name, missing);
+    } else {
+        pass.after = upto;
     }
+    Ok(filled)
 }
