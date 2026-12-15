@@ -1754,11 +1754,28 @@ async fn a_day_on_mismatched_sums_whose_whole_ledger_is_not_summed_in_time_is_no
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0]["day"], "2026-01-10");
 
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    let before_the_state_is_read = hurried.compare_due_days().await;
+    comparison.rollback().await.unwrap();
+
+    assert!(before_the_state_is_read.is_err());
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(
+        built_on(&compared[0]),
+        json!([tenth, "SUM_MISMATCH", mismatch])
+    );
+
     books.compare().await;
 
     let compared = books.comparisons().await;
     assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
-    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(compared[0]["attempts"], 3);
     assert_eq!(compared[0]["unexplained"], -500);
     assert_eq!(books.rows_with_kept_sums().await, 1);
 }

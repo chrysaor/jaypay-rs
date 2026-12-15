@@ -167,9 +167,15 @@ impl PgBalances {
              VALUES ($1, 'LEDGER_NOT_READ', 1, $2, $3, $4) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, last_tried_at = now(), \
-               built_on_comparison_id = EXCLUDED.built_on_comparison_id, \
-               built_on_sums_state = EXCLUDED.built_on_sums_state, \
-               built_on_verification_id = EXCLUDED.built_on_verification_id \
+               built_on_comparison_id = CASE WHEN EXCLUDED.built_on_comparison_id IS NULL \
+                 THEN bank_balance_comparison.built_on_comparison_id \
+                 ELSE EXCLUDED.built_on_comparison_id END, \
+               built_on_sums_state = CASE WHEN EXCLUDED.built_on_comparison_id IS NULL \
+                 THEN bank_balance_comparison.built_on_sums_state \
+                 ELSE EXCLUDED.built_on_sums_state END, \
+               built_on_verification_id = CASE WHEN EXCLUDED.built_on_comparison_id IS NULL \
+                 THEN bank_balance_comparison.built_on_verification_id \
+                 ELSE EXCLUDED.built_on_verification_id END \
              WHERE bank_balance_comparison.compared_at IS NULL",
         )
         .bind(day)
