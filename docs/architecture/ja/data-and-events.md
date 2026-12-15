@@ -36,7 +36,7 @@ flowchart LR
 | 帳簿と元帳が食い違った加盟店だけ支払いが止まる | Verified | payment-service の `tests/merchant_reconciliation.rs` と `tests/settlement.rs` |
 | inbox は、ブローカーがレコードを保持する期間より長くメッセージを覚えている | Verified | ブローカーに保持期間がないか、その期間が短くなければ gate が失敗します |
 | イベントのスキーマが、発行側の書く内容と合っている | Verified | `tests/event_schemas.rs`、`tests/shapes.rs`、そして `docs` ステップの `scripts/verify/events.py` |
-| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | すべてのイベントが封筒に入って書かれる | Partial | 読み手は二つの形を両方読みます。発行側がどこまで進んだかは[イベント](../../events.md)にあります。[#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | リリース済みのマイグレーションは変わらない | Verified | gate の `migrations` ステップ |
 | 前のリリースが新しいスキーマで動く | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes) の規則です。前のイメージを新しいスキーマで起動してみる検査はありません |
@@ -56,7 +56,7 @@ flowchart LR
 | --- | --- | --- |
 | 0.10.0 | 入金されたチャージが outbox を通って少なくとも一回 Kafka に届き、読み手は inbox で一度だけ数える | [0013](../../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md)、[0014](../../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
 | 0.13.0 | 状態をイベントとして保存し、イベントストアは PostgreSQL の上に直接作る | [0034](../../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
-| 0.16.0 | 元帳の仕訳帳が基準になった | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | 元帳の仕訳帳が基準になった | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.16.0 | バージョン付きの封筒一つ、ファイルとして置くスキーマ、退避されるレコード、保持期間の検査 | [0108](../../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md)、[0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md)、[0106](../../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md)、[0107](../../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
 | 0.17.0 | サービスの読み手が Kafka の consumer group になった | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | 金融コマンドの識別子と結果を、記録が残っている間保持する | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |

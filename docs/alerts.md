@@ -1,6 +1,6 @@
 # Alerts
 
-Prometheus evaluates the rules in [`infra/docker/prometheus/alerts.yml`](../infra/docker/prometheus/alerts.yml), and `promtool` tests each of them in [`alerts.test.yml`](../infra/docker/prometheus/alerts.test.yml) as part of `make verify STEPS=charts`. Prometheus sends every firing alert to Alertmanager, which delivers it to Slack and Discord. The decision behind the delivery and the severities is [0081](decisions/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md).
+Prometheus evaluates the rules in [`infra/docker/prometheus/alerts.yml`](../infra/docker/prometheus/alerts.yml), and `promtool` tests each of them in [`alerts.test.yml`](../infra/docker/prometheus/alerts.test.yml) as part of `make verify STEPS=charts`. Prometheus sends every firing alert to Alertmanager, which delivers it to Slack and Discord. The decision behind the delivery and the severities is [0081](decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md).
 
 ## Severity
 

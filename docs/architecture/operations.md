@@ -59,9 +59,9 @@ Current.
 | 0.10.0 | JSON logs on stdout, traces over OTLP, and the Collector reads the container log files | [0003](../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md), [0004](../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
 | 0.12.0 | Readiness follows PostgreSQL and liveness does not | [0026](../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
 | 0.12.0 | A traffic generator runs in every environment but production | [0031](../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | A worker outlives a panic and counts it | [0059](../decisions/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | Alerts reach Slack and Discord through Alertmanager, by severity | [0081](../decisions/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | A pool of ten connections, and one second for a lock | [0098](../decisions/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../decisions/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.14.0 | A worker outlives a panic and counts it | [0059](../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | Alerts reach Slack and Discord through Alertmanager, by severity | [0081](../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | A pool of ten connections, and one second for a lock | [0098](../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
 | 0.17.0 | A service works on 64 requests at once, and a statement runs for ten seconds at most | [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## Next Steps

@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) makes money-service the ledger, and [#359](https://github.com/chrysaor/jaypay-rs/issues/359) makes it publish each posting as a fact. Nothing checks that every fact reached each consumer. The first proposal was to compare the count of journal entries with the count of events a consumer received. The review of the ledger plan of 2026-12-09 refused it: one missing event and one repeated event give the same count, one entry can publish several events, and an event of a hold has no entry.
+Decision [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) makes money-service the ledger, and [#359](https://github.com/chrysaor/jaypay-rs/issues/359) makes it publish each posting as a fact. Nothing checks that every fact reached each consumer. The first proposal was to compare the count of journal entries with the count of events a consumer received. The review of the ledger plan of 2026-12-09 refused it: one missing event and one repeated event give the same count, one entry can publish several events, and an event of a hold has no entry.
 
 ## Options
 

@@ -33,7 +33,7 @@ The owner decided on 2026-12-12, from a written review of the options:
 - Rust makes the id with `Uuid::now_v7()` before the insert, so the outbox event and the answer of the same transaction carry it. No database default or trigger makes it.
 - An issued public id never changes. A later text form must still find the ids issued before it.
 - A read by public id checks the owner as a read by internal id does. The id is not an access right.
-- The rollout is forward-only: a nullable column with a unique index that new rows fill, a batch job in service code that can run again and never overwrites an id, `NOT NULL` once the previous release is checked on the schema and no row is null, the SDK on string ids, and the numeric ids removed from the outside only after the API version rule of decision [0095](0095-where-the-sdk-is-published-and-how-its-versions-and-the-versions-of-the-api-are-named.md) is decided.
+- The rollout is forward-only: a nullable column with a unique index that new rows fill, a batch job in service code that can run again and never overwrites an id, `NOT NULL` once the previous release is checked on the schema and no row is null, the SDK on string ids, and the numeric ids removed from the outside only after the API version rule of decision [0095](archive/0051-0100/0095-where-the-sdk-is-published-and-how-its-versions-and-the-versions-of-the-api-are-named.md) is decided.
 - The ledger entry keys, the ledger sequence, the aggregate versions, the outbox event ids of outlast, the checkout session ids, API keys and tokens stay as they are. UUID v7 orders ids by the millisecond only, so no order of transactions is read from it.
 
 ## What we gave up
