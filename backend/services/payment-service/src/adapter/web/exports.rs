@@ -52,7 +52,6 @@ const PAYOUTS: Export = Export {
     list: "payouts",
     columns: &[
         "payoutId",
-        "publicId",
         "requestId",
         "paymentId",
         "attempt",
@@ -70,6 +69,7 @@ const PAYOUTS: Export = Export {
         "acknowledgedAt",
         "outcome",
         "waitingSeconds",
+        "publicId",
     ],
 };
 
@@ -78,7 +78,6 @@ const UNPAID_PAYMENTS: Export = Export {
     list: "unpaid-payments",
     columns: &[
         "paymentId",
-        "publicId",
         "requestId",
         "franchiseId",
         "amount",
@@ -87,6 +86,7 @@ const UNPAID_PAYMENTS: Export = Export {
         "waitingSeconds",
         "payoutId",
         "payoutStatus",
+        "publicId",
     ],
 };
 
@@ -169,7 +169,6 @@ const REFUNDS: Export = Export {
     list: "refunds",
     columns: &[
         "refundId",
-        "publicId",
         "paymentId",
         "merchantId",
         "payerId",
@@ -190,6 +189,7 @@ const REFUNDS: Export = Export {
         "concludedAt",
         "ledgerDefectAt",
         "orderId",
+        "publicId",
     ],
 };
 

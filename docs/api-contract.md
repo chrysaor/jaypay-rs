@@ -2790,7 +2790,7 @@ Every answer with a payment carries `paymentId`, `publicId`, `requestId`, `reque
 
 **Public ids**
 
-A payment, a refund and a payout made from release 0.20.0 on have a public id, the id meant for the outside, decision [0144](decisions/0144-a-resource-seen-outside-gets-a-uuid-v7-public-id-and-keeps-its-bigint-key-inside.md). It is a UUID v7 that payment-service makes when it stores the row, written as a prefix and 32 lowercase hex digits: `pay_` for a payment, `rfd_` for a refund and `po_` for a payout. Every answer with a payment, a refund or a payout carries it as `publicId`, right behind `paymentId`, `refundId` or `payoutId`: the answers with a payment above, the payments, the refunds and the payouts of a merchant, the reviews, the unpaid payments, and the payouts and refunds of the settlement site. `publicId` is null for a row made before that release, and a client must not rely on it until a later release promises it for every row, see [#557](https://github.com/chrysaor/jaypay-rs/issues/557). An issued public id never changes: a request sent again under the same `requestId` or `Idempotency-Key` answers the one its first request got. The numeric ids stay as they are: the paths, the `before` and `after` marks of the pages, the references from one resource to another such as the `paymentId` of a refund and the webhooks still carry them and no public id. The CSV exports of the payouts, the refunds and the unpaid payments of the settlement site have the column `publicId`, as their lists do. No request takes a public id yet.
+A payment, a refund and a payout made from release 0.20.0 on have a public id, the id meant for the outside, decision [0144](decisions/0144-a-resource-seen-outside-gets-a-uuid-v7-public-id-and-keeps-its-bigint-key-inside.md). It is a UUID v7 that payment-service makes when it stores the row, written as a prefix and 32 lowercase hex digits: `pay_` for a payment, `rfd_` for a refund and `po_` for a payout. Every answer with a payment, a refund or a payout carries it as `publicId`, right behind `paymentId`, `refundId` or `payoutId`: the answers with a payment above, the payments, the refunds and the payouts of a merchant, the reviews, the unpaid payments, and the payouts and refunds of the settlement site. `publicId` is null for a row made before that release, and a client must not rely on it until a later release promises it for every row, see [#557](https://github.com/chrysaor/jaypay-rs/issues/557). An issued public id never changes: a request sent again under the same `requestId` or `Idempotency-Key` answers the one its first request got. The numeric ids stay as they are: the paths, the `before` and `after` marks of the pages, the references from one resource to another such as the `paymentId` of a refund and the webhooks still carry them and no public id. The CSV exports of the payouts, the refunds and the unpaid payments of the settlement site have the column `publicId` as their last column, so a reader that takes the columns by position still reads the earlier ones where they were. No request takes a public id yet.
 
 **API keys and checkout sessions**
 
@@ -3867,7 +3867,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`payoutId`, `publicId`, `requestId`, `paymentId`, `attempt`, `merchantId`, `amount`, `bankName`, `bankAccountLast4`, `payoutStatus`, `refusalCode`, `refusalMessage`, `paymentStatus`, `lastAttempt`, `requestedAt`, `answeredAt`, `acknowledgedAt`, `outcome`, `waitingSeconds`
+`payoutId`, `requestId`, `paymentId`, `attempt`, `merchantId`, `amount`, `bankName`, `bankAccountLast4`, `payoutStatus`, `refusalCode`, `refusalMessage`, `paymentStatus`, `lastAttempt`, `requestedAt`, `answeredAt`, `acknowledgedAt`, `outcome`, `waitingSeconds`, `publicId`
 
 ### GET `/settlement/refunds`
 
@@ -3922,7 +3922,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`refundId`, `publicId`, `paymentId`, `merchantId`, `payerId`, `amount`, `feeBack`, `merchantShare`, `reason`, `memo`, `requesterKind`, `requester`, `reference`, `refundStatus`, `refusalReason`, `approvalReason`, `afterPayout`, `ledgerEntryKey`, `requestedAt`, `concludedAt`, `ledgerDefectAt`
+`refundId`, `paymentId`, `merchantId`, `payerId`, `amount`, `feeBack`, `merchantShare`, `reason`, `memo`, `requesterKind`, `requester`, `reference`, `refundStatus`, `refusalReason`, `approvalReason`, `afterPayout`, `ledgerEntryKey`, `requestedAt`, `concludedAt`, `ledgerDefectAt`, `publicId`
 
 ### GET `/settlement/unpaid-payments`
 
@@ -3971,7 +3971,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`paymentId`, `publicId`, `requestId`, `franchiseId`, `amount`, `reason`, `paidAt`, `waitingSeconds`, `payoutId`, `payoutStatus`
+`paymentId`, `requestId`, `franchiseId`, `amount`, `reason`, `paidAt`, `waitingSeconds`, `payoutId`, `payoutStatus`, `publicId`
 
 ### GET `/settlement/webhook-deliveries`
 
