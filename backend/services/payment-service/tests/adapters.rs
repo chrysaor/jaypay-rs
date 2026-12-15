@@ -58,6 +58,8 @@ async fn account(Path(member): Path<String>) -> Response {
             r#"{"membershipId":"15","bankName":"jaybank","bankAccountNumber":"556"}"#,
         ),
         "13" => json(200, "not json"),
+        "16" => json(503, r#"{"error":"DATABASE_UNAVAILABLE"}"#),
+        "17" => json(500, r#"{"status":500}"#),
         _ => json(404, r#"{"status":404}"#),
     }
 }
@@ -191,6 +193,8 @@ async fn an_account_answer_it_cannot_read_or_a_banking_service_that_does_not_ans
     let silent = BankingService::new(client(), Url::parse("http://127.0.0.1:1").unwrap());
 
     assert!(banking.registered_account(&member("13")).await.is_err());
+    assert!(banking.registered_account(&member("16")).await.is_err());
+    assert!(banking.registered_account(&member("17")).await.is_err());
     assert!(silent.registered_account(&member("9")).await.is_err());
     assert_eq!(
         silent

@@ -229,7 +229,7 @@ pub struct Payment {
     pub management: String,
     pub payments: Arc<Payments>,
     pub approvals: Arc<PaymentApprovals>,
-    pub balances: payment_service::BalanceGauges,
+    pub gauges: payment_service::SettlementGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -289,7 +289,7 @@ impl Payment {
             )
             .unwrap(),
         );
-        let balances = payment_service::BalanceGauges::new(&metrics);
+        let gauges = payment_service::SettlementGauges::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
             database.pool().clone(),
@@ -302,7 +302,7 @@ impl Payment {
             management: format!("http://{}", serve(app.management).await),
             payments,
             approvals,
-            balances,
+            gauges,
             database,
             jaypay,
             postgres,

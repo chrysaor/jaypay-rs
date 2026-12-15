@@ -211,7 +211,7 @@ use crate::{
         encryption::Aes,
         flow::Flow,
         membership::MembershipService,
-        metrics::{MerchantReconciliationGauges, PublicIdGauges, UnpaidGauges},
+        metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
@@ -221,8 +221,8 @@ use crate::{
         webhook::HttpWebhookSender,
     },
     application::{
-        PaymentService, PaymentUseCases, PayoutPolicy, Rules, RunStopped, ScheduledReconciliation,
-        SweepPolicy,
+        PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation,
+        SettlementRun, SweepPolicy,
     },
     domain::{
         FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, ReconcileEvery,
@@ -704,9 +704,9 @@ pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background
         )
     });
     let settling = payments.clone();
-    let balances = BalanceGauges::new(metrics);
+    let gauges = SettlementGauges::new(metrics);
     workers.start("settle", background.restart_after, move || {
-        settle_every(settling.clone(), balances.clone(), background.settle_every)
+        settle_every(settling.clone(), gauges.clone(), background.settle_every)
     });
     let refunding = payments.clone();
     let refunds = RefundGauges::new(metrics);
@@ -846,26 +846,31 @@ async fn deliver_webhooks_every(payments: Arc<Payments>, gauges: WebhookGauges, 
 }
 
 #[derive(Clone)]
-pub struct BalanceGauges {
+pub struct SettlementGauges {
     negative: Gauge,
     overdue: Gauge,
+    runs: SettlementRuns,
 }
 
-impl BalanceGauges {
+impl SettlementGauges {
     pub fn new(metrics: &Metrics) -> Self {
         Self {
             negative: metrics.gauge(BALANCES_NEGATIVE, BALANCES_NEGATIVE_HELP),
             overdue: metrics.gauge(BALANCES_NEGATIVE_OVERDUE, BALANCES_NEGATIVE_OVERDUE_HELP),
+            runs: SettlementRuns::new(metrics),
         }
     }
 }
 
-pub async fn settle_once(payments: &Payments, balances: &BalanceGauges) {
-    if let Err(RunStopped::BankNotAnswered) = payments.settle_paid_payments().await {
-        error!(
-            "Settlement stopped this run, because banking-service did not answer about the account of a merchant"
-        );
+pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
+    let run = payments
+        .settle_paid_payments()
+        .await
+        .unwrap_or(SettlementRun::StoreFailed);
+    if run == SettlementRun::StoreFailed {
+        error!("Settlement stopped this run, because the payment store failed");
     }
+    gauges.runs.count(run);
     let _ = payments.unpaid().await;
     if let Ok(negative) = payments.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
@@ -877,18 +882,18 @@ pub async fn settle_once(payments: &Payments, balances: &BalanceGauges) {
                 balance.merchant
             );
         }
-        balances
+        gauges
             .negative
             .set(i64::try_from(negative.len()).unwrap_or(i64::MAX));
-        balances
+        gauges
             .overdue
             .set(i64::try_from(overdue).unwrap_or(i64::MAX));
     }
 }
 
-async fn settle_every(payments: Arc<Payments>, balances: BalanceGauges, every: Duration) {
+async fn settle_every(payments: Arc<Payments>, gauges: SettlementGauges, every: Duration) {
     loop {
-        settle_once(&payments, &balances).await;
+        settle_once(&payments, &gauges).await;
         sleep(every).await;
     }
 }
