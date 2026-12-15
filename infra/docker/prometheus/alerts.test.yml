@@ -1056,6 +1056,44 @@ tests:
             exp_annotations:
               summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time
 
+  - name: kept sums of the bank balance that differ from the ledger raise the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_sums_state{instance="money-service:9080", job="jaypay", service="money-service", state="VERIFIED"}'
+        values: '1x5 0x10'
+      - series: 'jaypay_bank_balance_sums_state{instance="money-service:9080", job="jaypay", service="money-service", state="SUM_MISMATCH"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceSumsMismatch
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceSumsMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank
+
+  - name: kept sums of the bank balance that nothing verified for 2 days raise the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_sums_not_verified_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x60'
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: BankBalanceSumsNotVerified
+        exp_alerts: []
+      - eval_time: 50h
+        alertname: BankBalanceSumsNotVerified
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: No sums of the comparison of the bank balance were verified against the whole ledger for 2d 2h 0m 0s, because the verification failed or did not run
+
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
     input_series:

@@ -89,7 +89,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
             &settings,
             BankBalanceGauges::new(&metrics),
             metrics.clone(),
-            money_service::BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
+            money_service::BALANCE_TIMING,
         )
         .unwrap(),
     );

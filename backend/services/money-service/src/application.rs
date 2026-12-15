@@ -11,8 +11,8 @@ use crate::domain::{
     MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
     MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee, PaymentRefund, Posting, Reason,
     RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
-    Review, ReviewAction, ReviewActionKind, SetAsideMessage, TopUp, Voiding, Wallet, WalletChange,
-    WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    Review, ReviewAction, ReviewActionKind, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding,
+    Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -2241,6 +2241,11 @@ pub trait BalanceBooks: Send + Sync {
 
     fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn verify_sums(
+        &self,
+        when: VerifyWhen,
+    ) -> impl Future<Output = Result<SumsRun, StoreFailed>> + Send;
+
     fn comparisons(
         &self,
         before: Option<i64>,
@@ -2309,6 +2314,16 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
             }
         }
         Ok(compared)
+    }
+
+    pub async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
+        let run = self.store.verify_sums(when).await;
+        if self.store.recount().await.is_err() {
+            warn!(
+                "Could not count the gauges of the bank balance after the verification of its sums"
+            );
+        }
+        run
     }
 
     pub async fn comparisons(

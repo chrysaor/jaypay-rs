@@ -1903,6 +1903,113 @@ pub struct BalanceDifferenceChange {
     pub changed_at: OffsetDateTime,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BankSums {
+    pub openings: i64,
+    pub remittances: i64,
+    pub payouts: i64,
+    pub other: i64,
+    pub recharges_held: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SumsState {
+    Verified,
+    Unverified,
+    VerificationFailed,
+    SumMismatch,
+}
+
+impl SumsState {
+    pub const ALL: [Self; 4] = [
+        Self::Verified,
+        Self::Unverified,
+        Self::VerificationFailed,
+        Self::SumMismatch,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Verified => "VERIFIED",
+            Self::Unverified => "UNVERIFIED",
+            Self::VerificationFailed => "VERIFICATION_FAILED",
+            Self::SumMismatch => "SUM_MISMATCH",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.name() == name)
+    }
+
+    pub fn counted_again(kept: &BankSums, counted_again: &BankSums) -> Self {
+        if kept == counted_again {
+            Self::Verified
+        } else {
+            Self::SumMismatch
+        }
+    }
+
+    pub fn of_kept_sums(
+        last_run_of_them: Option<Self>,
+        last_run_that_summed_the_ledger: Option<Self>,
+    ) -> Self {
+        if last_run_that_summed_the_ledger == Some(Self::SumMismatch) {
+            Self::SumMismatch
+        } else {
+            last_run_of_them.unwrap_or(Self::Unverified)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastVerification {
+    pub state: SumsState,
+    pub of_the_same_sums: bool,
+    pub ago: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerificationTiming {
+    pub every: Duration,
+    pub again_after_a_failure: Duration,
+}
+
+impl VerificationTiming {
+    pub fn due(&self, last: Option<LastVerification>) -> bool {
+        let Some(last) = last else {
+            return true;
+        };
+        match last.state {
+            SumsState::VerificationFailed => last.ago >= self.again_after_a_failure,
+            SumsState::SumMismatch if !last.of_the_same_sums => true,
+            _ => last.ago >= self.every,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyWhen {
+    Now,
+    WhenDue,
+}
+
+impl VerifyWhen {
+    pub fn after<E>(self, run: &Result<SumsRun, E>) -> Self {
+        match run {
+            Ok(_) => Self::WhenDue,
+            Err(_) => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SumsRun {
+    NothingKept,
+    NotDue,
+    AnotherRuns,
+    Ended(SumsState),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2522,5 +2629,152 @@ mod tests {
             Entry::wallet_to_bank("d", "7", 10).confirmed_by_the_bank(),
             None
         );
+    }
+
+    fn last(
+        state: SumsState,
+        of_the_same_sums: bool,
+        seconds_ago: u64,
+    ) -> Option<LastVerification> {
+        Some(LastVerification {
+            state,
+            of_the_same_sums,
+            ago: Duration::from_secs(seconds_ago),
+        })
+    }
+
+    #[test]
+    fn kept_sums_are_due_for_a_verification_once_a_period_and_sooner_after_a_failure_or_a_mismatch()
+    {
+        let timing = VerificationTiming {
+            every: Duration::from_secs(100),
+            again_after_a_failure: Duration::from_secs(10),
+        };
+
+        assert!(timing.due(None));
+        assert!(!timing.due(last(SumsState::Verified, true, 99)));
+        assert!(!timing.due(last(SumsState::Verified, false, 99)));
+        assert!(timing.due(last(SumsState::Verified, false, 100)));
+        assert!(!timing.due(last(SumsState::VerificationFailed, true, 9)));
+        assert!(timing.due(last(SumsState::VerificationFailed, true, 10)));
+        assert!(!timing.due(last(SumsState::SumMismatch, true, 99)));
+        assert!(timing.due(last(SumsState::SumMismatch, true, 100)));
+        assert!(timing.due(last(SumsState::SumMismatch, false, 0)));
+    }
+
+    #[test]
+    fn kept_sums_take_the_state_of_their_last_verification_and_a_failure_does_not_hide_a_mismatch()
+    {
+        let state = SumsState::of_kept_sums;
+
+        assert_eq!(state(None, None), SumsState::Unverified);
+        assert_eq!(
+            state(Some(SumsState::Verified), Some(SumsState::Verified)),
+            SumsState::Verified
+        );
+        assert_eq!(
+            state(Some(SumsState::VerificationFailed), None),
+            SumsState::VerificationFailed
+        );
+        assert_eq!(
+            state(
+                Some(SumsState::VerificationFailed),
+                Some(SumsState::Verified)
+            ),
+            SumsState::VerificationFailed
+        );
+        assert_eq!(
+            state(
+                Some(SumsState::VerificationFailed),
+                Some(SumsState::SumMismatch)
+            ),
+            SumsState::SumMismatch
+        );
+        assert_eq!(
+            state(Some(SumsState::Verified), Some(SumsState::Verified)),
+            SumsState::Verified
+        );
+    }
+
+    #[test]
+    fn sums_added_to_mismatched_ones_are_a_mismatch_until_sums_are_verified() {
+        let state = SumsState::of_kept_sums;
+
+        assert_eq!(
+            state(None, Some(SumsState::SumMismatch)),
+            SumsState::SumMismatch
+        );
+        assert_eq!(
+            state(
+                Some(SumsState::VerificationFailed),
+                Some(SumsState::SumMismatch)
+            ),
+            SumsState::SumMismatch
+        );
+        assert_eq!(
+            state(None, Some(SumsState::Verified)),
+            SumsState::Unverified
+        );
+        assert_eq!(
+            state(Some(SumsState::Verified), Some(SumsState::Verified)),
+            SumsState::Verified
+        );
+    }
+
+    #[test]
+    fn the_worker_verifies_at_once_until_a_verification_ran_whatever_it_found() {
+        let failed: Result<SumsRun, ()> = Err(());
+
+        assert_eq!(VerifyWhen::Now.after(&failed), VerifyWhen::Now);
+        assert_eq!(VerifyWhen::WhenDue.after(&failed), VerifyWhen::WhenDue);
+        for run in [
+            SumsRun::NothingKept,
+            SumsRun::NotDue,
+            SumsRun::AnotherRuns,
+            SumsRun::Ended(SumsState::Verified),
+            SumsRun::Ended(SumsState::SumMismatch),
+            SumsRun::Ended(SumsState::VerificationFailed),
+        ] {
+            let ran: Result<SumsRun, ()> = Ok(run);
+            assert_eq!(VerifyWhen::Now.after(&ran), VerifyWhen::WhenDue);
+            assert_eq!(VerifyWhen::WhenDue.after(&ran), VerifyWhen::WhenDue);
+        }
+    }
+
+    #[test]
+    fn kept_sums_are_verified_only_when_every_one_of_the_five_is_what_was_summed_again() {
+        let kept = BankSums {
+            openings: 5,
+            remittances: -3,
+            payouts: -2,
+            other: 9,
+            recharges_held: 4,
+        };
+
+        assert_eq!(SumsState::counted_again(&kept, &kept), SumsState::Verified);
+        for wrong in [
+            BankSums {
+                openings: 6,
+                ..kept
+            },
+            BankSums {
+                remittances: -4,
+                other: 10,
+                ..kept
+            },
+            BankSums {
+                payouts: -1,
+                ..kept
+            },
+            BankSums {
+                recharges_held: 3,
+                ..kept
+            },
+        ] {
+            assert_eq!(
+                SumsState::counted_again(&kept, &wrong),
+                SumsState::SumMismatch
+            );
+        }
     }
 }
