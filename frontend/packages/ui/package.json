@@ -13,6 +13,7 @@
     "./Pager": "./src/Pager.tsx",
     "./pages": "./src/pages.ts",
     "./PublicId": "./src/PublicId.tsx",
+    "./publicId.css": "./src/publicId.css",
     "./queueMark": "./src/queueMark.ts",
     "./QueuePager": "./src/QueuePager.tsx",
     "./Sending": "./src/Sending.tsx",

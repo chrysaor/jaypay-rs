@@ -119,6 +119,30 @@ describe('settlement', () => {
     expect(requests.filter((r) => r.url.startsWith('/api/payment/payment/normal-status'))).toHaveLength(1)
   })
 
+  test('shows the public id of a payment first and its internal id next to it, and a search takes either', async () => {
+    const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([{ ...payment, publicId }, another, third]) })
+    const user = renderApp('/settlement')
+
+    const row = within(await screen.findByRole('row', { name: /#10/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#10')).toBeInTheDocument()
+    const search = screen.getByLabelText('Payment, member or merchant ID on this page')
+    await user.click(search)
+    await user.paste(`  ${publicId}  `)
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await vi.waitFor(() => {
+      expect(paymentRows()).toHaveLength(1)
+    })
+    expect(within(paymentRows()[0] as HTMLElement).getByText('#10')).toBeInTheDocument()
+    await user.clear(screen.getByLabelText('Payment, member or merchant ID on this page'))
+    await user.type(screen.getByLabelText('Payment, member or merchant ID on this page'), '11')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await vi.waitFor(() => {
+      expect(listed()).toEqual(['#11'])
+    })
+  })
+
   test('a search that finds no payment on the page says so under the count of the whole queue', async () => {
     fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another]) })
     renderApp('/settlement?q=999')

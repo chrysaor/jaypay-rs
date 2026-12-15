@@ -4,6 +4,7 @@ import type { ReasonCode } from './remittanceReview'
 
 const paymentReviewSchema = z.object({
   paymentId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   requestMembershipId: z.string(),
   franchiseId: z.string(),

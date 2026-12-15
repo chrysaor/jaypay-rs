@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
@@ -129,6 +131,7 @@ export function PaymentReviews() {
   })
   const rows = reviews.data?.reviews ?? []
   const total = reviews.data?.total ?? 0
+  const said = useRowIdShortcut()
   return (
     <section aria-labelledby={sections.payments}>
       <h2 id={sections.payments}>Payments</h2>
@@ -159,7 +162,10 @@ export function PaymentReviews() {
           <tbody>
             {rows.map((review) => (
               <tr key={review.paymentId}>
-                <td>{review.requestId}</td>
+                <td>
+                  <PublicId id={review.publicId ?? null} internal={review.paymentId} />{' '}
+                  <span className="muted">{review.requestId}</span>
+                </td>
                 <td>
                   <Link to={`/members/${encodeURIComponent(review.requestMembershipId)}`}>
                     {review.requestMembershipId}
@@ -180,6 +186,7 @@ export function PaymentReviews() {
         </table>
       ) : null}
       <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the payments to review" />
+      <CopiedNotice said={said} />
     </section>
   )
 }

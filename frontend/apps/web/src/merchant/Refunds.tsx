@@ -4,10 +4,14 @@ import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { CursorPager } from '@jaypay/ui/CursorPager'
 import { useTrail } from '@jaypay/ui/trail'
+import { pastedId, useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { askRefund, findRefundControls, findRefunds, findRefundsOfPayment, type NewRefund } from '../api/merchant'
+import { Link } from 'react-router'
+import { askRefund, findPaymentByPublicId, findRefundControls, findRefunds, type NewRefund } from '../api/merchant'
 import { orderText } from './order'
+import { refundStatusText } from './refundStatus'
 import { useMerchant } from './useMerchant'
 
 const refundReasons = [
@@ -17,20 +21,20 @@ const refundReasons = [
   { value: 'MERCHANT_REQUEST', label: 'Our own decision' },
 ]
 
-const statusText: Record<string, string> = {
-  REQUESTED: 'In progress',
-  AWAITING_APPROVAL: 'Waits for JayPay to approve it',
-  SUCCEEDED: 'Refunded',
-  REFUSED: 'Refused',
-  NO_WALLET_TO_RECEIVE: 'Waits for the customer wallet',
-}
+type Asked = Omit<NewRefund, 'paymentId'> & { payment: string; key: string }
 
-type Asked = NewRefund & { key: string }
+const NOT_FOUND = 'No payment of yours has this id.'
+
+async function paymentIdOf(merchantId: string, payment: string) {
+  if (/^[0-9]+$/.test(payment)) return Number(payment)
+  const found = await findPaymentByPublicId(merchantId, payment)
+  if (found === null) throw new Error(NOT_FOUND)
+  return found.paymentId
+}
 
 export function Refunds() {
   const merchantId = useMerchant()
   const queryClient = useQueryClient()
-  const [paymentId, setPaymentId] = useState<number | null>(null)
   const controls = useQuery({ queryKey: ['refund-controls', merchantId], queryFn: () => findRefundControls(merchantId) })
   const trail = useTrail()
   const refunds = useQuery({
@@ -38,14 +42,10 @@ export function Refunds() {
     queryFn: () => findRefunds(merchantId, { before: trail.before }),
     placeholderData: keepPreviousData,
   })
-  const ofPayment = useQuery({
-    queryKey: ['payment-refunds', paymentId],
-    queryFn: () => findRefundsOfPayment(paymentId ?? 0),
-    enabled: paymentId !== null,
-  })
+  const said = useRowIdShortcut()
   const [asked, setAsked] = useState<Asked | null>(null)
   const ask = useMutation({
-    mutationFn: (refund: Asked) => askRefund(refund, refund.key),
+    mutationFn: async ({ payment, key, ...refund }: Asked) => askRefund({ ...refund, paymentId: await paymentIdOf(merchantId, payment) }, key),
     onSuccess: () => {
       setAsked(null)
       void queryClient.invalidateQueries({ queryKey: ['merchant-refunds', merchantId] })
@@ -72,8 +72,8 @@ export function Refunds() {
           className="stack"
           onSubmit={(event) => {
             const form = readForm(event)
-            const refund = { paymentId: form.number('paymentId'), amount: form.number('amount'), reason: form.text('reason'), memo: form.text('memo') }
-            const same = asked && asked.paymentId === refund.paymentId && asked.amount === refund.amount && asked.reason === refund.reason && asked.memo === refund.memo
+            const refund = { payment: pastedId(form.text('payment')), amount: form.number('amount'), reason: form.text('reason'), memo: form.text('memo') }
+            const same = asked && asked.payment === refund.payment && asked.amount === refund.amount && asked.reason === refund.reason && asked.memo === refund.memo
             const next = same ? asked : { ...refund, key: crypto.randomUUID() }
             setAsked(next)
             ask.mutate(next)
@@ -81,7 +81,7 @@ export function Refunds() {
         >
           <label>
             Payment
-            <input name="paymentId" inputMode="numeric" pattern="[0-9]+" required />
+            <input name="payment" placeholder="pay_..." autoComplete="off" spellCheck={false} pattern="\s*(pay_[0-9a-f]{32}|[0-9]+)\s*" required />
           </label>
           <label>
             Amount
@@ -108,7 +108,7 @@ export function Refunds() {
         <ErrorNotice error={ask.error} />
         {ask.data ? (
           <p role="status">
-            Refund {ask.data.refundId} of payment {ask.data.paymentId}: {statusText[ask.data.refundStatus] ?? ask.data.refundStatus}
+            Refund {ask.data.publicId ?? ask.data.refundId} of payment {ask.data.paymentPublicId ?? ask.data.paymentId}: {refundStatusText(ask.data.refundStatus)}
             {ask.data.refusalReason ? ` (${ask.data.refusalReason})` : ''}
           </p>
         ) : null}
@@ -131,17 +131,22 @@ export function Refunds() {
             <tbody>
               {refunds.data.refunds.map((refund) => (
                 <tr key={refund.refundId}>
-                  <th scope="row">{refund.refundId}</th>
+                  <th scope="row">
+                    <PublicId id={refund.publicId ?? null} fallback={refund.refundId} />
+                  </th>
                   <td>
-                    <button type="button" className="link-button" onClick={() => { setPaymentId(refund.paymentId); }}>
-                      {refund.paymentId}
-                    </button>
+                    <PublicId id={refund.paymentPublicId ?? null} fallback={refund.paymentId} />
+                    {refund.paymentPublicId ? (
+                      <Link to={`/merchant/payments/${refund.paymentPublicId}`} aria-label={`Open payment ${refund.paymentPublicId}`}>
+                        Open
+                      </Link>
+                    ) : null}
                   </td>
                   <td>{orderText(refund.orderId)}</td>
                   <td>{formatWon(refund.amount)}</td>
                   <td>{refund.reason}</td>
                   <td>
-                    {statusText[refund.refundStatus] ?? refund.refundStatus}
+                    {refundStatusText(refund.refundStatus)}
                     {refund.refusalReason ? ` (${refund.refusalReason})` : ''}
                   </td>
                   <td>{formatDateTime(refund.requestedAt)}</td>
@@ -151,14 +156,7 @@ export function Refunds() {
           </table>
         ) : null}
         {refunds.data?.refunds.length === 0 ? <p className="muted">No refunds yet.</p> : null}
-        {paymentId !== null ? (
-          <section aria-label={`Refunds of payment ${String(paymentId)}`}>
-            <ErrorNotice error={ofPayment.error} />
-            <p className="muted">
-              Payment {paymentId}: {ofPayment.data?.refunds.length ?? 0} refunds, {formatWon(ofPayment.data?.refunds.filter((refund) => refund.refundStatus !== 'REFUSED').reduce((sum, refund) => sum + refund.amount, 0) ?? 0)} not refused.
-            </p>
-          </section>
-        ) : null}
+        <CopiedNotice said={said} />
         <CursorPager trail={trail} nextBefore={refunds.data?.nextBefore} busy={refunds.isFetching} />
       </Card>
     </>

@@ -23,6 +23,7 @@ use jaypay_common::{
     paging::{HistoryPage, Mark, QueuePage, sends_no_page},
     staff::{self, ReasonSent, STAFF_HEADER},
 };
+use jaypay_id::PaymentPublicId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
@@ -581,6 +582,7 @@ struct SessionDetail<'a> {
     return_url: &'a str,
     status: &'static str,
     payment_id: Option<i64>,
+    payment_public_id: Option<String>,
     created_at: String,
     expires_at: String,
     payment_status: Option<&'static str>,
@@ -598,6 +600,10 @@ impl<'a> From<&'a Checkout> for SessionDetail<'a> {
             return_url: session.order.return_url.as_str(),
             status: checkout.status().as_str(),
             payment_id: checkout.payment().map(|payment| payment.id),
+            payment_public_id: checkout
+                .payment()
+                .and_then(|payment| payment.public_id)
+                .map(|id| id.to_string()),
             created_at: instant(&session.created_at),
             expires_at: instant(&session.expires_at),
             payment_status: checkout.payment_status().map(PaymentStatus::as_str),
@@ -2265,11 +2271,24 @@ impl Asked {
                 "Send an orderId of 1 to 64 letters, digits, '-' or '_'.",
             )
         })?;
+        let public_id = match self.one("publicId") {
+            Ok(None) => None,
+            Ok(Some(public_id)) => Some(public_id.parse::<PaymentPublicId>().map_err(|_| Repeated)),
+            Err(repeated) => Some(Err(repeated)),
+        }
+        .transpose()
+        .map_err(|_| {
+            rejected(
+                "INVALID_PUBLIC_ID",
+                "Send the publicId of a payment once, as pay_ and 32 lowercase hex digits.",
+            )
+        })?;
         Ok(ReceivedFilter {
             merchant,
             period: self.period()?,
             status,
             order_id,
+            public_id,
         })
     }
 }
@@ -2407,8 +2426,9 @@ struct StatisticsDetail<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CoveredPayment {
+struct CoveredDetail {
     payment_id: i64,
+    public_id: Option<String>,
     attempt: i32,
 }
 
@@ -2426,7 +2446,7 @@ struct PaidOutDetail<'a> {
     refusal_code: Option<&'a str>,
     requested_at: String,
     answered_at: Option<String>,
-    payments: Vec<CoveredPayment>,
+    payments: Vec<CoveredDetail>,
 }
 
 impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
@@ -2446,9 +2466,10 @@ impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
             payments: payout
                 .payments
                 .iter()
-                .map(|&(payment_id, attempt)| CoveredPayment {
-                    payment_id,
-                    attempt,
+                .map(|payment| CoveredDetail {
+                    payment_id: payment.id,
+                    public_id: payment.public_id.map(|id| id.to_string()),
+                    attempt: payment.attempt,
                 })
                 .collect(),
         }
@@ -2984,6 +3005,7 @@ struct RefundDetail<'a> {
     refund_id: i64,
     public_id: Option<String>,
     payment_id: i64,
+    payment_public_id: Option<String>,
     merchant_id: &'a str,
     payer_id: &'a str,
     amount: i64,
@@ -3043,6 +3065,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             refund_id: refund.id,
             public_id: refund.public_id.map(|id| id.to_string()),
             payment_id: refund.payment_id,
+            payment_public_id: refund.payment_public_id.map(|id| id.to_string()),
             merchant_id: refund.merchant.as_str(),
             payer_id: refund.payer.as_str(),
             amount: refund.split.amount,

@@ -31,20 +31,39 @@ function typingIn(target: EventTarget | null): boolean {
   return !['button', 'checkbox', 'radio', 'submit', 'reset', 'range', 'color', 'file'].includes(target.type)
 }
 
+function listen(pick: (target: EventTarget | null, internal: boolean) => string | null, say: (said: string) => void) {
+  const copy = (event: KeyboardEvent) => {
+    if (event.key.toLowerCase() !== 'i' || !(event.ctrlKey || event.metaKey) || event.altKey) return
+    if (typingIn(event.target)) return
+    const text = pick(event.target, event.shiftKey)
+    if (text === null) return
+    event.preventDefault()
+    void copied(text).then((done) => { say(done ? `Copied ${event.shiftKey ? text : shortened(text)}` : SHORTCUT_REFUSED); })
+  }
+  document.addEventListener('keydown', copy)
+  return () => { document.removeEventListener('keydown', copy); }
+}
+
 export function useCopyIdShortcut(id: string | null, internal?: number): string {
   const [said, setSaid] = useState('')
-  useEffect(() => {
-    const copy = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== 'i' || !(event.ctrlKey || event.metaKey) || event.altKey) return
-      if (typingIn(event.target)) return
-      const text = event.shiftKey ? (internal === undefined ? null : String(internal)) : id
-      if (text === null) return
-      event.preventDefault()
-      void copied(text).then((done) => { setSaid(done ? `Copied ${event.shiftKey ? text : shortened(text)}` : SHORTCUT_REFUSED); })
-    }
-    document.addEventListener('keydown', copy)
-    return () => { document.removeEventListener('keydown', copy); }
-  }, [id, internal])
+  useEffect(
+    () => listen((_, wantsInternal) => (wantsInternal ? (internal === undefined ? null : String(internal)) : id), setSaid),
+    [id, internal],
+  )
   return said
 }
 
+export function useRowIdShortcut(): string {
+  const [said, setSaid] = useState('')
+  useEffect(
+    () =>
+      listen((target, wantsInternal) => {
+        if (!(target instanceof Element)) return null
+        const shown = target.closest('tr, li')?.querySelector<HTMLElement>('[data-public-id]')
+        if (!shown) return null
+        return (wantsInternal ? shown.dataset.internalId : shown.dataset.publicId) ?? null
+      }, setSaid),
+    [],
+  )
+  return said
+}

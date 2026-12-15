@@ -60,6 +60,16 @@ describe('payouts', () => {
     expect(within(await screen.findByRole('row', { name: /settlement-42/ })).getByText(shown)).toBeInTheDocument()
   })
 
+  test('shows the public id of a payout first and its internal id next to it', async () => {
+    const publicId = 'po_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0d'
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [{ ...payout, publicId }], nextBefore: null } } })
+    renderApp('/payouts')
+
+    const row = within(await screen.findByRole('row', { name: /settlement-42/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('po_019b…0a0b0c0d')
+    expect(row.getByText('#5')).toBeInTheDocument()
+  })
+
   test('lists the payouts of the chosen status without an action for a settlement operator', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),

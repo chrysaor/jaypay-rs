@@ -58,7 +58,8 @@ test('a member signs up, links a bank account, adds money and pays the merchant'
   const receipt = page.getByRole('status')
   await expect(receipt).toContainText('approved')
   await expect(receipt).toContainText('3,000')
-  payment.id = /Payment #(\d+) approved/.exec(await receipt.innerText())?.[1] ?? ''
+  await expect(receipt).toContainText('Payment approved')
+  payment.id = /pay_[0-9a-f]{32}/.exec(await receipt.innerText())?.[0] ?? ''
   expect(payment.id).not.toBe('')
 
   await page.getByRole('link', { name: 'History', exact: true }).click()

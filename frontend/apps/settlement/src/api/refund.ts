@@ -4,7 +4,9 @@ import type { Evidence } from './payout'
 
 const refundSchema = z.object({
   refundId: z.number(),
+  publicId: z.string().nullish(),
   paymentId: z.number(),
+  paymentPublicId: z.string().nullish(),
   merchantId: z.string(),
   payerId: z.string(),
   amount: z.number(),

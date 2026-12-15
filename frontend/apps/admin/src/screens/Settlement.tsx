@@ -1,6 +1,8 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatFeeRate } from '@jaypay/api/payment'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { pastedId, useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { readForm } from '@jaypay/ui/form'
 import { Link, useSearchParams } from 'react-router'
@@ -21,10 +23,11 @@ export function Settlement() {
   const payout = payments.reduce((sum, payment) => sum + payment.payout, 0)
   const [params, setParams] = useSearchParams()
   const q = params.get('q') ?? ''
-  const wanted = q.replace(/^#/, '')
+  const wanted = pastedId(q).replace(/^#/, '')
   const shown = wanted
-    ? payments.filter((payment) => [String(payment.paymentId), payment.requestMembershipId, payment.franchiseId].includes(wanted))
+    ? payments.filter((payment) => [payment.publicId, String(payment.paymentId), payment.requestMembershipId, payment.franchiseId].includes(wanted))
     : payments
+  const said = useRowIdShortcut()
   return (
     <>
       <div className="heading-row">
@@ -53,7 +56,7 @@ export function Settlement() {
           <form
             className="toolbar"
             onSubmit={(event) => {
-              const search = readForm(event).text('q')
+              const search = pastedId(readForm(event).text('q'))
               const next = new URLSearchParams(params)
               if (search) next.set('q', search)
               else next.delete('q')
@@ -86,7 +89,9 @@ export function Settlement() {
                 <tbody>
                   {shown.map((payment) => (
                     <tr key={payment.paymentId}>
-                      <td>#{payment.paymentId}</td>
+                      <td>
+                        <PublicId id={payment.publicId ?? null} internal={payment.paymentId} />
+                      </td>
                       <td>
                         <Link to={`/members/${encodeURIComponent(payment.requestMembershipId)}`}>{payment.requestMembershipId}</Link>
                       </td>
@@ -110,6 +115,7 @@ export function Settlement() {
         </>
       ) : null}
       <QueuePager mark={mark} nextAfter={queue.data?.nextAfter} busy={queue.isFetching} label="Pages of the payments awaiting settlement" />
+      <CopiedNotice said={said} />
     </>
   )
 }

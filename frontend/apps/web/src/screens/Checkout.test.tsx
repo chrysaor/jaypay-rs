@@ -1,5 +1,5 @@
 import { fakeRoutes, heldReply, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { leaveFor } from '../leave'
 import { pendingKey, region, renderApp, signedInRoutes } from '../test/render'
@@ -25,7 +25,9 @@ const session = {
   expiresAt: '2026-12-06T10:15:00.000Z',
 }
 
-const paid = { ...session, status: 'PAID', paymentId: 31 }
+const paymentPublicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+
+const paid = { ...session, status: 'PAID', paymentId: 31, paymentPublicId }
 
 function balance(amount: number) {
   return { body: [{ memberMoneyId: '1', membershipId: '1', balance: amount }] }
@@ -100,7 +102,9 @@ describe('checkout', () => {
     await user.click(card.getByRole('button', { name: 'Pay ₩12,000' }))
 
     const receipt = await screen.findByRole('status')
-    expect(receipt).toHaveTextContent('Payment #31 approved')
+    expect(receipt).toHaveTextContent('Payment approved')
+    expect(within(receipt).getByText(paymentPublicId)).toHaveClass('public-id-whole')
+    expect(receipt).not.toHaveTextContent('#31')
     expect(receipt).toHaveTextContent('₩12,000')
     expect(receipt).toHaveTextContent('Jay Coffee')
     expect(receipt).toHaveTextContent('Two bags of coffee beans')
@@ -213,7 +217,7 @@ describe('checkout', () => {
     const requests = fakeRoutes({ ...checkoutRoutes, [sessionRoute]: { body: paid } })
     renderApp(page, { signedIn: true })
 
-    expect(await screen.findByRole('status')).toHaveTextContent('This order is already paid, as payment #31.')
+    expect(await screen.findByRole('status')).toHaveTextContent(`This order is already paid, as payment ${paymentPublicId}.`)
     expect(screen.getByRole('link', { name: 'Return to the shop' })).toHaveAttribute('href', shop)
     expect(screen.queryByRole('button', { name: /Pay/ })).not.toBeInTheDocument()
     vi.mocked(leaveFor).mockClear()
@@ -281,7 +285,7 @@ describe('checkout', () => {
     vi.mocked(leaveFor).mockClear()
     await user.click(card.getByRole('button', { name: 'Pay ₩12,000' }))
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Payment #31 approved')
+    expect(await screen.findByRole('status')).toHaveTextContent('Payment approved')
     act(() => {
       vi.advanceTimersByTime(60_000)
     })

@@ -1,3 +1,4 @@
+import { PublicId } from '@jaypay/ui/PublicId'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
@@ -120,8 +121,12 @@ export function Pay() {
         ) : null}
         {payment?.paymentStatus === 'PAID' ? (
           <div className="receipt" role="status">
-            <p className="receipt-title">Payment #{payment.paymentId} approved</p>
+            <p className="receipt-title">Payment approved</p>
             <dl className="details">
+              <dt>Payment id</dt>
+              <dd>
+                <PublicId id={payment.publicId ?? null} fallback={payment.paymentId} whole />
+              </dd>
               <dt>Amount</dt>
               <dd>{formatWon(payment.requestPrice)}</dd>
               <dt>Merchant</dt>
@@ -133,7 +138,7 @@ export function Pay() {
         ) : null}
         {payment?.paymentStatus === 'FAILED' ? (
           <div className="notice notice-error" role="alert">
-            Payment #{payment.paymentId} was declined: your wallet holds less than {formatWon(payment.requestPrice)}.
+            Payment {payment.publicId ?? payment.paymentId} was declined: your wallet holds less than {formatWon(payment.requestPrice)}.
           </div>
         ) : null}
         <ErrorNotice error={pay.error} />

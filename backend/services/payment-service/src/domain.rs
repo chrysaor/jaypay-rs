@@ -701,6 +701,7 @@ pub struct ReceivedFilter {
     pub period: Period,
     pub status: Option<PaymentStatus>,
     pub order_id: Option<OrderId>,
+    pub public_id: Option<PaymentPublicId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -806,7 +807,14 @@ pub struct MerchantPayout {
     pub refusal_code: Option<String>,
     pub requested_at: OffsetDateTime,
     pub answered_at: Option<OffsetDateTime>,
-    pub payments: Vec<(i64, i32)>,
+    pub payments: Vec<CoveredPayment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoveredPayment {
+    pub id: i64,
+    pub public_id: Option<PaymentPublicId>,
+    pub attempt: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1430,6 +1438,7 @@ pub struct Refund {
     pub id: i64,
     pub public_id: Option<RefundPublicId>,
     pub payment_id: i64,
+    pub payment_public_id: Option<PaymentPublicId>,
     pub merchant: MembershipId,
     pub payer: MembershipId,
     pub idempotency_key: String,

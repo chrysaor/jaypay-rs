@@ -190,6 +190,7 @@ const REFUNDS: Export = Export {
         "ledgerDefectAt",
         "orderId",
         "publicId",
+        "paymentPublicId",
     ],
 };
 

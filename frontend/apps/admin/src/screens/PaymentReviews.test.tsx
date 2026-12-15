@@ -44,6 +44,16 @@ describe('payment reviews', () => {
     expect(screen.queryByRole('button', { name: 'Void the debit and close' })).not.toBeInTheDocument()
   })
 
+  test('shows the public id of a payment first and its internal id next to it', async () => {
+    const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({ ...signedInAs('VIEWER'), ...others, [listRoute]: { body: queued([{ ...review, publicId }]) } })
+    renderApp('/reviews')
+
+    const row = within(await screen.findByRole('row', { name: /pay-1/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#41')).toBeInTheDocument()
+  })
+
   test('says when no payment needs review', async () => {
     fakeRoutes({ ...signedInAs(), ...others, [listRoute]: { body: queued([]) } })
     renderApp('/reviews')

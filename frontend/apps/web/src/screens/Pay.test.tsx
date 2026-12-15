@@ -1,5 +1,5 @@
 import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
-import { waitFor } from '@testing-library/react'
+import { waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
@@ -14,8 +14,11 @@ const merchants = [
 
 const payRoutes = { ...signedInRoutes, [merchantsRoute]: { body: { merchants, nextBefore: null } } }
 
+const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+
 const payment = {
   paymentId: 10,
+  publicId,
   requestId: 'r-10',
   requestMembershipId: '1',
   franchiseId: '7',
@@ -49,7 +52,9 @@ describe('pay', () => {
     const form = await pay(user)
 
     const receipt = await form.findByRole('status')
-    expect(receipt).toHaveTextContent('Payment #10 approved')
+    expect(receipt).toHaveTextContent('Payment approved')
+    expect(within(receipt).getByText(publicId)).toHaveClass('public-id-whole')
+    expect(receipt).not.toHaveTextContent('#10')
     expect(receipt).toHaveTextContent('₩12,000')
     expect(receipt).toHaveTextContent('Jay Coffee')
     const [sent] = paymentRequests(requests)
@@ -152,7 +157,7 @@ describe('pay', () => {
 
     const form = await pay(user)
 
-    expect(await form.findByRole('alert')).toHaveTextContent('Payment #10 was declined: your wallet holds less than ₩12,000.')
+    expect(await form.findByRole('alert')).toHaveTextContent(`Payment ${publicId} was declined: your wallet holds less than ₩12,000.`)
     expect(form.queryByRole('status')).not.toBeInTheDocument()
   })
 

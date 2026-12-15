@@ -1,5 +1,6 @@
 import { ServerError } from '@jaypay/api/client'
 import { Card } from '@jaypay/ui/Card'
+import { PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -51,8 +52,12 @@ function Receipt({ session, merchant, shop }: { session: Session; merchant: stri
   return (
     <>
       <div className="receipt" role="status">
-        <p className="receipt-title">Payment #{session.paymentId} approved</p>
+        <p className="receipt-title">Payment approved</p>
         <dl className="details">
+          <dt>Payment id</dt>
+          <dd>
+            <PublicId id={session.paymentPublicId ?? null} fallback={session.paymentId ?? undefined} whole />
+          </dd>
           <dt>Merchant</dt>
           <dd>{merchant}</dd>
           <dt>Order</dt>
@@ -105,7 +110,7 @@ export function Checkout() {
     return (
       <>
         <p className="notice notice-info" role="status">
-          This order is already paid, as payment #{session.paymentId}.
+          This order is already paid, as payment {session.paymentPublicId ?? session.paymentId}.
         </p>
         <Ways shop={shop} />
       </>

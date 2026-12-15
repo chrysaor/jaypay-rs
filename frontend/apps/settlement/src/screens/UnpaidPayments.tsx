@@ -1,3 +1,5 @@
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -95,6 +97,7 @@ export function UnpaidPayments() {
     if (nextReason) next.set('reason', nextReason)
     setParams(next)
   }
+  const said = useRowIdShortcut()
   return (
     <>
       <h1>Unpaid payments</h1>
@@ -152,7 +155,9 @@ export function UnpaidPayments() {
                 <tbody>
                   {shown.map((payment) => (
                     <tr key={payment.paymentId}>
-                      <td>#{payment.paymentId}</td>
+                      <td>
+                        <PublicId id={payment.publicId ?? null} internal={payment.paymentId} />
+                      </td>
                       <td>{memberId(payment.franchiseId)}</td>
                       <td>{formatWon(payment.amount)}</td>
                       <td>{formatDateTime(payment.paidAt)}</td>
@@ -175,6 +180,7 @@ export function UnpaidPayments() {
         </>
       ) : null}
       <QueuePager mark={mark} nextAfter={unpaid.data?.nextAfter} busy={unpaid.isFetching} label="Pages of the unpaid payments" />
+      <CopiedNotice said={said} />
     </>
   )
 }

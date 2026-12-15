@@ -6,6 +6,7 @@ import { App } from './App'
 import { consoleQueryClient } from './queryClient'
 import '@jaypay/ui/theme.css'
 import '@jaypay/ui/console.css'
+import '@jaypay/ui/publicId.css'
 import './styles.css'
 
 const queryClient = consoleQueryClient()

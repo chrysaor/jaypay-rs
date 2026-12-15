@@ -52,6 +52,29 @@ const statement = {
 
 type Routes = Record<string, Reply>
 
+const PAYMENT = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+const PAYOUT = 'po_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0d'
+const REFUND = 'rfd_019b2f6c7d8e7a1b9c3d4e5f11223344'
+
+function refundOf(refundId: number, paymentId: number, publicId: string | null, paymentPublicId: string | null) {
+  return {
+    refundId,
+    publicId,
+    paymentId,
+    paymentPublicId,
+    orderId: null,
+    amount: 1000,
+    reason: 'DUPLICATE',
+    memo: null,
+    requesterKind: 'MEMBER',
+    refundStatus: 'SUCCEEDED',
+    refusalReason: null,
+    approvalReason: null,
+    requestedAt: '2026-11-04T00:00:00Z',
+    concludedAt: '2026-11-04T00:00:01Z',
+  }
+}
+
 function serve(routes: Routes | (() => Routes), corp = true) {
   return fakeServer((request: ReceivedRequest) => {
     const all: Routes = {
@@ -197,6 +220,141 @@ describe('the merchant console', () => {
     await user.clear(card.getByLabelText('Order id'))
     await user.click(card.getByRole('button', { name: 'Find' }))
     await waitFor(() => { expect(orders()).toEqual(['No order id', 'order-290']) })
+  })
+
+  test('shows the public id of each payment and payout, and the internal id of a row made before public ids', async () => {
+    const payment = (paymentId: number, publicId: string | null) => ({
+      paymentId,
+      publicId,
+      orderId: null,
+      amount: 3000,
+      fee: 75,
+      payout: 2925,
+      paymentStatus: 'PAID',
+      unpaidReason: null,
+      requestedAt: '2026-11-02T01:00:00Z',
+      refundedAmount: 0,
+      refundableAmount: 3000,
+    })
+    serve({
+      'GET /api/payment/merchants/1/payments': { body: { payments: [payment(8, PAYMENT), payment(7, null)], nextBefore: null } },
+      'GET /api/payment/merchants/1/payouts': {
+        body: {
+          payouts: [
+            {
+              payoutId: 3,
+              publicId: PAYOUT,
+              amount: 2925,
+              bankName: 'jaybank',
+              bankAccountNumber: '100-1',
+              payoutStatus: 'PAID',
+              notPaidReason: null,
+              refusalCode: null,
+              requestedAt: '2026-11-03T01:00:00Z',
+              answeredAt: '2026-11-03T01:00:01Z',
+              payments: [{ paymentId: 8, publicId: PAYMENT, attempt: 1 }],
+            },
+          ],
+          nextBefore: null,
+        },
+      },
+    })
+    renderApp('/merchant/payments', { signedIn: true })
+    const payments = await region('Payments')
+    const heads = (await payments.findAllByRole('rowheader')).map((head) => head.textContent)
+    expect(heads).toEqual([expect.stringContaining('pay_019b…3f9c2e1b'), '7'])
+    expect(payments.getByRole('button', { name: PAYMENT })).toBeInTheDocument()
+    expect(payments.getByRole('link', { name: `Open payment ${PAYMENT}` })).toHaveAttribute('href', `/merchant/payments/${PAYMENT}`)
+    expect(heads[0]).not.toContain('8')
+    const payouts = await region('Payouts')
+    const payout = (await payouts.findAllByRole('row'))[1]
+    if (!payout) throw new Error('no payout row')
+    expect(within(payout).getByRole('button', { name: PAYOUT })).toBeInTheDocument()
+    expect(within(payout).getByRole('button', { name: PAYMENT })).toBeInTheDocument()
+    expect(within(payout).getByRole('rowheader').textContent).not.toContain('3')
+  })
+
+  test('opens a payment at its public id from a pasted id with the spaces around it trimmed', async () => {
+    const requests = serve({
+      'GET /api/payment/merchants/1/payouts': { body: { payouts: [], nextBefore: null } },
+      [`GET /api/payment/merchants/1/payments?publicId=${PAYMENT}`]: {
+        body: {
+          payments: [
+            {
+              paymentId: 8,
+              publicId: PAYMENT,
+              orderId: 'order-290',
+              amount: 3000,
+              fee: 75,
+              payout: 2925,
+              paymentStatus: 'PAID',
+              unpaidReason: null,
+              requestedAt: '2026-11-02T01:00:00Z',
+              refundedAmount: 1000,
+              refundableAmount: 2000,
+            },
+          ],
+          nextBefore: null,
+        },
+      },
+      'GET /api/payment/merchants/1/payments': { body: { payments: [], nextBefore: null } },
+      'GET /api/payment/payments/8/refunds': { body: { refunds: [refundOf(4, 8, REFUND, PAYMENT)], nextBefore: null } },
+    })
+    const user = renderApp('/merchant/payments', { signedIn: true })
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const card = await region('Payments')
+    await user.click(card.getByLabelText('Payment id'))
+    await user.paste(`  ${PAYMENT}\n`)
+    await user.click(card.getByRole('button', { name: 'Open the payment' }))
+    const page = await region('Payment')
+    expect(await page.findByText(PAYMENT)).toHaveClass('public-id-whole')
+    expect(page.getByText('order-290')).toBeInTheDocument()
+    const refunds = await region('Refunds of this payment')
+    expect(await refunds.findByRole('button', { name: REFUND })).toBeInTheDocument()
+    expect(requests.some((request) => request.url === `/api/payment/merchants/1/payments?publicId=${PAYMENT}`)).toBe(true)
+    await user.keyboard('{Control>}i{/Control}')
+    expect(writeText).toHaveBeenCalledWith(PAYMENT)
+  })
+
+  test('says that no payment of the merchant has an id it does not know', async () => {
+    serve({ 'GET /api/payment/merchants/1/payments': { body: { payments: [], nextBefore: null } } })
+    renderApp(`/merchant/payments/${PAYMENT}`, { signedIn: true })
+    const page = await region('Payment')
+    expect(await page.findByText('No payment of yours has this id.')).toBeInTheDocument()
+  })
+
+  test('shows the public ids of a refund and of its payment, and opens the payment at its public id', async () => {
+    serve({
+      'GET /api/payment/merchants/1/refund-controls': { body: { refundsEnabled: true, dailyAmountLimit: null, dailyCountLimit: null } },
+      'GET /api/payment/merchants/1/refunds': { body: { refunds: [refundOf(4, 8, REFUND, PAYMENT), refundOf(2, 6, null, null)], nextBefore: null } },
+    })
+    renderApp('/merchant/refunds', { signedIn: true })
+    const card = await region('Refunds')
+    const rows = (await card.findAllByRole('row')).slice(1)
+    const [first, second] = rows
+    if (!first || !second) throw new Error('two rows expected')
+    expect(within(first).getByRole('button', { name: REFUND })).toBeInTheDocument()
+    expect(within(first).getByRole('button', { name: PAYMENT })).toBeInTheDocument()
+    expect(within(first).getByRole('link', { name: `Open payment ${PAYMENT}` })).toHaveAttribute('href', `/merchant/payments/${PAYMENT}`)
+    expect(within(second).getByRole('rowheader')).toHaveTextContent('2')
+    expect(within(second).getAllByRole('cell')[0]).toHaveTextContent('6')
+  })
+
+  test('asks for a refund of a payment named by its pasted public id', async () => {
+    serve({
+      'GET /api/payment/merchants/1/refund-controls': { body: { refundsEnabled: true, dailyAmountLimit: null, dailyCountLimit: null } },
+      'GET /api/payment/merchants/1/refunds': { body: { refunds: [], nextBefore: null } },
+      [`GET /api/payment/merchants/1/payments?publicId=${PAYMENT}`]: { body: { payments: [{ paymentId: 12, publicId: PAYMENT, orderId: null, amount: 5000, fee: 125, payout: 4875, paymentStatus: 'PAID', unpaidReason: null, requestedAt: '2026-11-02T01:00:00Z', refundedAmount: 0, refundableAmount: 5000 }], nextBefore: null } },
+      'POST /api/payment/payments/12/refunds': { body: { ...refundOf(9, 12, REFUND, PAYMENT), amount: 4000, refundStatus: 'REQUESTED' } },
+    })
+    const user = renderApp('/merchant/refunds', { signedIn: true })
+    const card = await region('Ask for a refund')
+    await user.click(card.getByLabelText('Payment'))
+    await user.paste(` ${PAYMENT} `)
+    await user.type(card.getByLabelText('Amount'), '4000')
+    await user.click(card.getByRole('button', { name: 'Ask for the refund' }))
+    expect(await card.findByRole('status')).toHaveTextContent(`Refund ${REFUND} of payment ${PAYMENT}: In progress`)
   })
 
   test('shows the order of each refund', async () => {

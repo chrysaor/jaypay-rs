@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { pastedId, shortened, useCopyIdShortcut } from './ids'
+import { pastedId, shortened, useCopyIdShortcut, useRowIdShortcut } from './ids'
 import { PublicId } from './PublicId'
 
 const PAYMENT = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
@@ -78,7 +78,7 @@ describe('PublicId', () => {
     await user.click(copy)
 
     expect(writeText).toHaveBeenCalledWith(PAYMENT)
-    expect(screen.getByRole('status')).toHaveTextContent('Copied pay_019b…3f9c2e1b')
+    expect(screen.getByText('Copied pay_019b…3f9c2e1b')).toHaveAttribute('aria-live', 'polite')
     expect(copy).toHaveAttribute('data-copied', 'true')
     expect(copy).toHaveAccessibleName('Copy public id')
     await act(() => vi.advanceTimersByTimeAsync(2000))
@@ -176,8 +176,25 @@ describe('PublicId', () => {
     expect(screen.getByText('—')).toHaveAccessibleName('No public id yet')
 
     rerender(<PublicId id={null} internal={17} />)
+    expect(screen.getByText('#17')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Copy public id' })).not.toBeInTheDocument()
+  })
+
+  it('shows staff the internal id next to the public id while the popover is closed', () => {
+    render(<PublicId id={PAYMENT} internal={4182} />)
+
+    expect(screen.getByText('#4182')).toBeVisible()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows a merchant the internal id of a row made before public ids, and no internal id once it has one', () => {
+    const { rerender } = render(<PublicId id={null} fallback={17} />)
     expect(screen.getByText('17')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Copy public id' })).not.toBeInTheDocument()
+
+    rerender(<PublicId id={PAYMENT} fallback={17} />)
+    expect(screen.queryByText(/17/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: PAYMENT })).toBeInTheDocument()
   })
 })
 
@@ -233,6 +250,75 @@ describe('useCopyIdShortcut', () => {
 
     expect(typed.defaultPrevented).toBe(false)
     expect(empty.defaultPrevented).toBe(false)
+    expect(writeText).not.toHaveBeenCalled()
+  })
+})
+
+const REFUND = 'rfd_019b2f6c7d8e7a1b9c3d4e5f0a0b0c0d'
+
+function List() {
+  const said = useRowIdShortcut()
+  return (
+    <div>
+      <input aria-label="Search" />
+      <table>
+        <tbody>
+          <tr>
+            <td>
+              <PublicId id={PAYMENT} internal={4182} />
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <PublicId id={REFUND} internal={77} />
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <PublicId id={null} fallback={5} />
+              <button type="button">Old row</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p role="status">{said}</p>
+    </div>
+  )
+}
+
+describe('useRowIdShortcut', () => {
+  let writeText: ReturnType<typeof clipboard>
+
+  beforeEach(() => {
+    writeText = clipboard(() => Promise.resolve())
+  })
+
+  it('copies the public id of the row that has the focus, and its internal id with Shift', async () => {
+    render(<List />)
+    const second = screen.getByRole('button', { name: REFUND })
+
+    second.focus()
+    const plain = new KeyboardEvent('keydown', { key: 'i', metaKey: true, bubbles: true, cancelable: true })
+    second.dispatchEvent(plain)
+    fireEvent.keyDown(second, { key: 'I', ctrlKey: true, shiftKey: true })
+
+    expect(plain.defaultPrevented).toBe(true)
+    expect(writeText).toHaveBeenNthCalledWith(1, REFUND)
+    expect(writeText).toHaveBeenNthCalledWith(2, '77')
+    await waitFor(() => {
+      expect(screen.getAllByRole('status').at(-1)).toHaveTextContent('Copied 77')
+    })
+  })
+
+  it('leaves the keys to a field, to the page outside a row and to a row without a public id', () => {
+    render(<List />)
+    const events = [screen.getByRole('textbox', { name: 'Search' }), document.body, screen.getByRole('button', { name: 'Old row' })].map((target) => {
+      const event = new KeyboardEvent('keydown', { key: 'i', ctrlKey: true, bubbles: true, cancelable: true })
+      target.dispatchEvent(event)
+      return event
+    })
+
+    expect(events.map((event) => event.defaultPrevented)).toEqual([false, false, false])
     expect(writeText).not.toHaveBeenCalled()
   })
 })
