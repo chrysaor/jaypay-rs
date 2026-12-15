@@ -65,6 +65,7 @@ fn reconciliation(
 fn mismatch() -> WalletMismatch {
     WalletMismatch {
         membership_id: "7".to_owned(),
+        currency: "KRW".to_owned(),
         wallet_balance: 4500,
         ledger_balance: 4000,
     }

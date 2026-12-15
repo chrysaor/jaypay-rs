@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::{Duration, SystemTime},
 };
 
@@ -271,8 +271,144 @@ pub enum AccountType {
     Adjustments,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polarity {
+    Debit,
+    Credit,
+}
+
+impl Polarity {
+    pub fn balance(self, debits: i64) -> i64 {
+        match self {
+            Self::Debit => debits,
+            Self::Credit => -debits,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Nobody,
+    Member,
+    Merchant,
+    Entry,
+    Request,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceKept {
+    InTheJournal,
+    InTheWallet,
+    InABalanceRow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldsReserved {
+    Never,
+    InTheWallet,
+    InTheBalanceRow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub polarity: Polarity,
+    pub owner: Owner,
+    pub balance: BalanceKept,
+    pub holds: HoldsReserved,
+    pub open_items: bool,
+    pub reconciled_by: &'static [Invariant],
+}
+
+impl Control {
+    const fn of_the_journal(polarity: Polarity, owner: Owner) -> Self {
+        Self {
+            polarity,
+            owner,
+            balance: BalanceKept::InTheJournal,
+            holds: HoldsReserved::Never,
+            open_items: false,
+            reconciled_by: &Invariant::OF_EVERY_ACCOUNT,
+        }
+    }
+
+    const fn of_open_items(polarity: Polarity, owner: Owner) -> Self {
+        Self {
+            open_items: true,
+            ..Self::of_the_journal(polarity, owner)
+        }
+    }
+}
+
 impl AccountType {
-    pub const WITH_A_BALANCE_ROW: [Self; 1] = [Self::MerchantPayables];
+    pub const ALL: [Self; 10] = [
+        Self::Wallet,
+        Self::MerchantPayables,
+        Self::MerchantReceivables,
+        Self::FeeRevenue,
+        Self::Bank,
+        Self::DirectTopUpClearing,
+        Self::BankTransferClearing,
+        Self::RechargeSuspense,
+        Self::PaidAheadOfBank,
+        Self::Adjustments,
+    ];
+
+    pub fn control(self) -> Control {
+        match self {
+            Self::Wallet => Control {
+                polarity: Polarity::Credit,
+                owner: Owner::Member,
+                balance: BalanceKept::InTheWallet,
+                holds: HoldsReserved::InTheWallet,
+                open_items: false,
+                reconciled_by: &[
+                    Invariant::JournalNotZero,
+                    Invariant::UnbalancedEntry,
+                    Invariant::DifferenceNotZero,
+                    Invariant::WalletDiffers,
+                    Invariant::ReservedDiffers,
+                ],
+            },
+            Self::MerchantPayables => Control {
+                polarity: Polarity::Credit,
+                owner: Owner::Merchant,
+                balance: BalanceKept::InABalanceRow,
+                holds: HoldsReserved::InTheBalanceRow,
+                open_items: false,
+                reconciled_by: &[
+                    Invariant::JournalNotZero,
+                    Invariant::UnbalancedEntry,
+                    Invariant::DifferenceNotZero,
+                    Invariant::AccountBalanceDiffers,
+                ],
+            },
+            Self::MerchantReceivables => Control::of_the_journal(Polarity::Debit, Owner::Merchant),
+            Self::FeeRevenue => Control::of_the_journal(Polarity::Credit, Owner::Nobody),
+            Self::Bank | Self::Adjustments => {
+                Control::of_the_journal(Polarity::Debit, Owner::Nobody)
+            }
+            Self::DirectTopUpClearing => Control::of_open_items(Polarity::Debit, Owner::Entry),
+            Self::BankTransferClearing => Control::of_open_items(Polarity::Credit, Owner::Entry),
+            Self::RechargeSuspense => Control::of_open_items(Polarity::Credit, Owner::Request),
+            Self::PaidAheadOfBank => Control {
+                reconciled_by: &[
+                    Invariant::JournalNotZero,
+                    Invariant::UnbalancedEntry,
+                    Invariant::DifferenceNotZero,
+                    Invariant::BankClaimsDiffer,
+                ],
+                ..Control::of_the_journal(Polarity::Debit, Owner::Request)
+            },
+        }
+    }
+
+    pub fn keeps_a_balance_row(self) -> bool {
+        self.control().balance == BalanceKept::InABalanceRow
+    }
+
+    pub fn reserves_holds(self) -> bool {
+        self.control().holds != HoldsReserved::Never
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -290,24 +426,11 @@ impl AccountType {
     }
 
     pub fn named(name: &str) -> Option<Self> {
-        [
-            Self::Wallet,
-            Self::MerchantPayables,
-            Self::MerchantReceivables,
-            Self::FeeRevenue,
-            Self::Bank,
-            Self::DirectTopUpClearing,
-            Self::BankTransferClearing,
-            Self::RechargeSuspense,
-            Self::PaidAheadOfBank,
-            Self::Adjustments,
-        ]
-        .into_iter()
-        .find(|kind| kind.name() == name)
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     fn owned(self) -> bool {
-        !matches!(self, Self::FeeRevenue | Self::Bank | Self::Adjustments)
+        self.control().owner != Owner::Nobody
     }
 }
 
@@ -406,7 +529,6 @@ pub struct NewHold {
 }
 
 impl NewHold {
-    pub const HELD: [AccountType; 2] = [AccountType::Wallet, AccountType::MerchantPayables];
     pub const CAPTURED: [AccountType; 1] = [AccountType::Wallet];
     pub const COUNTER_OF_A_WALLET: [AccountType; 2] =
         [AccountType::MerchantPayables, AccountType::FeeRevenue];
@@ -437,7 +559,7 @@ impl NewHold {
             counter_lines,
         };
         (well_formed_request_id(key)
-            && Self::HELD.contains(&hold.account.kind)
+            && hold.account.kind.reserves_holds()
             && well_formed_number(&hold.account.owner)
             && !(hold.account.owner.len() > 1 && hold.account.owner.starts_with('0'))
             && amount > 0
@@ -645,7 +767,7 @@ impl Entry {
     pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
         let mut changes: Vec<(Account, i64)> = Vec::new();
         for line in &self.lines {
-            if !AccountType::WITH_A_BALANCE_ROW.contains(&line.account.kind) {
+            if !line.account.kind.keeps_a_balance_row() {
                 continue;
             }
             match changes
@@ -1070,6 +1192,7 @@ pub struct OpenItems {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletMismatch {
     pub membership_id: String,
+    pub currency: String,
     pub wallet_balance: i64,
     pub ledger_balance: i64,
 }
@@ -1077,13 +1200,14 @@ pub struct WalletMismatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReservedMismatch {
     pub membership_id: String,
+    pub currency: String,
     pub reserved: i64,
     pub open_holds: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountBalanceMismatch {
-    pub account_type: AccountType,
+    pub account_type: String,
     pub account_owner: String,
     pub currency: String,
     pub booked: i64,
@@ -1165,7 +1289,11 @@ impl Reconciliation {
         mismatched_wallet_count: i64,
         mismatched_wallets: Vec<WalletMismatch>,
     ) -> Self {
-        let debit_of = |kind| debits.get(&kind).copied().unwrap_or_default();
+        let balance_of = |kind: AccountType| {
+            kind.control()
+                .polarity
+                .balance(debits.get(&kind).copied().unwrap_or_default())
+        };
         let clearing = |kind, balance| {
             let open = open_items.get(&kind).copied().unwrap_or_default();
             Clearing {
@@ -1174,25 +1302,25 @@ impl Reconciliation {
                 oldest_item_age_seconds: open.oldest_age_seconds,
             }
         };
-        let bank = debit_of(AccountType::Bank);
-        let wallets = -debit_of(AccountType::Wallet);
-        let merchant_payables = -debit_of(AccountType::MerchantPayables);
-        let merchant_receivables = debit_of(AccountType::MerchantReceivables);
-        let fee_revenue = -debit_of(AccountType::FeeRevenue);
+        let bank = balance_of(AccountType::Bank);
+        let wallets = balance_of(AccountType::Wallet);
+        let merchant_payables = balance_of(AccountType::MerchantPayables);
+        let merchant_receivables = balance_of(AccountType::MerchantReceivables);
+        let fee_revenue = balance_of(AccountType::FeeRevenue);
         let direct_top_ups = clearing(
             AccountType::DirectTopUpClearing,
-            debit_of(AccountType::DirectTopUpClearing),
+            balance_of(AccountType::DirectTopUpClearing),
         );
         let bank_transfers = clearing(
             AccountType::BankTransferClearing,
-            -debit_of(AccountType::BankTransferClearing),
+            balance_of(AccountType::BankTransferClearing),
         );
         let held_recharges = clearing(
             AccountType::RechargeSuspense,
-            -debit_of(AccountType::RechargeSuspense),
+            balance_of(AccountType::RechargeSuspense),
         );
-        let paid_ahead_of_bank = debit_of(AccountType::PaidAheadOfBank);
-        let adjustments = debit_of(AccountType::Adjustments);
+        let paid_ahead_of_bank = balance_of(AccountType::PaidAheadOfBank);
+        let adjustments = balance_of(AccountType::Adjustments);
         Self {
             bank,
             wallets,
@@ -2027,7 +2155,7 @@ pub enum SumsRun {
     Ended(SumsState),
 }
 
-pub const RECONCILIATION_ALGORITHM: i32 = 1;
+pub const RECONCILIATION_ALGORITHM: i32 = 2;
 pub const FINDING_SAMPLE: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2122,16 +2250,28 @@ pub enum Invariant {
     AccountBalanceDiffers,
     ReservedDiffers,
     BankClaimsDiffer,
+    JournalNotZero,
+    EmptyEntry,
+    UnknownAccountType,
 }
 
 impl Invariant {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::DifferenceNotZero,
         Self::UnbalancedEntry,
         Self::WalletDiffers,
         Self::AccountBalanceDiffers,
         Self::ReservedDiffers,
         Self::BankClaimsDiffer,
+        Self::JournalNotZero,
+        Self::EmptyEntry,
+        Self::UnknownAccountType,
+    ];
+
+    pub const OF_EVERY_ACCOUNT: [Self; 3] = [
+        Self::JournalNotZero,
+        Self::UnbalancedEntry,
+        Self::DifferenceNotZero,
     ];
 
     pub fn name(self) -> &'static str {
@@ -2142,6 +2282,9 @@ impl Invariant {
             Self::AccountBalanceDiffers => "ACCOUNT_BALANCE_DIFFERS",
             Self::ReservedDiffers => "RESERVED_DIFFERS",
             Self::BankClaimsDiffer => "BANK_CLAIMS_DIFFER",
+            Self::JournalNotZero => "JOURNAL_NOT_ZERO",
+            Self::EmptyEntry => "EMPTY_ENTRY",
+            Self::UnknownAccountType => "UNKNOWN_ACCOUNT_TYPE",
         }
     }
 
@@ -2152,10 +2295,15 @@ impl Invariant {
     }
 
     pub fn gating(self) -> bool {
-        matches!(
-            self,
-            Self::DifferenceNotZero | Self::UnbalancedEntry | Self::WalletDiffers
-        )
+        match self {
+            Self::DifferenceNotZero
+            | Self::UnbalancedEntry
+            | Self::WalletDiffers
+            | Self::JournalNotZero
+            | Self::EmptyEntry
+            | Self::UnknownAccountType => true,
+            Self::AccountBalanceDiffers | Self::ReservedDiffers | Self::BankClaimsDiffer => false,
+        }
     }
 }
 
@@ -2169,20 +2317,25 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn counted(invariant: Invariant, counted: i64, sample: Vec<String>) -> Option<Self> {
+    fn counted(
+        invariant: Invariant,
+        currency: &str,
+        counted: i64,
+        sample: Vec<String>,
+    ) -> Option<Self> {
         (counted > 0).then(|| Self {
             invariant,
-            currency: String::new(),
+            currency: currency.to_owned(),
             counted,
             amount: None,
             sample: sample.into_iter().take(FINDING_SAMPLE).collect(),
         })
     }
 
-    fn amount(invariant: Invariant, amount: i64) -> Option<Self> {
+    fn amount(invariant: Invariant, currency: &str, amount: i64) -> Option<Self> {
         (amount != 0).then(|| Self {
             invariant,
-            currency: String::new(),
+            currency: currency.to_owned(),
             counted: 1,
             amount: Some(amount),
             sample: Vec::new(),
@@ -2201,23 +2354,127 @@ pub struct AccountTotal {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownTotal {
+    pub account_type: String,
+    pub currency: String,
+    pub total: i64,
+    pub lines: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnbalancedEntry {
+    pub entry_key: String,
+    pub currency: String,
+}
+
+pub trait Mismatch {
+    fn currency(&self) -> &str;
+
+    fn named(&self) -> String;
+}
+
+impl Mismatch for UnbalancedEntry {
+    fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    fn named(&self) -> String {
+        self.entry_key.clone()
+    }
+}
+
+impl Mismatch for WalletMismatch {
+    fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    fn named(&self) -> String {
+        self.membership_id.clone()
+    }
+}
+
+impl Mismatch for ReservedMismatch {
+    fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    fn named(&self) -> String {
+        self.membership_id.clone()
+    }
+}
+
+impl Mismatch for AccountBalanceMismatch {
+    fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    fn named(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.account_type, self.account_owner, self.currency
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mismatches<T> {
+    pub counted: BTreeMap<String, i64>,
+    pub shown: Vec<T>,
+}
+
+impl<T> Default for Mismatches<T> {
+    fn default() -> Self {
+        Self {
+            counted: BTreeMap::new(),
+            shown: Vec::new(),
+        }
+    }
+}
+
+impl<T: Mismatch> Mismatches<T> {
+    pub fn count(&self) -> i64 {
+        self.counted.values().sum()
+    }
+
+    fn findings(&self, invariant: Invariant) -> impl Iterator<Item = Finding> + '_ {
+        self.counted.iter().filter_map(move |(currency, counted)| {
+            Finding::counted(
+                invariant,
+                currency,
+                *counted,
+                self.shown
+                    .iter()
+                    .filter(|shown| shown.currency() == currency)
+                    .map(Mismatch::named)
+                    .collect(),
+            )
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LedgerRead {
     pub totals: Vec<AccountTotal>,
+    pub unknown_totals: Vec<UnknownTotal>,
     pub entries: i64,
     pub wallet_balances: i64,
     pub bank_claims: i64,
-    pub unbalanced_entries: i64,
-    pub mismatched_wallet_count: i64,
-    pub mismatched_wallets: Vec<WalletMismatch>,
-    pub mismatched_account_balance_count: i64,
-    pub mismatched_account_balances: Vec<AccountBalanceMismatch>,
-    pub mismatched_reserved_count: i64,
-    pub mismatched_reserved: Vec<ReservedMismatch>,
+    pub empty_entries: i64,
+    pub empty_entries_shown: Vec<String>,
+    pub unbalanced_entries: Mismatches<UnbalancedEntry>,
+    pub mismatched_wallets: Mismatches<WalletMismatch>,
+    pub mismatched_account_balances: Mismatches<AccountBalanceMismatch>,
+    pub mismatched_reserved: Mismatches<ReservedMismatch>,
 }
 
 impl LedgerRead {
     pub fn lines(&self) -> i64 {
-        self.totals.iter().map(|total| total.lines).sum()
+        self.totals.iter().map(|total| total.lines).sum::<i64>()
+            + self
+                .unknown_totals
+                .iter()
+                .map(|total| total.lines)
+                .sum::<i64>()
     }
 
     pub fn reconciliation(&self) -> Reconciliation {
@@ -2237,71 +2494,90 @@ impl LedgerRead {
             &open_items,
             self.wallet_balances,
             self.bank_claims,
-            self.unbalanced_entries,
-            self.mismatched_wallet_count,
-            self.mismatched_wallets.clone(),
+            self.unbalanced_entries.count(),
+            self.mismatched_wallets.count(),
+            self.mismatched_wallets.shown.clone(),
         )
         .with_account_balances(
-            self.mismatched_account_balance_count,
-            self.mismatched_account_balances.clone(),
+            self.mismatched_account_balances.count(),
+            self.mismatched_account_balances.shown.clone(),
         )
         .with_reserved(
-            self.mismatched_reserved_count,
-            self.mismatched_reserved.clone(),
+            self.mismatched_reserved.count(),
+            self.mismatched_reserved.shown.clone(),
         )
+    }
+
+    fn journal(&self) -> BTreeMap<&str, i64> {
+        let mut sums: BTreeMap<&str, i64> = BTreeMap::new();
+        let known = self
+            .totals
+            .iter()
+            .map(|total| (total.currency.as_str(), total.total));
+        let unknown = self
+            .unknown_totals
+            .iter()
+            .map(|total| (total.currency.as_str(), total.total));
+        for (currency, total) in known.chain(unknown) {
+            *sums.entry(currency).or_default() += total;
+        }
+        sums
+    }
+
+    fn unknown_account_types(&self) -> impl Iterator<Item = Finding> + '_ {
+        let mut found: BTreeMap<&str, (i64, BTreeSet<&str>)> = BTreeMap::new();
+        for total in &self.unknown_totals {
+            let (lines, kinds) = found.entry(total.currency.as_str()).or_default();
+            *lines += total.lines;
+            kinds.insert(total.account_type.as_str());
+        }
+        found.into_iter().filter_map(|(currency, (lines, kinds))| {
+            Finding::counted(
+                Invariant::UnknownAccountType,
+                currency,
+                lines,
+                kinds.into_iter().map(str::to_owned).collect(),
+            )
+        })
     }
 
     pub fn findings(&self) -> Vec<Finding> {
         let reconciliation = self.reconciliation();
-        [
-            Finding::amount(Invariant::DifferenceNotZero, reconciliation.difference),
-            Finding::counted(
-                Invariant::UnbalancedEntry,
-                reconciliation.unbalanced_entries,
-                Vec::new(),
-            ),
-            Finding::counted(
-                Invariant::WalletDiffers,
-                reconciliation.mismatched_wallet_count,
-                reconciliation
-                    .mismatched_wallets
-                    .iter()
-                    .map(|wallet| wallet.membership_id.clone())
-                    .collect(),
-            ),
-            Finding::counted(
-                Invariant::AccountBalanceDiffers,
-                reconciliation.mismatched_account_balance_count,
-                reconciliation
-                    .mismatched_account_balances
-                    .iter()
-                    .map(|account| {
-                        format!(
-                            "{}:{}:{}",
-                            account.account_type.name(),
-                            account.account_owner,
-                            account.currency
-                        )
-                    })
-                    .collect(),
-            ),
-            Finding::counted(
-                Invariant::ReservedDiffers,
-                reconciliation.mismatched_reserved_count,
-                reconciliation
-                    .mismatched_reserved
-                    .iter()
-                    .map(|wallet| wallet.membership_id.clone())
-                    .collect(),
-            ),
+        let mut findings: Vec<Finding> = [
+            Finding::amount(Invariant::DifferenceNotZero, "", reconciliation.difference),
             Finding::amount(
                 Invariant::BankClaimsDiffer,
+                "",
                 reconciliation.bank_claims_difference,
+            ),
+            Finding::counted(
+                Invariant::EmptyEntry,
+                "",
+                self.empty_entries,
+                self.empty_entries_shown.clone(),
             ),
         ]
         .into_iter()
         .flatten()
-        .collect()
+        .chain(self.journal().into_iter().filter_map(|(currency, sum)| {
+            Finding::amount(Invariant::JournalNotZero, currency, sum)
+        }))
+        .chain(self.unknown_account_types())
+        .chain(self.unbalanced_entries.findings(Invariant::UnbalancedEntry))
+        .chain(self.mismatched_wallets.findings(Invariant::WalletDiffers))
+        .chain(
+            self.mismatched_account_balances
+                .findings(Invariant::AccountBalanceDiffers),
+        )
+        .chain(
+            self.mismatched_reserved
+                .findings(Invariant::ReservedDiffers),
+        )
+        .collect();
+        findings.sort_by(|one, other| {
+            (one.invariant.name(), &one.currency).cmp(&(other.invariant.name(), &other.currency))
+        });
+        findings
     }
 }
 
@@ -3118,5 +3394,236 @@ mod tests {
                 SumsState::SumMismatch
             );
         }
+    }
+
+    fn after(kind: Option<AccountType>) -> Option<AccountType> {
+        match kind {
+            None => Some(AccountType::Wallet),
+            Some(AccountType::Wallet) => Some(AccountType::MerchantPayables),
+            Some(AccountType::MerchantPayables) => Some(AccountType::MerchantReceivables),
+            Some(AccountType::MerchantReceivables) => Some(AccountType::FeeRevenue),
+            Some(AccountType::FeeRevenue) => Some(AccountType::Bank),
+            Some(AccountType::Bank) => Some(AccountType::DirectTopUpClearing),
+            Some(AccountType::DirectTopUpClearing) => Some(AccountType::BankTransferClearing),
+            Some(AccountType::BankTransferClearing) => Some(AccountType::RechargeSuspense),
+            Some(AccountType::RechargeSuspense) => Some(AccountType::PaidAheadOfBank),
+            Some(AccountType::PaidAheadOfBank) => Some(AccountType::Adjustments),
+            Some(AccountType::Adjustments) => None,
+        }
+    }
+
+    #[test]
+    fn every_account_type_is_listed_and_states_a_control_that_holds_together() {
+        let every: Vec<AccountType> =
+            std::iter::successors(after(None), |kind| after(Some(*kind))).collect();
+        assert_eq!(every, AccountType::ALL);
+
+        for kind in AccountType::ALL {
+            let control = kind.control();
+            let reconciled = |invariant| control.reconciled_by.contains(&invariant);
+            assert_eq!(AccountType::named(kind.name()), Some(kind));
+            assert!(
+                Invariant::OF_EVERY_ACCOUNT.into_iter().all(reconciled),
+                "{kind:?}"
+            );
+            assert_eq!(
+                reconciled(Invariant::WalletDiffers),
+                control.balance == BalanceKept::InTheWallet,
+                "{kind:?}"
+            );
+            assert_eq!(
+                reconciled(Invariant::ReservedDiffers),
+                control.holds == HoldsReserved::InTheWallet,
+                "{kind:?}"
+            );
+            assert_eq!(
+                reconciled(Invariant::AccountBalanceDiffers),
+                control.balance == BalanceKept::InABalanceRow,
+                "{kind:?}"
+            );
+            assert_eq!(
+                control.holds == HoldsReserved::InTheBalanceRow,
+                control.balance == BalanceKept::InABalanceRow,
+                "{kind:?}"
+            );
+            assert_eq!(
+                control.holds == HoldsReserved::InTheWallet,
+                control.balance == BalanceKept::InTheWallet,
+                "{kind:?}"
+            );
+            assert!(
+                !control.open_items || control.owner != Owner::Nobody,
+                "{kind:?}"
+            );
+            assert!(
+                !reconciled(Invariant::EmptyEntry) && !reconciled(Invariant::UnknownAccountType),
+                "{kind:?}"
+            );
+        }
+        let owned_by_nobody: Vec<AccountType> = AccountType::ALL
+            .into_iter()
+            .filter(|kind| kind.control().owner == Owner::Nobody)
+            .collect();
+        assert_eq!(
+            owned_by_nobody,
+            [
+                AccountType::FeeRevenue,
+                AccountType::Bank,
+                AccountType::Adjustments
+            ]
+        );
+    }
+
+    #[test]
+    fn an_amount_on_the_side_of_each_account_leaves_the_cross_check_at_its_debits() {
+        for kind in AccountType::ALL {
+            let debits = HashMap::from([(kind, 7)]);
+            let reconciliation =
+                Reconciliation::of(&debits, &HashMap::new(), 0, 0, 0, 0, Vec::new());
+            let expected = if kind == AccountType::Wallet { 0 } else { 7 };
+            assert_eq!(reconciliation.difference, expected, "{kind:?}");
+            assert_eq!(
+                kind.control().polarity.balance(7),
+                match kind.control().polarity {
+                    Polarity::Debit => 7,
+                    Polarity::Credit => -7,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_invariants_of_the_journal_gate_and_the_watched_ones_do_not() {
+        let gating: Vec<Invariant> = Invariant::ALL
+            .into_iter()
+            .filter(|invariant| invariant.gating())
+            .collect();
+
+        assert_eq!(
+            gating,
+            [
+                Invariant::DifferenceNotZero,
+                Invariant::UnbalancedEntry,
+                Invariant::WalletDiffers,
+                Invariant::JournalNotZero,
+                Invariant::EmptyEntry,
+                Invariant::UnknownAccountType,
+            ]
+        );
+        for invariant in Invariant::ALL {
+            assert_eq!(Invariant::named(invariant.name()), Some(invariant));
+        }
+    }
+
+    fn total(account_type: AccountType, currency: &str, total: i64) -> AccountTotal {
+        AccountTotal {
+            account_type,
+            currency: currency.to_owned(),
+            total,
+            lines: 1,
+            open_items: 0,
+            oldest_item_age_seconds: None,
+        }
+    }
+
+    #[test]
+    fn the_journal_is_summed_for_each_currency_with_the_lines_of_unknown_accounts() {
+        let read = LedgerRead {
+            totals: vec![
+                total(AccountType::Bank, "KRW", 100),
+                total(AccountType::Bank, "USD", -100),
+                total(AccountType::Bank, "JPY", 40),
+            ],
+            unknown_totals: vec![
+                UnknownTotal {
+                    account_type: "MYSTERY".to_owned(),
+                    currency: "JPY".to_owned(),
+                    total: -40,
+                    lines: 2,
+                },
+                UnknownTotal {
+                    account_type: "RIDDLE".to_owned(),
+                    currency: "JPY".to_owned(),
+                    total: 0,
+                    lines: 3,
+                },
+            ],
+            ..LedgerRead::default()
+        };
+
+        let findings = read.findings();
+
+        assert_eq!(read.lines(), 8);
+        assert_eq!(
+            ControlResult::of(&findings, read.lines()),
+            ControlResult::Mismatch
+        );
+        let found: Vec<(Invariant, &str, i64, Option<i64>)> = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.invariant,
+                    finding.currency.as_str(),
+                    finding.counted,
+                    finding.amount,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Invariant::DifferenceNotZero, "", 1, Some(40)),
+                (Invariant::JournalNotZero, "KRW", 1, Some(100)),
+                (Invariant::JournalNotZero, "USD", 1, Some(-100)),
+                (Invariant::UnknownAccountType, "JPY", 5, None),
+            ]
+        );
+        assert_eq!(findings[3].sample, ["MYSTERY", "RIDDLE"]);
+    }
+
+    #[test]
+    fn a_mismatch_is_counted_for_its_currency_and_sampled_from_what_is_shown() {
+        let entry = |entry_key: &str, currency: &str| UnbalancedEntry {
+            entry_key: entry_key.to_owned(),
+            currency: currency.to_owned(),
+        };
+        let read = LedgerRead {
+            empty_entries: 4,
+            empty_entries_shown: vec!["hollow".to_owned()],
+            unbalanced_entries: Mismatches {
+                counted: BTreeMap::from([("KRW".to_owned(), 9), ("USD".to_owned(), 1)]),
+                shown: vec![entry("a", "KRW"), entry("b", "USD"), entry("c", "KRW")],
+            },
+            ..LedgerRead::default()
+        };
+
+        let findings = read.findings();
+
+        assert_eq!(read.reconciliation().unbalanced_entries, 10);
+        let found: Vec<(Invariant, &str, i64, Vec<String>)> = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.invariant,
+                    finding.currency.as_str(),
+                    finding.counted,
+                    finding.sample.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Invariant::EmptyEntry, "", 4, vec!["hollow".to_owned()]),
+                (
+                    Invariant::UnbalancedEntry,
+                    "KRW",
+                    9,
+                    vec!["a".to_owned(), "c".to_owned()]
+                ),
+                (Invariant::UnbalancedEntry, "USD", 1, vec!["b".to_owned()]),
+            ]
+        );
+        assert_eq!(ControlResult::of(&[], 0), ControlResult::NotApplicable);
     }
 }

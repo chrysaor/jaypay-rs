@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
@@ -12,9 +12,9 @@ use crate::{
     adapter::metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
     application::{Claim, Ended, MISMATCHES_SHOWN, Read, ReconciliationBooks, StoreFailed, Unread},
     domain::{
-        AccountBalanceMismatch, AccountTotal, AccountType, ControlResult, Finding, Invariant,
-        KeptRun, LedgerRead, RECONCILIATION_ALGORITHM, ReservedMismatch, RunOutcome, RunReason,
-        WalletMismatch,
+        AccountBalanceMismatch, AccountTotal, AccountType, ControlResult, Finding, HoldsReserved,
+        Invariant, KeptRun, LedgerRead, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch,
+        RunOutcome, RunReason, UnbalancedEntry, UnknownTotal, WalletMismatch,
     },
 };
 
@@ -119,25 +119,31 @@ SELECT account_type, currency, count(*) AS items, \
   greatest(floor(extract(epoch FROM now() - min(opened_at))), 0)::bigint AS oldest FROM ( \
     SELECT line.account_type, line.currency, line.account_owner, min(entry.recorded_at) AS opened_at \
     FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-    WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING', 'RECHARGE_SUSPENSE') \
+    WHERE line.account_type = ANY($1) \
     GROUP BY line.account_type, line.currency, line.account_owner HAVING sum(line.amount) <> 0 \
 ) open_items GROUP BY account_type, currency";
 
 const WALLETS_DIFFERING: &str = "\
 WITH ledger AS ( \
-    SELECT account_owner AS membership_id, -sum(amount) AS balance FROM ledger_line \
-    WHERE account_type = 'WALLET' GROUP BY account_owner \
+    SELECT account_owner AS membership_id, currency, -sum(amount) AS balance FROM ledger_line \
+    WHERE account_type = 'WALLET' GROUP BY account_owner, currency \
 ), wallets AS ( \
-    SELECT membership_id::text AS membership_id, balance FROM wallet \
+    SELECT membership_id::text AS membership_id, currency, balance FROM wallet \
+), differing AS ( \
+    SELECT coalesce(w.membership_id, l.membership_id)::text AS membership_id, \
+           coalesce(w.currency, l.currency) AS currency, \
+           coalesce(w.balance, 0)::bigint AS wallet_balance, \
+           coalesce(l.balance, 0)::bigint AS ledger_balance \
+    FROM wallets w FULL JOIN ledger l ON l.membership_id = w.membership_id AND l.currency = w.currency \
+    WHERE coalesce(w.balance, 0) <> coalesce(l.balance, 0) \
+), placed AS ( \
+    SELECT *, row_number() OVER (PARTITION BY currency ORDER BY membership_id) AS place FROM differing \
+), counted AS ( \
+    SELECT currency, count(*) AS mismatched FROM differing GROUP BY currency \
 ) \
-SELECT coalesce(w.membership_id, l.membership_id) AS membership_id, \
-       coalesce(w.balance, 0)::bigint AS wallet_balance, \
-       coalesce(l.balance, 0)::bigint AS ledger_balance, \
-       count(*) OVER () AS mismatched \
-FROM wallets w FULL JOIN ledger l ON l.membership_id = w.membership_id \
-WHERE coalesce(w.balance, 0) <> coalesce(l.balance, 0) \
-ORDER BY 1 \
-LIMIT $1";
+SELECT c.currency, c.mismatched, p.membership_id, p.wallet_balance, p.ledger_balance \
+FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
+ORDER BY c.currency, p.place";
 
 const WALLET_BALANCES: &str = "SELECT coalesce(sum(balance), 0)::bigint FROM wallet";
 
@@ -145,19 +151,35 @@ const BANK_CLAIMS: &str = "\
 SELECT coalesce(sum(amount), 0)::bigint FROM bank_claim WHERE status IN ('OPEN', 'RECOVERABLE')";
 
 const UNBALANCED_ENTRIES: &str = "\
-SELECT count(*) FROM (SELECT entry_key FROM ledger_line GROUP BY entry_key HAVING sum(amount) <> 0) unbalanced";
+WITH unbalanced AS ( \
+    SELECT currency, entry_key::text AS entry_key, \
+           row_number() OVER (PARTITION BY currency ORDER BY entry_key) AS place \
+    FROM ledger_line GROUP BY entry_key, currency HAVING sum(amount) <> 0 \
+), counted AS ( \
+    SELECT currency, count(*) AS mismatched FROM unbalanced GROUP BY currency \
+) \
+SELECT c.currency, c.mismatched, u.entry_key \
+FROM counted c LEFT JOIN unbalanced u ON u.currency = c.currency AND u.place <= $1 \
+ORDER BY c.currency, u.place";
 
-const ENTRIES: &str = "SELECT count(*) FROM ledger_entry";
+const ENTRIES: &str = "\
+WITH empty AS MATERIALIZED ( \
+    SELECT entry.entry_key FROM ledger_entry entry \
+    WHERE NOT EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = entry.entry_key) \
+) \
+SELECT (SELECT count(*) FROM ledger_entry) AS entries, \
+       (SELECT count(*) FROM empty) AS empty, \
+       ARRAY(SELECT entry_key::text FROM empty ORDER BY entry_key LIMIT $1) AS shown";
 
 const ACCOUNT_BALANCES_DIFFERING: &str = "\
 WITH ledger AS ( \
     SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
     WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
 ), held AS ( \
-    SELECT account_type, account_owner, \
+    SELECT account_type, account_owner, currency, \
            sum(authorized - captured - released) AS open_holds \
-    FROM ledger_hold WHERE status = 'OPEN' AND account_type = ANY($2) \
-    GROUP BY account_type, account_owner \
+    FROM ledger_hold WHERE status = 'OPEN' AND account_type <> ALL($3) \
+    GROUP BY account_type, account_owner, currency \
 ), rows AS ( \
     SELECT coalesce(b.account_type, l.account_type) AS account_type, \
            coalesce(b.account_owner, l.account_owner) AS account_owner, \
@@ -168,41 +190,55 @@ WITH ledger AS ( \
     FROM account_balance b FULL JOIN ledger l \
       ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
      AND l.currency = b.currency \
+), differing AS ( \
+    SELECT coalesce(r.account_type, h.account_type)::text AS account_type, \
+           coalesce(r.account_owner, h.account_owner)::text AS account_owner, \
+           coalesce(r.currency, h.currency) AS currency, \
+           coalesce(r.booked, 0)::bigint AS booked, \
+           coalesce(r.ledger_balance, 0)::bigint AS ledger_balance, \
+           coalesce(r.reserved, 0)::bigint AS reserved, \
+           coalesce(h.open_holds, 0)::bigint AS open_holds \
+    FROM rows r FULL JOIN held h \
+      ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
+     AND h.currency = r.currency \
+    WHERE coalesce(r.booked, 0) <> coalesce(r.ledger_balance, 0) \
+       OR coalesce(r.reserved, 0) <> coalesce(h.open_holds, 0) \
+), placed AS ( \
+    SELECT *, row_number() OVER (PARTITION BY currency ORDER BY account_type, account_owner) AS place \
+    FROM differing \
+), counted AS ( \
+    SELECT currency, count(*) AS mismatched FROM differing GROUP BY currency \
 ) \
-SELECT coalesce(r.account_type, h.account_type) AS account_type, \
-       coalesce(r.account_owner, h.account_owner) AS account_owner, \
-       coalesce(r.currency, 'KRW') AS currency, \
-       coalesce(r.booked, 0)::bigint AS booked, \
-       coalesce(r.ledger_balance, 0)::bigint AS ledger_balance, \
-       coalesce(r.reserved, 0)::bigint AS reserved, \
-       coalesce(h.open_holds, 0)::bigint AS open_holds, \
-       count(*) OVER () AS mismatched \
-FROM rows r FULL JOIN held h \
-  ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
- AND r.currency = 'KRW' \
-WHERE coalesce(r.booked, 0) <> coalesce(r.ledger_balance, 0) \
-   OR coalesce(r.reserved, 0) <> coalesce(h.open_holds, 0) \
-ORDER BY 1, 2, 3 \
-LIMIT $1";
+SELECT c.currency, c.mismatched, p.account_type, p.account_owner, p.booked, p.ledger_balance, \
+       p.reserved, p.open_holds \
+FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
+ORDER BY c.currency, p.place";
 
 const RESERVED_DIFFERING: &str = "\
 WITH held AS ( \
-    SELECT account_owner AS membership_id, \
+    SELECT account_owner AS membership_id, currency, \
            sum(authorized - captured - released) AS open_holds \
     FROM ledger_hold WHERE status = 'OPEN' AND account_type = 'WALLET' \
-    GROUP BY account_owner \
+    GROUP BY account_owner, currency \
 ), wallets AS ( \
-    SELECT membership_id::text AS membership_id, reserved FROM wallet \
+    SELECT membership_id::text AS membership_id, currency, reserved FROM wallet \
     WHERE reserved <> 0 \
+), differing AS ( \
+    SELECT coalesce(w.membership_id, h.membership_id)::text AS membership_id, \
+           coalesce(w.currency, h.currency) AS currency, \
+           coalesce(w.reserved, 0)::bigint AS reserved, \
+           coalesce(h.open_holds, 0)::bigint AS open_holds \
+    FROM wallets w FULL JOIN held h ON h.membership_id = w.membership_id AND h.currency = w.currency \
+    WHERE coalesce(w.reserved, 0) <> coalesce(h.open_holds, 0) \
+), placed AS ( \
+    SELECT *, row_number() OVER (PARTITION BY currency ORDER BY length(membership_id), membership_id) AS place \
+    FROM differing \
+), counted AS ( \
+    SELECT currency, count(*) AS mismatched FROM differing GROUP BY currency \
 ) \
-SELECT coalesce(w.membership_id, h.membership_id) AS membership_id, \
-       coalesce(w.reserved, 0)::bigint AS reserved, \
-       coalesce(h.open_holds, 0)::bigint AS open_holds, \
-       count(*) OVER () AS mismatched \
-FROM wallets w FULL JOIN held h ON h.membership_id = w.membership_id \
-WHERE coalesce(w.reserved, 0) <> coalesce(h.open_holds, 0) \
-ORDER BY length(coalesce(w.membership_id, h.membership_id)), 1 \
-LIMIT $1";
+SELECT c.currency, c.mismatched, p.membership_id, p.reserved, p.open_holds \
+FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
+ORDER BY c.currency, p.place";
 
 #[derive(FromRow)]
 struct TotalRow {
@@ -222,30 +258,46 @@ struct OpenRow {
 
 #[derive(FromRow)]
 struct WalletRow {
-    membership_id: String,
-    wallet_balance: i64,
-    ledger_balance: i64,
+    currency: String,
     mismatched: i64,
+    membership_id: Option<String>,
+    wallet_balance: Option<i64>,
+    ledger_balance: Option<i64>,
 }
 
 #[derive(FromRow)]
 struct ReservedRow {
-    membership_id: String,
-    reserved: i64,
-    open_holds: i64,
+    currency: String,
     mismatched: i64,
+    membership_id: Option<String>,
+    reserved: Option<i64>,
+    open_holds: Option<i64>,
 }
 
 #[derive(FromRow)]
 struct AccountBalanceRow {
-    account_type: String,
-    account_owner: String,
     currency: String,
-    booked: i64,
-    ledger_balance: i64,
-    reserved: i64,
-    open_holds: i64,
     mismatched: i64,
+    account_type: Option<String>,
+    account_owner: Option<String>,
+    booked: Option<i64>,
+    ledger_balance: Option<i64>,
+    reserved: Option<i64>,
+    open_holds: Option<i64>,
+}
+
+#[derive(FromRow)]
+struct UnbalancedRow {
+    currency: String,
+    mismatched: i64,
+    entry_key: Option<String>,
+}
+
+#[derive(FromRow)]
+struct EntriesRow {
+    entries: i64,
+    empty: i64,
+    shown: Vec<String>,
 }
 
 #[derive(FromRow)]
@@ -311,6 +363,7 @@ pub struct PgReconciliations {
     instance: String,
     ledger: LedgerGauges,
     metrics: ReconciliationMetrics,
+    shown: i64,
 }
 
 impl PgReconciliations {
@@ -327,7 +380,14 @@ impl PgReconciliations {
             instance: instance.to_owned(),
             ledger,
             metrics,
+            shown: MISMATCHES_SHOWN,
         }
+    }
+
+    #[must_use]
+    pub fn showing(mut self, shown: i64) -> Self {
+        self.shown = shown.clamp(0, MISMATCHES_SHOWN);
+        self
     }
 
     async fn read_within(&self, claim: &Claim) -> Result<Read, Unread> {
@@ -340,7 +400,7 @@ impl PgReconciliations {
             .execute(&mut *transaction)
             .await
             .map_err(unread)?;
-        let read = read_ledger(&mut transaction, claim).await;
+        let read = read_ledger(&mut transaction, claim, self.shown).await;
         if let Err(not_rolled_back) = transaction.rollback().await {
             jaypay_common::database::noted(&not_rolled_back);
         }
@@ -418,7 +478,9 @@ impl PgReconciliations {
             .collect()
     }
 
-    async fn latest_ledger(&self) -> Result<Option<(LedgerRead, OffsetDateTime)>, StoreFailed> {
+    async fn latest_ledger(
+        &self,
+    ) -> Result<Option<(LedgerRead, Vec<Finding>, OffsetDateTime)>, StoreFailed> {
         let Some(latest) = sqlx::query_as::<_, LatestRow>(LATEST_COMPLETED)
             .fetch_optional(&self.writes)
             .await
@@ -426,26 +488,15 @@ impl PgReconciliations {
         else {
             return Ok(None);
         };
-        let totals = sqlx::query_as::<_, KeptTotalRow>(
+        let kept = sqlx::query_as::<_, KeptTotalRow>(
             "SELECT account_type, currency, total::bigint AS total, lines, open_items, oldest_item_age_seconds \
              FROM ledger_reconciliation_total WHERE run_id = $1",
         )
         .bind(latest.run_id)
         .fetch_all(&self.writes)
         .await
-        .map_err(failed)?
-        .into_iter()
-        .map(|row| {
-            Ok(AccountTotal {
-                account_type: account_type(&row.account_type)?,
-                currency: row.currency,
-                total: row.total,
-                lines: row.lines,
-                open_items: row.open_items,
-                oldest_item_age_seconds: row.oldest_item_age_seconds,
-            })
-        })
-        .collect::<Result<Vec<_>, StoreFailed>>()?;
+        .map_err(failed)?;
+        let (totals, unknown_totals) = totals(kept);
         let findings = self
             .findings_of(&[latest.run_id])
             .await?
@@ -455,25 +506,35 @@ impl PgReconciliations {
             findings
                 .iter()
                 .filter(|finding| finding.invariant == invariant)
-                .map(|finding| finding.counted)
-                .sum::<i64>()
+                .map(|finding| (finding.currency.clone(), finding.counted))
+                .collect::<BTreeMap<String, i64>>()
         };
-        Ok(Some((
-            LedgerRead {
-                totals,
-                entries: latest.entries_counted,
-                wallet_balances: latest.wallet_balances,
-                bank_claims: latest.bank_claims,
-                unbalanced_entries: counted(Invariant::UnbalancedEntry),
-                mismatched_wallet_count: counted(Invariant::WalletDiffers),
-                mismatched_wallets: Vec::new(),
-                mismatched_account_balance_count: counted(Invariant::AccountBalanceDiffers),
-                mismatched_account_balances: Vec::new(),
-                mismatched_reserved_count: counted(Invariant::ReservedDiffers),
-                mismatched_reserved: Vec::new(),
+        let ledger = LedgerRead {
+            totals,
+            unknown_totals,
+            entries: latest.entries_counted,
+            wallet_balances: latest.wallet_balances,
+            bank_claims: latest.bank_claims,
+            empty_entries: counted(Invariant::EmptyEntry).values().sum(),
+            empty_entries_shown: Vec::new(),
+            unbalanced_entries: Mismatches {
+                counted: counted(Invariant::UnbalancedEntry),
+                shown: Vec::new(),
             },
-            latest.ended_at,
-        )))
+            mismatched_wallets: Mismatches {
+                counted: counted(Invariant::WalletDiffers),
+                shown: Vec::new(),
+            },
+            mismatched_account_balances: Mismatches {
+                counted: counted(Invariant::AccountBalanceDiffers),
+                shown: Vec::new(),
+            },
+            mismatched_reserved: Mismatches {
+                counted: counted(Invariant::ReservedDiffers),
+                shown: Vec::new(),
+            },
+        };
+        Ok(Some((ledger, findings, latest.ended_at)))
     }
 }
 
@@ -503,6 +564,7 @@ async fn within_budget(
 async fn read_ledger(
     transaction: &mut Transaction<'static, Postgres>,
     claim: &Claim,
+    shown: i64,
 ) -> Result<Read, Unread> {
     let (snapshot_xmin, read_at, _): (i64, OffsetDateTime, String) = sqlx::query_as(SNAPSHOT_TAKEN)
         .bind(claim.left().as_millis().max(1).to_string())
@@ -515,81 +577,104 @@ async fn read_ledger(
         .map_err(unread)?;
     within_budget(transaction, claim).await?;
     let open = sqlx::query_as::<_, OpenRow>(OPEN_ITEMS)
+        .bind(names(|kind| kind.control().open_items))
         .fetch_all(&mut **transaction)
         .await
         .map_err(unread)?;
     within_budget(transaction, claim).await?;
     let wallets = sqlx::query_as::<_, WalletRow>(WALLETS_DIFFERING)
-        .bind(MISMATCHES_SHOWN)
+        .bind(shown)
         .fetch_all(&mut **transaction)
         .await
         .map_err(unread)?;
     let wallet_balances = scalar(transaction, claim, WALLET_BALANCES).await?;
     let bank_claims = scalar(transaction, claim, BANK_CLAIMS).await?;
-    let unbalanced_entries = scalar(transaction, claim, UNBALANCED_ENTRIES).await?;
-    let entries = scalar(transaction, claim, ENTRIES).await?;
+    within_budget(transaction, claim).await?;
+    let unbalanced = sqlx::query_as::<_, UnbalancedRow>(UNBALANCED_ENTRIES)
+        .bind(shown)
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(unread)?;
+    within_budget(transaction, claim).await?;
+    let entries = sqlx::query_as::<_, EntriesRow>(ENTRIES)
+        .bind(shown)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(unread)?;
     within_budget(transaction, claim).await?;
     let account_balances = sqlx::query_as::<_, AccountBalanceRow>(ACCOUNT_BALANCES_DIFFERING)
-        .bind(MISMATCHES_SHOWN)
-        .bind(
-            AccountType::WITH_A_BALANCE_ROW
-                .iter()
-                .map(|kind| kind.name().to_owned())
-                .collect::<Vec<_>>(),
-        )
+        .bind(shown)
+        .bind(names(AccountType::keeps_a_balance_row))
+        .bind(names(|kind| {
+            kind.control().holds == HoldsReserved::InTheWallet
+        }))
         .fetch_all(&mut **transaction)
         .await
         .map_err(unread)?;
     within_budget(transaction, claim).await?;
     let reserved = sqlx::query_as::<_, ReservedRow>(RESERVED_DIFFERING)
-        .bind(MISMATCHES_SHOWN)
+        .bind(shown)
         .fetch_all(&mut **transaction)
         .await
         .map_err(unread)?;
+    let (totals, unknown_totals) = totals(with_open_items(debits, open));
     let ledger = LedgerRead {
-        totals: totals(debits, open).map_err(|StoreFailed| {
-            Unread::Failed("A ledger line names an account type nobody knows".to_owned())
-        })?,
-        entries,
+        totals,
+        unknown_totals,
+        entries: entries.entries,
         wallet_balances,
         bank_claims,
-        unbalanced_entries,
-        mismatched_wallet_count: wallets.first().map_or(0, |row| row.mismatched),
-        mismatched_wallets: wallets
-            .into_iter()
-            .map(|row| WalletMismatch {
-                membership_id: row.membership_id,
-                wallet_balance: row.wallet_balance,
-                ledger_balance: row.ledger_balance,
-            })
-            .collect(),
-        mismatched_account_balance_count: account_balances.first().map_or(0, |row| row.mismatched),
-        mismatched_account_balances: account_balances
-            .into_iter()
-            .map(|row| {
-                Ok(AccountBalanceMismatch {
-                    account_type: account_type(&row.account_type)?,
-                    account_owner: row.account_owner,
+        empty_entries: entries.empty,
+        empty_entries_shown: entries.shown,
+        unbalanced_entries: mismatches(unbalanced, |row| {
+            (
+                row.currency.clone(),
+                row.mismatched,
+                row.entry_key.map(|entry_key| UnbalancedEntry {
+                    entry_key,
                     currency: row.currency,
-                    booked: row.booked,
-                    ledger_balance: row.ledger_balance,
-                    reserved: row.reserved,
-                    open_holds: row.open_holds,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreFailed>>()
-            .map_err(|StoreFailed| {
-                Unread::Failed("A balance row names an account type nobody knows".to_owned())
-            })?,
-        mismatched_reserved_count: reserved.first().map_or(0, |row| row.mismatched),
-        mismatched_reserved: reserved
-            .into_iter()
-            .map(|row| ReservedMismatch {
-                membership_id: row.membership_id,
-                reserved: row.reserved,
-                open_holds: row.open_holds,
-            })
-            .collect(),
+                }),
+            )
+        }),
+        mismatched_wallets: mismatches(wallets, |row| {
+            (
+                row.currency.clone(),
+                row.mismatched,
+                row.membership_id.map(|membership_id| WalletMismatch {
+                    membership_id,
+                    currency: row.currency,
+                    wallet_balance: row.wallet_balance.unwrap_or_default(),
+                    ledger_balance: row.ledger_balance.unwrap_or_default(),
+                }),
+            )
+        }),
+        mismatched_account_balances: mismatches(account_balances, |row| {
+            (
+                row.currency.clone(),
+                row.mismatched,
+                row.account_type.map(|account_type| AccountBalanceMismatch {
+                    account_type,
+                    account_owner: row.account_owner.unwrap_or_default(),
+                    currency: row.currency,
+                    booked: row.booked.unwrap_or_default(),
+                    ledger_balance: row.ledger_balance.unwrap_or_default(),
+                    reserved: row.reserved.unwrap_or_default(),
+                    open_holds: row.open_holds.unwrap_or_default(),
+                }),
+            )
+        }),
+        mismatched_reserved: mismatches(reserved, |row| {
+            (
+                row.currency.clone(),
+                row.mismatched,
+                row.membership_id.map(|membership_id| ReservedMismatch {
+                    membership_id,
+                    currency: row.currency,
+                    reserved: row.reserved.unwrap_or_default(),
+                    open_holds: row.open_holds.unwrap_or_default(),
+                }),
+            )
+        }),
     };
     Ok(Read {
         ledger,
@@ -610,7 +695,25 @@ async fn scalar(
         .map_err(unread)
 }
 
-fn totals(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Result<Vec<AccountTotal>, StoreFailed> {
+fn names(covered: impl Fn(AccountType) -> bool) -> Vec<String> {
+    AccountType::ALL
+        .into_iter()
+        .filter(|kind| covered(*kind))
+        .map(|kind| kind.name().to_owned())
+        .collect()
+}
+
+fn mismatches<R, T>(rows: Vec<R>, read: impl Fn(R) -> (String, i64, Option<T>)) -> Mismatches<T> {
+    let mut found = Mismatches::default();
+    for row in rows {
+        let (currency, counted, shown) = read(row);
+        found.counted.insert(currency, counted);
+        found.shown.extend(shown);
+    }
+    found
+}
+
+fn with_open_items(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Vec<KeptTotalRow> {
     let mut open: HashMap<(String, String), OpenRow> = open
         .into_iter()
         .map(|row| ((row.account_type.clone(), row.currency.clone()), row))
@@ -619,20 +722,40 @@ fn totals(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Result<Vec<AccountTotal>
         .into_iter()
         .map(|row| {
             let items = open.remove(&(row.account_type.clone(), row.currency.clone()));
-            Ok(AccountTotal {
-                account_type: account_type(&row.account_type)?,
+            KeptTotalRow {
+                account_type: row.account_type,
                 currency: row.currency,
                 total: row.total,
                 lines: row.lines,
                 open_items: items.as_ref().map_or(0, |items| items.items),
                 oldest_item_age_seconds: items.map(|items| items.oldest),
-            })
+            }
         })
         .collect()
 }
 
-fn account_type(name: &str) -> Result<AccountType, StoreFailed> {
-    AccountType::named(name).ok_or_else(|| unknown("account type", name))
+fn totals(rows: Vec<KeptTotalRow>) -> (Vec<AccountTotal>, Vec<UnknownTotal>) {
+    let mut known = Vec::new();
+    let mut unknown = Vec::new();
+    for row in rows {
+        match AccountType::named(&row.account_type) {
+            Some(account_type) => known.push(AccountTotal {
+                account_type,
+                currency: row.currency,
+                total: row.total,
+                lines: row.lines,
+                open_items: row.open_items,
+                oldest_item_age_seconds: row.oldest_item_age_seconds,
+            }),
+            None => unknown.push(UnknownTotal {
+                account_type: row.account_type,
+                currency: row.currency,
+                total: row.total,
+                lines: row.lines,
+            }),
+        }
+    }
+    (known, unknown)
 }
 
 fn unread(failure: sqlx::Error) -> Unread {
@@ -677,7 +800,7 @@ async fn keep_within_the_deadline(
         .execute(&mut **transaction)
         .await?;
     keep_findings(transaction, claim.run_id, findings).await?;
-    keep_totals(transaction, claim.run_id, &read.ledger.totals).await?;
+    keep_totals(transaction, claim.run_id, &read.ledger).await?;
     sqlx::query(WITHIN_THE_DEADLINE)
         .bind(claim.run_id)
         .execute(&mut **transaction)
@@ -724,39 +847,45 @@ async fn keep_findings(
 async fn keep_totals(
     connection: &mut PgConnection,
     run_id: i64,
-    totals: &[AccountTotal],
+    ledger: &LedgerRead,
 ) -> Result<(), sqlx::Error> {
+    let known = ledger.totals.iter().map(|total| {
+        (
+            total.account_type.name(),
+            &total.currency,
+            total.total,
+            total.lines,
+            total.open_items,
+            total.oldest_item_age_seconds,
+        )
+    });
+    let unknown = ledger.unknown_totals.iter().map(|total| {
+        (
+            total.account_type.as_str(),
+            &total.currency,
+            total.total,
+            total.lines,
+            0,
+            None,
+        )
+    });
+    let totals: Vec<_> = known.chain(unknown).collect();
     if totals.is_empty() {
         return Ok(());
     }
     sqlx::query(TOTALLED)
         .bind(run_id)
+        .bind(totals.iter().map(|total| total.0).collect::<Vec<_>>())
         .bind(
             totals
                 .iter()
-                .map(|total| total.account_type.name())
+                .map(|total| total.1.clone())
                 .collect::<Vec<_>>(),
         )
-        .bind(
-            totals
-                .iter()
-                .map(|total| total.currency.clone())
-                .collect::<Vec<_>>(),
-        )
-        .bind(totals.iter().map(|total| total.total).collect::<Vec<_>>())
-        .bind(totals.iter().map(|total| total.lines).collect::<Vec<_>>())
-        .bind(
-            totals
-                .iter()
-                .map(|total| total.open_items)
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            totals
-                .iter()
-                .map(|total| total.oldest_item_age_seconds)
-                .collect::<Vec<_>>(),
-        )
+        .bind(totals.iter().map(|total| total.2).collect::<Vec<_>>())
+        .bind(totals.iter().map(|total| total.3).collect::<Vec<_>>())
+        .bind(totals.iter().map(|total| total.4).collect::<Vec<_>>())
+        .bind(totals.iter().map(|total| total.5).collect::<Vec<_>>())
         .execute(&mut *connection)
         .await?;
     Ok(())
@@ -883,9 +1012,10 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn recount(&self, every: Duration) -> Result<(), StoreFailed> {
-        if let Some((ledger, ended_at)) = self.latest_ledger().await? {
+        if let Some((ledger, findings, ended_at)) = self.latest_ledger().await? {
             self.ledger
                 .reconciled(ledger.reconciliation(), ended_at.into());
+            self.metrics.found(&findings);
         }
         let state = sqlx::query_as::<_, StateRow>(STATE)
             .bind(seconds(every))
