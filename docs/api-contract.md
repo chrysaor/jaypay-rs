@@ -2786,7 +2786,11 @@ Response body: `object`
 
 **Every answer with a payment**
 
-Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `confirmation`, `sweepAttempts`, `requestedAt` and `approvedAt`, in that order. `sweepAttempts` is how many times the sweep tried to confirm the debit. `confirmation` says how far the confirmation of a `REQUESTED` payment got and is null for any other status: `CONFIRMING` before the first sweep, `RETRYING` while the sweep tries it again, and `IN_REVIEW` once the sweep gave up and the payment waits on the Reviews page for a staff member, see [Payment](flow-states.md#payment). `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again. It also checks that a change without a reason is refused, that the merchant answers why it is switched off, and that staff reads who changed its terms and the merchant reads the same history without the names. It also issues an API key as the merchant on the customer site, opens a checkout session with the key through the gateway and is refused without one, approves it as the member, reads it as `PAID` with the key, lists the key on the admin console, where an operator revokes it with a reason and a viewer is refused, and is refused with the key once it is revoked.
+Every answer with a payment carries `paymentId`, `publicId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `confirmation`, `sweepAttempts`, `requestedAt` and `approvedAt`, in that order. `sweepAttempts` is how many times the sweep tried to confirm the debit. `confirmation` says how far the confirmation of a `REQUESTED` payment got and is null for any other status: `CONFIRMING` before the first sweep, `RETRYING` while the sweep tries it again, and `IN_REVIEW` once the sweep gave up and the payment waits on the Reviews page for a staff member, see [Payment](flow-states.md#payment). `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again. It also checks that a change without a reason is refused, that the merchant answers why it is switched off, and that staff reads who changed its terms and the merchant reads the same history without the names. It also issues an API key as the merchant on the customer site, opens a checkout session with the key through the gateway and is refused without one, approves it as the member, reads it as `PAID` with the key, lists the key on the admin console, where an operator revokes it with a reason and a viewer is refused, and is refused with the key once it is revoked.
+
+**Public ids**
+
+A payment, a refund and a payout made from release 0.20.0 on have a public id, the id meant for the outside, decision [0144](decisions/0144-a-resource-seen-outside-gets-a-uuid-v7-public-id-and-keeps-its-bigint-key-inside.md). It is a UUID v7 that payment-service makes when it stores the row, written as a prefix and 32 lowercase hex digits: `pay_` for a payment, `rfd_` for a refund and `po_` for a payout. Every answer with a payment, a refund or a payout carries it as `publicId`, right behind `paymentId`, `refundId` or `payoutId`: the answers with a payment above, the payments, the refunds and the payouts of a merchant, the reviews, the unpaid payments, and the payouts and refunds of the settlement site. `publicId` is null for a row made before that release, and a client must not rely on it until a later release promises it for every row, see [#557](https://github.com/chrysaor/jaypay-rs/issues/557). An issued public id never changes: a request sent again under the same `requestId` or `Idempotency-Key` answers the one its first request got. The numeric ids stay as they are: the paths, the `before` and `after` marks of the pages, the references from one resource to another such as the `paymentId` of a refund and the webhooks still carry them and no public id. The CSV exports of the payouts, the refunds and the unpaid payments of the settlement site have the column `publicId` as their last column, so a reader that takes the columns by position still reads the earlier ones where they were. No request takes a public id yet.
 
 **API keys and checkout sessions**
 
@@ -2825,10 +2829,10 @@ A merchant checks its own sales and payouts: the payments it received, the sum o
 
 - Who reads. `GET /merchants/{merchantId}/payments`, `.../payments/summary`, `.../statistics`, `.../payouts`, `.../changes`, `.../api-key-changes` and `GET /merchants/{merchantId}` read the request in this order. A request of the customer site, with `X-JayPay-Customer-Site`, reads only the merchant whose member number is `X-JayPay-Member-Id`, and any other answers 403 `NOT_YOUR_MEMBERSHIP`. A request of the admin console, with `X-JayPay-Staff`, reads any merchant, and its `Authorization` header, which holds the staff token, is not read as an API key. Any other request with an `Authorization` header must carry an API key that is not revoked, and answers 401 `INVALID_API_KEY` otherwise, as the checkout sessions do, and 403 `NOT_YOUR_MERCHANT` with the key of another merchant. A request with none of the three reads any merchant, as the other endpoints of the service trust the network. A `merchantId` that is not a member number answers 400 `INVALID_MERCHANT_ID`.
 - The gateway routes the reads, the statistics, the statement, the refunds, the refund controls, the webhook endpoints and deliveries and the API keys of a merchant on the customer site for the signed-in member, for the merchant console of the customer site, and the five lists on the admin console for every staff role. Hiding a route is not the check: each of them answers 403 `NOT_YOUR_MEMBERSHIP` to a member of the customer site that names another merchant, and 404 `PAYMENT_NOT_FOUND` for a payment of another merchant. The admin console routes no registration and no rotation of a webhook endpoint, so a signing secret leaves only to the merchant, and no creation of an API key, see decision [0078](decisions/archive/0051-0100/0078-the-merchant-console-reads-its-statistics-from-the-query-of-its-summary.md). The gateway carries an API key only to the two endpoints of the checkout sessions, see [gateway](services.md#gateway).
-- `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `confirmation` and `sweepAttempts`, as in every answer with a payment, `unpaidReason`, `requestedAt`, `approvedAt`, `refundedAmount`, what its refunds took, refused ones left out, and `refundableAmount`, what is left of a `PAID` payment whose payout has not started and 0 otherwise. `orderId` is `payment.order_id`, the order of the checkout session the payment took, and null for a payment of `POST /payment/request`, see The order of a payment above. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, which the index `payment_of_order` answers, and by `from` and `to`.
+- `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `publicId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `confirmation` and `sweepAttempts`, as in every answer with a payment, `unpaidReason`, `requestedAt`, `approvedAt`, `refundedAmount`, what its refunds took, refused ones left out, and `refundableAmount`, what is left of a `PAID` payment whose payout has not started and 0 otherwise. `orderId` is `payment.order_id`, the order of the checkout session the payment took, and null for a payment of `POST /payment/request`, see The order of a payment above. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, which the index `payment_of_order` answers, and by `from` and `to`.
 - `GET /merchants/{merchantId}/payments/summary` sums the `PAID` and `SETTLED` payments of a period: `count`, `sales`, the sum of the amounts, `fees`, `paidOut`, the payouts of the `SETTLED` ones, and `notPaidOut`, the payouts of the `PAID` ones, and `refunds`, the amounts refunded, with `merchantId`, `from` and `to`. `fees`, `paidOut` and `notPaidOut` are what is left after the refunds. Each payment stores its fee and its payout and the two add up to its amount, so `sales - refunds` is `paidOut + fees + notPaidOut`, and the sums are those of the same period of the list. A merchant without payments answers zeros. It also answers `grossFees`, the fees before the refunds, `payments`, every payment of the period whatever its status, `failed`, the `FAILED` ones, `waitingForPayout`, the `PAID` ones, `timedPayouts`, the `SETTLED` ones that hold both `approvedAt` and `settledAt`, and `secondsToPayout`, the sum of their whole seconds from approval to payout, so the average time to a payout is `secondsToPayout / timedPayouts`.
 - `GET /merchants/{merchantId}/statistics?from=...&to=...&unit=...&timeZone=...` answers the figures of the summary for each `DAY`, `WEEK` or `MONTH` of a period, as `buckets`, each with `start` and the figures, and `total`, the summary of the whole period. Both come from one SQL fragment of payment-service, the one the summary runs, so the buckets add up to `total` and `total` is the summary of the same `from` and `to`. A bucket starts at midnight in `timeZone`, an IANA name that PostgreSQL knows, `UTC` when it is not sent, a week on Monday, and a month on its first day, and `start` is that instant in UTC. The first and the last bucket can hold part of a day, a week or a month, as the period cuts them, and a bucket without payments is left out. `from` and `to` are required and at most 366 days apart, or 400 `STATISTICS_PERIOD_REQUIRED` or `STATISTICS_PERIOD_TOO_LONG`. Another `unit`, or one sent twice, answers 400 `STATISTICS_UNIT_UNKNOWN`, and a zone PostgreSQL does not know 400 `TIME_ZONE_UNKNOWN`. It answers the callers of the summary.
-- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED`, `PAYOUT_PROCESSING`, `PAYOUT_NEEDS_REVIEW`, `PAYOUT_NOT_SENT` or `PAYOUT_REFUSED` and null once its money moved, `refusalCode`, the code the bank gave for a refusal and null otherwise, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
+- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `publicId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED`, `PAYOUT_PROCESSING`, `PAYOUT_NEEDS_REVIEW`, `PAYOUT_NOT_SENT` or `PAYOUT_REFUSED` and null once its money moved, `refusalCode`, the code the bank gave for a refusal and null otherwise, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
 - A list takes `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and answers `nextBefore`, null on the last page, so a row that arrives while the merchant pages does not move the rows of the pages after it. Another `size` or `before`, or one sent twice, answers 400 `INVALID_PAGE`. `from` and `to` are RFC 3339 instants compared with `requestedAt`, `from` included and `to` not, and either may be left out. A period that ends before it starts or a time that does not parse answers 400 `INVALID_PERIOD`.
 - `GET /merchants/{merchantId}` answers `merchantStatus`, `SUSPENDED` while the merchant is switched off, and since when and why in `suspendedAt`, `suspensionReasonCode` and `suspensionReason`.
 - `GET /merchants/{merchantId}/changes` lists the changes of the fee rate and the status of the merchant newest first by `changeId`, each with `changeId`, `term`, `FEE_RATE` or `STATUS`, `valueBefore`, null for the first value, `valueAfter`, `reasonCode`, `reason`, `reference`, `changedBy`, `STAFF` or `SYSTEM`, `staff` and `changedAt`. `staff` names the staff member only to a request of the admin console, with `X-JayPay-Staff` and without `X-JayPay-Customer-Site`, and is null for the merchant. It reads the request as the other reads do, pages with `size` and `before`, and answers 404 `MERCHANT_NOT_FOUND` for a member without a record. The admin console shows it under the terms of the merchant. Decision [0066](decisions/archive/0051-0100/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md).
@@ -3027,6 +3031,7 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].publicId` | `string` |
 | `payments[].refundableAmount` | `int64` |
 | `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
@@ -3099,6 +3104,7 @@ Response body: `object`
 | `payouts[].payments[].paymentId` | `int64` |
 | `payouts[].payoutId` | `int64` |
 | `payouts[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `payouts[].publicId` | `string` |
 | `payouts[].refusalCode` | `string` |
 | `payouts[].requestId` | `string` |
 | `payouts[].requestedAt` | `instant` |
@@ -3192,6 +3198,7 @@ Response body: `object`
 | `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
+| `refunds[].publicId` | `string` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
@@ -3428,6 +3435,7 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].publicId` | `string` |
 | `payments[].requestId` | `string` |
 | `payments[].requestMembershipId` | `string` |
 | `payments[].requestPrice` | `int64` |
@@ -3465,6 +3473,7 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].publicId` | `string` |
 | `payments[].requestId` | `string` |
 | `payments[].requestMembershipId` | `string` |
 | `payments[].requestPrice` | `int64` |
@@ -3474,7 +3483,7 @@ Response body: `object`
 
 ### GET `/payment/reviews`
 
-`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`. `lastError` says that the debit is not confirmed, or, when the last action of a staff member on the payment is a close, that the close did not finish.
+`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `publicId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`. `lastError` says that the debit is not confirmed, or, when the last action of a staff member on the payment is a close, that the close did not finish.
 
 It pages as every queue of work does, by `requestedAt` and then `paymentId`, the oldest first so the payment that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last payment. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the payments of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of every payment, the answer before paging, until the next release removes it ([#629](https://github.com/chrysaor/jaypay-rs/issues/629)).
 
@@ -3499,6 +3508,7 @@ Response body: `object`
 | `reviews[].franchiseId` | `string` |
 | `reviews[].lastError` | `string` |
 | `reviews[].paymentId` | `int64` |
+| `reviews[].publicId` | `string` |
 | `reviews[].requestId` | `string` |
 | `reviews[].requestMembershipId` | `string` |
 | `reviews[].requestedAt` | `instant` |
@@ -3535,6 +3545,7 @@ Response body: `object`
 | `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
+| `refunds[].publicId` | `string` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
@@ -3837,6 +3848,7 @@ Response body: `object`
 | `payouts[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payouts[].payoutId` | `int64` |
 | `payouts[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `payouts[].publicId` | `string` |
 | `payouts[].refusalCode` | `string` |
 | `payouts[].refusalMessage` | `string` |
 | `payouts[].requestId` | `string` |
@@ -3855,7 +3867,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`payoutId`, `requestId`, `paymentId`, `attempt`, `merchantId`, `amount`, `bankName`, `bankAccountLast4`, `payoutStatus`, `refusalCode`, `refusalMessage`, `paymentStatus`, `lastAttempt`, `requestedAt`, `answeredAt`, `acknowledgedAt`, `outcome`, `waitingSeconds`
+`payoutId`, `requestId`, `paymentId`, `attempt`, `merchantId`, `amount`, `bankName`, `bankAccountLast4`, `payoutStatus`, `refusalCode`, `refusalMessage`, `paymentStatus`, `lastAttempt`, `requestedAt`, `answeredAt`, `acknowledgedAt`, `outcome`, `waitingSeconds`, `publicId`
 
 ### GET `/settlement/refunds`
 
@@ -3888,6 +3900,7 @@ Response body: `object`
 | `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
+| `refunds[].publicId` | `string` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
@@ -3909,7 +3922,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`refundId`, `paymentId`, `merchantId`, `payerId`, `amount`, `feeBack`, `merchantShare`, `reason`, `memo`, `requesterKind`, `requester`, `reference`, `refundStatus`, `refusalReason`, `approvalReason`, `afterPayout`, `ledgerEntryKey`, `requestedAt`, `concludedAt`, `ledgerDefectAt`
+`refundId`, `paymentId`, `merchantId`, `payerId`, `amount`, `feeBack`, `merchantShare`, `reason`, `memo`, `requesterKind`, `requester`, `reference`, `refundStatus`, `refusalReason`, `approvalReason`, `afterPayout`, `ledgerEntryKey`, `requestedAt`, `concludedAt`, `ledgerDefectAt`, `publicId`
 
 ### GET `/settlement/unpaid-payments`
 
@@ -3940,6 +3953,7 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].payoutId` | `int64` |
 | `payments[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `payments[].publicId` | `string` |
 | `payments[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `payments[].requestId` | `string` |
 | `payments[].waitingSeconds` | `int64` |
@@ -3957,7 +3971,7 @@ Request body: none
 
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
-`paymentId`, `requestId`, `franchiseId`, `amount`, `reason`, `paidAt`, `waitingSeconds`, `payoutId`, `payoutStatus`
+`paymentId`, `requestId`, `franchiseId`, `amount`, `reason`, `paidAt`, `waitingSeconds`, `payoutId`, `payoutStatus`, `publicId`
 
 ### GET `/settlement/webhook-deliveries`
 
@@ -4245,6 +4259,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payout` | `int64` |
+| `publicId` | `string` |
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `int64` |
@@ -4276,6 +4291,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payout` | `int64` |
+| `publicId` | `string` |
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `int64` |
@@ -4306,6 +4322,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payout` | `int64` |
+| `publicId` | `string` |
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `int64` |
@@ -4341,6 +4358,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
+| `publicId` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
@@ -4617,6 +4635,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4650,6 +4669,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4683,6 +4703,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4716,6 +4737,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4749,6 +4771,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4782,6 +4805,7 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
 | `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `publicId` | `string` |
 | `refusalCode` | `string` |
 | `refusalMessage` | `string` |
 | `requestId` | `string` |
@@ -4810,6 +4834,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payout` | `int64` |
+| `publicId` | `string` |
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `int64` |
@@ -4843,6 +4868,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
+| `publicId` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
@@ -4879,6 +4905,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
+| `publicId` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
@@ -4915,6 +4942,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
+| `publicId` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
@@ -4951,6 +4979,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
+| `publicId` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |

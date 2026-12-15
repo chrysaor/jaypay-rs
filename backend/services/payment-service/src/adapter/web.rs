@@ -353,6 +353,7 @@ fn instant(at: &OffsetDateTime) -> String {
 #[serde(rename_all = "camelCase")]
 struct PaymentDetail<'a> {
     payment_id: i64,
+    public_id: Option<String>,
     request_id: &'a str,
     request_membership_id: &'a str,
     franchise_id: &'a str,
@@ -387,6 +388,7 @@ impl<'a> PaymentDetail<'a> {
     fn of(payment: &'a Payment, review_after_attempts: i32) -> Self {
         Self {
             payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
             request_id: payment.request.request_id.as_str(),
             request_membership_id: payment.request.payer.as_str(),
             franchise_id: payment.request.merchant.as_str(),
@@ -1027,6 +1029,7 @@ async fn payable<S: PaymentUseCases>(
 #[serde(rename_all = "camelCase")]
 struct ReviewDetail<'a> {
     payment_id: i64,
+    public_id: Option<String>,
     request_id: &'a str,
     request_membership_id: &'a str,
     franchise_id: &'a str,
@@ -1043,6 +1046,7 @@ impl<'a> From<&'a Swept> for ReviewDetail<'a> {
         let payment = &swept.payment;
         Self {
             payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
             request_id: payment.request.request_id.as_str(),
             request_membership_id: payment.request.payer.as_str(),
             franchise_id: payment.request.merchant.as_str(),
@@ -1204,6 +1208,7 @@ fn review_reason(sent: &ReasonSent, headers: &HeaderMap) -> Result<Reason, Box<R
 #[serde(rename_all = "camelCase")]
 struct UnpaidDetail<'a> {
     payment_id: i64,
+    public_id: Option<String>,
     request_id: &'a str,
     franchise_id: &'a str,
     amount: i64,
@@ -1219,6 +1224,7 @@ impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
         let payment = &unpaid.payment;
         Self {
             payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
             request_id: payment.request.request_id.as_str(),
             franchise_id: payment.request.merchant.as_str(),
             amount: payment.payout_due(),
@@ -1320,6 +1326,7 @@ async fn unpaid<S: PaymentUseCases>(
 #[serde(rename_all = "camelCase")]
 struct PayoutDetail<'a> {
     payout_id: i64,
+    public_id: Option<String>,
     request_id: String,
     payment_id: i64,
     attempt: i32,
@@ -1343,6 +1350,7 @@ impl<'a> From<&'a Payout> for PayoutDetail<'a> {
     fn from(payout: &'a Payout) -> Self {
         Self {
             payout_id: payout.id,
+            public_id: payout.public_id.map(|id| id.to_string()),
             request_id: payout.attempt.request_id(),
             payment_id: payout.attempt.payment_id,
             attempt: payout.attempt.attempt,
@@ -2270,6 +2278,7 @@ impl Asked {
 #[serde(rename_all = "camelCase")]
 struct ReceivedDetail<'a> {
     payment_id: i64,
+    public_id: Option<String>,
     request_id: &'a str,
     order_id: Option<&'a str>,
     amount: i64,
@@ -2291,6 +2300,7 @@ impl<'a> ReceivedDetail<'a> {
         let payment = &received.payment;
         Self {
             payment_id: payment.id,
+            public_id: payment.public_id.map(|id| id.to_string()),
             request_id: payment.request.request_id.as_str(),
             order_id: payment.order_id.as_ref().map(OrderId::as_str),
             amount: payment.request.price.amount(),
@@ -2406,6 +2416,7 @@ struct CoveredPayment {
 #[serde(rename_all = "camelCase")]
 struct PaidOutDetail<'a> {
     payout_id: i64,
+    public_id: Option<String>,
     request_id: &'a str,
     amount: i64,
     bank_name: &'a str,
@@ -2422,6 +2433,7 @@ impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
     fn from(payout: &'a MerchantPayout) -> Self {
         Self {
             payout_id: payout.id,
+            public_id: payout.public_id.map(|id| id.to_string()),
             request_id: &payout.request_id,
             amount: payout.amount,
             bank_name: &payout.account.bank_name,
@@ -2970,6 +2982,7 @@ const PAYMENT_NOT_FOUND: Answer = Answer {
 #[serde(rename_all = "camelCase")]
 struct RefundDetail<'a> {
     refund_id: i64,
+    public_id: Option<String>,
     payment_id: i64,
     merchant_id: &'a str,
     payer_id: &'a str,
@@ -3028,6 +3041,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
     fn from(refund: &'a Refund) -> Self {
         Self {
             refund_id: refund.id,
+            public_id: refund.public_id.map(|id| id.to_string()),
             payment_id: refund.payment_id,
             merchant_id: refund.merchant.as_str(),
             payer_id: refund.payer.as_str(),

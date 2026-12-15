@@ -13,6 +13,8 @@ const TIMES: [&str; 5] = [
     "timestamp",
 ];
 const A_TIME: &str = "{time}";
+const PUBLIC_ID: &str = "publicId";
+const A_PUBLIC_ID: &str = "{public id}";
 
 struct Ask {
     method: Method,
@@ -58,6 +60,9 @@ fn without_what_changes(value: &mut Value) {
                 if let Some(time) = fields.get_mut(name).filter(|time| time.is_string()) {
                     *time = Value::String(A_TIME.into());
                 }
+            }
+            if let Some(public_id) = fields.get_mut(PUBLIC_ID).filter(|id| id.is_string()) {
+                *public_id = Value::String(A_PUBLIC_ID.into());
             }
             fields.values_mut().for_each(without_what_changes);
         }

@@ -69,6 +69,7 @@ const PAYOUTS: Export = Export {
         "acknowledgedAt",
         "outcome",
         "waitingSeconds",
+        "publicId",
     ],
 };
 
@@ -85,6 +86,7 @@ const UNPAID_PAYMENTS: Export = Export {
         "waitingSeconds",
         "payoutId",
         "payoutStatus",
+        "publicId",
     ],
 };
 
@@ -187,6 +189,7 @@ const REFUNDS: Export = Export {
         "concludedAt",
         "ledgerDefectAt",
         "orderId",
+        "publicId",
     ],
 };
 

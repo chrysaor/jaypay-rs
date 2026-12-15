@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use jaypay_common::{approval_book::carried_out_in, database::Database, metrics::Gauge};
+use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use time::OffsetDateTime;
 use tracing::error;
@@ -102,7 +103,7 @@ fn sales_of(row: &PgRow) -> Result<Sales, StoreFailed> {
 
 macro_rules! columns {
     () => {
-        "payment_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
+        "payment_id, public_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
          refunded_fee, refund_count, payout_owed, payout_offset, order_id"
     };
@@ -230,7 +231,7 @@ macro_rules! payable_where {
 
 macro_rules! refund_columns {
     () => {
-        "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
+        "refund_id, refund.public_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
          sweep_attempts, after_payout, reference, approval_reason, ledger_defect_at, \
@@ -259,7 +260,7 @@ macro_rules! stop_columns {
 macro_rules! select_payouts_where {
     ($condition:literal) => {
         concat!(
-            "SELECT payout.payout_id, payout.merchant_id, payout.amount, payout.bank_name, \
+            "SELECT payout.payout_id, payout.public_id, payout.merchant_id, payout.amount, payout.bank_name, \
              payout.bank_account_number, payout.payout_status, payout.requested_at, payout.answered_at, \
              payout.refusal_code, payout.refusal_message, payout.acknowledged_at, \
              payout_payment.payment_id, payout_payment.attempt, payment.payment_status, \
@@ -567,6 +568,7 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
     let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
     Ok(Payment {
         id: whole("payment_id")?,
+        public_id: row.try_get("public_id").map_err(failed)?,
         request: NewPayment {
             request_id: RequestId::parse(&text("request_id")?)
                 .ok_or_else(|| unreadable("request_id"))?,
@@ -617,6 +619,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         .transpose()?;
     Ok(Refund {
         id: whole("refund_id")?,
+        public_id: row.try_get("public_id").map_err(failed)?,
         payment_id: whole("payment_id")?,
         merchant: member(row, "merchant_id")?,
         payer: member(row, "payer_id")?,
@@ -805,6 +808,7 @@ fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
     let attempts: Vec<i32> = row.try_get("attempts").map_err(failed)?;
     Ok(MerchantPayout {
         id: row.try_get("payout_id").map_err(failed)?,
+        public_id: row.try_get("public_id").map_err(failed)?,
         request_id: row.try_get("request_id").map_err(failed)?,
         amount: row.try_get("amount").map_err(failed)?,
         account: BankAccount {
@@ -823,6 +827,7 @@ fn payout(row: &PgRow) -> Result<Payout, StoreFailed> {
     let payment_status: String = row.try_get("payment_status").map_err(failed)?;
     Ok(Payout {
         id: row.try_get("payout_id").map_err(failed)?,
+        public_id: row.try_get("public_id").map_err(failed)?,
         attempt: PayoutAttempt {
             payment_id: row.try_get("payment_id").map_err(failed)?,
             attempt: row.try_get("attempt").map_err(failed)?,
@@ -1432,8 +1437,8 @@ impl Payments for PgStore {
         let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-                 fee_rate_basis_points, fee, payout, payment_status, requested_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now()) \
+                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8) \
                  ON CONFLICT DO NOTHING",
             )
             .bind(request.request_id.as_str())
@@ -1442,7 +1447,8 @@ impl Payments for PgStore {
             .bind(request.price.amount())
             .bind(fee_rate.basis_points())
             .bind(charge.fee)
-            .bind(charge.payout),
+            .bind(charge.payout)
+            .bind(PaymentPublicId::generate()),
         )
         .await?;
         let payment = self
@@ -2045,8 +2051,8 @@ impl Payouts for PgStore {
                      WHERE payout_payment.payment_id = $6 \
                      ORDER BY payout_payment.attempt DESC LIMIT 1), \
                  claimed AS ( \
-                     INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at) \
-                     SELECT $1, $2, $3, $4, $5, 'UNCONFIRMED', now() \
+                     INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, public_id) \
+                     SELECT $1, $2, $3, $4, $5, 'UNCONFIRMED', now(), $9 \
                      WHERE coalesce((SELECT attempt FROM previous), 0) = $7 - 1 \
                        AND coalesce((SELECT payout_status = ANY($8) FROM previous), true) \
                        AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
@@ -2064,7 +2070,8 @@ impl Payouts for PgStore {
             .bind(&attempt.account.account_number)
             .bind(attempt.payment_id)
             .bind(attempt.attempt)
-            .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT)),
+            .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT))
+            .bind(PayoutPublicId::generate()),
         )
         .await?;
         let (last, status) = self
@@ -2230,7 +2237,7 @@ impl Payouts for PgStore {
     ) -> Result<Vec<MerchantPayout>, StoreFailed> {
         self.rows(
             sqlx::query(
-                "SELECT payout_id, request_id, amount, bank_name, bank_account_number, payout_status, \
+                "SELECT payout_id, public_id, request_id, amount, bank_name, bank_account_number, payout_status, \
                  refusal_code, requested_at, answered_at, \
                  ARRAY(SELECT payout_payment.payment_id FROM payout_payment \
                        WHERE payout_payment.payout_id = payout.payout_id \
@@ -2336,8 +2343,8 @@ impl Payouts for PgStore {
             ..previous
         };
         let Some(new_payout) = sqlx::query_scalar::<_, i64>(
-            "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at) \
-             VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now()) \
+            "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, public_id) \
+             VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now(), $6) \
              ON CONFLICT (request_id) DO NOTHING RETURNING payout_id",
         )
         .bind(next.request_id())
@@ -2345,6 +2352,7 @@ impl Payouts for PgStore {
         .bind(refused.try_get::<i64, _>("amount").map_err(failed)?)
         .bind(&next.account.bank_name)
         .bind(&next.account.account_number)
+        .bind(PayoutPublicId::generate())
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?
@@ -3136,9 +3144,9 @@ impl Refunds for PgStore {
             "INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
              expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
              requester, refund_status, refusal_reason, requested_at, concluded_at, last_tried_at, after_payout, \
-             reference, approval_reason) \
+             reference, approval_reason, public_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), \
-             CASE WHEN $14 = 'REFUSED' THEN now() END, now(), $16, $17, $18) \
+             CASE WHEN $14 = 'REFUSED' THEN now() END, now(), $16, $17, $18, $19) \
              ON CONFLICT (merchant_id, idempotency_key) DO NOTHING RETURNING ",
             refund_columns!()
         ))
@@ -3160,6 +3168,7 @@ impl Refunds for PgStore {
         .bind(after_payout)
         .bind(&asked.reference)
         .bind(approval_reason.map(ApprovalReason::as_str))
+        .bind(RefundPublicId::generate())
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;

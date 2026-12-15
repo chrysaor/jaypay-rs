@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
@@ -610,6 +611,7 @@ pub fn unpaid_by_reason(unpaid: &[UnpaidPayment], now: OffsetDateTime) -> Vec<Un
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payout {
     pub id: i64,
+    pub public_id: Option<PayoutPublicId>,
     pub attempt: PayoutAttempt,
     pub merchant: MembershipId,
     pub amount: i64,
@@ -796,6 +798,7 @@ pub struct Statistics {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MerchantPayout {
     pub id: i64,
+    pub public_id: Option<PayoutPublicId>,
     pub request_id: String,
     pub amount: i64,
     pub account: BankAccount,
@@ -869,6 +872,7 @@ pub const CLOSE_NOT_FINISHED: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     pub id: i64,
+    pub public_id: Option<PaymentPublicId>,
     pub request: NewPayment,
     pub fee_rate: FeeRate,
     pub charge: Charge,
@@ -1424,6 +1428,7 @@ impl AskedRefund {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refund {
     pub id: i64,
+    pub public_id: Option<RefundPublicId>,
     pub payment_id: i64,
     pub merchant: MembershipId,
     pub payer: MembershipId,
@@ -2767,6 +2772,7 @@ mod tests {
     fn taken(session: &CheckoutSession, status: PaymentStatus) -> Payment {
         Payment {
             id: 1,
+            public_id: None,
             request: session.payment_by(MembershipId::parse("7").unwrap()),
             fee_rate: FeeRate::new(300).unwrap(),
             charge: Charge {
@@ -3330,6 +3336,7 @@ mod tests {
     fn paid_for(price: i64, fee: i64, refunded: Refunded) -> Payment {
         Payment {
             id: 1,
+            public_id: None,
             request: NewPayment {
                 request_id: RequestId::parse("r").unwrap(),
                 payer: MembershipId::parse("7").unwrap(),
