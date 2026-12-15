@@ -115,7 +115,10 @@ impl OldTopUps {
         let mut after: Option<String> = None;
         loop {
             let read = self.source.after(member, after.as_deref()).await?;
-            round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
+            if read.money_service_starts_top_ups && !round.money_service_starts_top_ups {
+                self.open_again().await?;
+                round.money_service_starts_top_ups = true;
+            }
             for old in &read.top_ups {
                 self.keep(old).await?;
                 round.copied += 1;

@@ -2526,6 +2526,65 @@ async fn a_round_that_read_before_another_instance_saw_money_service_start_top_u
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_round_that_read_before_a_later_round_saw_money_service_start_top_ups_does_not_finish_the_copy()
+ {
+    let stack = Stack::start().await;
+    let (read, page_read) = oneshot::channel();
+    let (send_on, sent_on) = oneshot::channel();
+    stack
+        .world
+        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
+    let copy = stack.old_top_ups();
+    let earlier = tokio::spawn(async move { copy.round().await.unwrap() });
+    page_read.await.unwrap();
+
+    stack
+        .world
+        .with(|script| script.money_service_starts_top_ups = true);
+    let later = stack.copy_round().await;
+    assert!(later.money_service_starts_top_ups, "{later:?}");
+    send_on.send(()).unwrap();
+    let earlier = earlier.await.unwrap();
+
+    assert!(
+        !earlier.money_service_starts_top_ups,
+        "the earlier round read its page before money-service started top-ups: {earlier:?}"
+    );
+    assert!(
+        !stack.old_top_ups().copied().await.unwrap(),
+        "a later round saw money-service start top-ups before the earlier round ended"
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_saw_money_service_start_top_ups_keeps_a_round_that_read_before_from_finishing_the_copy()
+ {
+    let stack = Stack::start().await;
+    let (read, page_read) = oneshot::channel();
+    let (send_on, sent_on) = oneshot::channel();
+    stack
+        .world
+        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
+    let copy = stack.old_top_ups();
+    let round = tokio::spawn(async move { copy.round().await.unwrap() });
+    page_read.await.unwrap();
+
+    stack
+        .world
+        .with(|script| script.money_service_starts_top_ups = true);
+    listed(&stack.route, &new_member(), "").await;
+    send_on.send(()).unwrap();
+    round.await.unwrap();
+
+    assert!(
+        !stack.old_top_ups().copied().await.unwrap(),
+        "a list saw money-service start top-ups before the round ended"
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_old_top_up_no_review_of_money_service_holds_does_not_keep_the_copy_open() {
     let stack = Stack::start().await;
     let member = new_member();
