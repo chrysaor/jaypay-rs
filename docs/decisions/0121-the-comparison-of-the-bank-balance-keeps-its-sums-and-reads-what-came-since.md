@@ -44,3 +44,4 @@ When the ledger has a read model, [#218](https://github.com/chrysaor/jaypay-rs/i
 - [#457](https://github.com/chrysaor/jaypay-rs/issues/457)
 - [#450](https://github.com/chrysaor/jaypay-rs/issues/450)
 - [#458](https://github.com/chrysaor/jaypay-rs/issues/458)
+- Decision [0162](0162-the-comparison-of-the-bank-balance-keeps-a-checkpoint-by-transaction-id-and-a-second-query-verifies-it.md) replaces `summed_until` and its 2 days with a checkpoint by transaction id, once the steps of [#679](https://github.com/chrysaor/jaypay-rs/issues/679) are merged
