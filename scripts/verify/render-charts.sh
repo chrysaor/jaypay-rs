@@ -2,6 +2,7 @@
 set -eu
 
 out=$1
+repository=$2
 
 messages=$(mktemp)
 render() {
@@ -37,6 +38,20 @@ for env_dir in deploy/envs/*; do
     chart=${group##*/}
     name=${workload##*/}
     render "${name%.yaml}" "deploy/charts/$chart" "$out/$env/$name" -f "$env_dir/$chart.yaml" -f "$workload"
+  done
+done
+
+for env_dir in "$repository"/*; do
+  env=${env_dir##*/}
+  namespace=$(sed -n 's/^namespace: *//p' "deploy/envs/$env/gitops.yaml" 2>/dev/null)
+  [ -n "$namespace" ] || { echo "render-charts: deploy/envs/$env/gitops.yaml sets no namespace" >&2; exit 1; }
+  for workload in "$env_dir"/*/*.yaml; do
+    [ -e "$workload" ] || continue
+    mkdir -p "$out/environment-repository-$env"
+    group=${workload%/*}
+    chart=${group##*/}
+    name=${workload##*/}
+    render "${name%.yaml}" "deploy/charts/$chart" "$out/environment-repository-$env/$name" -f "$env_dir/$chart.yaml" -f "$workload"
   done
 done
 

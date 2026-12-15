@@ -169,9 +169,10 @@ step_render() {
       "https://github.com/external-secrets/external-secrets/releases/download/$ESO_VERSION/external-secrets.yaml" "$out/external-secrets" &&
     pinned_chart kyverno "$KYVERNO_CHART_VERSION" "$KYVERNO_CHART_SHA256" \
       "https://kyverno.github.io/kyverno/kyverno-$KYVERNO_CHART_VERSION.tgz" "$out" kyverno &&
+    python3 scripts/verify/environment-repository-values.py . build/environment-repository &&
     scripts/verify/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
-      --entrypoint sh "$HELM_IMAGE" scripts/verify/render-charts.sh "$out" &&
+      --entrypoint sh "$HELM_IMAGE" scripts/verify/render-charts.sh "$out" build/environment-repository &&
     mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 

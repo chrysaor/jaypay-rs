@@ -11,7 +11,7 @@ JayPay는 실제 돈으로 운영하기에 안전하지 않습니다. 은행은 
 | PostgreSQL의 데이터 볼륨을 복사하지 않는다 | 볼륨과 함께 모든 행과 모든 계정을 잃습니다 | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | 발행됐지만 읽히지 않은 레코드가 Kafka 볼륨과 함께 사라진다 | 조회 모델에 빠진 것이 생기고 아무것도 알려 주지 않습니다 | [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | EKS가 NetworkPolicy를 적용하지 않는다 | pod가 정책이 금지한 서비스에 닿습니다. 서비스 토큰은 여전히 거절합니다 | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
-| API 서버가 규칙을 어긴 pod에 경고만 한다 | digest가 없는 이미지나 root 사용자가 시작됩니다 | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
+| 규칙을 어긴 pod의 거절이 AWS에서 아직 돌지 않았다 | 그 전까지는 digest가 없는 이미지나 root 사용자가 거기서 시작될 수 있습니다 | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service와 remittance-service가 부하에서 메모리 한도에 닿는다 | 재시작합니다 | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | 한 가맹점에 대한 결제가 그 잔액 행을 기다린다 | 초당 500건을 따라가지 못합니다 | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
 | 비교 작업이 실행할 때마다 테이블 전체를 읽는다 | 원장이 커질수록 느려지고, 한 번은 outbox를 멈췄습니다 | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |

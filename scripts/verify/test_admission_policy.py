@@ -133,6 +133,24 @@ class RenderedPoliciesTest(unittest.TestCase):
 
 
 class TypeCheckTest(unittest.TestCase):
+    def test_bindings_that_take_the_wanted_action_have_no_problem(self):
+        self.assertEqual([], admission_policy.action_problems("local", environment("local"), "Warn"))
+        self.assertEqual([], admission_policy.action_problems("dev", environment("dev", ("Deny", "Audit")), "Deny"))
+
+    def test_a_binding_that_refuses_where_it_should_warn_is_a_problem(self):
+        manifests = environment("local")
+        find(manifests, admission_policy.BINDING, "jaypay-local-memory-limit")["spec"]["validationActions"] = ["Deny", "Audit"]
+
+        self.assertEqual(["the binding jaypay-local-memory-limit has the actions ['Deny', 'Audit'], not Warn"],
+                         admission_policy.action_problems("local", manifests, "Warn"))
+
+    def test_bindings_that_warn_where_they_should_refuse_are_a_problem(self):
+        self.assertEqual([f"the binding jaypay-dev-{rule} has the actions ['Warn', 'Audit'], not Deny" for rule in admission_policy.RULES],
+                         admission_policy.action_problems("dev", environment("dev"), "Deny"))
+
+    def test_audit_alone_neither_warns_nor_refuses(self):
+        self.assertEqual(3, len(admission_policy.action_problems("local", environment("local", ("Audit",)), "Warn")))
+
     def test_a_policy_the_api_server_checked_without_a_warning_has_no_problem(self):
         self.assertEqual([], admission_policy.type_check_problems({**policy("local", "non-root"), "status": {"typeChecking": {}}}))
         self.assertEqual([], admission_policy.type_check_problems(policy("local", "non-root")))
