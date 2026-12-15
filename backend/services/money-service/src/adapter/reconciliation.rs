@@ -6,7 +6,7 @@ use std::{
 use jaypay_common::database::Database;
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, postgres::PgPoolOptions};
 use time::OffsetDateTime;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     adapter::metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
@@ -49,6 +49,14 @@ UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at
   ended_at = clock_timestamp(), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8 \
 WHERE run_id = $1 AND outcome = 'RUNNING' AND clock_timestamp() <= deadline_at";
 
+const WITHIN_THE_DEADLINE: &str = "\
+SELECT set_config('statement_timeout', left_ms, true), set_config('idle_in_transaction_session_timeout', left_ms, true) \
+FROM (SELECT greatest(1, ceil(extract(epoch FROM deadline_at - clock_timestamp()) * 1000))::bigint::text AS left_ms \
+      FROM ledger_reconciliation_run WHERE run_id = $1) run";
+
+const PAST_ITS_DEADLINE: &str =
+    "SELECT clock_timestamp() > deadline_at FROM ledger_reconciliation_run WHERE run_id = $1";
+
 const ENDED_UNREAD: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = $2, result = 'INCOMPLETE', ended_at = clock_timestamp(), failure = $3 \
 WHERE run_id = $1 AND outcome = 'RUNNING'";
@@ -74,7 +82,7 @@ FROM ledger_reconciliation_run WHERE run_id = $1";
 const LATEST_COMPLETED: &str = "\
 SELECT run_id, ended_at, entries_counted, lines_counted, wallet_balances::bigint AS wallet_balances, \
   bank_claims::bigint AS bank_claims \
-FROM ledger_reconciliation_run WHERE outcome = 'COMPLETED' ORDER BY run_id DESC LIMIT 1";
+FROM ledger_reconciliation_run WHERE outcome = 'COMPLETED' ORDER BY read_at DESC, run_id DESC LIMIT 1";
 
 const STATE: &str = "\
 WITH since AS ( \
@@ -333,6 +341,14 @@ impl PgReconciliations {
             jaypay_common::database::noted(&not_rolled_back);
         }
         read
+    }
+
+    async fn past_its_deadline(&self, claim: &Claim) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(PAST_ITS_DEADLINE)
+            .bind(claim.run_id)
+            .fetch_one(&self.writes)
+            .await
+            .map_err(failed)
     }
 
     fn ended(&self, claim: &Claim, outcome: RunOutcome, result: ControlResult) -> Ended {
@@ -647,11 +663,47 @@ fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
+async fn keep_within_the_deadline(
+    transaction: &mut Transaction<'static, Postgres>,
+    claim: &Claim,
+    read: &Read,
+    result: ControlResult,
+    findings: &[Finding],
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(WITHIN_THE_DEADLINE)
+        .bind(claim.run_id)
+        .execute(&mut **transaction)
+        .await?;
+    keep_findings(transaction, claim.run_id, findings).await?;
+    keep_totals(transaction, claim.run_id, &read.ledger.totals).await?;
+    sqlx::query(WITHIN_THE_DEADLINE)
+        .bind(claim.run_id)
+        .execute(&mut **transaction)
+        .await?;
+    let completed = sqlx::query(COMPLETED)
+        .bind(claim.run_id)
+        .bind(result.name())
+        .bind(read.read_at)
+        .bind(read.snapshot_xmin)
+        .bind(read.ledger.entries)
+        .bind(read.ledger.lines())
+        .bind(read.ledger.wallet_balances)
+        .bind(read.ledger.bank_claims)
+        .execute(&mut **transaction)
+        .await?
+        .rows_affected();
+    Ok(completed == 1)
+}
+
+fn late() -> Unread {
+    Unread::TimedOut("The result of the run was not kept before its deadline".to_owned())
+}
+
 async fn keep_findings(
     connection: &mut PgConnection,
     run_id: i64,
     findings: &[Finding],
-) -> Result<(), StoreFailed> {
+) -> Result<(), sqlx::Error> {
     for finding in findings {
         sqlx::query(FOUND)
             .bind(run_id)
@@ -662,8 +714,7 @@ async fn keep_findings(
             .bind(finding.amount)
             .bind(&finding.sample)
             .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
+            .await?;
     }
     Ok(())
 }
@@ -672,7 +723,7 @@ async fn keep_totals(
     connection: &mut PgConnection,
     run_id: i64,
     totals: &[AccountTotal],
-) -> Result<(), StoreFailed> {
+) -> Result<(), sqlx::Error> {
     if totals.is_empty() {
         return Ok(());
     }
@@ -705,8 +756,7 @@ async fn keep_totals(
                 .collect::<Vec<_>>(),
         )
         .execute(&mut *connection)
-        .await
-        .map_err(failed)?;
+        .await?;
     Ok(())
 }
 
@@ -778,31 +828,35 @@ impl ReconciliationBooks for PgReconciliations {
         let findings = read.ledger.findings();
         let result = ControlResult::of(&findings, read.ledger.lines());
         let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let completed = sqlx::query(COMPLETED)
-            .bind(claim.run_id)
-            .bind(result.name())
-            .bind(read.read_at)
-            .bind(read.snapshot_xmin)
-            .bind(read.ledger.entries)
-            .bind(read.ledger.lines())
-            .bind(read.ledger.wallet_balances)
-            .bind(read.ledger.bank_claims)
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?
-            .rows_affected();
-        if completed == 1 {
-            keep_findings(&mut transaction, claim.run_id, &findings).await?;
-            keep_totals(&mut transaction, claim.run_id, &read.ledger.totals).await?;
-            transaction.commit().await.map_err(failed)?;
-            return Ok(self.ended(claim, RunOutcome::Completed, result));
+        let kept = keep_within_the_deadline(&mut transaction, claim, read, result, &findings).await;
+        let failure = match kept {
+            Ok(true) => match transaction.commit().await {
+                Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
+                Err(failure) => failure,
+            },
+            Ok(false) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                return self.not_read(claim, &late()).await;
+            }
+            Err(failure) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                failure
+            }
+        };
+        if !self.past_its_deadline(claim).await? {
+            return Err(failed(failure));
         }
-        transaction.rollback().await.map_err(failed)?;
-        self.not_read(
-            claim,
-            &Unread::TimedOut("The ledger was read after the deadline of the run".to_owned()),
-        )
-        .await
+        jaypay_common::database::noted(&failure);
+        warn!(
+            run_id = claim.run_id,
+            error = %failure,
+            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
+        );
+        self.not_read(claim, &late()).await
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {

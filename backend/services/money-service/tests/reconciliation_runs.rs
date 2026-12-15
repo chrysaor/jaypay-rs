@@ -385,6 +385,107 @@ async fn a_result_that_comes_after_its_deadline_is_kept_as_timed_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_result_whose_keeping_runs_past_the_deadline_is_not_kept() {
+    let service = Money::start().await;
+    service
+        .applied("/money/increase", &new_request_id(), "7", 1000)
+        .await;
+    let late = money_service::reconciliations(
+        &service.database,
+        &service.settings,
+        &Metrics::default(),
+        "late",
+        2,
+        timing(Duration::from_secs(5)),
+    );
+    let claim = late.store().start(Duration::from_secs(5)).await.unwrap();
+    let read = late.store().read(&claim).await.unwrap();
+    service
+        .execute(&format!(
+            "UPDATE ledger_reconciliation_run SET deadline_at = clock_timestamp() + interval '400 milliseconds' \
+             WHERE run_id = {}",
+            claim.run_id
+        ))
+        .await;
+    let mut locker = PgConnection::connect(&service.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE ledger_reconciliation_total IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut locker)
+        .await
+        .unwrap();
+
+    let released = tokio::spawn(async move {
+        sleep(Duration::from_millis(700)).await;
+        locker.close().await.unwrap();
+    });
+
+    let ended = late.store().finish(&claim, &read).await.unwrap();
+    released.await.unwrap();
+
+    assert!(
+        matches!(
+            ended,
+            Ended::Kept(RunOutcome::TimedOut, ControlResult::Incomplete) | Ended::Fenced
+        ),
+        "{ended:?}"
+    );
+    let kept: (String, String, i64) = sqlx::query_as(
+        "SELECT outcome, result, (SELECT count(*) FROM ledger_reconciliation_total WHERE run_id = $1) \
+         FROM ledger_reconciliation_run WHERE run_id = $1",
+    )
+    .bind(claim.run_id)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    assert!(
+        ["TIMED_OUT", "ABANDONED"].contains(&kept.0.as_str()),
+        "{kept:?}"
+    );
+    assert_eq!((kept.1.as_str(), kept.2), ("INCOMPLETE", 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gauges_follow_the_newest_snapshot_and_not_the_newest_run() {
+    let bare = Bare::start().await;
+    sqlx::raw_sql(
+        "INSERT INTO ledger_reconciliation_run \
+         (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, read_at, snapshot_xmin, \
+          ended_at, entries_counted, lines_counted, wallet_balances, bank_claims) \
+         VALUES ('ON_DEMAND', 1, 'newer', 'COMPLETED', 'PASS', now() - interval '20 seconds', \
+                 now() - interval '12 seconds', now() - interval '19 seconds', 1, now() - interval '18 seconds', 0, 0, 0, 0); \
+         INSERT INTO ledger_reconciliation_run \
+         (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, read_at, snapshot_xmin, \
+          ended_at, entries_counted, lines_counted, wallet_balances, bank_claims) \
+         VALUES ('ON_DEMAND', 1, 'older', 'COMPLETED', 'PASS', now() - interval '60 seconds', \
+                 now() - interval '2 seconds', now() - interval '59 seconds', 1, now() - interval '3 seconds', 0, 0, 0, 0)",
+    )
+    .execute(bare.database.pool())
+    .await
+    .unwrap();
+    let newer_ended: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM ended_at)::float8 FROM ledger_reconciliation_run WHERE instance = 'newer'",
+    )
+    .fetch_one(bare.database.pool())
+    .await
+    .unwrap();
+    let metrics = Metrics::default();
+    let counting = bare.instance_measured(
+        "counting",
+        timing(Duration::from_secs(5)),
+        &metrics,
+        Arc::default(),
+    );
+
+    counting.recount().await.unwrap();
+    let text = metrics.encode();
+
+    let reconciled = value(&text, "jaypay_ledger_reconciled_timestamp_seconds").unwrap();
+    assert!(
+        (reconciled - newer_ended).abs() < 1.0,
+        "{reconciled} {newer_ended}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_failed_cannot_be_kept_as_passed() {
     let bare = Bare::start().await;
 

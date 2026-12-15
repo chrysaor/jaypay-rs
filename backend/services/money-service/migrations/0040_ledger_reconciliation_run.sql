@@ -48,7 +48,7 @@ CREATE INDEX ledger_reconciliation_run_running
     ON ledger_reconciliation_run (deadline_at) WHERE outcome = 'RUNNING';
 
 CREATE INDEX ledger_reconciliation_run_completed
-    ON ledger_reconciliation_run (reason, run_id) WHERE outcome = 'COMPLETED';
+    ON ledger_reconciliation_run (read_at DESC, run_id DESC) WHERE outcome = 'COMPLETED';
 
 CREATE TABLE ledger_reconciliation_finding (
     run_id bigint NOT NULL REFERENCES ledger_reconciliation_run,
