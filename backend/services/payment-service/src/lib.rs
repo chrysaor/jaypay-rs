@@ -211,9 +211,11 @@ use crate::{
         encryption::Aes,
         flow::Flow,
         membership::MembershipService,
-        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        metrics::{MerchantReconciliationGauges, PublicIdGauges, UnpaidGauges},
         money::MoneyService,
-        persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, WebhookFanOut, migrations},
+        persistence::{
+            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
+        },
         reports::{self, CopyGauges, ReadModel},
         web,
         webhook::HttpWebhookSender,
@@ -239,6 +241,8 @@ pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
+pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
+pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -524,6 +528,18 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("report-copies", RESTART_AFTER, move || {
         reports::watch_copies_every(copied.clone(), copy_gauges.clone(), reports::WATCH_EVERY)
     });
+    let without_public_id = database.clone();
+    let public_id_gauges = PublicIdGauges::new(&metrics);
+    workers.start("fill-public-ids", RESTART_AFTER, move || {
+        fill_public_ids_every(
+            PublicIdFill::new(
+                without_public_id.clone(),
+                public_id_gauges.clone(),
+                PUBLIC_ID_FILL_BATCH,
+            ),
+            PUBLIC_ID_FILL_EVERY,
+        )
+    });
     Ok(App::with_database(
         router(payments, AMOUNT_MAX, approving, gate, read_model),
         metrics,
@@ -633,6 +649,15 @@ async fn approvals_every(approvals: Arc<PaymentApprovals>, every: Duration) {
     loop {
         if let Err(error) = approvals.sweep().await {
             warn!(%error, "Could not sweep the actions of staff that wait for approval");
+        }
+        sleep(every).await;
+    }
+}
+
+async fn fill_public_ids_every(mut fill: PublicIdFill, every: Duration) {
+    loop {
+        if let Err(error) = fill.step().await {
+            warn!(%error, "Could not give a public id to the rows that have none");
         }
         sleep(every).await;
     }

@@ -182,3 +182,50 @@ impl Collector for MerchantReconciliationGauges {
         Ok(())
     }
 }
+
+pub const PUBLIC_IDS_MISSING: &str = "jaypay_payment_public_ids_missing";
+pub const PUBLIC_IDS_MISSING_HELP: &str = "Rows without a public id, by table, counted each time the fill reaches the key that was last when its pass started";
+
+#[derive(Clone, Debug, Default)]
+pub struct PublicIdGauges(Arc<Mutex<Vec<(&'static str, i64)>>>);
+
+impl PublicIdGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    pub fn report(&self, table: &'static str, missing: i64) {
+        let mut counted = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match counted.iter_mut().find(|(of, _)| *of == table) {
+            Some((_, rows)) => *rows = missing,
+            None => counted.push((table, missing)),
+        }
+    }
+}
+
+impl Collector for PublicIdGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let counted = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if counted.is_empty() {
+            return Ok(());
+        }
+        let mut missing = encoder.encode_descriptor(
+            PUBLIC_IDS_MISSING,
+            PUBLIC_IDS_MISSING_HELP,
+            None,
+            MetricType::Gauge,
+        )?;
+        for (table, rows) in counted.iter() {
+            ConstGauge::new(*rows).encode(missing.encode_family(&[("table", *table)])?)?;
+        }
+        Ok(())
+    }
+}
