@@ -1,9 +1,10 @@
-use std::{collections::HashMap, convert::Infallible, time::Duration};
+use std::{collections::HashMap, convert::Infallible, fmt, time::Duration};
 
 use jaypay_common::trace_context::{carried, continued};
 use outlast::outbox::{BoxError, Message, Transport};
 use outlast::saga::{Delivery, Saga, Step, deliver};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::{PgConnection, PgPool, PgTransaction};
 use tracing::{Instrument, error, info, info_span, warn};
 use uuid::Uuid;
@@ -54,6 +55,22 @@ pub struct TopUpOrder {
 }
 
 impl TopUpOrder {
+    pub fn is_the_same_order_as(&self, other: &TopUpOrder) -> bool {
+        (
+            &self.request_id,
+            &self.member,
+            self.amount,
+            &self.bank_name,
+            &self.bank_account,
+        ) == (
+            &other.request_id,
+            &other.member,
+            other.amount,
+            &other.bank_name,
+            &other.bank_account,
+        )
+    }
+
     pub fn new(
         request_id: &str,
         member: &str,
@@ -88,43 +105,30 @@ pub enum Review {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub enum TopUpState {
-    CheckingMembership(TopUpOrder),
-    CheckingAccount(TopUpOrder),
-    Charging(TopUpOrder),
-    AskingAboutCharge(TopUpOrder),
-    Crediting(TopUpOrder),
-    Voiding {
-        order: TopUpOrder,
-        failure: Failure,
-    },
-    VoidingBeforeRollback(TopUpOrder),
-    RollingBack {
-        order: TopUpOrder,
-        sent: u32,
-    },
-    HoldingToAsk(TopUpOrder),
-    Asking {
-        order: TopUpOrder,
-        asked: u32,
-    },
-    Releasing(TopUpOrder),
-    HoldingForReview {
-        order: TopUpOrder,
-        attempts: u32,
-        reason: Review,
-    },
+pub struct TopUpState {
+    pub order: TopUpOrder,
+    pub stage: Stage,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum Stage {
+    CheckingMembership,
+    CheckingAccount,
+    Charging,
+    AskingAboutCharge,
+    Crediting,
+    Voiding(Failure),
+    VoidingBeforeRollback,
+    RollingBack { sent: u32 },
+    HoldingToAsk,
+    Asking { asked: u32 },
+    Releasing,
+    HoldingForReview { attempts: u32, reason: Review },
     Recharged,
     Failed(Failure),
     RolledBack,
-    ReviewNeeded {
-        attempts: u32,
-        reason: Review,
-    },
-    LedgerRefused {
-        step: LedgerStep,
-        error: String,
-    },
+    ReviewNeeded { attempts: u32, reason: Review },
+    LedgerRefused { step: LedgerStep, error: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -177,6 +181,52 @@ impl TopUpMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Begun {
+    Started,
+    Repeated(TopUpState),
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    RequestIdReused { first: Box<TopUpOrder> },
+    Saga(outlast::saga::Error),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RequestIdReused { first } => write!(
+                f,
+                "the request id {} was already used for another top-up",
+                first.request_id
+            ),
+            Self::Saga(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RequestIdReused { .. } => None,
+            Self::Saga(error) => Some(error),
+        }
+    }
+}
+
+impl From<outlast::saga::Error> for StartError {
+    fn from(error: outlast::saga::Error) -> Self {
+        Self::Saga(error)
+    }
+}
+
+impl From<sqlx::Error> for StartError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Saga(error.into())
+    }
+}
+
 type TopUpStep = Step<TopUpState, Infallible>;
 
 #[derive(Clone)]
@@ -193,24 +243,39 @@ impl TopUp {
         &self,
         transaction: &mut PgTransaction<'_>,
         order: TopUpOrder,
-    ) -> Result<Delivery, outlast::saga::Error> {
-        deliver(
-            transaction,
-            self,
-            Uuid::new_v4(),
-            &TopUpMessage::Requested(order),
-        )
-        .await
+    ) -> Result<Begun, StartError> {
+        let requested = TopUpMessage::Requested(order.clone());
+        if deliver(transaction, self, Uuid::new_v4(), &requested).await? == Delivery::Started {
+            return Ok(Begun::Started);
+        }
+        let stored: Value =
+            sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2")
+                .bind(Self::KIND)
+                .bind(&order.request_id)
+                .fetch_one(&mut **transaction)
+                .await?;
+        let first: TopUpState = serde_json::from_value(stored).map_err(|source| {
+            outlast::saga::Error::UnknownState {
+                kind: Self::KIND,
+                id: order.request_id.clone(),
+                source,
+            }
+        })?;
+        if first.order.is_the_same_order_as(&order) {
+            Ok(Begun::Repeated(first))
+        } else {
+            Err(StartError::RequestIdReused {
+                first: Box::new(first.order),
+            })
+        }
     }
 
     fn roll_back(&self, order: TopUpOrder, sent: u32) -> TopUpStep {
         let retry_after = self.timing.rollback_retry_after * (1 << sent.min(16));
-        Step::to(TopUpState::RollingBack {
-            order: order.clone(),
-            sent: sent + 1,
-        })
-        .send(ROLL_BACK, &order)
-        .deadline(retry_after)
+        let command = order.clone();
+        Step::to(at(order, Stage::RollingBack { sent: sent + 1 }))
+            .send(ROLL_BACK, &command)
+            .deadline(retry_after)
     }
 
     fn wait_to_ask(&self, order: TopUpOrder, asked: u32) -> TopUpStep {
@@ -219,147 +284,113 @@ impl TopUp {
         } else {
             0
         };
-        Step::to(TopUpState::Asking { order, asked })
+        Step::to(at(order, Stage::Asking { asked }))
             .deadline(self.timing.ask_after * (1 << doubled))
     }
 
     fn ask(&self, order: TopUpOrder, asked: u32) -> TopUpStep {
-        self.wait_to_ask(order.clone(), asked + 1)
-            .send(ROLL_BACK, &order)
+        let command = order.clone();
+        self.wait_to_ask(order, asked + 1).send(ROLL_BACK, &command)
     }
 
-    fn carried(&self, state: TopUpState, step: LedgerStep) -> TopUpStep {
-        use TopUpState as S;
-        match (state, step) {
-            (S::Crediting(_), LedgerStep::Credit) => Step::end(S::Recharged),
-            (S::Voiding { failure, .. }, LedgerStep::Void) => Step::end(S::Failed(failure)),
-            (S::VoidingBeforeRollback(order), LedgerStep::Void) => self.roll_back(order, 0),
-            (S::HoldingToAsk(order), LedgerStep::Hold(Held::RefundUnconfirmed)) => {
+    fn carried(&self, order: TopUpOrder, stage: Stage, step: LedgerStep) -> TopUpStep {
+        use Stage as S;
+        match (stage, step) {
+            (S::Crediting, LedgerStep::Credit) => Step::end(at(order, S::Recharged)),
+            (S::Voiding(failure), LedgerStep::Void) => Step::end(at(order, S::Failed(failure))),
+            (S::VoidingBeforeRollback, LedgerStep::Void) => self.roll_back(order, 0),
+            (S::HoldingToAsk, LedgerStep::Hold(Held::RefundUnconfirmed)) => {
                 self.wait_to_ask(order, 0)
             }
-            (S::Releasing(_), LedgerStep::Release(Held::RefundUnconfirmed)) => {
-                Step::end(S::RolledBack)
+            (S::Releasing, LedgerStep::Release(Held::RefundUnconfirmed)) => {
+                Step::end(at(order, S::RolledBack))
             }
-            (
-                S::HoldingForReview {
-                    attempts, reason, ..
-                },
-                LedgerStep::Hold(_),
-            ) => Step::end(S::ReviewNeeded { attempts, reason }),
-            (state, _) => Step::to(state),
+            (S::HoldingForReview { attempts, reason }, LedgerStep::Hold(_)) => {
+                Step::end(at(order, S::ReviewNeeded { attempts, reason }))
+            }
+            (stage, _) => Step::to(at(order, stage)),
         }
     }
 }
 
-fn on_the_ledger(state: TopUpState, order: &TopUpOrder, step: LedgerStep) -> TopUpStep {
-    Step::to(state)
-        .send(
-            LEDGER_STEP,
-            &LedgerOrder {
-                order: order.clone(),
-                step,
-            },
-        )
+fn at(order: TopUpOrder, stage: Stage) -> TopUpState {
+    TopUpState { order, stage }
+}
+
+fn on_the_ledger(order: TopUpOrder, stage: Stage, step: LedgerStep) -> TopUpStep {
+    let command = LedgerOrder {
+        order: order.clone(),
+        step,
+    };
+    Step::to(at(order, stage))
+        .send(LEDGER_STEP, &command)
         .clear_deadline()
 }
 
 fn credit(order: TopUpOrder) -> TopUpStep {
-    on_the_ledger(
-        TopUpState::Crediting(order.clone()),
-        &order,
-        LedgerStep::Credit,
-    )
+    on_the_ledger(order, Stage::Crediting, LedgerStep::Credit)
 }
 
 fn void(order: TopUpOrder, failure: Failure) -> TopUpStep {
-    on_the_ledger(
-        TopUpState::Voiding {
-            order: order.clone(),
-            failure,
-        },
-        &order,
-        LedgerStep::Void,
-    )
+    on_the_ledger(order, Stage::Voiding(failure), LedgerStep::Void)
 }
 
 fn give_up_charging(order: TopUpOrder) -> TopUpStep {
-    on_the_ledger(
-        TopUpState::VoidingBeforeRollback(order.clone()),
-        &order,
-        LedgerStep::Void,
-    )
+    on_the_ledger(order, Stage::VoidingBeforeRollback, LedgerStep::Void)
 }
 
 fn hold_to_ask(order: TopUpOrder) -> TopUpStep {
     on_the_ledger(
-        TopUpState::HoldingToAsk(order.clone()),
-        &order,
+        order,
+        Stage::HoldingToAsk,
         LedgerStep::Hold(Held::RefundUnconfirmed),
     )
 }
 
 fn release(order: TopUpOrder) -> TopUpStep {
     on_the_ledger(
-        TopUpState::Releasing(order.clone()),
-        &order,
+        order,
+        Stage::Releasing,
         LedgerStep::Release(Held::RefundUnconfirmed),
     )
 }
 
 fn hold_refused_charge(order: TopUpOrder) -> TopUpStep {
     on_the_ledger(
-        TopUpState::HoldingForReview {
-            order: order.clone(),
+        order,
+        Stage::HoldingForReview {
             attempts: 0,
             reason: Review::ChargeRefusedButMoved,
         },
-        &order,
         LedgerStep::Hold(Held::RefusedCharge),
     )
 }
 
 fn hold_for_review(order: TopUpOrder, attempts: u32, reason: Review) -> TopUpStep {
     on_the_ledger(
-        TopUpState::HoldingForReview {
-            order: order.clone(),
-            attempts,
-            reason,
-        },
-        &order,
+        order,
+        Stage::HoldingForReview { attempts, reason },
         LedgerStep::Hold(Held::RefundUnconfirmed),
     )
 }
 
-fn charged(
-    answer: ChargeAnswer,
-    order: TopUpOrder,
-    waiting: fn(TopUpOrder) -> TopUpState,
-) -> TopUpStep {
+fn charged(answer: ChargeAnswer, order: TopUpOrder, waiting: Stage) -> TopUpStep {
     match answer {
         ChargeAnswer::Succeeded => credit(order),
         ChargeAnswer::Refused => void(order, Failure::ChargeRefused),
         ChargeAnswer::RefusedButMoved => hold_refused_charge(order),
-        ChargeAnswer::Unconfirmed => Step::to(waiting(order)),
+        ChargeAnswer::Unconfirmed => Step::to(at(order, waiting)),
     }
 }
 
-fn waits_for_the_ledger(state: &TopUpState, step: LedgerStep) -> bool {
-    use TopUpState as S;
+fn waits_for_the_ledger(stage: &Stage, step: LedgerStep) -> bool {
+    use Stage as S;
     matches!(
-        (state, step),
-        (S::Crediting(_), LedgerStep::Credit)
-            | (
-                S::Voiding { .. } | S::VoidingBeforeRollback(_),
-                LedgerStep::Void
-            )
-            | (
-                S::HoldingToAsk(_),
-                LedgerStep::Hold(Held::RefundUnconfirmed)
-            )
-            | (
-                S::Releasing(_),
-                LedgerStep::Release(Held::RefundUnconfirmed)
-            )
+        (stage, step),
+        (S::Crediting, LedgerStep::Credit)
+            | (S::Voiding(_) | S::VoidingBeforeRollback, LedgerStep::Void)
+            | (S::HoldingToAsk, LedgerStep::Hold(Held::RefundUnconfirmed))
+            | (S::Releasing, LedgerStep::Release(Held::RefundUnconfirmed))
             | (S::HoldingForReview { .. }, LedgerStep::Hold(_))
     )
 }
@@ -379,33 +410,35 @@ impl Saga for TopUp {
             return None;
         };
         Some(
-            Step::to(TopUpState::CheckingMembership(order.clone()))
+            Step::to(at(order.clone(), Stage::CheckingMembership))
                 .send(CHECK_MEMBERSHIP, order)
                 .deadline(self.timing.deadline),
         )
     }
 
     fn handle(&self, state: TopUpState, message: &TopUpMessage) -> TopUpStep {
+        use Stage as S;
         use TopUpMessage as M;
-        use TopUpState as S;
-        match (state, message) {
-            (S::CheckingMembership(order), M::MembershipChecked { valid: true, .. }) => {
-                Step::to(S::CheckingAccount(order.clone())).send(CHECK_ACCOUNT, &order)
+        let TopUpState { order, stage } = state;
+        match (stage, message) {
+            (S::CheckingMembership, M::MembershipChecked { valid: true, .. }) => {
+                let command = order.clone();
+                Step::to(at(order, S::CheckingAccount)).send(CHECK_ACCOUNT, &command)
             }
-            (S::CheckingMembership(order), M::MembershipChecked { valid: false, .. }) => {
+            (S::CheckingMembership, M::MembershipChecked { valid: false, .. }) => {
                 void(order, Failure::MemberNotConfirmed)
             }
-            (S::CheckingAccount(order), M::AccountChecked { valid: true, .. }) => {
-                Step::to(S::Charging(order.clone())).send(CHARGE, &order)
+            (S::CheckingAccount, M::AccountChecked { valid: true, .. }) => {
+                let command = order.clone();
+                Step::to(at(order, S::Charging)).send(CHARGE, &command)
             }
-            (S::CheckingAccount(order), M::AccountChecked { valid: false, .. }) => {
+            (S::CheckingAccount, M::AccountChecked { valid: false, .. }) => {
                 void(order, Failure::BankAccountNotConfirmed)
             }
-            (S::Charging(order), M::Charged { answer, .. }) => charged(*answer, order, S::Charging),
-            (S::AskingAboutCharge(order), M::Charged { answer, .. }) => {
-                charged(*answer, order, S::AskingAboutCharge)
+            (waiting @ (S::Charging | S::AskingAboutCharge), M::Charged { answer, .. }) => {
+                charged(*answer, order, waiting)
             }
-            (S::AskingAboutCharge(order), M::ChargeInquired { answer, .. }) => match answer {
+            (S::AskingAboutCharge, M::ChargeInquired { answer, .. }) => match answer {
                 ChargeInquiry::Applied => credit(order),
                 ChargeInquiry::RefusedButMoved => hold_refused_charge(order),
                 ChargeInquiry::NotSettled => give_up_charging(order),
@@ -416,23 +449,23 @@ impl Saga for TopUp {
                     answer: RefundAnswer::Finished,
                     ..
                 },
-            ) => Step::end(S::RolledBack),
+            ) => Step::end(at(order, S::RolledBack)),
             (
-                S::Asking { order, .. },
+                S::Asking { .. },
                 M::RolledBack {
                     answer: RefundAnswer::Finished,
                     ..
                 },
             ) => release(order),
             (
-                S::RollingBack { order, sent },
+                S::RollingBack { sent },
                 M::RolledBack {
                     answer: RefundAnswer::Refused,
                     ..
                 },
             ) => hold_for_review(order, sent, Review::RefundRefused),
             (
-                S::Asking { order, asked },
+                S::Asking { asked },
                 M::RolledBack {
                     answer: RefundAnswer::Refused,
                     ..
@@ -442,42 +475,47 @@ impl Saga for TopUp {
                 self.timing.rollback_attempts + asked,
                 Review::RefundRefused,
             ),
-            (state, M::LedgerAnswered { step, answer, .. })
-                if waits_for_the_ledger(&state, *step) =>
+            (stage, M::LedgerAnswered { step, answer, .. })
+                if waits_for_the_ledger(&stage, *step) =>
             {
                 match answer {
-                    LedgerAnswer::Carried => self.carried(state, *step),
-                    LedgerAnswer::Refused(error) => Step::end(S::LedgerRefused {
-                        step: *step,
-                        error: error.clone(),
-                    }),
+                    LedgerAnswer::Carried => self.carried(order, stage, *step),
+                    LedgerAnswer::Refused(error) => Step::end(at(
+                        order,
+                        S::LedgerRefused {
+                            step: *step,
+                            error: error.clone(),
+                        },
+                    )),
                 }
             }
-            (state, _) => Step::to(state),
+            (stage, _) => Step::to(at(order, stage)),
         }
     }
 
     fn timeout(&self, state: TopUpState) -> TopUpStep {
-        use TopUpState as S;
-        match state {
-            S::CheckingMembership(order) | S::CheckingAccount(order) => {
-                void(order, Failure::DeadlinePassed)
+        use Stage as S;
+        let TopUpState { order, stage } = state;
+        match stage {
+            S::CheckingMembership | S::CheckingAccount => void(order, Failure::DeadlinePassed),
+            S::Charging => {
+                let command = order.clone();
+                Step::to(at(order, S::AskingAboutCharge))
+                    .send(ASK_ABOUT_CHARGE, &command)
+                    .deadline(self.timing.rollback_retry_after)
             }
-            S::Charging(order) => Step::to(S::AskingAboutCharge(order.clone()))
-                .send(ASK_ABOUT_CHARGE, &order)
-                .deadline(self.timing.rollback_retry_after),
-            S::AskingAboutCharge(order) => give_up_charging(order),
-            S::RollingBack { order, sent } if sent < self.timing.rollback_attempts => {
+            S::AskingAboutCharge => give_up_charging(order),
+            S::RollingBack { sent } if sent < self.timing.rollback_attempts => {
                 self.roll_back(order, sent)
             }
-            S::RollingBack { order, .. } => hold_to_ask(order),
-            S::Asking { order, asked } if asked < self.timing.asks => self.ask(order, asked),
-            S::Asking { order, asked } => hold_for_review(
+            S::RollingBack { .. } => hold_to_ask(order),
+            S::Asking { asked } if asked < self.timing.asks => self.ask(order, asked),
+            S::Asking { asked } => hold_for_review(
                 order,
                 self.timing.rollback_attempts + asked,
                 Review::RefundUnconfirmed,
             ),
-            state => Step::to(state),
+            stage => Step::to(at(order, stage)),
         }
     }
 

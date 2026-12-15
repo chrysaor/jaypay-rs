@@ -16,18 +16,19 @@ use axum::{
 use jaypay_common::{http_client::Url, metrics::Metrics};
 use outlast::deadline::{DeadlineWorker, Outcome as Woken};
 use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig, Outcome as Sent};
-use outlast::saga::{Delivery, Timeouts};
+use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Postgres, serve};
 use uuid::Uuid;
 use wallet_service::{
     Settings,
-    adapter::top_up::{Calls, TopUp, TopUpOrder, TopUpTiming},
+    adapter::top_up::{Begun, Calls, Stage, StartError, TopUp, TopUpOrder, TopUpTiming},
 };
 
 const BANK: &str = "jaypay-bank";
 const AMOUNT: i64 = 7000;
+const ACCOUNT: &str = "1234-5678";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LedgerCall {
@@ -227,20 +228,37 @@ impl Stack {
     }
 
     async fn start_top_up(&self, request_id: &str, member: &str) {
-        assert_eq!(self.started(request_id, member).await, Delivery::Started);
+        assert_eq!(
+            self.ordered(order(request_id, member)).await.unwrap(),
+            Begun::Started
+        );
     }
 
-    async fn started(&self, request_id: &str, member: &str) -> Delivery {
+    async fn ordered(&self, order: TopUpOrder) -> Result<Begun, StartError> {
         let mut transaction = self.pool.begin().await.unwrap();
-        let delivery = TopUp::new(self.settings.timing)
-            .start(
-                &mut transaction,
-                TopUpOrder::new(request_id, member, AMOUNT, BANK, "1234-5678"),
-            )
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        delivery
+        let started = TopUp::new(self.settings.timing)
+            .start(&mut transaction, order)
+            .await;
+        match started {
+            Ok(begun) => {
+                transaction.commit().await.unwrap();
+                Ok(begun)
+            }
+            Err(refusal) => {
+                transaction.rollback().await.unwrap();
+                Err(refusal)
+            }
+        }
+    }
+
+    async fn stored(&self, request_id: &str) -> (Value, bool) {
+        sqlx::query_as::<_, (Value, bool)>(
+            "SELECT state, ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'top-up' AND id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
     }
 
     async fn settle(&self) -> Option<Sent> {
@@ -268,12 +286,21 @@ impl Stack {
 
     async fn state(&self, request_id: &str) -> (Value, bool) {
         sqlx::query_as::<_, (Value, bool)>(
-            "SELECT state, ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'top-up' AND id = $1",
+            "SELECT state -> 'stage', ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'top-up' AND id = $1",
         )
         .bind(request_id)
         .fetch_one(&self.pool)
         .await
         .unwrap()
+    }
+
+    async fn refused(&self, other: TopUpOrder, first: &TopUpOrder) {
+        match self.ordered(other.clone()).await {
+            Err(StartError::RequestIdReused { first: stored }) => {
+                assert!(stored.is_the_same_order_as(first), "{stored:?}")
+            }
+            answer => panic!("{other:?} was not refused: {answer:?}"),
+        }
     }
 
     async fn waiting_messages(&self) -> i64 {
@@ -286,6 +313,19 @@ impl Stack {
     async fn stop(self) {
         self.postgres.container.stop().await.unwrap();
     }
+}
+
+fn order(request_id: &str, member: &str) -> TopUpOrder {
+    TopUpOrder::new(request_id, member, AMOUNT, BANK, ACCOUNT)
+}
+
+fn other_orders(request_id: &str, member: &str) -> [TopUpOrder; 4] {
+    [
+        order(request_id, &new_member()),
+        TopUpOrder::new(request_id, member, AMOUNT + 1, BANK, ACCOUNT),
+        TopUpOrder::new(request_id, member, AMOUNT, "other-bank", ACCOUNT),
+        TopUpOrder::new(request_id, member, AMOUNT, BANK, "9999-0000"),
+    ]
 }
 
 fn new_request_id() -> String {
@@ -415,10 +455,7 @@ async fn an_unconfirmed_charge_that_stays_unsettled_is_voided_before_the_bank_is
 
     stack.start_top_up(&request_id, &member).await;
     assert_eq!(stack.settle().await, None);
-    assert_eq!(
-        stack.state(&request_id).await.0["Charging"]["request_id"],
-        json!(request_id)
-    );
+    assert_eq!(stack.state(&request_id).await, (json!("Charging"), false));
     stack.deadline_passes().await;
     assert_eq!(stack.settle().await, None);
 
@@ -607,10 +644,81 @@ async fn a_top_up_started_twice_runs_once() {
     let (request_id, member) = (new_request_id(), new_member());
 
     stack.start_top_up(&request_id, &member).await;
-    assert_eq!(stack.started(&request_id, &member).await, Delivery::Handled);
+    let mut traced = order(&request_id, &member);
+    traced
+        .trace
+        .insert("traceparent".to_owned(), "another-request".to_owned());
+    assert!(matches!(
+        stack.ordered(traced.clone()).await,
+        Ok(Begun::Repeated(first))
+            if first.stage == Stage::CheckingMembership && first.order == order(&request_id, &member)
+    ));
+    assert_eq!(stack.waiting_messages().await, 1);
     assert_eq!(stack.settle().await, None);
+    let ended = stack.stored(&request_id).await;
+    assert!(matches!(
+        stack.ordered(traced).await,
+        Ok(Begun::Repeated(first)) if first.stage == Stage::Recharged
+    ));
 
+    assert_eq!(stack.stored(&request_id).await, ended);
+    assert_eq!(stack.waiting_messages().await, 0);
     assert_eq!(stack.world.with(|script| script.members_asked), 1);
     assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_id_reused_for_another_order_while_the_top_up_runs_is_refused_and_the_first_order_goes_on()
+ {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.start_top_up(&request_id, &member).await;
+    let first = stack.stored(&request_id).await;
+
+    for other in other_orders(&request_id, &member) {
+        stack.refused(other, &order(&request_id, &member)).await;
+    }
+
+    assert_eq!(stack.stored(&request_id).await, first);
+    assert_eq!(stack.waiting_messages().await, 1);
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.world.with(|script| script.members_asked), 1);
+    assert_eq!(
+        stack.world.ledger(),
+        [LedgerCall {
+            request_id: request_id.clone(),
+            step: "credit".to_owned(),
+            body: json!({"membershipId": member, "amount": AMOUNT}),
+            caller: Some("wallet-service".to_owned()),
+        }]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_id_reused_for_another_order_after_the_top_up_ended_is_refused() {
+    let stack = Stack::start().await;
+    let (recharged, failed, member) = (new_request_id(), new_request_id(), new_member());
+    stack.start_top_up(&recharged, &member).await;
+    assert_eq!(stack.settle().await, None);
+    stack.world.with(|script| script.account_invalid = true);
+    stack.start_top_up(&failed, &member).await;
+    assert_eq!(stack.settle().await, None);
+    let ended = [stack.stored(&recharged).await, stack.stored(&failed).await];
+    let calls = stack.world.ledger();
+
+    for request_id in [&recharged, &failed] {
+        for other in other_orders(request_id, &member) {
+            stack.refused(other, &order(request_id, &member)).await;
+        }
+    }
+
+    assert_eq!(
+        [stack.stored(&recharged).await, stack.stored(&failed).await,],
+        ended
+    );
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(stack.world.ledger(), calls);
     stack.stop().await;
 }
