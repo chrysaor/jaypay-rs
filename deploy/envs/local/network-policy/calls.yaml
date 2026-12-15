@@ -15,6 +15,7 @@ gateway:
   payment-service: [http]
   remittance-service: [http]
   shop-server: [http]
+  wallet-service: [http]
 calls:
   banking-service:
     http: [money-service, payment-service, remittance-service, wallet-service]

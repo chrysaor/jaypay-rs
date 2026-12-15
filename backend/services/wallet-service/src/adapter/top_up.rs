@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{
     banking::{BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer},
     flow::Flow,
+    history,
     ledger::{Held, Ledger, LedgerAnswer, LedgerStep},
     membership::MembershipService,
 };
@@ -89,10 +90,19 @@ impl TopUpOrder {
             trace: carried(),
         }
     }
+
+    pub fn without_a_registered_account(request_id: &str, member: &str, amount: i64) -> Self {
+        Self::new(request_id, member, amount, "", "")
+    }
+
+    pub fn names_no_account(&self) -> bool {
+        self.bank_account.is_empty()
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
+    NoBankAccount,
     MemberNotConfirmed,
     BankAccountNotConfirmed,
     ChargeRefused,
@@ -102,6 +112,7 @@ pub enum Failure {
 impl Failure {
     pub fn reason(self) -> &'static str {
         match self {
+            Self::NoBankAccount => "The member has no registered bank account",
             Self::MemberNotConfirmed => "membership-service did not confirm the member",
             Self::BankAccountNotConfirmed => "The bank did not confirm the account",
             Self::ChargeRefused => "The bank refused the charge",
@@ -284,6 +295,7 @@ pub enum Begun {
 #[derive(Debug)]
 pub enum StartError {
     RequestIdReused { first: Box<TopUpOrder> },
+    RunByMoneyService,
     Saga(outlast::saga::Error),
 }
 
@@ -295,6 +307,9 @@ impl fmt::Display for StartError {
                 "the request id {} was already used for another top-up",
                 first.request_id
             ),
+            Self::RunByMoneyService => {
+                f.write_str("the request id names a top-up that money-service started")
+            }
             Self::Saga(error) => error.fmt(f),
         }
     }
@@ -303,7 +318,7 @@ impl fmt::Display for StartError {
 impl std::error::Error for StartError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::RequestIdReused { .. } => None,
+            Self::RequestIdReused { .. } | Self::RunByMoneyService => None,
             Self::Saga(error) => Some(error),
         }
     }
@@ -339,15 +354,20 @@ impl TopUp {
         order: TopUpOrder,
     ) -> Result<Begun, StartError> {
         let requested = TopUpMessage::Requested(order.clone());
-        if deliver(transaction, self, Uuid::new_v4(), &requested).await? == Delivery::Started {
+        if history::opened(transaction, &order).await?
+            && deliver(transaction, self, Uuid::new_v4(), &requested).await? == Delivery::Started
+        {
             return Ok(Begun::Started);
         }
-        let stored: Value =
+        let stored: Option<Value> =
             sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2")
                 .bind(Self::KIND)
                 .bind(&order.request_id)
-                .fetch_one(&mut **transaction)
+                .fetch_optional(&mut **transaction)
                 .await?;
+        let Some(stored) = stored else {
+            return Err(StartError::RunByMoneyService);
+        };
         let first: TopUpState = serde_json::from_value(stored).map_err(|source| {
             outlast::saga::Error::UnknownState {
                 kind: Self::KIND,
@@ -509,6 +529,9 @@ impl Saga for TopUp {
         let TopUpMessage::Requested(order) = message else {
             return None;
         };
+        if order.names_no_account() {
+            return Some(void(order.clone(), Failure::NoBankAccount));
+        }
         Some(
             Step::to(at(order.clone(), Stage::CheckingMembership))
                 .send(CHECK_MEMBERSHIP, order)

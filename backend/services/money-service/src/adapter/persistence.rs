@@ -18,12 +18,12 @@ use crate::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
         WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
-    application::{Books, Store, StoreFailed, Work},
+    application::{Books, OldTopUpsAsked, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-        MessageSetAside, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
+        MessageSetAside, OldTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
         ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
         WalletEventMismatches,
     },
@@ -209,6 +209,16 @@ struct TopUpRow {
     amount: i64,
     status: String,
     requested_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
+struct OldTopUpRow {
+    request_id: String,
+    membership_id: i64,
+    amount: i64,
+    status: String,
+    requested_at: OffsetDateTime,
+    running: bool,
 }
 
 #[derive(FromRow)]
@@ -734,6 +744,54 @@ impl Store for PgMoney {
                     amount: row.amount,
                     status,
                     requested_at: SystemTime::from(row.requested_at),
+                })
+            })
+            .collect()
+    }
+
+    async fn old_top_ups(
+        &self,
+        asked: &OldTopUpsAsked,
+        shown: i64,
+    ) -> Result<Vec<OldTopUp>, StoreFailed> {
+        let (after, only) = match asked {
+            OldTopUpsAsked::After(after) => (after.as_deref(), None),
+            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
+        };
+        let rows = sqlx::query_as::<_, OldTopUpRow>(
+            "SELECT change.request_id, change.membership_id, change.amount, change.status, change.requested_at, \
+             EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $1 AND saga.id = change.request_id AND saga.ended_at IS NULL) AS running \
+             FROM wallet_change change \
+             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+             AND change.request_id NOT LIKE 'remittance-%' AND change.status <> 'VOIDED' \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id) \
+             AND ($2::text IS NULL OR change.request_id > $2) AND ($3::text IS NULL OR change.request_id = $3) \
+             ORDER BY change.request_id LIMIT $4",
+        )
+        .bind(Recharge::KIND)
+        .bind(after)
+        .bind(only)
+        .bind(shown)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                let status = ChangeStatus::named(&row.status).ok_or_else(|| {
+                    error!(
+                        request_id = row.request_id,
+                        status = row.status,
+                        "A wallet change has a status nobody knows"
+                    );
+                    StoreFailed
+                })?;
+                Ok(OldTopUp {
+                    request_id: row.request_id,
+                    membership_id: row.membership_id.to_string(),
+                    amount: row.amount,
+                    status,
+                    requested_at: SystemTime::from(row.requested_at),
+                    running: row.running,
                 })
             })
             .collect()

@@ -1800,6 +1800,16 @@ pub struct TopUp {
     pub requested_at: SystemTime,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldTopUp {
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: ChangeStatus,
+    pub requested_at: SystemTime,
+    pub running: bool,
+}
+
 pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

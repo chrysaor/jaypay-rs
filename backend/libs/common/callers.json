@@ -1,6 +1,6 @@
 {
   "banking-service": {
-    "GET /banking/account/{membershipId}": ["money-service", "payment-service"],
+    "GET /banking/account/{membershipId}": ["money-service", "payment-service", "wallet-service"],
     "POST /banking/info": ["money-service", "remittance-service", "wallet-service"],
     "POST /banking/firmbanking/recharge": ["money-service", "wallet-service"],
     "POST /banking/firmbanking/recharge/rollback": ["money-service", "wallet-service"],
@@ -20,6 +20,7 @@
     "POST /money/increase/void": ["remittance-service"],
     "POST /money/decrease/void": ["payment-service", "remittance-service"],
     "POST /money/refund": ["remittance-service"],
+    "GET /money/old-top-ups": ["wallet-service"],
     "POST /ledger/payouts": ["payment-service"],
     "POST /ledger/payouts/confirm": ["payment-service"],
     "GET /ledger/reconciliation": ["payment-service"],

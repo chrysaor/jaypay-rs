@@ -13,11 +13,11 @@ use crate::domain::{
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding, KeptRun, LateDeadline,
     LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, PaidTwice, Payee,
-    PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
-    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, RunOutcome, RunReason,
-    SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
-    WalletEventMismatches, debit_of_the_remittance,
+    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp, PaidTwice,
+    Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind,
+    RunOutcome, RunReason, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet,
+    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -82,6 +82,7 @@ pub struct AccountNotConfirmed;
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChangeFailed {
     RequestIdReused,
+    TopUpsMoved,
     NotRefundable(NotRefundable),
     MoneyHeld,
     MembershipNotConfirmed,
@@ -366,6 +367,12 @@ pub trait Store: Send + Sync {
         shown: i64,
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
+    fn old_top_ups(
+        &self,
+        asked: &OldTopUpsAsked,
+        shown: i64,
+    ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
+
     fn reviews(
         &self,
         after: Option<(OffsetDateTime, String)>,
@@ -617,6 +624,13 @@ pub struct MoneyService<S, M, A, F> {
     members: M,
     accounts: A,
     steps: F,
+    starts_top_ups: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OldTopUpsAsked {
+    After(Option<String>),
+    Only(String),
 }
 
 impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
@@ -632,7 +646,17 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             members,
             accounts,
             steps,
+            starts_top_ups: true,
         }
+    }
+
+    pub fn starts_top_ups(&self) -> bool {
+        self.starts_top_ups
+    }
+
+    pub fn starting_top_ups(mut self, starts: bool) -> Self {
+        self.starts_top_ups = starts;
+        self
     }
 
     pub async fn recharge(
@@ -653,6 +677,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 self.steps.other_content(Repeatable::Recharge);
                 Err(ChangeFailed::RequestIdReused)
             };
+        }
+        if !self.starts_top_ups {
+            info!(
+                request_id,
+                membership_id,
+                "A new top-up was refused, because wallet-service starts the top-ups now"
+            );
+            return Err(ChangeFailed::TopUpsMoved);
         }
         let account = self.accounts.registered_account(membership_id).await?;
         let mut work = self.store.begin().await?;
@@ -1066,6 +1098,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 
     pub async fn top_ups(&self, membership_id: &str) -> Result<Vec<TopUp>, StoreFailed> {
         self.store.top_ups(membership_id, None, TOP_UPS_SHOWN).await
+    }
+
+    pub async fn old_top_ups(
+        &self,
+        asked: &OldTopUpsAsked,
+        shown: i64,
+    ) -> Result<Vec<OldTopUp>, StoreFailed> {
+        self.store.old_top_ups(asked, shown).await
     }
 
     pub async fn top_up_page(

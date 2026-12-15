@@ -224,6 +224,20 @@ spec:
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: wallet-service
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  endpoints:
+    - fqdn:
+        hostname: wallet-service
+        port: 8080
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:
   name: admin-api
@@ -277,6 +291,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-money-query
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-money-to-wallet
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-payment
@@ -362,6 +379,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-api-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-money-to-wallet
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-api-payment
@@ -1315,10 +1335,6 @@ spec:
         - method: GET
           path:
             type: RegularExpression
-            value: /api/money/money/top-ups/[0-9]+
-        - method: GET
-          path:
-            type: RegularExpression
             value: /api/money/money/reviews
         - method: GET
           path:
@@ -1438,6 +1454,36 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: money-query-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-viewer-money-to-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/top-ups/[0-9]+
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: wallet-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -1743,6 +1789,32 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/member-money
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: web-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web-api-money-to-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: web
+  rules:
+    - matches:
         - method: POST
           path:
             type: RegularExpression
@@ -1760,7 +1832,7 @@ spec:
       backendRefs:
         - group: gateway.envoyproxy.io
           kind: Backend
-          name: money-service
+          name: wallet-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -3078,6 +3150,22 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: HTTPRouteFilter
 metadata:
+  name: admin-api-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  urlRewrite:
+    path:
+      type: ReplaceRegexMatch
+      replaceRegexMatch:
+        pattern: ^/api/wallet/
+        substitution: /
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
   name: web-api-banking
   labels:
     app.kubernetes.io/name: gateway
@@ -3152,6 +3240,22 @@ spec:
       type: ReplaceRegexMatch
       replaceRegexMatch:
         pattern: ^/api/remittance/
+        substitution: /
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: web-api-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  urlRewrite:
+    path:
+      type: ReplaceRegexMatch
+      replaceRegexMatch:
+        pattern: ^/api/wallet/
         substitution: /
 
 ---
@@ -3298,6 +3402,9 @@ spec:
       name: admin-viewer-money-query
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-viewer-money-to-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-viewer-payment
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -3348,6 +3455,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-api-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-money-to-wallet
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-api-payment

@@ -13,6 +13,7 @@ gateway:
   money-service: [http]
   payment-service: [http]
   remittance-service: [http]
+  wallet-service: [http]
 calls:
   banking-service:
     http: [money-service, payment-service, remittance-service, wallet-service]

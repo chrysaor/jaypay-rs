@@ -46,6 +46,15 @@ impl Flow {
         self.publish(order, "RECHARGE_REQUESTED", FlowOutcome::Succeeded, None);
     }
 
+    pub fn request_failed(&self, order: &TopUpOrder, failure: Failure) {
+        self.publish(
+            order,
+            "RECHARGE_REQUESTED",
+            FlowOutcome::Failed,
+            Some(failure.reason()),
+        );
+    }
+
     pub fn told(&self, answered: &Answered) {
         use TopUpMessage as M;
         let order = &answered.order;
@@ -88,12 +97,12 @@ impl Flow {
                 answer: LedgerAnswer::Carried,
                 ..
             } => match answered.failure {
+                Some(Failure::NoBankAccount) | None => return,
                 Some(failure) => (
                     "RECHARGE_FAILED",
                     FlowOutcome::Failed,
                     Some(failure.reason()),
                 ),
-                None => return,
             },
             _ => return,
         };

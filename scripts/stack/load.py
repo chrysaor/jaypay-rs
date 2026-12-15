@@ -31,7 +31,7 @@ FINAL = {
     "payment": (base.PAYER_PAID, {"REQUESTED"}),
     "remittance": ({"COMPLETED"}, base.OPEN_REMITTANCE),
 }
-SERVICES = ("money-service", "banking-service", "membership-service", "payment-service", "remittance-service")
+SERVICES = ("money-service", "wallet-service", "banking-service", "membership-service", "payment-service", "remittance-service")
 AMOUNT = {"top_up": 1000, "payment": 10, "remittance": 10}
 
 
@@ -261,9 +261,10 @@ class Load:
         wanted = set(ids)
         found = rows(
             self.args.compose_file,
-            "money",
-            "SELECT saga.id, extract(epoch FROM saga.started_at), coalesce(extract(epoch FROM saga.ended_at)::text, ''), change.status "
-            f"FROM outlast_saga saga JOIN wallet_change change ON change.request_id = saga.id WHERE saga.kind = 'recharge' AND saga.started_at >= to_timestamp({since:.3f})",
+            "wallet",
+            "SELECT id, extract(epoch FROM started_at), coalesce(extract(epoch FROM ended_at)::text, ''), "
+            "CASE WHEN state -> 'stage' = '\"Recharged\"' THEN 'SUCCEEDED' WHEN state -> 'stage' ? 'ReviewNeeded' THEN 'ROLLBACK_UNCONFIRMED' WHEN ended_at IS NULL THEN 'PENDING' ELSE 'FAILED' END "
+            f"FROM outlast_saga WHERE kind = 'top-up' AND started_at >= to_timestamp({since:.3f})",
         )
         return {request_id: (float(started), float(ended) if ended else None, status) for request_id, started, ended, status in found if request_id in wanted}
 
@@ -422,7 +423,7 @@ class Load:
         return {"ok": all(value == 0 for value in counted.values()), "detail": ", ".join(f"{name} {value}" for name, value in counted.items())}
 
     def commits(self):
-        found = rows(self.args.compose_file, "postgres", "SELECT datname, xact_commit FROM pg_stat_database WHERE datname IN ('money', 'banking', 'membership', 'payment', 'remittance')")
+        found = rows(self.args.compose_file, "postgres", "SELECT datname, xact_commit FROM pg_stat_database WHERE datname IN ('money', 'wallet', 'banking', 'membership', 'payment', 'remittance')")
         return {name: int(count) for name, count in found}
 
     def evidence(self, containers, kills, window, commits_before, seconds):

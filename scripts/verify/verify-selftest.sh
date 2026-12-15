@@ -173,7 +173,7 @@ perl -0pi -e 's/\| Planned \|/| Implemented |/' "$dir/docs/architecture/quality.
 expect docs fail "$dir" "docs/architecture/ko/quality.md differs from docs/architecture/quality.md in the states of its assessment"
 
 dir=$(copy_repo docs-overview)
-perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
+perl -pi -e 's/a database for each of 8 services/a database for each of 9 services/' "$dir/docs/diagrams/overview.svg"
 expect docs fail "$dir" "overview.svg differs from what scripts/verify/check-docs.py draws"
 
 dir=$(copy_repo docs-overview-alt)
