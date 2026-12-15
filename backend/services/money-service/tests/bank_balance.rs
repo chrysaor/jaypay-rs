@@ -296,6 +296,30 @@ impl Books {
         .await;
     }
 
+    async fn until_a_statement_waited_for_a_row_and_gave_up(&self) {
+        self.until(
+            "a statement waiting for a row",
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)",
+        )
+        .await;
+        self.until(
+            "a statement giving up a row it waited for",
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted)",
+        )
+        .await;
+    }
+
+    async fn holding_the_rows_of(&self, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut holder = self.database.pool().begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT 1 FROM {table} FOR UPDATE"
+        )))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        holder
+    }
+
     async fn holding_the_lock_of_the_comparison(
         &self,
     ) -> sqlx::Transaction<'static, sqlx::Postgres> {
@@ -1978,6 +2002,55 @@ async fn a_comparison_waits_for_another_one_longer_than_the_lock_timeout_of_the_
     assert_eq!(compared.len(), 1, "{compared:?}");
     assert_eq!(compared[0]["outcome"], "AGREES");
     assert_eq!(compared[0]["attempts"], 1);
+}
+
+#[tokio::test]
+async fn a_comparison_that_holds_its_lock_gives_up_a_row_after_the_lock_timeout_of_the_pool() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    books.compare().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    let holder = books.holding_the_rows_of("bank_balance_difference").await;
+
+    let balances = books.balances.clone();
+    let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+    books.until_a_statement_waited_for_a_row_and_gave_up().await;
+    comparing.await.unwrap().ok();
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["day"], "2026-01-11");
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    holder.rollback().await.unwrap();
+
+    books.compare().await;
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(books.differences("all").await[0]["state"], "RESOLVED");
+}
+
+#[tokio::test]
+async fn a_verification_that_holds_the_lock_of_the_comparison_gives_up_a_row_after_the_lock_timeout_of_the_pool()
+ {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let holder = books.holding_the_rows_of("bank_balance_comparison").await;
+
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_a_statement_waited_for_a_row_and_gave_up().await;
+    assert!(verifying.await.unwrap().is_err());
+    assert!(books.verifications().await.is_empty());
+    holder.rollback().await.unwrap();
+
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
 }
 
 #[tokio::test]

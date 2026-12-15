@@ -196,15 +196,13 @@ impl PgBalances {
         bank: BankSide,
     ) -> Result<Option<BalanceComparison>, NotRead> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        sum_verification::waiting_for_the_lock_of_the_comparison_for_at_most(
+        sum_verification::lock_of_the_comparison(
             &mut transaction,
             self.timing.reads_the_ledger_for_at_most,
+            self.timing.reads_the_ledger_for_at_most,
         )
-        .await?;
-        sqlx::query(sum_verification::LOCK_OF_THE_COMPARISON)
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
+        .await
+        .map_err(failed)?;
         let compared: Option<bool> = sqlx::query_scalar(
             "SELECT compared_at IS NOT NULL FROM bank_balance_comparison WHERE day = $1",
         )

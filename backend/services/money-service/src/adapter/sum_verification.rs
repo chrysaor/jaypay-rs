@@ -71,21 +71,31 @@ impl SummedAgain {
     }
 }
 
-pub(super) async fn waiting_for_the_lock_of_the_comparison_for_at_most(
+pub(super) async fn lock_of_the_comparison(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    at_most: Duration,
-) -> Result<(), StoreFailed> {
+    waits_for_at_most: Duration,
+    statements_then_take_at_most: Duration,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
     )
-    .bind(at_most.as_millis().to_string())
+    .bind(waits_for_at_most.as_millis().to_string())
     .execute(&mut **transaction)
-    .await
-    .map_err(failed)?;
+    .await?;
+    sqlx::query(LOCK_OF_THE_COMPARISON)
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+        .execute(&mut **transaction)
+        .await?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(statements_then_take_at_most.as_millis().to_string())
+        .execute(&mut **transaction)
+        .await?;
     Ok(())
 }
 
-pub(super) const LOCK_OF_THE_COMPARISON: &str =
+const LOCK_OF_THE_COMPARISON: &str =
     "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
 
 const KEPT_SUMS: &str = "\
@@ -305,14 +315,12 @@ pub(super) async fn verify(
         .await;
     match summed_again {
         Ok(summed_again) => {
-            waiting_for_the_lock_of_the_comparison_for_at_most(
+            if let Err(not_locked) = lock_of_the_comparison(
                 &mut transaction,
                 waits_for_a_comparison_for_at_most,
+                at_most,
             )
-            .await?;
-            if let Err(not_locked) = sqlx::query(LOCK_OF_THE_COMPARISON)
-                .execute(&mut *transaction)
-                .await
+            .await
             {
                 let waited_too_long = not_locked
                     .as_database_error()
