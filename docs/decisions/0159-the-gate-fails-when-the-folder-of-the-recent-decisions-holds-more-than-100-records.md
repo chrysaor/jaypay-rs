@@ -30,7 +30,7 @@ One was recorded: `make verify STEPS=docs` fails when the folder holds more than
 
 ## When to decide again
 
-When a move of 50 records at once is too large for the PR that has to carry it, or when a check reads the links of every document.
+When a check reads the links of every document.
 
 ## Links
 
