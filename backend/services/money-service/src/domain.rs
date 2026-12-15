@@ -2027,6 +2027,316 @@ pub enum SumsRun {
     Ended(SumsState),
 }
 
+pub const RECONCILIATION_ALGORITHM: i32 = 1;
+pub const FINDING_SAMPLE: usize = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunReason {
+    Scheduled,
+    OnDemand,
+}
+
+impl RunReason {
+    pub const ALL: [Self; 2] = [Self::Scheduled, Self::OnDemand];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scheduled => "SCHEDULED",
+            Self::OnDemand => "ON_DEMAND",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunOutcome {
+    Running,
+    Completed,
+    Failed,
+    TimedOut,
+    Abandoned,
+}
+
+impl RunOutcome {
+    pub const ALL: [Self; 5] = [
+        Self::Running,
+        Self::Completed,
+        Self::Failed,
+        Self::TimedOut,
+        Self::Abandoned,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "RUNNING",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::TimedOut => "TIMED_OUT",
+            Self::Abandoned => "ABANDONED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|outcome| outcome.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ControlResult {
+    Pass,
+    Mismatch,
+    Incomplete,
+    NotApplicable,
+}
+
+impl ControlResult {
+    pub const ALL: [Self; 4] = [
+        Self::Pass,
+        Self::Mismatch,
+        Self::Incomplete,
+        Self::NotApplicable,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "PASS",
+            Self::Mismatch => "MISMATCH",
+            Self::Incomplete => "INCOMPLETE",
+            Self::NotApplicable => "NOT_APPLICABLE",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|result| result.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Invariant {
+    DifferenceNotZero,
+    UnbalancedEntry,
+    WalletDiffers,
+    AccountBalanceDiffers,
+    ReservedDiffers,
+    BankClaimsDiffer,
+}
+
+impl Invariant {
+    pub const ALL: [Self; 6] = [
+        Self::DifferenceNotZero,
+        Self::UnbalancedEntry,
+        Self::WalletDiffers,
+        Self::AccountBalanceDiffers,
+        Self::ReservedDiffers,
+        Self::BankClaimsDiffer,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DifferenceNotZero => "DIFFERENCE_NOT_ZERO",
+            Self::UnbalancedEntry => "UNBALANCED_ENTRY",
+            Self::WalletDiffers => "WALLET_DIFFERS",
+            Self::AccountBalanceDiffers => "ACCOUNT_BALANCE_DIFFERS",
+            Self::ReservedDiffers => "RESERVED_DIFFERS",
+            Self::BankClaimsDiffer => "BANK_CLAIMS_DIFFER",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|invariant| invariant.name() == name)
+    }
+
+    pub fn gating(self) -> bool {
+        matches!(
+            self,
+            Self::DifferenceNotZero | Self::UnbalancedEntry | Self::WalletDiffers
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub invariant: Invariant,
+    pub currency: String,
+    pub counted: i64,
+    pub amount: Option<i64>,
+    pub sample: Vec<String>,
+}
+
+impl Finding {
+    fn counted(invariant: Invariant, counted: i64, sample: Vec<String>) -> Option<Self> {
+        (counted > 0).then(|| Self {
+            invariant,
+            currency: String::new(),
+            counted,
+            amount: None,
+            sample: sample.into_iter().take(FINDING_SAMPLE).collect(),
+        })
+    }
+
+    fn amount(invariant: Invariant, amount: i64) -> Option<Self> {
+        (amount != 0).then(|| Self {
+            invariant,
+            currency: String::new(),
+            counted: 1,
+            amount: Some(amount),
+            sample: Vec::new(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountTotal {
+    pub account_type: AccountType,
+    pub currency: String,
+    pub total: i64,
+    pub lines: i64,
+    pub open_items: i64,
+    pub oldest_item_age_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerRead {
+    pub totals: Vec<AccountTotal>,
+    pub entries: i64,
+    pub wallet_balances: i64,
+    pub bank_claims: i64,
+    pub unbalanced_entries: i64,
+    pub mismatched_wallet_count: i64,
+    pub mismatched_wallets: Vec<WalletMismatch>,
+    pub mismatched_account_balance_count: i64,
+    pub mismatched_account_balances: Vec<AccountBalanceMismatch>,
+    pub mismatched_reserved_count: i64,
+    pub mismatched_reserved: Vec<ReservedMismatch>,
+}
+
+impl LedgerRead {
+    pub fn lines(&self) -> i64 {
+        self.totals.iter().map(|total| total.lines).sum()
+    }
+
+    pub fn reconciliation(&self) -> Reconciliation {
+        let mut debits: HashMap<AccountType, i64> = HashMap::new();
+        let mut open_items: HashMap<AccountType, OpenItems> = HashMap::new();
+        for total in &self.totals {
+            *debits.entry(total.account_type).or_default() += total.total;
+            if total.open_items > 0 {
+                let open = open_items.entry(total.account_type).or_default();
+                open.count += total.open_items;
+                open.oldest_age_seconds =
+                    open.oldest_age_seconds.max(total.oldest_item_age_seconds);
+            }
+        }
+        Reconciliation::of(
+            &debits,
+            &open_items,
+            self.wallet_balances,
+            self.bank_claims,
+            self.unbalanced_entries,
+            self.mismatched_wallet_count,
+            self.mismatched_wallets.clone(),
+        )
+        .with_account_balances(
+            self.mismatched_account_balance_count,
+            self.mismatched_account_balances.clone(),
+        )
+        .with_reserved(
+            self.mismatched_reserved_count,
+            self.mismatched_reserved.clone(),
+        )
+    }
+
+    pub fn findings(&self) -> Vec<Finding> {
+        let reconciliation = self.reconciliation();
+        [
+            Finding::amount(Invariant::DifferenceNotZero, reconciliation.difference),
+            Finding::counted(
+                Invariant::UnbalancedEntry,
+                reconciliation.unbalanced_entries,
+                Vec::new(),
+            ),
+            Finding::counted(
+                Invariant::WalletDiffers,
+                reconciliation.mismatched_wallet_count,
+                reconciliation
+                    .mismatched_wallets
+                    .iter()
+                    .map(|wallet| wallet.membership_id.clone())
+                    .collect(),
+            ),
+            Finding::counted(
+                Invariant::AccountBalanceDiffers,
+                reconciliation.mismatched_account_balance_count,
+                reconciliation
+                    .mismatched_account_balances
+                    .iter()
+                    .map(|account| {
+                        format!(
+                            "{}:{}:{}",
+                            account.account_type.name(),
+                            account.account_owner,
+                            account.currency
+                        )
+                    })
+                    .collect(),
+            ),
+            Finding::counted(
+                Invariant::ReservedDiffers,
+                reconciliation.mismatched_reserved_count,
+                reconciliation
+                    .mismatched_reserved
+                    .iter()
+                    .map(|wallet| wallet.membership_id.clone())
+                    .collect(),
+            ),
+            Finding::amount(
+                Invariant::BankClaimsDiffer,
+                reconciliation.bank_claims_difference,
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+}
+
+impl ControlResult {
+    pub fn of(findings: &[Finding], lines: i64) -> Self {
+        if findings.iter().any(|finding| finding.invariant.gating()) {
+            Self::Mismatch
+        } else if lines == 0 {
+            Self::NotApplicable
+        } else {
+            Self::Pass
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptRun {
+    pub run_id: i64,
+    pub reason: RunReason,
+    pub slot: Option<OffsetDateTime>,
+    pub algorithm_version: i32,
+    pub instance: String,
+    pub outcome: RunOutcome,
+    pub result: Option<ControlResult>,
+    pub started_at: OffsetDateTime,
+    pub deadline_at: OffsetDateTime,
+    pub read_at: Option<OffsetDateTime>,
+    pub snapshot_xmin: Option<i64>,
+    pub ended_at: Option<OffsetDateTime>,
+    pub entries_counted: Option<i64>,
+    pub lines_counted: Option<i64>,
+    pub failure: Option<String>,
+    pub findings: Vec<Finding>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

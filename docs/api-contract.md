@@ -80,6 +80,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/ledger/reconciliation/runs` |
+| money-service | GET | `/ledger/reconciliation/runs/{runId}` |
 | money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
@@ -1496,7 +1498,7 @@ Response body: `object`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
 
-`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, and `mismatchedReserved` lists the first 50 by member id with `membershipId`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines or whose `reserved` differs from what their open holds still set aside, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, and `mismatchedReserved` lists the first 50 by member id with `membershipId`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines or whose `reserved` differs from what their open holds still set aside, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. Each answer is a reconciliation run that money-service keeps, see [flow-states.md](flow-states.md#reconciliation-of-the-ledger): `runId` names it, `readAt` is when the statement that took the snapshot of its read began, never later than that snapshot, and `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE`. `MISMATCH` means `difference`, `unbalancedEntries` or `mismatchedWalletCount` is not 0, the three numbers a caller that moves money checks, and `NOT_APPLICABLE` that the ledger holds no line and nothing differs. Requests that arrive while one instance reads share its read and its run, and a request never gets the answer of a read that ended before it arrived, though it may get one that began up to 8 seconds before, so a caller that needs a read after a moment compares `readAt` with it. A read that does not end within 8 seconds answers 503 `LEDGER_RECONCILIATION_TIMED_OUT`, a read that finds every connection of the reconciliation in use 503 `LEDGER_RECONCILIATION_BUSY`, and a read that fails otherwise 500. An answer that is not 200 carries no numbers, so a caller never takes the zeros of a read that did not end for a ledger that reconciles. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -1545,8 +1547,52 @@ Response body: `object`
 | `rechargeSuspense.items` | `int64` |
 | `rechargeSuspense.oldestItemAgeSeconds` | `int64` |
 | `unbalancedEntries` | `int64` |
+| `readAt` | `instant` |
+| `result` | `one of PASS, MISMATCH, NOT_APPLICABLE` |
+| `runId` | `int64` |
+| `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
+
+### GET `/ledger/reconciliation/runs`
+
+`GET /ledger/reconciliation/runs` lists the reconciliation runs of the ledger, newest first, scheduled and asked for, with the findings of each, and `GET /ledger/reconciliation/runs/{runId}` one of them, or 404 `RECONCILIATION_RUN_NOT_FOUND`. A run is `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and its `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE` when it completed, `INCOMPLETE` when it ended otherwise, and null while it runs. `slot` is the minute a scheduled run was claimed for, null for a run that was asked for. `snapshotXmin` is the oldest transaction id the read could not see, `failure` why a run did not complete. A finding names an invariant the read found broken, `DIFFERENCE_NOT_ZERO`, `UNBALANCED_ENTRY`, `WALLET_DIFFERS`, `ACCOUNT_BALANCE_DIFFERS`, `RESERVED_DIFFERS` or `BANK_CLAIMS_DIFFER`, with `gating` true for the first three, which decide `MISMATCH`, `counted`, `amount` for a difference of money, and `sample`, up to 50 member ids or accounts. `currency` is null until a finding is split by currency.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `runs[].algorithmVersion` | `int32` |
+| `runs[].deadlineAt` | `instant` |
+| `runs[].endedAt` | `instant` |
+| `runs[].entriesCounted` | `int64` |
+| `runs[].failure` | `string` |
+| `runs[].findings[].amount` | `int64` |
+| `runs[].findings[].counted` | `int64` |
+| `runs[].findings[].currency` | `string` |
+| `runs[].findings[].gating` | `boolean` |
+| `runs[].findings[].invariant` | `one of DIFFERENCE_NOT_ZERO, UNBALANCED_ENTRY, WALLET_DIFFERS, ACCOUNT_BALANCE_DIFFERS, RESERVED_DIFFERS, BANK_CLAIMS_DIFFER` |
+| `runs[].findings[].sample` | `list of string` |
+| `runs[].instance` | `string` |
+| `runs[].linesCounted` | `int64` |
+| `runs[].outcome` | `one of RUNNING, COMPLETED, FAILED, TIMED_OUT, ABANDONED` |
+| `runs[].readAt` | `instant` |
+| `runs[].reason` | `one of SCHEDULED, ON_DEMAND` |
+| `runs[].result` | `one of PASS, MISMATCH, INCOMPLETE, NOT_APPLICABLE` |
+| `runs[].runId` | `int64` |
+| `runs[].slot` | `instant` |
+| `runs[].snapshotXmin` | `int64` |
+| `runs[].startedAt` | `instant` |
 
 ### GET `/ledger/top-ups/{requestId}`
 

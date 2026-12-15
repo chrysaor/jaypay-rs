@@ -61,6 +61,13 @@ class Problems(unittest.TestCase):
         self.assertEqual(database_connections.held(manifests), {"small": 8, "wide": 40})
         self.assertEqual(database_connections.problems(manifests), [])
 
+    def test_a_service_counts_the_pool_it_keeps_for_the_reconciliation_too(self):
+        manifests = [postgres(["-c", "max_connections=100", "-c", "jit=off"]),
+                     service("money", {"DATABASE_URL": "postgres://jaypay@postgres:5432/money",
+                                       "DATABASE_RECONCILIATION_POOL_SIZE": "2"}, replicas=2)]
+
+        self.assertEqual(database_connections.held(manifests), {"money": 36})
+
     def test_a_service_without_a_database_and_a_database_elsewhere_do_not_count(self):
         manifests = [postgres(["-c", "max_connections=20", "-c", "jit=off"]), service("plain", {"KAFKA": "kafka:9092"}),
                      service("away", {"DATABASE_URL": "postgres://jaypay@aurora.example:5432/away"})]

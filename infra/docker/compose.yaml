@@ -485,6 +485,7 @@ services:
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      DATABASE_RECONCILIATION_POOL_SIZE: "2"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080

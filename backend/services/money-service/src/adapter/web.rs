@@ -38,17 +38,19 @@ use crate::{
         holds,
         membership::MembershipService,
         persistence::PgMoney,
+        reconciliation::PgReconciliations,
     },
     application::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
-        LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
+        LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE,
+        MESSAGE_WAITING, MoneyService, OnDemand, PaidTwiceFailed, PayoutFailed, PayoutRequest,
+        ReadRefused, RefundFailed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpStep,
+        VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
-        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch,
-        LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
+        KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, Reason,
         ReasonCode, Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp,
         Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
@@ -62,6 +64,10 @@ pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 type Service = State<Arc<Money>>;
 
 pub type Balances = BankBalances<PgBalances, BankingService>;
+
+pub type Reconciliations = LedgerReconciliations<PgReconciliations>;
+
+type ReconciliationService = State<Arc<Reconciliations>>;
 
 type BalanceService = State<Arc<Balances>>;
 
@@ -105,7 +111,6 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
-        .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
         .route("/ledger/merchants", get(merchant_ledgers))
         .route(
@@ -3039,6 +3044,9 @@ struct ReconciliationDetail {
     mismatched_account_balances: Vec<AccountBalanceDetail>,
     mismatched_reserved_count: i64,
     mismatched_reserved: Vec<ReservedDetail>,
+    run_id: i64,
+    result: &'static str,
+    read_at: String,
 }
 
 #[derive(Serialize)]
@@ -3049,9 +3057,13 @@ struct ReservedDetail {
     open_holds: i64,
 }
 
-impl From<Reconciliation> for ReconciliationDetail {
-    fn from(reconciliation: Reconciliation) -> Self {
+impl From<OnDemand> for ReconciliationDetail {
+    fn from(read: OnDemand) -> Self {
+        let reconciliation: Reconciliation = read.reconciliation;
         Self {
+            run_id: read.run_id,
+            result: read.result.name(),
+            read_at: text(read.read_at),
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
@@ -3331,10 +3343,156 @@ async fn command_of(
     answered(uri.path(), answer.await)
 }
 
-async fn reconcile(State(money): Service, uri: Uri) -> Response {
+pub fn reconciliation_routes(reconciliations: Arc<Reconciliations>) -> Router {
+    Router::new()
+        .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/reconciliation/runs", get(reconciliation_runs))
+        .route(
+            "/ledger/reconciliation/runs/{runId}",
+            get(reconciliation_run),
+        )
+        .with_state(reconciliations)
+}
+
+impl From<ReadRefused> for Refused {
+    fn from(refused: ReadRefused) -> Self {
+        match refused {
+            ReadRefused::Busy => Self::Unavailable(Rejection::new(
+                "LEDGER_RECONCILIATION_BUSY",
+                "Every connection kept for the reconciliation of the ledger is in use, so the ledger was not read. Ask again shortly.",
+            )),
+            ReadRefused::TimedOut => Self::Unavailable(Rejection::new(
+                "LEDGER_RECONCILIATION_TIMED_OUT",
+                "The reconciliation of the ledger did not end within its budget, so it gives no result. Ask again shortly.",
+            )),
+            ReadRefused::Failed => Self::Failed,
+        }
+    }
+}
+
+async fn reconcile(State(reconciliations): ReconciliationService, uri: Uri) -> Response {
     let answer = async {
-        let reconciliation = money.reconcile().await?;
-        Ok(ReconciliationDetail::from(reconciliation))
+        let read = reconciliations.read_now().await?;
+        Ok::<_, Refused>(ReconciliationDetail::from(read))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindingView {
+    invariant: &'static str,
+    currency: Option<String>,
+    gating: bool,
+    counted: i64,
+    amount: Option<i64>,
+    sample: Vec<String>,
+}
+
+impl From<Finding> for FindingView {
+    fn from(finding: Finding) -> Self {
+        Self {
+            invariant: finding.invariant.name(),
+            currency: Some(finding.currency).filter(|currency| !currency.is_empty()),
+            gating: finding.invariant.gating(),
+            counted: finding.counted,
+            amount: finding.amount,
+            sample: finding.sample,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunView {
+    run_id: i64,
+    reason: &'static str,
+    slot: Option<String>,
+    algorithm_version: i32,
+    instance: String,
+    outcome: &'static str,
+    result: Option<&'static str>,
+    started_at: String,
+    deadline_at: String,
+    read_at: Option<String>,
+    snapshot_xmin: Option<i64>,
+    ended_at: Option<String>,
+    entries_counted: Option<i64>,
+    lines_counted: Option<i64>,
+    failure: Option<String>,
+    findings: Vec<FindingView>,
+}
+
+impl From<KeptRun> for RunView {
+    fn from(run: KeptRun) -> Self {
+        Self {
+            run_id: run.run_id,
+            reason: run.reason.name(),
+            slot: run.slot.map(text),
+            algorithm_version: run.algorithm_version,
+            instance: run.instance,
+            outcome: run.outcome.name(),
+            result: run.result.map(|result| result.name()),
+            started_at: text(run.started_at),
+            deadline_at: text(run.deadline_at),
+            read_at: run.read_at.map(text),
+            snapshot_xmin: run.snapshot_xmin,
+            ended_at: run.ended_at.map(text),
+            entries_counted: run.entries_counted,
+            lines_counted: run.lines_counted,
+            failure: run.failure,
+            findings: run.findings.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunList {
+    runs: Vec<RunView>,
+    next_before: Option<i64>,
+}
+
+fn run_not_found() -> Refused {
+    Refused::NotFound(Rejection::new(
+        "RECONCILIATION_RUN_NOT_FOUND",
+        "No reconciliation of the ledger has this id.",
+    ))
+}
+
+async fn reconciliation_runs(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            reconciliations.kept(page.before, page.one_more()).await?,
+            |run| run.run_id,
+        );
+        Ok::<_, Refused>(RunList {
+            runs: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn reconciliation_run(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    Path(sent): Path<String>,
+) -> Response {
+    let answer = async {
+        let run_id = sent
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(run_not_found)?;
+        let kept: Option<KeptRun> = reconciliations.kept_run(run_id).await?;
+        let run = kept.ok_or_else(run_not_found)?;
+        Ok::<_, Refused>(RunView::from(run))
     };
     answered(uri.path(), answer.await)
 }

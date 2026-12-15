@@ -165,6 +165,14 @@ groups:
         for: 3m
         annotations:
           summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+      - alert: LedgerReconciliationSlotsMissed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_ledger_reconciliation_slots_missed) > 5
+        for: 10m
+        annotations:
+          summary: No money-service claimed {{ $value }} of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
       - alert: BankTransferNotConfirmed
         labels:
           severity: warning

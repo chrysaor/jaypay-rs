@@ -267,6 +267,34 @@ tests:
             exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
 
+  - name: scheduled reconciliations that no instance claims raise the alert after 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 6x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: No money-service claimed 6 of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
+
+  - name: a few missed slots raise no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+
   - name: one replica that still reconciles keeps the alert quiet
     interval: 1m
     input_series:

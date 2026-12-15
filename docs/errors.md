@@ -120,6 +120,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_WEBHOOK_URL` | 400 | payment-service | Send url as an https URL of at most 2048 characters without a user name or password. | Change the request. The same request gets the same answer. |
 | `LEDGER_NOT_CONFIRMED` | 503 | remittance-service | The ledger did not confirm the transfer, so the remittance is not closed as paid. Close it again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `LEDGER_NOT_READ` | 503 | payment-service | The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `LEDGER_RECONCILIATION_BUSY` | 503 | money-service | Every connection money-service keeps for the reconciliation of the ledger was in use, so the ledger was not read. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `LEDGER_RECONCILIATION_TIMED_OUT` | 503 | money-service | The reconciliation of the ledger did not end within its time, so it gives no result. The run is kept as `TIMED_OUT`. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `MEMBERSHIP_ID_MISMATCH` | 400 | membership-service | The body names another membership than the path. Send the id of the path, or none. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_ID_REQUIRED` | 400 | membership-service | Send the id of the membership to change. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_MUST_STAY_VALID` | 400 | membership-service | A membership cannot be made invalid, so nothing changed. | Change the request. The same request gets the same answer. |
@@ -179,6 +181,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REASON_REQUIRED` | 400 | payment-service | Send the reason for this change, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_OUT_OF_RANGE` | 400 | payment-service | Send everySeconds as a whole number of seconds from … to …. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_UNCHANGED` | 409 | payment-service | The reconciliation of each merchant already runs on this schedule, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `RECONCILIATION_RUN_NOT_FOUND` | 404 | money-service | No reconciliation of the ledger has this id. | Check the id. |
 | `RECORD_NOT_OPEN` | 409 | money-query-service, event-flow-service | This parked record was processed again or closed before. | Do not send it again. |
 | `RECORD_NOT_PARKED` | 404 | money-query-service, event-flow-service | No record of this partition and offset was parked. | Do not send it again. Read the list for the topic, the partition and the offset. |
 | `RECORD_STILL_REFUSED` | 409 | money-query-service, event-flow-service | The handler still does not take this record. Its row holds the new error. | Fix the cause the row names and send it again, or close the record. |

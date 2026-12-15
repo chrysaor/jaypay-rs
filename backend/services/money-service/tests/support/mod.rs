@@ -31,11 +31,11 @@ use jaypay_common::{
     metrics::Metrics,
     server::App,
 };
+use money_service::application::ReconciliationTiming;
 use money_service::{
-    DEADLINE_ATTEMPTS, Settings,
+    DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::{
         approvals::MoneyCarry,
-        metrics::LedgerGauges,
         persistence::migrations,
         recharge::{Calls, Recharge, RechargeTiming},
     },
@@ -65,6 +65,12 @@ const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
+pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
+    every: RECONCILE_EVERY,
+    scheduled_budget: Duration::from_secs(5),
+    on_demand_budget: Duration::from_secs(5),
+    abandoned_after: Duration::from_secs(1),
+};
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
     deadline: Duration::from_secs(60),
@@ -277,6 +283,7 @@ pub struct Money {
     pub postgres: Postgres,
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
+    pub reconciliations: Arc<Reconciliations>,
     flow: FlowEvents,
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
@@ -432,14 +439,20 @@ impl Money {
             )
             .unwrap(),
         );
-        tokio::spawn(money_service::reconcile_every(
-            money.clone(),
-            LedgerGauges::new(&metrics),
-            RECONCILE_EVERY,
+        let reconciliations = Arc::new(money_service::reconciliations(
+            &database,
+            &settings,
+            &metrics,
+            &format!("test-{}", Uuid::new_v4().simple()),
+            money_service::adapter::reconciliation::RECONCILIATION_POOL,
+            RECONCILIATION_TIMING,
         ));
+        tokio::spawn(money_service::reconcile_every(reconciliations.clone()));
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
-            money_service::router(money, approvals.clone(), &settings),
+            money_service::router(money, approvals.clone(), &settings).merge(
+                money_service::adapter::web::reconciliation_routes(reconciliations.clone()),
+            ),
             metrics,
             database.clone(),
         );
@@ -451,6 +464,7 @@ impl Money {
             postgres,
             settings,
             approvals,
+            reconciliations,
             flow,
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),

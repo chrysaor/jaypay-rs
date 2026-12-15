@@ -129,7 +129,13 @@ impl Ask {
     }
 }
 
-const CHANGES_WITH_TIME: [&str; 3] = ["timestamp", "requestedAt", "oldestItemAgeSeconds"];
+const CHANGES_WITH_TIME: [&str; 5] = [
+    "timestamp",
+    "requestedAt",
+    "oldestItemAgeSeconds",
+    "readAt",
+    "runId",
+];
 
 fn without_what_changes_with_time(answer: &mut Value) {
     match answer {

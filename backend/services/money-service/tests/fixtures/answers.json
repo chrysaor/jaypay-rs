@@ -53,6 +53,7 @@
         "balance": 0,
         "items": 0
       },
+      "result": "PASS",
       "unbalancedEntries": 0,
       "walletBalances": 5000,
       "wallets": 5000
