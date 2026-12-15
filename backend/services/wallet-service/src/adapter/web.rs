@@ -9,6 +9,7 @@ use axum::{
     routing::post,
 };
 use jaypay_common::{
+    bank_ids::LONGEST_RECHARGE_REQUEST_ID,
     body::{self, BodyRefused, Sent, Whole},
     database,
     error::default_error,
@@ -24,7 +25,6 @@ use super::{
 };
 
 pub const AMOUNT_MAX: u64 = 10_000_000;
-const LONGEST_REQUEST_ID: usize = 64;
 const LONGEST_NUMBER: usize = 18;
 const LONGEST_BANK_FIELD: usize = 100;
 
@@ -98,7 +98,7 @@ struct TopUpAnswer {
 }
 
 fn well_formed_request_id(value: &str) -> bool {
-    (1..=LONGEST_REQUEST_ID).contains(&value.len())
+    (1..=LONGEST_RECHARGE_REQUEST_ID).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -122,7 +122,7 @@ fn order_of(sent: TopUpSent) -> Result<TopUpOrder, Refused> {
         .ok_or_else(|| {
             rejected(
                 "INVALID_REQUEST_ID",
-                "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+                format!("Send a requestId of 1 to {LONGEST_RECHARGE_REQUEST_ID} letters, digits, '-' or '_'."),
             )
         })?;
     let member = sent

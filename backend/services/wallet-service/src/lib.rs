@@ -8,6 +8,7 @@ use jaypay_common::{
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
+    outlast_gauges::OutlastGauges,
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
@@ -29,6 +30,7 @@ pub const NAME: &str = "wallet-service";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -90,6 +92,11 @@ pub fn running(
     workers.start_counted("top-up-steps", steps.panics(), RESTART_AFTER, move || {
         let steps = steps.clone();
         async move { steps.run(pending()).await }
+    });
+    let gauges = OutlastGauges::new(&metrics);
+    let watched = pool.clone();
+    workers.start("watch-what-gave-up", RESTART_AFTER, move || {
+        watch_what_gave_up_every(watched.clone(), gauges.clone(), WATCH_EVERY)
     });
     let deadlines = Arc::new(top_up_deadlines(pool, settings));
     workers.start_counted(
@@ -153,4 +160,13 @@ pub fn top_up_deadlines(pool: PgPool, settings: &Settings) -> DeadlineWorker<Tim
             ..WorkerConfig::default()
         },
     )
+}
+
+pub async fn watch_what_gave_up_every(pool: PgPool, gauges: OutlastGauges, every: Duration) {
+    loop {
+        if let Err(failure) = gauges.read(&pool).await {
+            tracing::warn!(error = %failure, "Could not read the steps and deadlines of the top-ups that wait or gave up");
+        }
+        tokio::time::sleep(every).await;
+    }
 }

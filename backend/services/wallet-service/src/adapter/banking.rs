@@ -1,4 +1,7 @@
-use jaypay_common::http_client::{HttpClient, Reply, Unanswered, Url};
+use jaypay_common::{
+    bank_ids::RECHARGE_PREFIX,
+    http_client::{HttpClient, Reply, Unanswered, Url},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
 
@@ -26,7 +29,6 @@ pub enum RefundAnswer {
     Refused,
 }
 
-const RECHARGE_PREFIX: &str = "recharge-";
 const REFUSED: &str = "REFUSED";
 
 pub struct BankingService {

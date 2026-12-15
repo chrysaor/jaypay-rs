@@ -1047,7 +1047,7 @@ async fn the_route_refuses_an_order_it_cannot_take_and_starts_nothing() {
 
     for (field, value, error) in [
         ("requestId", json!("not well formed!"), "INVALID_REQUEST_ID"),
-        ("requestId", json!("x".repeat(65)), "INVALID_REQUEST_ID"),
+        ("requestId", json!("x".repeat(49)), "INVALID_REQUEST_ID"),
         ("membershipId", json!("12a"), "INVALID_MEMBERSHIP_ID"),
         ("amount", json!(0), "INVALID_AMOUNT"),
         ("amount", json!(10_000_001), "INVALID_AMOUNT"),
@@ -1172,5 +1172,112 @@ async fn a_closed_route_refuses_every_top_up_and_starts_nothing() {
     assert_eq!(refused["error"], "TOP_UPS_NOT_OPEN", "{refused}");
     assert_eq!(stack.waiting_messages().await, 0);
     assert!(stack.told.named(&request_id).is_empty());
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_request_id_the_route_takes_is_one_the_bank_charges_and_refunds() {
+    let stack = Stack::start().await;
+    let (request_id, member) = ("x".repeat(48), new_member());
+
+    let (status, started) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, refused) = posted(&stack.route, &top_up_body(&"y".repeat(49), &member)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_REQUEST_ID", "{refused}");
+
+    assert_eq!(
+        format!("recharge-{request_id}-refund").len(),
+        jaypay_common::bank_ids::LONGEST_REQUEST_ID
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_comes_after_its_stage_ended_tells_no_step() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        stack.steps.run_once().await.unwrap(),
+        Some(Sent::Delivered(_))
+    ));
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!("CheckingAccount"), false)
+    );
+
+    stack.deadline_passes().await;
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!({"Failed": "DeadlinePassed"}), true)
+    );
+    assert_eq!(stack.world.with(|script| script.charged), 0);
+    assert_eq!(
+        stack.told.named(&request_id),
+        [
+            "RECHARGE_REQUESTED",
+            "MEMBERSHIP_CHECKED",
+            "RECHARGE_FAILED"
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_instance_counts_the_deadlines_that_gave_up_and_the_steps_that_wait() {
+    let stack = Stack::start().await;
+    stack.start_top_up(&new_request_id(), &new_member()).await;
+    sqlx::query("UPDATE outlast_deadline SET failed_at = now()")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let metrics = Metrics::default();
+    let database = stack.postgres.database(&metrics).await;
+    let _running = wallet_service::running(
+        metrics.clone(),
+        database,
+        &stack.settings,
+        stack.flow.clone(),
+    )
+    .unwrap();
+
+    let until = Instant::now() + Duration::from_secs(10);
+    let text = loop {
+        let text = metrics.encode();
+        if text
+            .lines()
+            .any(|line| line == "jaypay_deadlines_failed 1.0")
+            || Instant::now() > until
+        {
+            break text;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+
+    for series in [
+        "jaypay_deadlines_failed 1.0",
+        "jaypay_deadline_oldest_overdue_seconds 0.0",
+    ] {
+        assert!(
+            text.lines().any(|line| line == series),
+            "{series} in {text}"
+        );
+    }
+    for name in [
+        "jaypay_outbox_messages ",
+        "jaypay_outbox_oldest_message_age_seconds ",
+    ] {
+        assert!(
+            text.lines().any(|line| line.starts_with(name)),
+            "{name} in {text}"
+        );
+    }
     stack.stop().await;
 }

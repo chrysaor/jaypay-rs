@@ -64,6 +64,10 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - The bank is asked a second time under the same id when a request stops after the bank answered and before the answer is committed, or when a process stalls for longer than the 30 seconds between the wait for the bank and the end of the lease. Only the bank's deduplication by request id keeps the money from moving twice then.
 - `asks` counts a request that took the lease and stopped before it reached the bank as an ask, so a `PENDING` row with `asks` above 0 says that the bank may have been asked, not that it was.
 
+### wallet-service
+
+- A deadline of a top-up that used all its attempts, and a top-up that ended waiting for a person, have no action of a person yet: no page lists them and nothing runs such a deadline again. `DeadlineFailed` says how many deadlines gave up, and [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md) says how to read them.
+
 ### money-service
 
 - `POST /money/increase` adds to a wallet without a bank withdrawal. The gateway routes it for no site, so only a caller inside the network reaches it, and a service checks no caller. The customer site tops up through `POST /money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when the signed-in member names another member.

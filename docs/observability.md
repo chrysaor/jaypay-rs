@@ -82,6 +82,11 @@ payment-service gives a public id to the rows of `payment`, `refund` and `payout
 - `jaypay_payment_public_ids_missing`, labelled `table` with `payment`, `refund` or `payout`, is how many rows of the table had no public id at the last count of that instance. The instance counts each time a pass of the table ends, after the step has written its rows, because a count reads the whole table: a count that fails or times out stops no step. The series is not served before the first pass ends.
 - `public_id` becomes `NOT NULL`, step 4 of #557, only when the gauge is 0 for the three tables on every instance, and is still 0 after one more pass that started after the last instance of the release before stopped. While that release runs, the gauge rises again with each row it writes.
 
+## Metrics of wallet-service
+
+- At start and every `WATCH_EVERY`, 30 seconds, the worker `watch-what-gave-up` of each wallet-service reads `outlast_outbox` and `outlast_deadline` of the database `wallet` and keeps for Prometheus `jaypay_outbox_messages`, `jaypay_outbox_oldest_message_age_seconds`, `jaypay_deadlines_failed` and `jaypay_deadline_oldest_overdue_seconds`, with the same meaning as for money-service. `OutboxMessageWaits`, `DeadlineOverdue` and `DeadlineFailed` read them by `service`, see [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md).
+- wallet-service runs these workers in the background of each instance: the dispatcher of the saga steps, `top-up-steps`, the deadline worker, `top-up-deadlines`, and the round `watch-what-gave-up`.
+
 ## Steps of the flows
 
 ### What event-flow-service counts
