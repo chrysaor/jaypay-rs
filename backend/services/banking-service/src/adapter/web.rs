@@ -29,15 +29,13 @@ use crate::{
     domain::{
         AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
         CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
-        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
-        StatementLine, StatementRevision, StatementRun, TransferStatus, day_named, day_text,
-        masked, revision_changes, well_formed_request_id,
+        RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges, Settlement,
+        StaffReason, StatementLine, StatementRevision, StatementRun, TransferStatus, day_named,
+        day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
-pub const LONGEST_RECHARGE_REQUEST_ID: usize =
-    LONGEST_REQUEST_ID - RECHARGE_PREFIX.len() - REFUND_SUFFIX.len();
+pub use jaypay_common::bank_ids::LONGEST_RECHARGE_REQUEST_ID;
 
 pub type Banking<B> = BankingService<PgBanking, B, MembershipService>;
 

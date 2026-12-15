@@ -35,7 +35,7 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, a record for each credited top-up, which money-query-service adds to the total of its address, and a record for each entry the ledger posted, which no service reads yet.
 
-![money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
+![money-service, payment-service, remittance-service, wallet-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
 
 money-service runs the top-up saga on the crate outlast in its own database and calls membership-service and banking-service over HTTP for its steps.
 
@@ -57,7 +57,7 @@ Every service and site has a section in [services.md](services.md) with what it 
 | [money-aggregation-service](services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
 | [money-query-service](services.md#money-query-service) | Read model of top-ups per address | none |
 | [event-flow-service](services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |
-| [wallet-service](services.md#wallet-service) | Will own the top-up saga once it leaves money-service, a frame for now | none |
+| [wallet-service](services.md#wallet-service) | Runs the top-ups started on its route, which no customer reaches until the handover | none |
 | [traffic-generator](services.md#traffic-generator) | Keeps a few members topping up, sending and paying, so a quiet stack has data | none |
 | [frontend-web](services.md#frontend-web) | Customer site | none |
 | [frontend-admin](services.md#frontend-admin) | Admin console | none |

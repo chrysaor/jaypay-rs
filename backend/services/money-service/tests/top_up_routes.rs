@@ -74,6 +74,23 @@ async fn a_credit_puts_the_money_in_the_wallet_once_and_a_repeat_answers_what_it
 }
 
 #[tokio::test]
+async fn a_credit_records_the_event_the_recharge_notice_is_told_from_once_and_a_void_records_none()
+{
+    let money = Money::start().await;
+    let (member, credited, voided) = (new_member(), new_request_id(), new_request_id());
+    const TOLD: &str = "SELECT count(*) FROM outlast_event \
+         WHERE event_type = 'wallet-charged-from-bank' \
+         AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1";
+
+    step(&money, &credited, "credit", &top_up(&member, 3000)).await;
+    step(&money, &credited, "credit", &top_up(&member, 3000)).await;
+    step(&money, &voided, "void", &top_up(&member, 3000)).await;
+
+    assert_eq!(money.count(TOLD, &credited).await, 1);
+    assert_eq!(money.count(TOLD, &voided).await, 0);
+}
+
+#[tokio::test]
 async fn a_void_refuses_a_late_credit_of_the_same_top_up() {
     let money = Money::start().await;
     let (member, request_id) = (new_member(), new_request_id());

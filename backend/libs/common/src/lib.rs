@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod approval_book;
+pub mod bank_ids;
 pub mod body;
 pub mod config;
 pub mod consumer;
@@ -13,6 +14,7 @@ pub mod instant;
 pub mod java;
 pub mod metrics;
 pub mod observability;
+pub mod outlast_gauges;
 pub mod paging;
 pub mod parked;
 pub mod producer;

@@ -13,13 +13,18 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use jaypay_common::{http_client::Url, metrics::Metrics};
+use jaypay_common::{
+    flow::{FlowEvents, FlowOutcome, FlowStepEvent, WaitingSteps},
+    http_client::Url,
+    metrics::Metrics,
+};
 use outlast::deadline::{DeadlineWorker, Outcome as Woken};
 use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig, Outcome as Sent};
 use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Postgres, serve};
+use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 use wallet_service::{
     Settings,
@@ -148,13 +153,72 @@ async fn ledger_step(
     })
 }
 
+struct Told {
+    waiting: Mutex<WaitingSteps>,
+    seen: Mutex<Vec<FlowStepEvent>>,
+}
+
+impl Told {
+    fn steps_of(&self, flow_id: &str) -> Vec<(String, FlowOutcome, Option<String>)> {
+        let mut waiting = self.waiting.lock().unwrap();
+        let mut seen = self.seen.lock().unwrap();
+        while let Ok((step, _)) = waiting.try_recv() {
+            seen.push(step);
+        }
+        seen.iter()
+            .filter(|step| step.flow_id == flow_id)
+            .inspect(|step| {
+                assert_eq!(
+                    (step.flow_type, step.service),
+                    ("RECHARGE", "wallet-service")
+                );
+                assert_eq!(step.amount, Some(AMOUNT));
+            })
+            .map(|step| {
+                (
+                    step.step.to_owned(),
+                    step.outcome,
+                    step.reason.map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    fn named(&self, flow_id: &str) -> Vec<String> {
+        self.steps_of(flow_id)
+            .into_iter()
+            .map(|(step, _, _)| step)
+            .collect()
+    }
+}
+
+struct Instance {
+    route: String,
+    steps: Dispatcher<Calls>,
+}
+
 struct Stack {
     postgres: Postgres,
     pool: PgPool,
     world: World,
     settings: Settings,
+    flow: FlowEvents,
+    told: Told,
     steps: Dispatcher<Calls>,
     deadlines: DeadlineWorker<Timeouts<TopUp>>,
+    route: String,
+}
+
+fn retries() -> DispatcherConfig {
+    DispatcherConfig {
+        lease: Duration::from_secs(30),
+        poll_interval: Duration::from_millis(20),
+        backoff: Backoff {
+            first: Duration::from_secs(600),
+            max: Duration::from_secs(600),
+        },
+        concurrency: 1,
+    }
 }
 
 impl Stack {
@@ -170,6 +234,7 @@ impl Stack {
             .migrate(wallet_service::migrations())
             .await
             .unwrap();
+        let (flow, waiting) = FlowEvents::waiting();
         let world = World::default();
         let membership = serve(
             Router::new()
@@ -199,31 +264,76 @@ impl Stack {
             request_timeout: Duration::from_secs(5),
             timing,
             deadline_attempts: 10,
+            top_ups_open: true,
         };
         let pool = database.pool().clone();
-        let steps = wallet_service::top_up_steps(
-            pool.clone(),
-            &settings,
-            metrics,
-            DispatcherConfig {
-                lease: Duration::from_secs(30),
-                poll_interval: Duration::from_millis(20),
-                backoff: Backoff {
-                    first: Duration::from_secs(600),
-                    max: Duration::from_secs(600),
-                },
-                concurrency: 1,
-            },
-        )
-        .unwrap();
+        let steps =
+            wallet_service::top_up_steps(pool.clone(), &settings, flow.clone(), metrics, retries())
+                .unwrap();
         let deadlines = wallet_service::top_up_deadlines(pool.clone(), &settings);
+        let route = serve(
+            wallet_service::serving(Metrics::default(), database, &settings, flow.clone(), None)
+                .service,
+        )
+        .await;
         Self {
             postgres,
             pool,
             world,
             settings,
+            flow,
+            told: Told {
+                waiting: Mutex::new(waiting),
+                seen: Mutex::default(),
+            },
             steps,
             deadlines,
+            route,
+        }
+    }
+
+    async fn another_instance(&self) -> Instance {
+        let metrics = Metrics::default();
+        let database = self.postgres.database(&metrics).await;
+        let steps = wallet_service::top_up_steps(
+            database.pool().clone(),
+            &self.settings,
+            self.flow.clone(),
+            metrics.clone(),
+            retries(),
+        )
+        .unwrap();
+        let route = serve(
+            wallet_service::serving(metrics, database, &self.settings, self.flow.clone(), None)
+                .service,
+        )
+        .await;
+        Instance { route, steps }
+    }
+
+    async fn running_instance(&self) -> String {
+        let metrics = Metrics::default();
+        let database = self.postgres.database(&metrics).await;
+        serve(
+            wallet_service::running(metrics, database, &self.settings, self.flow.clone())
+                .unwrap()
+                .service,
+        )
+        .await
+    }
+
+    async fn ended_within(&self, request_id: &str, within: Duration) -> Value {
+        let until = Instant::now() + within;
+        loop {
+            let (stage, ended) = self.state(request_id).await;
+            if ended {
+                return stage;
+            }
+            assert!(
+                Instant::now() < until,
+                "the top-up {request_id} is still {stage} after {within:?}"
+            );
+            sleep(Duration::from_millis(50)).await;
         }
     }
 
@@ -262,12 +372,16 @@ impl Stack {
     }
 
     async fn settle(&self) -> Option<Sent> {
+        self.settle_by(&self.steps).await
+    }
+
+    async fn settle_by(&self, steps: &Dispatcher<Calls>) -> Option<Sent> {
         loop {
             sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
                 .execute(&self.pool)
                 .await
                 .unwrap();
-            match self.steps.run_once().await.unwrap() {
+            match steps.run_once().await.unwrap() {
                 None => return None,
                 Some(Sent::Delivered(_)) => {}
                 Some(other) => return Some(other),
@@ -317,6 +431,37 @@ impl Stack {
 
 fn order(request_id: &str, member: &str) -> TopUpOrder {
     TopUpOrder::new(request_id, member, AMOUNT, BANK, ACCOUNT)
+}
+
+fn top_up_body(request_id: &str, member: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "membershipId": member,
+        "amount": AMOUNT,
+        "bankName": BANK,
+        "bankAccountNumber": ACCOUNT,
+    })
+}
+
+async fn posted(route: &str, body: &Value) -> (StatusCode, Value) {
+    let response = reqwest::Client::new()
+        .post(format!("{route}/wallet/top-ups"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    (status, response.json().await.unwrap_or_default())
+}
+
+fn answered(body: &Value) -> (&str, &str, i64, &str) {
+    (
+        body["requestId"].as_str().unwrap_or_default(),
+        body["membershipId"].as_str().unwrap_or_default(),
+        body["amount"].as_i64().unwrap_or_default(),
+        body["status"].as_str().unwrap_or_default(),
+    )
 }
 
 fn other_orders(request_id: &str, member: &str) -> [TopUpOrder; 4] {
@@ -720,5 +865,419 @@ async fn a_request_id_reused_for_another_order_after_the_top_up_ended_is_refused
     );
     assert_eq!(stack.waiting_messages().await, 0);
     assert_eq!(stack.world.ledger(), calls);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_route_starts_a_top_up_the_workers_credit_and_tells_each_step_of_it() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+
+    let (status, started) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(
+        answered(&started),
+        (request_id.as_str(), member.as_str(), AMOUNT, "PENDING")
+    );
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    assert_eq!(
+        stack.told.steps_of(&request_id),
+        [
+            (
+                "RECHARGE_REQUESTED".to_owned(),
+                FlowOutcome::Succeeded,
+                None
+            ),
+            (
+                "MEMBERSHIP_CHECKED".to_owned(),
+                FlowOutcome::Succeeded,
+                None
+            ),
+            (
+                "BANK_ACCOUNT_CHECKED".to_owned(),
+                FlowOutcome::Succeeded,
+                None
+            ),
+            ("BANK_CHARGED".to_owned(), FlowOutcome::Succeeded, None),
+            ("WALLET_INCREASED".to_owned(), FlowOutcome::Succeeded, None),
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_request_answers_the_first_top_up_as_it_stands_and_starts_nothing() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let body = top_up_body(&request_id, &member);
+    posted(&stack.route, &body).await;
+
+    let (status, running) = posted(&stack.route, &body).await;
+    assert_eq!(status, StatusCode::OK, "{running}");
+    assert_eq!(answered(&running).3, "PENDING");
+    assert_eq!(stack.waiting_messages().await, 1);
+    assert_eq!(stack.settle().await, None);
+    let ended = stack.stored(&request_id).await;
+    let (status, credited) = posted(&stack.route, &body).await;
+
+    assert_eq!(status, StatusCode::OK, "{credited}");
+    assert_eq!(
+        answered(&credited),
+        (request_id.as_str(), member.as_str(), AMOUNT, "SUCCEEDED")
+    );
+    assert_eq!(stack.stored(&request_id).await, ended);
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(stack.world.with(|script| script.charged), 1);
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    assert_eq!(
+        stack
+            .told
+            .named(&request_id)
+            .iter()
+            .filter(|step| *step == "RECHARGE_REQUESTED")
+            .count(),
+        1
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_route_refuses_a_request_id_reused_for_another_order_with_409_and_changes_nothing() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    let first = stack.stored(&request_id).await;
+
+    for (field, value) in [
+        ("membershipId", json!(new_member())),
+        ("amount", json!(AMOUNT + 1)),
+        ("bankName", json!("other-bank")),
+        ("bankAccountNumber", json!("9999-0000")),
+    ] {
+        let mut other = top_up_body(&request_id, &member);
+        other[field] = value;
+        let (status, refused) = posted(&stack.route, &other).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{field}: {refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED", "{refused}");
+    }
+
+    assert_eq!(stack.stored(&request_id).await, first);
+    assert_eq!(stack.waiting_messages().await, 1);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_that_fails_tells_why_and_a_repeat_answers_it_failed() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script.invalid_members.insert(member.clone());
+    });
+    let body = top_up_body(&request_id, &member);
+
+    posted(&stack.route, &body).await;
+    assert_eq!(stack.settle().await, None);
+    let (status, failed) = posted(&stack.route, &body).await;
+
+    assert_eq!(status, StatusCode::OK, "{failed}");
+    assert_eq!(answered(&failed).3, "FAILED");
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("void")]);
+    assert_eq!(
+        stack.told.steps_of(&request_id)[1..],
+        [
+            (
+                "MEMBERSHIP_CHECKED".to_owned(),
+                FlowOutcome::Failed,
+                Some("The member does not exist or is not valid".to_owned())
+            ),
+            (
+                "RECHARGE_FAILED".to_owned(),
+                FlowOutcome::Failed,
+                Some("membership-service did not confirm the member".to_owned())
+            ),
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_given_up_tells_the_recharge_failed_once_even_when_the_ledger_answers_the_void_again()
+ {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script.charges.push_back(json!({"status": 2}));
+        script.lose_the_next_ledger_answer = true;
+    });
+
+    posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    assert_eq!(stack.settle().await, None);
+    stack.deadline_passes().await;
+    assert!(matches!(
+        stack.settle().await,
+        Some(Sent::Retrying { attempt: 1, .. })
+    ));
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(stack.state(&request_id).await, (json!("RolledBack"), true));
+    let failed: Vec<_> = stack
+        .told
+        .steps_of(&request_id)
+        .into_iter()
+        .filter(|(step, _, _)| step == "RECHARGE_FAILED")
+        .collect();
+    assert_eq!(
+        failed,
+        [(
+            "RECHARGE_FAILED".to_owned(),
+            FlowOutcome::Failed,
+            Some("The recharge did not finish before its deadline".to_owned())
+        )]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_route_refuses_an_order_it_cannot_take_and_starts_nothing() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+
+    for (field, value, error) in [
+        ("requestId", json!("not well formed!"), "INVALID_REQUEST_ID"),
+        ("requestId", json!("x".repeat(49)), "INVALID_REQUEST_ID"),
+        ("membershipId", json!("12a"), "INVALID_MEMBERSHIP_ID"),
+        ("amount", json!(0), "INVALID_AMOUNT"),
+        ("amount", json!(10_000_001), "INVALID_AMOUNT"),
+        ("bankName", json!(" "), "INVALID_BANK_ACCOUNT"),
+        ("bankAccountNumber", Value::Null, "INVALID_BANK_ACCOUNT"),
+    ] {
+        let mut body = top_up_body(&request_id, &member);
+        body[field] = value;
+        let (status, refused) = posted(&stack.route, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {refused}");
+        assert_eq!(refused["error"], error, "{field}: {refused}");
+    }
+
+    assert_eq!(stack.waiting_messages().await, 0);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_that_take_the_same_top_up_at_once_charge_and_credit_it_once() {
+    let stack = Stack::start().await;
+    let other = stack.another_instance().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let body = top_up_body(&request_id, &member);
+
+    let answers = tokio::join!(
+        posted(&stack.route, &body),
+        posted(&other.route, &body),
+        posted(&stack.route, &body),
+        posted(&other.route, &body),
+    );
+    for (status, answer) in [answers.0, answers.1, answers.2, answers.3] {
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answered(&answer).0, request_id);
+    }
+    loop {
+        let (one, two) = tokio::join!(stack.settle(), stack.settle_by(&other.steps));
+        assert_eq!((one, two), (None, None));
+        if stack.waiting_messages().await == 0 {
+            break;
+        }
+    }
+
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.members_asked, script.charged)),
+        (1, 1)
+    );
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    let told = stack.told.named(&request_id);
+    for once in ["RECHARGE_REQUESTED", "BANK_CHARGED", "WALLET_INCREASED"] {
+        assert_eq!(
+            told.iter().filter(|step| *step == once).count(),
+            1,
+            "{told:?}"
+        );
+    }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workers_of_two_running_instances_carry_a_top_up_to_its_end_once() {
+    let stack = Stack::start().await;
+    let (one, two) = (
+        stack.running_instance().await,
+        stack.running_instance().await,
+    );
+    let (first, second, member) = (new_request_id(), new_request_id(), new_member());
+
+    let body = top_up_body(&first, &member);
+    let (answered_one, answered_two) = tokio::join!(posted(&one, &body), posted(&two, &body));
+    assert_eq!(answered_one.0, StatusCode::OK, "{}", answered_one.1);
+    assert_eq!(answered_two.0, StatusCode::OK, "{}", answered_two.1);
+    posted(&two, &top_up_body(&second, &member)).await;
+
+    for request_id in [&first, &second] {
+        assert_eq!(
+            stack
+                .ended_within(request_id, Duration::from_secs(30))
+                .await,
+            json!("Recharged")
+        );
+    }
+    assert_eq!(stack.world.with(|script| script.charged), 2);
+    let credited: Vec<_> = stack
+        .world
+        .ledger()
+        .into_iter()
+        .map(|call| (call.request_id, call.step))
+        .collect();
+    assert_eq!(credited.len(), 2, "{credited:?}");
+    assert!(credited.contains(&(first.clone(), "credit".to_owned())));
+    assert!(credited.contains(&(second.clone(), "credit".to_owned())));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_route_refuses_every_top_up_and_starts_nothing() {
+    let stack = Stack::start().await;
+    let metrics = Metrics::default();
+    let closed = Settings {
+        top_ups_open: false,
+        ..stack.settings.clone()
+    };
+    let route = serve(
+        wallet_service::serving(
+            metrics.clone(),
+            stack.postgres.database(&metrics).await,
+            &closed,
+            stack.flow.clone(),
+            None,
+        )
+        .service,
+    )
+    .await;
+    let request_id = new_request_id();
+
+    let (status, refused) = posted(&route, &top_up_body(&request_id, &new_member())).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "TOP_UPS_NOT_OPEN", "{refused}");
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert!(stack.told.named(&request_id).is_empty());
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_longest_request_id_the_route_takes_is_one_the_bank_charges_and_refunds() {
+    let stack = Stack::start().await;
+    let (request_id, member) = ("x".repeat(48), new_member());
+
+    let (status, started) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, refused) = posted(&stack.route, &top_up_body(&"y".repeat(49), &member)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_REQUEST_ID", "{refused}");
+
+    assert_eq!(
+        format!("recharge-{request_id}-refund").len(),
+        jaypay_common::bank_ids::LONGEST_REQUEST_ID
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_comes_after_its_stage_ended_tells_no_step() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    sqlx::query("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        stack.steps.run_once().await.unwrap(),
+        Some(Sent::Delivered(_))
+    ));
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!("CheckingAccount"), false)
+    );
+
+    stack.deadline_passes().await;
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!({"Failed": "DeadlinePassed"}), true)
+    );
+    assert_eq!(stack.world.with(|script| script.charged), 0);
+    assert_eq!(
+        stack.told.named(&request_id),
+        [
+            "RECHARGE_REQUESTED",
+            "MEMBERSHIP_CHECKED",
+            "RECHARGE_FAILED"
+        ]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_instance_counts_the_deadlines_that_gave_up_and_the_steps_that_wait() {
+    let stack = Stack::start().await;
+    stack.start_top_up(&new_request_id(), &new_member()).await;
+    sqlx::query("UPDATE outlast_deadline SET failed_at = now()")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let metrics = Metrics::default();
+    let database = stack.postgres.database(&metrics).await;
+    let _running = wallet_service::running(
+        metrics.clone(),
+        database,
+        &stack.settings,
+        stack.flow.clone(),
+    )
+    .unwrap();
+
+    let until = Instant::now() + Duration::from_secs(10);
+    let text = loop {
+        let text = metrics.encode();
+        if text
+            .lines()
+            .any(|line| line == "jaypay_deadlines_failed 1.0")
+            || Instant::now() > until
+        {
+            break text;
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+
+    for series in [
+        "jaypay_deadlines_failed 1.0",
+        "jaypay_deadline_oldest_overdue_seconds 0.0",
+    ] {
+        assert!(
+            text.lines().any(|line| line == series),
+            "{series} in {text}"
+        );
+    }
+    for name in [
+        "jaypay_outbox_messages ",
+        "jaypay_outbox_oldest_message_age_seconds ",
+    ] {
+        assert!(
+            text.lines().any(|line| line.starts_with(name)),
+            "{name} in {text}"
+        );
+    }
     stack.stop().await;
 }

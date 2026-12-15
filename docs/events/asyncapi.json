@@ -73,6 +73,13 @@
       },
       "x-service": "payment-service"
     },
+    "walletServiceWritesFlowStep": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/flowEvents"
+      },
+      "x-service": "wallet-service"
+    },
     "eventFlowServiceReadsFlowStep": {
       "action": "receive",
       "channel": {

@@ -13,6 +13,7 @@ developers=${SMOKE_DEVELOPERS_URL:-http://localhost:8099}
 keycloak=${SMOKE_KEYCLOAK_URL:-http://localhost:8092}
 banking=${SMOKE_BANKING_URL:-http://banking-service:8080}
 money=${SMOKE_MONEY_URL:-http://money-service:8080}
+wallet=${SMOKE_WALLET_URL:-http://wallet-service:8080}
 clickhouse=${SMOKE_CLICKHOUSE_URL:-http://localhost:8123}
 prometheus=${SMOKE_PROMETHEUS_URL:-http://localhost:9090}
 grafana=${SMOKE_GRAFANA_URL:-http://localhost:3030}
@@ -66,6 +67,7 @@ service_token_file() {
   case "$1" in
     "$banking"/*) printf '%s' "${SMOKE_BANKING_TOKEN_FILE:-}" ;;
     "$money"/*) printf '%s' "${SMOKE_MONEY_TOKEN_FILE:-}" ;;
+    "$wallet"/*) printf '%s' "${SMOKE_WALLET_TOKEN_FILE:-}" ;;
   esac
 }
 
@@ -809,6 +811,31 @@ request "saga top-up of the synchronously registered account" POST "$money/money
   '{"requestId":"smoke-sync-'$run'","targetMembershipId":"'$sync_member'","amount":4000}'
 eventually 90 "the saga top-up of the synchronously registered account never reached the wallet" wallet_balance_is "$sync_member" 4000
 
+wallet_top_up_is() {
+  call POST "$wallet/wallet/top-ups" "$(hex 16)" "$1"
+  observed "HTTP $http_status: $(response)"
+  [ "$http_status" = 200 ] && [ "$(json_field status)" = "$2" ]
+}
+
+wallet_top_up='{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1500,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+wallet_top_ups_open=true
+region_expected=22500
+call POST "$wallet/wallet/top-ups" "$(hex 16)" "$wallet_top_up"
+if [ "$http_status" = 409 ] && [ "$(json_field error)" = TOP_UPS_NOT_OPEN ]; then
+  log "wallet-service does not start top-ups in this environment, so its top-up is left out"
+  wallet_top_ups_open=false
+  region_expected=21000
+else
+  log "top the second member up 1500 more through the saga of wallet-service, which credits the wallet once"
+  [ "$http_status" = 200 ] && [ "$(json_field status)" = PENDING ] || fail "the top-up through wallet-service returned HTTP $http_status: $(response)"
+  eventually 90 "the top-up through wallet-service never reached the wallet" wallet_balance_is "$sync_member" 5500
+  eventually 30 "a repeated top-up through wallet-service never answered SUCCEEDED" wallet_top_up_is "$wallet_top_up" SUCCEEDED
+  wallet_balance_is "$sync_member" 5500 || fail "a repeated top-up through wallet-service changed the wallet: $(cat "$work/last")"
+  expect "the requestId of a top-up through wallet-service for another amount" 409 POST "$wallet/wallet/top-ups" "$(hex 16)" \
+    '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+  [ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "the reused requestId of wallet-service answered $(response)"
+fi
+
 recharge_failed() {
   call POST "$money/money/increase-eda" "$(hex 16)" "$1"
   observed "HTTP $http_status: $(response)"
@@ -1183,6 +1210,11 @@ as_member "$membership_id" expect "the event flows with a customer token" 401 GE
 as_staff VIEWER eventually 60 "the saga top-up smoke-saga-$run never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-saga-$run" SUCCEEDED "" \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 10000 ] || fail "the flow smoke-saga-$run names $(response)"
+if [ "$wallet_top_ups_open" = true ]; then
+  as_staff VIEWER eventually 60 "the top-up smoke-wallet-$run of wallet-service never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-wallet-$run" SUCCEEDED "" \
+    "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
+  ! grep -q -e "2002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
+fi
 as_staff VIEWER eventually 60 "the saga top-up of the unknown member never failed at its request" flow_is RECHARGE "smoke-unknown-$run" FAILED RECHARGE_REQUESTED \
   "RECHARGE_REQUESTED"
 as_staff VIEWER eventually 60 "the saga top-up the bank refused never failed at the charge" flow_is RECHARGE "smoke-refused-$run" FAILED BANK_CHARGED \
@@ -1229,7 +1261,7 @@ as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showe
 ! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
 
 log "a viewer reads the saga top-ups of region $region"
-as_staff VIEWER eventually 60 "the region total never reached 21000" region_total_is 21000
+as_staff VIEWER eventually 60 "the region total never reached $region_expected" region_total_is "$region_expected"
 
 log "an operator edits a member"
 as_staff OPERATOR request "member edit by an operator" PUT "$member_url" "$(hex 16)" "$member"

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::{
     banking::{BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer},
+    flow::Flow,
     ledger::{Held, Ledger, LedgerAnswer, LedgerStep},
     membership::MembershipService,
 };
@@ -97,6 +98,17 @@ pub enum Failure {
     DeadlinePassed,
 }
 
+impl Failure {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::MemberNotConfirmed => "membership-service did not confirm the member",
+            Self::BankAccountNotConfirmed => "The bank did not confirm the account",
+            Self::ChargeRefused => "The bank refused the charge",
+            Self::DeadlinePassed => "The recharge did not finish before its deadline",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Review {
     ChargeRefusedButMoved,
@@ -131,10 +143,38 @@ pub enum Stage {
     LedgerRefused { step: LedgerStep, error: String },
 }
 
+impl Stage {
+    pub fn awaits(&self, message: &TopUpMessage) -> bool {
+        use Stage as S;
+        use TopUpMessage as M;
+        match message {
+            M::MembershipChecked { .. } => matches!(self, S::CheckingMembership),
+            M::AccountChecked { .. } => matches!(self, S::CheckingAccount),
+            M::Charged { .. } => matches!(self, S::Charging | S::AskingAboutCharge),
+            M::ChargeInquired { .. } => matches!(self, S::AskingAboutCharge),
+            M::RolledBack { .. } => matches!(self, S::RollingBack { .. } | S::Asking { .. }),
+            M::LedgerAnswered { step, .. } => waits_for_the_ledger(self, *step),
+            _ => false,
+        }
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Recharged => "SUCCEEDED",
+            Self::Failed(_) | Self::RolledBack => "FAILED",
+            Self::ReviewNeeded { .. } => "REVIEW_NEEDED",
+            Self::LedgerRefused { .. } => "LEDGER_REFUSED",
+            _ => "PENDING",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct LedgerOrder {
     pub order: TopUpOrder,
     pub step: LedgerStep,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -318,9 +358,15 @@ fn at(order: TopUpOrder, stage: Stage) -> TopUpState {
 }
 
 fn on_the_ledger(order: TopUpOrder, stage: Stage, step: LedgerStep) -> TopUpStep {
+    let failure = match stage {
+        Stage::Voiding(failure) => Some(failure),
+        Stage::VoidingBeforeRollback => Some(Failure::DeadlinePassed),
+        _ => None,
+    };
     let command = LedgerOrder {
         order: order.clone(),
         step,
+        failure,
     };
     Step::to(at(order, stage))
         .send(LEDGER_STEP, &command)
@@ -420,6 +466,9 @@ impl Saga for TopUp {
         use Stage as S;
         use TopUpMessage as M;
         let TopUpState { order, stage } = state;
+        if !stage.awaits(message) {
+            return Step::to(at(order, stage));
+        }
         match (stage, message) {
             (S::CheckingMembership, M::MembershipChecked { valid: true, .. }) => {
                 let command = order.clone();
@@ -475,20 +524,16 @@ impl Saga for TopUp {
                 self.timing.rollback_attempts + asked,
                 Review::RefundRefused,
             ),
-            (stage, M::LedgerAnswered { step, answer, .. })
-                if waits_for_the_ledger(&stage, *step) =>
-            {
-                match answer {
-                    LedgerAnswer::Carried => self.carried(order, stage, *step),
-                    LedgerAnswer::Refused(error) => Step::end(at(
-                        order,
-                        S::LedgerRefused {
-                            step: *step,
-                            error: error.clone(),
-                        },
-                    )),
-                }
-            }
+            (stage, M::LedgerAnswered { step, answer, .. }) => match answer {
+                LedgerAnswer::Carried => self.carried(order, stage, *step),
+                LedgerAnswer::Refused(error) => Step::end(at(
+                    order,
+                    S::LedgerRefused {
+                        step: *step,
+                        error: error.clone(),
+                    },
+                )),
+            },
             (stage, _) => Step::to(at(order, stage)),
         }
     }
@@ -534,6 +579,13 @@ pub struct Calls {
     membership: MembershipService,
     banking: BankingService,
     ledger: Ledger,
+    flow: Flow,
+}
+
+pub struct Answered {
+    pub order: TopUpOrder,
+    pub failure: Option<Failure>,
+    pub reply: TopUpMessage,
 }
 
 impl Calls {
@@ -543,6 +595,7 @@ impl Calls {
         membership: MembershipService,
         banking: BankingService,
         ledger: Ledger,
+        flow: Flow,
     ) -> Self {
         Self {
             pool,
@@ -550,12 +603,17 @@ impl Calls {
             membership,
             banking,
             ledger,
+            flow,
         }
     }
 
-    async fn call(&self, message: &Message) -> Result<TopUpMessage, BoxError> {
+    async fn call(&self, message: &Message) -> Result<Answered, BoxError> {
         if message.kind == LEDGER_STEP {
-            let LedgerOrder { order, step } = message.payload()?;
+            let LedgerOrder {
+                order,
+                step,
+                failure,
+            } = message.payload()?;
             let answer = self
                 .ledger
                 .carry(step, &order.request_id, &order.member, order.amount)
@@ -568,15 +626,19 @@ impl Calls {
                     "The ledger refused a step of a top-up, so the top-up stops and a person has to look at it"
                 );
             }
-            return Ok(TopUpMessage::LedgerAnswered {
-                request_id: order.request_id,
-                step,
-                answer,
+            return Ok(Answered {
+                reply: TopUpMessage::LedgerAnswered {
+                    request_id: order.request_id.clone(),
+                    step,
+                    answer,
+                },
+                order,
+                failure,
             });
         }
         let order: TopUpOrder = message.payload()?;
         let request_id = order.request_id.clone();
-        Ok(match message.kind.as_str() {
+        let reply = match message.kind.as_str() {
             CHECK_MEMBERSHIP => TopUpMessage::MembershipChecked {
                 request_id,
                 valid: self.membership.is_valid(&order.member).await?,
@@ -609,6 +671,11 @@ impl Calls {
                 request_id,
             },
             other => return Err(format!("{other} is no step of a top-up").into()),
+        };
+        Ok(Answered {
+            order,
+            failure: None,
+            reply,
         })
     }
 }
@@ -647,21 +714,43 @@ impl Transport for Calls {
             &trace_of(message),
         );
         async {
-            let reply = self.call(message).await.inspect_err(|failure| {
+            let answered = self.call(message).await.inspect_err(|failure| {
                 warn!(step = message.kind, %failure, "A step of a top-up did not get its answer and is sent again");
             })?;
             let mut transaction = self.pool.begin().await?;
-            let delivery = deliver(&mut transaction, &self.saga, message.id, &reply).await?;
+            let awaited = awaited(&mut transaction, &answered).await?;
+            let delivery =
+                deliver(&mut transaction, &self.saga, message.id, &answered.reply).await?;
             transaction.commit().await?;
-            if delivery == Delivery::Ended {
-                info!(
+            match delivery {
+                Delivery::Handled if awaited => self.flow.told(&answered),
+                Delivery::Ended => info!(
                     step = message.kind,
                     "An answer came after its top-up ended, so it changes nothing"
-                );
+                ),
+                _ => {}
             }
             Ok(())
         }
         .instrument(span)
         .await
     }
+}
+
+async fn awaited(
+    transaction: &mut PgTransaction<'_>,
+    answered: &Answered,
+) -> Result<bool, BoxError> {
+    let stored: Option<Value> =
+        sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2 FOR UPDATE")
+            .bind(TopUp::KIND)
+            .bind(&answered.order.request_id)
+            .fetch_optional(&mut **transaction)
+            .await?;
+    Ok(match stored {
+        Some(stored) => serde_json::from_value::<TopUpState>(stored)?
+            .stage
+            .awaits(&answered.reply),
+        None => false,
+    })
 }

@@ -744,6 +744,33 @@ tests:
             exp_annotations:
               summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
 
+  - name: a deadline and a step of a top-up of wallet-service that gave up or wait raise the alerts of wallet-service
+    interval: 1m
+    input_series:
+      - series: 'jaypay_deadlines_failed{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 1x10'
+      - series: 'jaypay_outbox_oldest_message_age_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x10'
+      - series: 'jaypay_deadlines_failed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DeadlineFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 1 deadlines of wallet-service used all their attempts and wait for a person to run them again
+      - eval_time: 6m
+        alertname: OutboxMessageWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: A message of wallet-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
+
   - name: a credited top-up that stays set aside for an hour raises the alert
     interval: 1m
     input_series:

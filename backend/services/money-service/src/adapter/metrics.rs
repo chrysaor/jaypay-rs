@@ -5,11 +5,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use outlast::deadline::Overdue;
-use outlast::outbox::Waiting;
 use outlast::projection::{Part, status};
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{metrics::Metrics, outlast_gauges::OutlastGauges};
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
@@ -217,8 +215,6 @@ struct GaveUp {
     needing_review: i64,
     set_aside: i64,
     notices: NoticesBehind,
-    outbox: Waiting,
-    deadlines: Overdue,
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
     entries_not_posted: i64,
@@ -244,12 +240,18 @@ async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
     Ok(behind)
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct GaveUpGauges(Arc<Mutex<Option<GaveUp>>>);
+#[derive(Clone, Debug)]
+pub struct GaveUpGauges {
+    found: Arc<Mutex<Option<GaveUp>>>,
+    outlast: OutlastGauges,
+}
 
 impl GaveUpGauges {
     pub fn new(metrics: &Metrics) -> Self {
-        let gauges = Self::default();
+        let gauges = Self {
+            found: Arc::default(),
+            outlast: OutlastGauges::new(metrics),
+        };
         metrics.collect(gauges.clone());
         gauges
     }
@@ -291,11 +293,10 @@ impl GaveUpGauges {
             needing_review,
             set_aside,
             notices: notices_behind(pool).await?,
-            outbox: outlast::outbox::waiting(pool).await?,
-            deadlines: outlast::deadline::overdue(pool).await?,
         };
+        self.outlast.read(pool).await?;
         *self
-            .0
+            .found
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found);
         Ok(())
@@ -309,7 +310,7 @@ fn seconds(age: Option<Duration>) -> f64 {
 impl Collector for GaveUpGauges {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
         let Some(found) = *self
-            .0
+            .found
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
         else {
@@ -350,30 +351,6 @@ impl Collector for GaveUpGauges {
             "jaypay_recharge_notice_parts_stopped",
             "Parts of the recharge notices whose last read failed, so the notices of their members wait",
             found.notices.parts_stopped as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_outbox_messages",
-            "Messages in outlast_outbox that are not sent yet",
-            found.outbox.messages as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_outbox_oldest_message_age_seconds",
-            "Time since the oldest message in outlast_outbox was published, 0 when it is empty",
-            seconds(found.outbox.oldest),
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_deadlines_failed",
-            "Deadlines in outlast_deadline that used all their attempts and never run again",
-            found.deadlines.failed as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_deadline_oldest_overdue_seconds",
-            "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
-            seconds(found.deadlines.oldest),
         )?;
         gauge(
             &mut encoder,

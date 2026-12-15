@@ -1,6 +1,6 @@
 mod support;
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{flow::FlowEvents, http_client::Url, metrics::Metrics};
 use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
@@ -13,7 +13,7 @@ async fn get(url: String) -> (StatusCode, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_frame_reports_its_database_and_answers_no_route_yet() {
+async fn the_frame_reports_its_database_and_answers_only_its_routes() {
     let postgres = Postgres::start().await;
     let metrics = Metrics::default();
     let database = postgres.database(&metrics).await;
@@ -21,7 +21,17 @@ async fn the_frame_reports_its_database_and_answers_no_route_yet() {
         .migrate(wallet_service::migrations())
         .await
         .unwrap();
-    let app = wallet_service::serving(metrics, database);
+    let nowhere = Url::parse("http://127.0.0.1:9").unwrap();
+    let settings = wallet_service::Settings {
+        membership: nowhere.clone(),
+        banking: nowhere.clone(),
+        money: nowhere,
+        request_timeout: jaypay_common::http_client::REQUEST_TIMEOUT,
+        timing: Default::default(),
+        deadline_attempts: wallet_service::DEADLINE_ATTEMPTS,
+        top_ups_open: false,
+    };
+    let app = wallet_service::serving(metrics, database, &settings, FlowEvents::waiting().0, None);
     let service = serve(app.service).await;
     let management = serve(app.management).await;
 

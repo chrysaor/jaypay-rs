@@ -11,3 +11,4 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [approval-by-amount.md](approval-by-amount.md) | An action on money needs a second person |
+| [wallet-top-ups.md](wallet-top-ups.md) | A step or a deadline of a top-up of wallet-service waits or gave up, `OutboxMessageWaits`, `DeadlineOverdue` or `DeadlineFailed` |
