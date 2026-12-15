@@ -778,3 +778,138 @@ async fn a_comparison_that_does_not_read_the_ledger_in_time_is_kept_as_not_compa
         "jaypay_bank_balance_days_not_compared 0.0"
     );
 }
+
+#[tokio::test]
+async fn an_entry_committed_after_a_comparison_with_a_time_before_its_cut_off_is_in_the_sums_of_the_next()
+ {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    let mut written_late = books.database.pool().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO ledger_entry (entry_key, recorded_at) \
+           VALUES ('top-up-late', '2026-01-09T09:00:00Z'::timestamptz); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-late', 'BANK', '', 400), ('top-up-late', 'WALLET', '7', -400)",
+    )
+    .execute(&mut *written_late)
+    .await
+    .unwrap();
+
+    books.compare().await;
+    written_late.commit().await.unwrap();
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1600, [0, 0, 1600], [0, 0]),
+    );
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-11T10:00:00Z", 200)
+        .await;
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[1]["ledgerBalance"], 1000, "{compared:?}");
+    assert_eq!(compared[0]["outcome"], "AGREES", "{compared:?}");
+    assert_eq!(compared[0]["ledgerBalance"], 1600);
+    let summed: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT summed_until::text, other_summed FROM bank_balance_comparison ORDER BY day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        summed,
+        [
+            ("2026-01-08 15:00:00+00".to_owned(), 0),
+            ("2026-01-09 15:00:00+00".to_owned(), 1400)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_sums_a_comparison_keeps_and_what_it_adds_are_what_the_whole_ledger_holds_at_its_cut_off()
+ {
+    let books = Books::start().await;
+    books
+        .entry(
+            "opening:5",
+            "2026-01-04T10:00:00Z",
+            &[("BANK", "", 5000), ("WALLET", "5", -5000)],
+        )
+        .await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-06T10:00:00Z", 1000)
+        .await;
+    let days = [
+        ("", "2026-01-10"),
+        ("2026-01-10", "2026-01-11"),
+        ("2026-01-11", "2026-01-12"),
+        ("2026-01-12", "2026-01-13"),
+    ];
+    for (number, (after, day)) in days.into_iter().enumerate() {
+        books
+            .banking
+            .answer(after, reconciled(day, 0, [0, 0, 0], [0, 0]));
+        books
+            .entry(
+                &format!("remittance-{number}-decrease"),
+                &format!("{day}T09:00:00Z"),
+                &[("WALLET", "5", 70), ("BANK", "", -70)],
+            )
+            .await;
+        books
+            .entry(
+                &format!("confirmed:payout:{number}"),
+                &format!("{day}T10:00:00Z"),
+                &[("BANK_TRANSFER_CLEARING", "", 300), ("BANK", "", -300)],
+            )
+            .await;
+        books
+            .entry(
+                &format!("held:recharge-{number}"),
+                &format!("{day}T11:00:00Z"),
+                &[
+                    ("BANK", "", 900),
+                    ("RECHARGE_SUSPENSE", &format!("recharge-{number}"), -900),
+                ],
+            )
+            .await;
+        books
+            .booked_into_the_bank(
+                &format!("top-up-after-the-cut-off-{number}"),
+                &format!("{day}T15:00:00Z"),
+                11,
+            )
+            .await;
+        books.compare().await;
+    }
+
+    let kept: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT compared.day::text, compared.ledger_balance, \
+           (SELECT coalesce(sum(line.amount), 0)::bigint FROM ledger_line line \
+              JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+              WHERE line.account_type = 'BANK' AND entry.recorded_at < compared.cut_off), \
+           compared.openings_summed + compared.remittances_summed + compared.payouts_summed \
+             + compared.other_summed, \
+           (SELECT coalesce(sum(line.amount), 0)::bigint FROM ledger_line line \
+              JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+              WHERE line.account_type = 'BANK' AND entry.recorded_at < compared.summed_until) \
+         FROM bank_balance_comparison compared ORDER BY compared.day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        [
+            ("2026-01-10".to_owned(), 6530, 6530, 6000, 6000),
+            ("2026-01-11".to_owned(), 7071, 7071, 6000, 6000),
+            ("2026-01-12".to_owned(), 7612, 7612, 6530, 6530),
+            ("2026-01-13".to_owned(), 8153, 8153, 7071, 7071)
+        ]
+    );
+}
