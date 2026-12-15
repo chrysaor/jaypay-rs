@@ -13,7 +13,7 @@ use money_service::{
     domain::{ControlResult, Finding, Invariant},
 };
 use reqwest::StatusCode;
-use support::{Money, Postgres, new_request_id};
+use support::{Money, Postgres, WarningsOnFailure, new_request_id};
 
 const BALANCED_IN_WON: &str = "\
 INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('opening', now()); \
@@ -21,6 +21,7 @@ INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currenc
   ('opening', 'BANK', '', 1000, 'KRW'), ('opening', 'FEE_REVENUE', '', -1000, 'KRW')";
 
 struct Books {
+    _warnings: WarningsOnFailure,
     _postgres: Postgres,
     database: Database,
     metrics: Metrics,
@@ -28,11 +29,13 @@ struct Books {
 
 impl Books {
     async fn holding(sql: &'static str) -> Self {
+        let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
         database.migrate(postgres.migrations()).await.unwrap();
         sqlx::raw_sql(sql).execute(database.pool()).await.unwrap();
         Self {
+            _warnings: warnings,
             _postgres: postgres,
             database,
             metrics: Metrics::default(),
@@ -239,9 +242,11 @@ async fn an_entry_without_lines_is_found() {
 
 const SIX_KINDS_OF_MISMATCH: &str = "\
 INSERT INTO ledger_entry (entry_key, recorded_at) VALUES \
-  ('hollow-1', now()), ('hollow-2', now()), ('lopsided-1', now()), ('lopsided-2', now()), ('lopsided-3', now()); \
+  ('hollow-1', now()), ('hollow-2', now()), ('lopsided-1', now()), ('lopsided-2', now()), ('lopsided-3', now()), \
+  ('dollars-1', now()), ('dollars-2', now()); \
 INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES \
-  ('lopsided-1', 'BANK', '', 1, 'KRW'), ('lopsided-2', 'BANK', '', 2, 'KRW'), ('lopsided-3', 'BANK', '', 3, 'KRW'); \
+  ('lopsided-1', 'BANK', '', 1, 'KRW'), ('lopsided-2', 'BANK', '', 2, 'KRW'), ('lopsided-3', 'BANK', '', 3, 'KRW'), \
+  ('dollars-1', 'BANK', '', 4, 'USD'), ('dollars-2', 'BANK', '', 5, 'USD'); \
 INSERT INTO wallet (balance, membership_id, aggregate_identifier, reserved) VALUES \
   (10, 1, 'wallet-1', 0), (20, 2, 'wallet-2', 5), (30, 3, 'wallet-3', 0), (40, 4, 'wallet-4', 6); \
 INSERT INTO account_balance (account_type, account_owner, currency, booked, reserved) VALUES \
@@ -255,6 +260,7 @@ async fn every_count_is_right_when_nothing_is_shown() {
     let read = books.showing(0).read_now().await.unwrap();
 
     assert_eq!(counted(&read, Invariant::UnbalancedEntry, "KRW"), 3);
+    assert_eq!(counted(&read, Invariant::UnbalancedEntry, "USD"), 2);
     assert_eq!(counted(&read, Invariant::EmptyEntry, ""), 2);
     assert_eq!(counted(&read, Invariant::WalletDiffers, "KRW"), 4);
     assert_eq!(counted(&read, Invariant::ReservedDiffers, "KRW"), 2);
@@ -266,7 +272,7 @@ async fn every_count_is_right_when_nothing_is_shown() {
         "{:?}",
         read.findings
     );
-    assert_eq!(read.reconciliation.unbalanced_entries, 3);
+    assert_eq!(read.reconciliation.unbalanced_entries, 5);
     assert_eq!(read.reconciliation.mismatched_wallet_count, 4);
     assert_eq!(read.reconciliation.mismatched_wallets, Vec::new());
     assert_eq!(read.reconciliation.mismatched_reserved_count, 2);
@@ -283,6 +289,13 @@ async fn every_count_is_right_when_nothing_is_shown() {
             .unwrap()
             .sample,
         vec!["lopsided-1".to_owned()]
+    );
+    assert_eq!(counted(&shown, Invariant::UnbalancedEntry, "USD"), 2);
+    assert_eq!(
+        found(&shown, Invariant::UnbalancedEntry, "USD")
+            .unwrap()
+            .sample,
+        vec!["dollars-1".to_owned()]
     );
     assert_eq!(
         found(&shown, Invariant::EmptyEntry, "").unwrap().sample,

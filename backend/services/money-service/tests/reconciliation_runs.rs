@@ -9,16 +9,18 @@ use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::web::reconciliation_routes,
-    application::{Ended, ReconciliationBooks, ReconciliationTiming, SlotRun},
+    application::{Ended, ReconciliationBooks, ReconciliationTiming, SlotRun, Unread},
     domain::{ControlResult, RunOutcome},
-    failpoints::{FailPointRegistry, RECONCILE_AFTER_CLAIM, RECONCILE_AFTER_READ},
+    failpoints::{
+        FailPointRegistry, RECONCILE_AFTER_CLAIM, RECONCILE_AFTER_READ, RECONCILE_BEFORE_COMMIT,
+    },
 };
 use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{
     APPROVAL_WAITS_AT_MOST, Money, NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
-    new_request_id, owner_tiers, serve,
+    WarningsOnFailure, new_request_id, owner_tiers, serve,
 };
 use tokio::time::sleep;
 
@@ -53,16 +55,22 @@ fn settings(failpoints: Arc<FailPointRegistry>) -> Settings {
 }
 
 struct Bare {
+    _warnings: WarningsOnFailure,
     postgres: Postgres,
     database: Database,
 }
 
 impl Bare {
     async fn start() -> Self {
+        let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
         database.migrate(postgres.migrations()).await.unwrap();
-        Self { postgres, database }
+        Self {
+            _warnings: warnings,
+            postgres,
+            database,
+        }
     }
 
     fn instance(&self, name: &str, timing: ReconciliationTiming) -> Arc<Reconciliations> {
@@ -171,6 +179,45 @@ fn the_worker_wakes_a_little_after_the_start_of_the_next_minute() {
         money_service::until_the_next_slot(Duration::from_millis(200), Duration::from_millis(1050)),
         Duration::from_millis(150 + 20)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_ends_when_the_clock_of_the_database_stepped_back_since_it_started() {
+    let bare = Bare::start().await;
+    let reader = bare.instance("reader", timing(Duration::from_secs(5)));
+    let read_one = reader.store().start(Duration::from_secs(5)).await.unwrap();
+    let left_unread = reader.store().start(Duration::from_secs(5)).await.unwrap();
+    let read = reader.store().read(&read_one).await.unwrap();
+    sqlx::query(
+        "UPDATE ledger_reconciliation_run SET started_at = clock_timestamp() + interval '2 seconds', \
+         deadline_at = clock_timestamp() + interval '5 seconds'",
+    )
+    .execute(bare.database.pool())
+    .await
+    .unwrap();
+
+    let kept = reader.store().finish(&read_one, &read).await.unwrap();
+    let not_kept = reader
+        .store()
+        .not_read(&left_unread, &Unread::Failed("The read failed".to_owned()))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(kept, Ended::Kept(RunOutcome::Completed, _)),
+        "{kept:?}"
+    );
+    assert_eq!(
+        not_kept,
+        Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)
+    );
+    let unended: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_reconciliation_run WHERE ended_at IS NULL OR ended_at < started_at",
+    )
+    .fetch_one(bare.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(unended, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -441,6 +488,55 @@ async fn a_result_whose_keeping_runs_past_the_deadline_is_not_kept() {
         "{kept:?}"
     );
     assert_eq!((kept.1.as_str(), kept.2), ("INCOMPLETE", 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_whose_commit_comes_past_the_deadline_leaves_no_dead_connection_in_the_pool() {
+    let bare = Bare::start().await;
+    let failpoints = Arc::new(FailPointRegistry::default());
+    fail_parallel::cfg(failpoints.clone(), RECONCILE_BEFORE_COMMIT, "sleep(600)").unwrap();
+    let late = bare.instance_measured(
+        "late",
+        timing(Duration::from_secs(5)),
+        &Metrics::default(),
+        failpoints,
+    );
+    let claim = late.store().start(Duration::from_secs(5)).await.unwrap();
+    let read = late.store().read(&claim).await.unwrap();
+    sqlx::query(
+        "UPDATE ledger_reconciliation_run SET deadline_at = clock_timestamp() + interval '300 milliseconds' \
+         WHERE run_id = $1",
+    )
+    .bind(claim.run_id)
+    .execute(bare.database.pool())
+    .await
+    .unwrap();
+
+    let ended = late.store().finish(&claim, &read).await.unwrap();
+
+    assert!(
+        matches!(
+            ended,
+            Ended::Kept(RunOutcome::TimedOut, ControlResult::Incomplete) | Ended::Fenced
+        ),
+        "{ended:?}"
+    );
+    sleep(Duration::from_millis(200)).await;
+    let pool = bare.database.pool().clone();
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..pool.options().get_max_connections() {
+        let pool = pool.clone();
+        asked.spawn(async move {
+            sqlx::query_scalar::<_, i32>("SELECT 1 FROM pg_sleep(0.05)")
+                .fetch_one(&pool)
+                .await
+        });
+    }
+    let answered = asked.join_all().await;
+    assert!(answered.iter().all(Result::is_ok), "{answered:?}");
+    for _ in 0..3 {
+        late.store().start(Duration::from_secs(5)).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -28,7 +28,7 @@ const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
 
 const SWEPT: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE', \
-  ended_at = clock_timestamp(), failure = 'The run did not end by its deadline' \
+  ended_at = greatest(clock_timestamp(), started_at), failure = 'The run did not end by its deadline' \
 WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp() \
 RETURNING reason";
 
@@ -46,7 +46,7 @@ RETURNING run_id";
 
 const COMPLETED: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at = $3, snapshot_xmin = $4, \
-  ended_at = clock_timestamp(), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8 \
+  ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8 \
 WHERE run_id = $1 AND outcome = 'RUNNING' AND clock_timestamp() <= deadline_at";
 
 const WITHIN_THE_DEADLINE: &str = "\
@@ -58,7 +58,7 @@ const PAST_ITS_DEADLINE: &str =
     "SELECT clock_timestamp() > deadline_at FROM ledger_reconciliation_run WHERE run_id = $1";
 
 const ENDED_UNREAD: &str = "\
-UPDATE ledger_reconciliation_run SET outcome = $2, result = 'INCOMPLETE', ended_at = clock_timestamp(), failure = $3 \
+UPDATE ledger_reconciliation_run SET outcome = $2, result = 'INCOMPLETE', ended_at = greatest(clock_timestamp(), started_at), failure = $3 \
 WHERE run_id = $1 AND outcome = 'RUNNING'";
 
 const FOUND: &str = "\
@@ -364,6 +364,8 @@ pub struct PgReconciliations {
     ledger: LedgerGauges,
     metrics: ReconciliationMetrics,
     shown: i64,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 impl PgReconciliations {
@@ -381,7 +383,19 @@ impl PgReconciliations {
             ledger,
             metrics,
             shown: MISMATCHES_SHOWN,
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
         }
+    }
+
+    #[cfg(feature = "failpoints")]
+    #[must_use]
+    pub fn with_failpoints(
+        mut self,
+        failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = failpoints;
+        self
     }
 
     #[must_use]
@@ -961,10 +975,13 @@ impl ReconciliationBooks for PgReconciliations {
         let mut transaction = self.writes.begin().await.map_err(failed)?;
         let kept = keep_within_the_deadline(&mut transaction, claim, read, result, &findings).await;
         let failure = match kept {
-            Ok(true) => match transaction.commit().await {
-                Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
-                Err(failure) => failure,
-            },
+            Ok(true) => {
+                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
+                match transaction.commit().await {
+                    Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
+                    Err(failure) => failure,
+                }
+            }
             Ok(false) => {
                 if let Err(not_rolled_back) = transaction.rollback().await {
                     jaypay_common::database::noted(&not_rolled_back);

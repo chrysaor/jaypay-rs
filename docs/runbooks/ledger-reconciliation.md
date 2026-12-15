@@ -22,7 +22,7 @@ Read the newest completed run in `GET /ledger/reconciliation/runs`. Each finding
 
 1. `JOURNAL_NOT_ZERO`: the lines of the currency add up to `amount` and not to 0. The finding `UNBALANCED_ENTRY` of the same currency names the entries in its `sample`. An entry whose lines of two currencies cancel each other is found in both currencies. Find the flow that wrote the entries and post a correcting entry.
 2. `EMPTY_ENTRY`: the entries of `sample` have no line. Find the flow that names the key of each entry to learn what it stands for, and post its lines with a correcting entry when money moved.
-3. `UNKNOWN_ACCOUNT_TYPE`: `sample` names the account types the running code does not know, and `ledger_reconciliation_total` of the run holds their sums. They come from a newer release that was rolled back or from a write past the service. Roll forward to the release that knows the type, or correct the lines.
+3. `UNKNOWN_ACCOUNT_TYPE`: `sample` names the account types the running code does not know, and `ledger_reconciliation_total` of the run holds their sums. They come from a newer release that was rolled back, from an instance of the earlier release that claimed the run while a release that adds a type rolls out, or from a write past the service. During a rollout the finding ends once every instance runs the new release; otherwise roll forward to the release that knows the type, or correct the lines. The settlement stops the payouts on it until a settlement manager lifts the stop.
 
 The run is `MISMATCH` while one of them is found.
 

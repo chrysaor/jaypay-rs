@@ -599,6 +599,10 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             r#""difference":0,"unbalancedEntries":0,"mismatchedWalletCount":2"#,
             "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 2",
         ),
+        (
+            r#""difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"result":"MISMATCH""#,
+            "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 0, result MISMATCH",
+        ),
     ] {
         let service = Payment::start().await;
         let one = service.paid(&merchant_with(&service, FIRST), 9700).await;

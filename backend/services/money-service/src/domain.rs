@@ -2299,10 +2299,11 @@ impl Invariant {
             Self::DifferenceNotZero
             | Self::UnbalancedEntry
             | Self::WalletDiffers
+            | Self::AccountBalanceDiffers
             | Self::JournalNotZero
             | Self::EmptyEntry
             | Self::UnknownAccountType => true,
-            Self::AccountBalanceDiffers | Self::ReservedDiffers | Self::BankClaimsDiffer => false,
+            Self::ReservedDiffers | Self::BankClaimsDiffer => false,
         }
     }
 }
@@ -3472,6 +3473,28 @@ mod tests {
                 AccountType::Adjustments
             ]
         );
+        let kinds = |stated: fn(AccountType) -> bool| -> Vec<AccountType> {
+            AccountType::ALL
+                .into_iter()
+                .filter(|kind| stated(*kind))
+                .collect()
+        };
+        assert_eq!(
+            kinds(AccountType::reserves_holds),
+            [AccountType::Wallet, AccountType::MerchantPayables]
+        );
+        assert_eq!(
+            kinds(AccountType::keeps_a_balance_row),
+            [AccountType::MerchantPayables]
+        );
+        assert_eq!(
+            kinds(|kind| kind.control().open_items),
+            [
+                AccountType::DirectTopUpClearing,
+                AccountType::BankTransferClearing,
+                AccountType::RechargeSuspense
+            ]
+        );
     }
 
     #[test]
@@ -3482,18 +3505,11 @@ mod tests {
                 Reconciliation::of(&debits, &HashMap::new(), 0, 0, 0, 0, Vec::new());
             let expected = if kind == AccountType::Wallet { 0 } else { 7 };
             assert_eq!(reconciliation.difference, expected, "{kind:?}");
-            assert_eq!(
-                kind.control().polarity.balance(7),
-                match kind.control().polarity {
-                    Polarity::Debit => 7,
-                    Polarity::Credit => -7,
-                }
-            );
         }
     }
 
     #[test]
-    fn the_invariants_of_the_journal_gate_and_the_watched_ones_do_not() {
+    fn the_invariants_that_could_pay_out_wrong_money_gate_and_the_watched_ones_do_not() {
         let gating: Vec<Invariant> = Invariant::ALL
             .into_iter()
             .filter(|invariant| invariant.gating())
@@ -3505,6 +3521,7 @@ mod tests {
                 Invariant::DifferenceNotZero,
                 Invariant::UnbalancedEntry,
                 Invariant::WalletDiffers,
+                Invariant::AccountBalanceDiffers,
                 Invariant::JournalNotZero,
                 Invariant::EmptyEntry,
                 Invariant::UnknownAccountType,
