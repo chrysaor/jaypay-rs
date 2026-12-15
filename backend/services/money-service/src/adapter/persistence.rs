@@ -1637,6 +1637,21 @@ impl Books for PgConnection {
         else {
             return Ok(false);
         };
+        for line in entry.lines() {
+            sqlx::query(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(entry.key())
+            .bind(line.account.kind.name())
+            .bind(&line.account.owner)
+            .bind(line.amount)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+        }
+        crate::adapter::facts::publish(self, entry, posted_at)
+            .await
+            .map_err(failed)?;
         for (account, booked) in entry.changes_of_the_balance_rows() {
             let written = sqlx::query(
                 "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
@@ -1665,21 +1680,6 @@ impl Books for PgConnection {
                 return Err(StoreFailed);
             }
         }
-        for line in entry.lines() {
-            sqlx::query(
-                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
-            )
-            .bind(entry.key())
-            .bind(line.account.kind.name())
-            .bind(&line.account.owner)
-            .bind(line.amount)
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?;
-        }
-        crate::adapter::facts::publish(self, entry, posted_at)
-            .await
-            .map_err(failed)?;
         Ok(true)
     }
 

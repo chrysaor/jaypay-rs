@@ -27,7 +27,7 @@ Option 2. The owner chose it because with a trigger a part of the logic of the l
 - Table `account_balance`, one row for each `(account_type, account_owner, currency)` with `booked`, `reserved` and the time of its last change. Its key is the identity of an account. Only `MERCHANT_PAYABLES` has rows. `booked` is what the merchant is owed, the lines of the account with their sign turned.
 - `wallet` stays the row of a wallet and gains `reserved` and `currency`.
 - `ledger_line`, `wallet` and `account_balance` have a column `currency` with the default `KRW`, the one currency the service has. Nothing converts a currency.
-- An entry changes its rows before it writes its lines, in the order of the type and the owner of the account, after the row of the wallet.
+- An entry changes its rows before it writes its lines, in the order of the type and the owner of the account, after the row of the wallet. Since decision [0161](0161-an-entry-changes-its-balance-rows-last-and-a-payment-right-before-its-commit.md) an entry changes its rows after its lines, as its last statements, in the same order.
 - The migration fills `account_balance` from the journal.
 - `GET /ledger/reconciliation` answers the accounts whose `booked` differs from the sum of their lines, and the gauge `jaypay_ledger_mismatched_account_balances` counts them.
 - 0.18.0 ends with this step. The steps of the ledger that follow, from [#357](https://github.com/chrysaor/jaypay-rs/issues/357), are in 0.19.0.
@@ -37,7 +37,7 @@ Option 2. The owner chose it because with a trigger a part of the logic of the l
 - In 0.18.0 no command decides on the row of a merchant. A payout is still checked against the entry of its payment.
 - The row of a merchant has no constraint that keeps it from going below 0 in this release, because a row the release before left behind would refuse a payout that is owed.
 - While 0.17.0 and 0.18.0 run together, and after 0.18.0 is taken back, a row differs from its lines until it is counted again.
-- Every payment to one merchant changes one row, so the payments to one merchant wait for each other until their transaction ends.
+- Every payment to one merchant changes one row, so the payments to one merchant wait for each other until their transaction ends. Decision [0161](0161-an-entry-changes-its-balance-rows-last-and-a-payment-right-before-its-commit.md) moved the change of the row to the last statement before the commit of a payment.
 
 ## When to decide again
 

@@ -871,9 +871,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Ok(earlier);
         }
         let applied = valid && books.apply(&pending.membership_id, event).await?;
-        if applied {
-            post(books, entry).await??;
-        }
         let settled = books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
             .await?;
@@ -881,6 +878,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         books
             .record_command(command, settled.status.name(), &entries)
             .await?;
+        if applied {
+            post(books, entry).await??;
+        }
         Ok(settled)
     }
 
