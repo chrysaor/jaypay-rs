@@ -844,8 +844,7 @@ async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_th
 }
 
 #[tokio::test]
-async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_close_and_a_finished_payment_with_one_is_counted()
- {
+async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_close() {
     let stuck = Stuck::before_the_debit().await;
     let merchant = stuck.reviews().await[0]["franchiseId"]
         .as_str()
@@ -869,15 +868,5 @@ async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_cl
     assert_eq!(
         stuck.close_rules_disagreeing().await,
         format!("{CLOSE_RULES_DISAGREE} 0")
-    );
-
-    sqlx::query("UPDATE payment SET close_requested_at = now() WHERE payment_id = $1")
-        .bind(stuck.id)
-        .execute(stuck.service.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(
-        stuck.close_rules_disagreeing().await,
-        format!("{CLOSE_RULES_DISAGREE} 1")
     );
 }

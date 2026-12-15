@@ -235,7 +235,7 @@ pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
 pub const CLOSE_RULES_DISAGREE: &str = "jaypay_payment_close_rules_disagree";
-pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending, and finished payments that still have close_requested_at";
+pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);

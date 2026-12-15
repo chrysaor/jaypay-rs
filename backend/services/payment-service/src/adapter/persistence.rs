@@ -1582,10 +1582,9 @@ impl Payments for PgStore {
 
     async fn close_rules_disagree(&self) -> Result<i64, StoreFailed> {
         sqlx::query_scalar(concat!(
-            "SELECT (SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND ",
+            "SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND ",
             close_unfinished!(),
-            " <> (close_requested_at IS NOT NULL)) + (SELECT count(*) FROM payment \
-             WHERE close_requested_at IS NOT NULL AND payment_status <> 'REQUESTED')"
+            " <> (close_requested_at IS NOT NULL)"
         ))
         .fetch_one(self.database.pool())
         .await
