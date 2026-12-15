@@ -1808,6 +1808,7 @@ pub struct OldTopUp {
     pub status: ChangeStatus,
     pub requested_at: SystemTime,
     pub running: bool,
+    pub in_review: bool,
 }
 
 pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";

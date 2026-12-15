@@ -219,6 +219,7 @@ struct OldTopUpRow {
     status: String,
     requested_at: OffsetDateTime,
     running: bool,
+    in_review: bool,
 }
 
 #[derive(FromRow)]
@@ -775,7 +776,8 @@ impl Store for PgMoney {
         };
         let rows = sqlx::query_as::<_, OldTopUpRow>(
             "SELECT change.request_id, change.membership_id, change.amount, change.status, change.requested_at, \
-             EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $1 AND saga.id = change.request_id AND saga.ended_at IS NULL) AS running \
+             EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $1 AND saga.id = change.request_id AND saga.ended_at IS NULL) AS running, \
+             (change.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND change.review_needed_at IS NOT NULL) AS in_review \
              FROM wallet_change change \
              WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
              AND change.request_id NOT LIKE 'remittance-%' AND change.status <> 'VOIDED' \
@@ -809,6 +811,7 @@ impl Store for PgMoney {
                     status,
                     requested_at: SystemTime::from(row.requested_at),
                     running: row.running,
+                    in_review: row.in_review,
                 })
             })
             .collect()

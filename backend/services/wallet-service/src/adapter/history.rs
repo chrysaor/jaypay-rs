@@ -48,13 +48,6 @@ impl Listed {
         matches!(self, Self::Succeeded | Self::Failed)
     }
 
-    pub fn waits_for_a_person(self) -> bool {
-        matches!(
-            self,
-            Self::RollbackUnconfirmed | Self::ChargeRefusedButMoved
-        )
-    }
-
     pub fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|status| status.name() == name)
     }

@@ -183,6 +183,7 @@ async fn the_old_top_ups_are_the_listed_top_ups_that_wallet_service_did_not_open
             "status": "SUCCEEDED",
             "requestedAt": "2026-11-30T10:00:00.123Z",
             "running": false,
+            "inReview": false,
         })
     );
     assert_eq!(first["topUps"][1]["membershipId"], other.as_str());
@@ -346,4 +347,50 @@ async fn the_old_top_ups_of_one_member_are_read_by_themselves_a_page_at_a_time()
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {refused}");
         assert_eq!(refused["error"], "INVALID_PAGE", "{query} {refused}");
     }
+}
+
+#[tokio::test]
+async fn an_old_top_up_is_in_review_only_while_a_review_of_money_service_can_settle_it() {
+    let money = Money::start_after_the_handover().await;
+    let member = new_member();
+    let run = new_request_id();
+    let in_review = change(
+        &money,
+        &member,
+        &format!("a-{run}"),
+        "INCREASE",
+        "ROLLBACK_UNCONFIRMED",
+    )
+    .await;
+    let never_marked = change(
+        &money,
+        &member,
+        &format!("b-{run}"),
+        "INCREASE",
+        "CHARGE_REFUSED_BUT_MOVED",
+    )
+    .await;
+    let settled = change(&money, &member, &format!("c-{run}"), "INCREASE", "FAILED").await;
+    sqlx::query("UPDATE wallet_change SET review_needed_at = now() WHERE request_id IN ($1, $2)")
+        .bind(&in_review)
+        .bind(&settled)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+
+    let (status, page) =
+        old_top_ups(&money, Some(CALLER), &format!("?membershipId={member}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        ids(&page),
+        [in_review.as_str(), never_marked.as_str(), settled.as_str()]
+    );
+    let marked: Vec<&Value> = page["topUps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|top_up| &top_up["inReview"])
+        .collect();
+    assert_eq!(marked, [&json!(true), &json!(false), &json!(false)]);
 }

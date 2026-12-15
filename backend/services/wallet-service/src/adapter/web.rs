@@ -641,18 +641,10 @@ async fn read_from_money_service_until_copied(
     if top_ups.old.copied().await.map_err(not_read)? {
         return Ok(());
     }
-    let Err(failure) = top_ups.old.read_those_of(member).await else {
-        return Ok(());
-    };
-    if top_ups.old.a_round_ran().await.map_err(not_read)? {
-        warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member, so the list answers them as they were copied");
-        return Ok(());
+    if let Err(failure) = top_ups.old.read_those_of(member).await {
+        warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member, so the list answers the top-ups wallet-service holds and may miss some that money-service started");
     }
-    warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member and none is copied yet, so the list was not answered");
-    Err(not_confirmed(
-        "OLD_TOP_UP_NOT_CONFIRMED",
-        "The top-ups money-service started could not be read, so the list is not answered. Ask again.",
-    ))
+    Ok(())
 }
 
 async fn listed(
@@ -668,8 +660,8 @@ async fn listed(
             "Send the membershipId as a member number.",
         ));
     }
-    read_from_money_service_until_copied(top_ups, &member).await?;
     if sends_no_page(pairs) {
+        read_from_money_service_until_copied(top_ups, &member).await?;
         let found = history::of_member(&top_ups.pool, &member, None, TOP_UPS_SHOWN)
             .await
             .map_err(not_read)?;
@@ -679,6 +671,9 @@ async fn listed(
     }
     let page = HistoryPage::<String>::asked(pairs).map_err(Refused::Page)?;
     let before = page.before.clone().map(|mark| (mark.since, mark.id));
+    if before.is_none() {
+        read_from_money_service_until_copied(top_ups, &member).await?;
+    }
     let found = history::of_member(&top_ups.pool, &member, before, page.one_more())
         .await
         .map_err(not_read)?;

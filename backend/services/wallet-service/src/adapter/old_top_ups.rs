@@ -47,13 +47,13 @@ impl OldTopUps {
             .await
     }
 
-    pub async fn a_round_ran(&self) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar("SELECT rounds > 0 FROM old_top_up_copy")
-            .fetch_one(&self.pool)
-            .await
-    }
-
     async fn open_again(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE old_top_up_copy SET opened_again_in_round = rounds_started \
+             WHERE opened_again_in_round IS DISTINCT FROM rounds_started",
+        )
+        .execute(&self.pool)
+        .await?;
         let opened = sqlx::query(
             "UPDATE old_top_up_copy SET finished_at = NULL WHERE finished_at IS NOT NULL",
         )
@@ -120,8 +120,7 @@ impl OldTopUps {
                 self.keep(old).await?;
                 round.copied += 1;
                 round.running += i64::from(old.running);
-                round.waiting_for_a_person +=
-                    i64::from(!old.running && old.status.waits_for_a_person());
+                round.waiting_for_a_person += i64::from(old.in_review);
             }
             match read.next {
                 Some(next) => after = Some(next),
@@ -131,15 +130,23 @@ impl OldTopUps {
     }
 
     pub async fn round(&self) -> Result<Round, BoxError> {
+        let started: i64 = sqlx::query_scalar(
+            "UPDATE old_top_up_copy SET rounds_started = rounds_started + 1 RETURNING rounds_started",
+        )
+        .fetch_one(&self.pool)
+        .await?;
         let round = self.read(None).await?;
         sqlx::query(
             "UPDATE old_top_up_copy SET rounds = rounds + 1, copied = $1, running = $2, waiting_for_a_person = $3, \
-             last_round_at = now(), finished_at = CASE WHEN $4 THEN coalesce(finished_at, now()) END",
+             last_round_at = now(), finished_at = CASE \
+             WHEN $4 AND (opened_again_in_round IS NULL OR opened_again_in_round < $5) \
+             THEN coalesce(finished_at, now()) END",
         )
         .bind(round.copied)
         .bind(round.running)
         .bind(round.waiting_for_a_person)
         .bind(round.finished())
+        .bind(started)
         .execute(&self.pool)
         .await?;
         Ok(round)
@@ -153,7 +160,7 @@ impl OldTopUps {
             self.open_again().await?;
         }
         let round = self.round().await?;
-        if round.finished() {
+        if round.finished() && self.copied().await? {
             info!(
                 copied = round.copied,
                 "money-service starts and runs no top-up any more and none of them waits for a person, and the top-ups it started are copied, so the list of top-ups answers from wallet-service alone"

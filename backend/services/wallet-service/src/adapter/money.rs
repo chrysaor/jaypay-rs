@@ -18,6 +18,7 @@ struct Sent {
     status: String,
     requested_at: String,
     running: bool,
+    in_review: bool,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,7 @@ pub struct OldTopUp {
     pub status: Listed,
     pub requested_at: OffsetDateTime,
     pub running: bool,
+    pub in_review: bool,
 }
 
 impl Sent {
@@ -69,6 +71,7 @@ impl Sent {
             member: self.membership_id,
             amount: self.amount,
             running: self.running,
+            in_review: self.in_review,
         })
     }
 }

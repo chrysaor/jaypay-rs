@@ -902,6 +902,7 @@ struct OldTopUpDetail {
     status: &'static str,
     requested_at: String,
     running: bool,
+    in_review: bool,
 }
 
 #[derive(Serialize)]
@@ -986,6 +987,7 @@ async fn old_top_ups(
                     status: top_up.status.name(),
                     requested_at: instant(top_up.requested_at),
                     running: top_up.running,
+                    in_review: top_up.in_review,
                 })
                 .collect(),
             next,
