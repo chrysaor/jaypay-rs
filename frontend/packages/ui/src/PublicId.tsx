@@ -21,11 +21,14 @@ function CopyIcon({ done }: { done: boolean }) {
 
 export function PublicId({ id, internal, whole = false }: { id: string | null; internal?: number; whole?: boolean }) {
   const [open, setOpen] = useState(false)
-  const [refused, setRefused] = useState(false)
+  const [refused, setRefused] = useState<'public' | 'internal' | null>(null)
   const [justCopied, setJustCopied] = useState(false)
   const [said, setSaid] = useState('')
   const root = useRef<HTMLSpanElement>(null)
   const full = useRef<HTMLElement>(null)
+  const inner = useRef<HTMLSpanElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const copyIcon = useRef<HTMLButtonElement>(null)
   const title = useId()
 
   useEffect(() => {
@@ -34,7 +37,10 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
       if (!root.current?.contains(event.target as Node)) setOpen(false)
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key !== 'Escape') return
+      const inside = root.current?.contains(document.activeElement) ?? false
+      setOpen(false)
+      if (inside) (trigger.current ?? copyIcon.current)?.focus()
     }
     document.addEventListener('mousedown', away)
     document.addEventListener('keydown', escape)
@@ -51,9 +57,10 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
   }, [justCopied])
 
   useEffect(() => {
-    if (!open || !refused || !full.current) return
+    const target = refused === 'internal' ? inner.current : full.current
+    if (!open || refused === null || !target) return
     const range = document.createRange()
-    range.selectNodeContents(full.current)
+    range.selectNodeContents(target)
     const selection = window.getSelection()
     selection?.removeAllRanges()
     selection?.addRange(range)
@@ -69,13 +76,13 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
     )
   }
 
-  const copy = async (text: string, shown: string) => {
+  const copy = async (which: 'public' | 'internal', text: string, shown: string) => {
     if (await copied(text)) {
-      setRefused(false)
+      setRefused(null)
       setJustCopied(true)
       setSaid(`Copied ${shown}`)
     } else {
-      setRefused(true)
+      setRefused(which)
       setOpen(true)
     }
   }
@@ -87,6 +94,7 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
       ) : (
         <button
           type="button"
+          ref={trigger}
           className="public-id-short"
           aria-label={id}
           aria-expanded={open}
@@ -97,11 +105,12 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
       )}
       <button
         type="button"
+        ref={copyIcon}
         className="public-id-copy"
         aria-label="Copy public id"
         title={whole ? `Copy public id, ${SHORTCUT}` : 'Copy public id'}
         data-copied={justCopied ? 'true' : undefined}
-        onClick={() => void copy(id, shortened(id))}
+        onClick={() => void copy('public', id, shortened(id))}
       >
         <CopyIcon done={justCopied} />
       </button>
@@ -111,22 +120,24 @@ export function PublicId({ id, internal, whole = false }: { id: string | null; i
             Public id
           </span>
           <code ref={full}>{id}</code>
-          <button type="button" onClick={() => void copy(id, shortened(id))}>
+          <button type="button" onClick={() => void copy('public', id, shortened(id))}>
             Copy
           </button>
           {internal !== undefined && (
             <>
-              <span>Internal id {internal}</span>
+              <span>
+                Internal id <span ref={inner}>{internal}</span>
+              </span>
               <button
                 type="button"
                 aria-label="Copy internal id"
-                onClick={() => void copy(String(internal), String(internal))}
+                onClick={() => void copy('internal', String(internal), String(internal))}
               >
                 Copy
               </button>
             </>
           )}
-          {refused && <span className="public-id-refused">{REFUSED}</span>}
+          {refused !== null && <span className="public-id-refused">{REFUSED}</span>}
         </span>
       )}
       <span className="visually-hidden" role="status">

@@ -108,6 +108,31 @@ describe('PublicId', () => {
     expect(window.getSelection()?.toString()).toBe(PAYMENT)
   })
 
+  it('selects the internal id where the clipboard refuses to copy it for staff', async () => {
+    const user = userEvent.setup()
+    clipboard(() => Promise.reject(new Error('refused')))
+    render(<PublicId id={PAYMENT} internal={4182} />)
+
+    await user.click(screen.getByRole('button', { name: PAYMENT }))
+    await user.click(screen.getByRole('button', { name: 'Copy internal id' }))
+
+    await screen.findByText('The browser refused to copy. Press Ctrl+C or ⌘C to copy the selected id.')
+    expect(window.getSelection()?.toString()).toBe('4182')
+  })
+
+  it('gives the focus back to the id when Esc closes the popover from inside it', async () => {
+    const user = userEvent.setup()
+    render(<PublicId id={PAYMENT} />)
+    const button = screen.getByRole('button', { name: PAYMENT })
+
+    await user.click(button)
+    screen.getByRole('button', { name: 'Copy' }).focus()
+    await user.keyboard('{Escape}')
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(button).toHaveFocus()
+  })
+
   it('shows the internal id with its own Copy for staff', async () => {
     const user = userEvent.setup()
     const writeText = clipboard(() => Promise.resolve())
@@ -142,11 +167,12 @@ describe('PublicId', () => {
 })
 
 function Page({ id, internal }: { id: string | null; internal?: number }) {
-  useCopyIdShortcut(id, internal)
+  const said = useCopyIdShortcut(id, internal)
   return (
     <div>
       <input aria-label="Note" />
       <p>page</p>
+      <p role="status">{said}</p>
     </div>
   )
 }
@@ -168,6 +194,17 @@ describe('useCopyIdShortcut', () => {
     expect(plain.defaultPrevented).toBe(true)
     expect(writeText).toHaveBeenNthCalledWith(1, PAYMENT)
     expect(writeText).toHaveBeenNthCalledWith(2, '4182')
+  })
+
+  it('points to the Copy button where the clipboard refuses the shortcut, since nothing is selected', async () => {
+    clipboard(() => Promise.reject(new Error('refused')))
+    render(<Page id={PAYMENT} />)
+
+    fireEvent.keyDown(document.body, { key: 'i', ctrlKey: true })
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The browser refused to copy. Use the Copy button next to the id.',
+    )
   })
 
   it('leaves the keys to a field that takes text and to a page without an id', () => {

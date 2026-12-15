@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 export const REFUSED = 'The browser refused to copy. Press Ctrl+C or ⌘C to copy the selected id.'
+export const SHORTCUT_REFUSED = 'The browser refused to copy. Use the Copy button next to the id.'
 
 export function shortened(id: string): string {
   const cut = id.indexOf('_') + 1
@@ -39,7 +40,7 @@ export function useCopyIdShortcut(id: string | null, internal?: number): string 
       const text = event.shiftKey ? (internal === undefined ? null : String(internal)) : id
       if (text === null) return
       event.preventDefault()
-      void copied(text).then((done) => { setSaid(done ? `Copied ${event.shiftKey ? text : shortened(text)}` : REFUSED); })
+      void copied(text).then((done) => { setSaid(done ? `Copied ${event.shiftKey ? text : shortened(text)}` : SHORTCUT_REFUSED); })
     }
     document.addEventListener('keydown', copy)
     return () => { document.removeEventListener('keydown', copy); }
