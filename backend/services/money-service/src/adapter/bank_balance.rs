@@ -8,26 +8,38 @@ use tracing::{error, warn};
 
 use crate::{
     NAME,
-    adapter::{banking::BankingService, metrics::BankBalanceGauges},
+    adapter::{
+        banking::BankingService,
+        metrics::{BankBalanceCounts, BankBalanceGauges},
+        sum_verification,
+    },
     application::{
         BalanceActFailed, BalanceBooks, BankBalanceSource, BankingNotAnswered, StoreFailed,
     },
     domain::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, ComparedDay,
-        ComparisonOutcome, LedgerSide, Reason, compare_balances,
+        ComparisonOutcome, LedgerSide, Reason, SumsRun, VerificationTiming, VerifyWhen,
+        compare_balances,
     },
 };
 
 pub const IN_FLIGHT_WINDOW: time::Duration = time::Duration::days(2);
 
-fn failed(failure: sqlx::Error) -> StoreFailed {
+#[derive(Clone, Copy, Debug)]
+pub struct BalanceTiming {
+    pub reads_the_ledger_for_at_most: Duration,
+    pub verifies_the_sums: VerificationTiming,
+    pub verifies_the_sums_for_at_most: Duration,
+}
+
+pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The store of the bank balance comparison failed");
     StoreFailed
 }
 
-fn unknown(what: &str, value: &str) -> StoreFailed {
+pub(super) fn unknown(what: &str, value: &str) -> StoreFailed {
     error!(
         what,
         value, "The store of the bank balance comparison holds a value it does not know"
@@ -132,19 +144,15 @@ impl BankBalanceSource for BankingService {
 pub struct PgBalances {
     database: Database,
     gauges: BankBalanceGauges,
-    reads_the_ledger_for_at_most: Duration,
+    timing: BalanceTiming,
 }
 
 impl PgBalances {
-    pub fn new(
-        database: Database,
-        gauges: BankBalanceGauges,
-        reads_the_ledger_for_at_most: Duration,
-    ) -> Self {
+    pub fn new(database: Database, gauges: BankBalanceGauges, timing: BalanceTiming) -> Self {
         Self {
             database,
             gauges,
-            reads_the_ledger_for_at_most,
+            timing,
         }
     }
 
@@ -171,7 +179,12 @@ impl PgBalances {
     ) -> Result<Option<BalanceComparison>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-            .bind(self.reads_the_ledger_for_at_most.as_millis().to_string())
+            .bind(
+                self.timing
+                    .reads_the_ledger_for_at_most
+                    .as_millis()
+                    .to_string(),
+            )
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
@@ -650,8 +663,24 @@ impl BalanceBooks for PgBalances {
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)?;
-        self.gauges.counted(unresolved, not_compared);
+        let sums = sum_verification::state_of_the_kept_sums(self.database.pool()).await?;
+        self.gauges.counted(BankBalanceCounts {
+            unresolved,
+            not_compared,
+            sums: sums.state,
+            sums_not_verified_seconds: sums.not_verified_seconds,
+        });
         Ok(())
+    }
+
+    async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
+        sum_verification::verify(
+            &self.database,
+            self.timing.verifies_the_sums,
+            self.timing.verifies_the_sums_for_at_most,
+            when,
+        )
+        .await
     }
 
     async fn comparisons(

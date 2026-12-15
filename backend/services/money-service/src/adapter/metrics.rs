@@ -19,7 +19,7 @@ use sqlx::PgPool;
 
 use crate::{
     adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
-    domain::{Clearing, Reconciliation},
+    domain::{Clearing, Reconciliation, SumsState},
 };
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
@@ -139,8 +139,16 @@ impl Collector for LedgerGauges {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BankBalanceCounts {
+    pub unresolved: i64,
+    pub not_compared: i64,
+    pub sums: Option<SumsState>,
+    pub sums_not_verified_seconds: f64,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct BankBalanceGauges(Arc<Mutex<Option<(i64, i64)>>>);
+pub struct BankBalanceGauges(Arc<Mutex<Option<BankBalanceCounts>>>);
 
 impl BankBalanceGauges {
     pub fn new(metrics: &Metrics) -> Self {
@@ -149,11 +157,11 @@ impl BankBalanceGauges {
         gauges
     }
 
-    pub fn counted(&self, unresolved: i64, not_compared: i64) {
+    pub fn counted(&self, counts: BankBalanceCounts) {
         *self
             .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((unresolved, not_compared));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
     }
 }
 
@@ -163,21 +171,38 @@ impl Collector for BankBalanceGauges {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((unresolved, not_compared)) = latest else {
+        let Some(counts) = latest else {
             return Ok(());
         };
         gauge(
             &mut encoder,
             "jaypay_bank_balance_differences_unresolved",
             "Differences between the BANK account of the ledger and the balance of the bank statement that are not resolved",
-            unresolved as f64,
+            counts.unresolved as f64,
         )?;
         gauge(
             &mut encoder,
             "jaypay_bank_balance_days_not_compared",
             "Days whose bank balance is due and not yet compared with the ledger, because the statement is not reconciled or banking-service did not answer",
-            not_compared as f64,
-        )
+            counts.not_compared as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_sums_not_verified_seconds",
+            "Seconds since the whole ledger summed again last gave the sums the comparison of the bank balance keeps, counted from the first kept sums while none was verified, 0 while no sums are kept",
+            counts.sums_not_verified_seconds,
+        )?;
+        let mut states = encoder.encode_descriptor(
+            "jaypay_bank_balance_sums_state",
+            "1 for the state of the sums the next comparison of the bank balance adds to, by state, and 0 for every state while no sums are kept",
+            None,
+            MetricType::Gauge,
+        )?;
+        for state in SumsState::ALL {
+            let value = f64::from(u8::from(counts.sums == Some(state)));
+            ConstGauge::new(value).encode(states.encode_family(&[("state", state.name())])?)?;
+        }
+        Ok(())
     }
 }
 

@@ -74,6 +74,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "bank_balance_comparison",
             "bank_balance_difference",
             "bank_balance_difference_change",
+            "bank_balance_sum_verification",
             "bank_claim",
             "durably_deadline",
             "durably_event",

@@ -87,7 +87,7 @@ use tokio::time::sleep;
 use crate::{
     adapter::{
         approvals::{MoneyCarry, PgAloneBook, StaffActions},
-        bank_balance::PgBalances,
+        bank_balance::{BalanceTiming, PgBalances},
         banking::BankingService,
         facts::LedgerFacts,
         flow::Flow,
@@ -99,6 +99,7 @@ use crate::{
         web,
     },
     application::{BankBalances, MoneyService},
+    domain::{VerificationTiming, VerifyWhen},
 };
 
 pub const NAME: &str = "money-service";
@@ -113,6 +114,18 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
+pub const VERIFY_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+pub const VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE: Duration = Duration::from_secs(60 * 60);
+pub const BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST: Duration = Duration::from_secs(60);
+pub const LOOK_AT_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(60);
+pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
+    reads_the_ledger_for_at_most: BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
+    verifies_the_sums: VerificationTiming {
+        every: VERIFY_BANK_BALANCE_SUMS_EVERY,
+        again_after_a_failure: VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE,
+    },
+    verifies_the_sums_for_at_most: BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST,
+};
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
 pub const EXPIRE_HOLDS_EVERY: Duration = Duration::from_secs(30);
@@ -231,11 +244,15 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &settings,
         BankBalanceGauges::new(&metrics),
         metrics.clone(),
-        BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
+        BALANCE_TIMING,
     )?);
     let comparing = balances.clone();
     workers.start("compare-bank-balance", RESTART_AFTER, move || {
         compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
+    });
+    let verifying = balances.clone();
+    workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
+        verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
     });
     let gave_up = GaveUpGauges::new(&metrics);
     let watched = pool.clone();
@@ -287,11 +304,11 @@ pub fn bank_balances(
     settings: &Settings,
     gauges: BankBalanceGauges,
     metrics: Metrics,
-    reads_the_ledger_for_at_most: Duration,
+    timing: BalanceTiming,
 ) -> Result<Balances, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     Ok(BankBalances::new(
-        PgBalances::new(database, gauges, reads_the_ledger_for_at_most),
+        PgBalances::new(database, gauges, timing),
         BankingService::new(client, settings.banking.clone()),
     ))
 }
@@ -300,6 +317,19 @@ pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration
     loop {
         if balances.compare_due_days().await.is_err() {
             tracing::warn!("Could not compare the balance of the bank with the ledger");
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn verify_bank_balance_sums_every(balances: Arc<Balances>, every: Duration) {
+    let mut when = VerifyWhen::Now;
+    loop {
+        match balances.verify_sums(when).await {
+            Ok(_) => when = VerifyWhen::WhenDue,
+            Err(_) => {
+                tracing::warn!("Could not verify the sums the comparison of the bank balance keeps")
+            }
         }
         sleep(every).await;
     }

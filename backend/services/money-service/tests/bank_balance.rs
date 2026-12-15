@@ -15,11 +15,19 @@ use axum::{
 };
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
-    BALANCE_READS_THE_LEDGER_FOR_AT_MOST, Balances, DEADLINE_ATTEMPTS, Settings,
-    adapter::{metrics::BankBalanceGauges, web},
+    BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
+    adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, web},
+    domain::{SumsRun, SumsState, VerificationTiming, VerifyWhen},
+};
+use proptest::{
+    collection::vec,
+    sample::subsequence,
+    test_runner::{Config, RngSeed, TestCaseError, TestRunner},
 };
 use serde_json::{Value, json};
 use support::{NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, serve, url};
+use tokio::{runtime::Runtime, time::sleep};
+use uuid::Uuid;
 
 const STAFF: &str = "operator-kim";
 
@@ -39,6 +47,10 @@ impl PretendBanking {
 
     fn silent(&self, silent: bool) {
         *self.silent.lock().unwrap() = silent;
+    }
+
+    fn forget(&self) {
+        self.answers.lock().unwrap().clear();
     }
 
     async fn start(&self) -> Url {
@@ -139,12 +151,7 @@ impl Books {
     }
 
     fn balances_on(database: &Database, settings: &Settings, metrics: &Metrics) -> Balances {
-        Self::balances_reading_for(
-            database,
-            settings,
-            metrics,
-            BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
-        )
+        Self::balances_timed(database, settings, metrics, BALANCE_TIMING)
     }
 
     fn balances_reading_for(
@@ -153,14 +160,140 @@ impl Books {
         metrics: &Metrics,
         at_most: Duration,
     ) -> Balances {
+        Self::balances_timed(
+            database,
+            settings,
+            metrics,
+            BalanceTiming {
+                reads_the_ledger_for_at_most: at_most,
+                ..BALANCE_TIMING
+            },
+        )
+    }
+
+    fn balances_timed(
+        database: &Database,
+        settings: &Settings,
+        metrics: &Metrics,
+        timing: BalanceTiming,
+    ) -> Balances {
         money_service::bank_balances(
             database.clone(),
             settings,
             BankBalanceGauges::new(metrics),
             metrics.clone(),
-            at_most,
+            timing,
         )
         .unwrap()
+    }
+
+    fn other_instance(&self) -> Balances {
+        Self::balances_on(&self.database, &self.settings, &Metrics::default())
+    }
+
+    async fn verify(&self) -> SumsRun {
+        self.balances.verify_sums(VerifyWhen::Now).await.unwrap()
+    }
+
+    async fn verifications(&self) -> Vec<Verification> {
+        sqlx::query_as(
+            "SELECT comparison_id, summed_until::text AS summed_until, held_summed_by_suspense, state, \
+               ARRAY[openings_kept, remittances_kept, payouts_kept, other_kept, recharges_held_kept] AS kept, \
+               CASE WHEN openings_counted IS NOT NULL THEN ARRAY[openings_counted, remittances_counted, \
+                 payouts_counted, other_counted, recharges_held_counted] END AS counted, \
+               entries_counted, lines_counted, failure \
+             FROM bank_balance_sum_verification ORDER BY verification_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn kept_sums_become(&self, change: &str) {
+        self.sql(&format!(
+            "ALTER TABLE bank_balance_comparison DISABLE TRIGGER bank_balance_comparison_is_kept; \
+             UPDATE bank_balance_comparison SET {change} WHERE summed_until IS NOT NULL; \
+             ALTER TABLE bank_balance_comparison ENABLE TRIGGER bank_balance_comparison_is_kept"
+        ))
+        .await;
+    }
+
+    async fn locked(&self, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut holder = self.database.pool().begin().await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
+        )))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        holder
+    }
+
+    async fn until(&self, what: &str, holds: &str) {
+        for _ in 0..4000 {
+            let reached: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(holds.to_owned()))
+                .fetch_one(self.database.pool())
+                .await
+                .unwrap();
+            if reached {
+                return;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{what} did not happen");
+    }
+
+    async fn until_a_statement_waits_for(&self, table: &str) {
+        self.until(
+            &format!("a statement waiting for {table}"),
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation = '{table}'::regclass)"
+            ),
+        )
+        .await;
+    }
+
+    async fn a_ledger_of_every_kind_compared_on_the_tenth(&self) {
+        self.banking
+            .answer("", reconciled("2026-01-10", 0, [0, 0, 0], [0, 0]));
+        self.entry(
+            "opening:5",
+            "2026-01-04T10:00:00Z",
+            &[("BANK", "", 5000), ("WALLET", "5", -5000)],
+        )
+        .await;
+        self.booked_into_the_bank("top-up-1", "2026-01-06T10:00:00Z", 1000)
+            .await;
+        self.entry(
+            "remittance-1-decrease",
+            "2026-01-07T09:00:00Z",
+            &[("WALLET", "5", 70), ("BANK", "", -70)],
+        )
+        .await;
+        self.entry(
+            "payout:1",
+            "2026-01-07T09:30:00Z",
+            &[
+                ("MERCHANT_PAYABLE", "3", 300),
+                ("BANK_TRANSFER_CLEARING", "", -300),
+            ],
+        )
+        .await;
+        self.entry(
+            "confirmed:payout:1",
+            "2026-01-07T10:00:00Z",
+            &[("BANK_TRANSFER_CLEARING", "", 300), ("BANK", "", -300)],
+        )
+        .await;
+        self.entry(
+            "held:recharge-1",
+            "2026-01-08T10:00:00Z",
+            &[("BANK", "", 900), ("RECHARGE_SUSPENSE", "recharge-1", -900)],
+        )
+        .await;
+        self.booked_into_the_bank("top-up-2", "2026-01-09T10:00:00Z", 11)
+            .await;
+        self.compare().await;
     }
 
     async fn sql(&self, sql: &str) {
@@ -275,6 +408,26 @@ impl Books {
             .unwrap_or_default()
             .to_owned()
     }
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct Verification {
+    comparison_id: i64,
+    summed_until: String,
+    held_summed_by_suspense: bool,
+    state: String,
+    kept: Vec<i64>,
+    counted: Option<Vec<i64>>,
+    entries_counted: Option<i64>,
+    lines_counted: Option<i64>,
+    failure: Option<String>,
+}
+
+const SUMS_STATE: &str = "jaypay_bank_balance_sums_state";
+const SUMS_NOT_VERIFIED: &str = "jaypay_bank_balance_sums_not_verified_seconds";
+
+fn sums_state(state: &str, value: &str) -> String {
+    format!("{SUMS_STATE}{{state=\"{state}\"}} {value}")
 }
 
 fn changes(expected: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -912,4 +1065,636 @@ async fn the_sums_a_comparison_keeps_and_what_it_adds_are_what_the_whole_ledger_
             ("2026-01-13".to_owned(), 8153, 8153, 7071, 7071)
         ]
     );
+}
+
+#[tokio::test]
+async fn the_sums_a_comparison_keeps_are_verified_when_the_whole_ledger_summed_again_gives_them() {
+    let books = Books::start().await;
+    assert_eq!(books.verify().await, SumsRun::NothingKept);
+    assert!(books.verifications().await.is_empty());
+    assert_eq!(
+        books.gauge(SUMS_NOT_VERIFIED),
+        format!("{SUMS_NOT_VERIFIED} 0.0")
+    );
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(
+        books.gauge(&sums_state("UNVERIFIED", "")),
+        sums_state("UNVERIFIED", "1.0")
+    );
+    let comparison_id: i64 =
+        sqlx::query_scalar("SELECT comparison_id FROM bank_balance_comparison")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+
+    let run = books.verify().await;
+
+    assert_eq!(run, SumsRun::Ended(SumsState::Verified));
+    assert_eq!(
+        books.verifications().await,
+        [Verification {
+            comparison_id,
+            summed_until: "2026-01-08 15:00:00+00".to_owned(),
+            held_summed_by_suspense: true,
+            state: "VERIFIED".to_owned(),
+            kept: vec![5000, -70, -300, 1900, 900],
+            counted: Some(vec![5000, -70, -300, 1900, 900]),
+            entries_counted: Some(5),
+            lines_counted: Some(5),
+            failure: None,
+        }]
+    );
+    assert_eq!(
+        books.gauge(&sums_state("VERIFIED", "")),
+        sums_state("VERIFIED", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("UNVERIFIED", "")),
+        sums_state("UNVERIFIED", "0.0")
+    );
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+async fn a_wrong_kept_sum_is_a_mismatch(change: &str, kept: [i64; 5]) {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let compared = books.comparisons().await;
+    let differences = books.differences("all").await;
+    books.kept_sums_become(change).await;
+
+    let run = books.verify().await;
+
+    assert_eq!(run, SumsRun::Ended(SumsState::SumMismatch));
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "SUM_MISMATCH");
+    assert_eq!(verified[0].kept, kept);
+    assert_eq!(verified[0].counted, Some(vec![5000, -70, -300, 1900, 900]));
+    assert_eq!(verified[0].failure, None);
+    assert_eq!(books.comparisons().await, compared);
+    assert_eq!(books.differences("all").await, differences);
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("VERIFIED", "")),
+        sums_state("VERIFIED", "0.0")
+    );
+}
+
+#[tokio::test]
+async fn two_kept_sums_that_are_wrong_by_amounts_that_cancel_are_a_sum_mismatch_and_no_difference_with_the_bank()
+ {
+    a_wrong_kept_sum_is_a_mismatch(
+        "other_summed = other_summed + 500, remittances_summed = remittances_summed - 500",
+        [5000, -570, -300, 2400, 900],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_kept_sum_of_the_top_ups_held_that_is_wrong_is_a_sum_mismatch_though_the_balance_of_the_bank_is_the_same()
+ {
+    a_wrong_kept_sum_is_a_mismatch(
+        "recharges_held_summed = recharges_held_summed - 1",
+        [5000, -70, -300, 1900, 899],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_entry_committed_behind_the_kept_sums_is_a_sum_mismatch() {
+    let books = Books::start().await;
+    let mut written_late = books.database.pool().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO ledger_entry (entry_key, recorded_at) \
+           VALUES ('top-up-late', '2026-01-05T09:00:00Z'::timestamptz); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-late', 'BANK', '', 400), ('top-up-late', 'WALLET', '7', -400)",
+    )
+    .execute(&mut *written_late)
+    .await
+    .unwrap();
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+
+    written_late.commit().await.unwrap();
+    let run = books.verify().await;
+
+    assert_eq!(run, SumsRun::Ended(SumsState::SumMismatch));
+    let verified = books.verifications().await;
+    assert_eq!(verified[1].kept, [5000, -70, -300, 1900, 900]);
+    assert_eq!(verified[1].counted, Some(vec![5000, -70, -300, 2300, 900]));
+    assert_eq!(verified[1].entries_counted, Some(6));
+    assert_eq!(verified[1].lines_counted, Some(6));
+}
+
+#[tokio::test]
+async fn a_verification_that_does_not_end_in_time_is_a_failure_and_the_verified_one_before_it_stays()
+ {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let before = books.verifications().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    );
+    let ledger = books.locked("ledger_line").await;
+
+    let in_a_hurry = hurried.verify_sums(VerifyWhen::Now).await;
+
+    assert_eq!(
+        in_a_hurry,
+        Ok(SumsRun::Ended(SumsState::VerificationFailed))
+    );
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[0], before[0]);
+    assert_eq!(verified[0].state, "VERIFIED");
+    assert_eq!(verified[1].state, "VERIFICATION_FAILED");
+    assert_eq!(verified[1].comparison_id, before[0].comparison_id);
+    assert_eq!(verified[1].kept, before[0].kept);
+    assert_eq!(verified[1].counted, None);
+    assert_eq!(verified[1].entries_counted, None);
+    assert!(
+        verified[1]
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.contains("statement timeout")),
+        "{verified:?}"
+    );
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    assert_eq!(
+        books.gauge(&sums_state("VERIFICATION_FAILED", "")),
+        sums_state("VERIFICATION_FAILED", "1.0")
+    );
+
+    ledger.rollback().await.unwrap();
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    assert_eq!(books.verifications().await.len(), 3);
+    assert_eq!(
+        books.gauge(&sums_state("VERIFIED", "")),
+        sums_state("VERIFIED", "1.0")
+    );
+}
+
+#[tokio::test]
+async fn a_failure_after_a_sum_mismatch_leaves_the_sums_a_mismatch() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    books
+        .kept_sums_become("other_summed = other_summed + 1")
+        .await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::SumMismatch));
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    );
+    let ledger = books.locked("ledger_line").await;
+
+    let in_a_hurry = hurried.verify_sums(VerifyWhen::Now).await;
+
+    ledger.rollback().await.unwrap();
+    assert_eq!(
+        in_a_hurry,
+        Ok(SumsRun::Ended(SumsState::VerificationFailed))
+    );
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    assert_eq!(
+        books.gauge(&sums_state("SUM_MISMATCH", "")),
+        sums_state("SUM_MISMATCH", "1.0")
+    );
+    assert_eq!(
+        books.gauge(&sums_state("VERIFICATION_FAILED", "")),
+        sums_state("VERIFICATION_FAILED", "0.0")
+    );
+}
+
+#[tokio::test]
+async fn two_instances_verifying_at_once_verify_the_sums_once() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let other = books.other_instance();
+
+    let (first, second) = tokio::join!(
+        books.balances.verify_sums(VerifyWhen::WhenDue),
+        other.verify_sums(VerifyWhen::WhenDue)
+    );
+
+    let mut runs = [first.unwrap(), second.unwrap()];
+    runs.sort_by_key(|run| matches!(run, SumsRun::Ended(_)));
+    assert!(
+        matches!(runs[0], SumsRun::NotDue | SumsRun::AnotherRuns),
+        "{runs:?}"
+    );
+    assert_eq!(runs[1], SumsRun::Ended(SumsState::Verified));
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_instance_does_not_verify_while_another_one_does() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let other = books.other_instance();
+    let ledger = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_a_statement_waits_for("ledger_line").await;
+
+    let meanwhile = other.verify_sums(VerifyWhen::Now).await;
+
+    ledger.rollback().await.unwrap();
+    assert_eq!(meanwhile, Ok(SumsRun::AnotherRuns));
+    assert_eq!(
+        verifying.await.unwrap(),
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    assert_eq!(books.verifications().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_verification_sums_up_to_the_sums_it_began_with_when_a_comparison_keeps_new_ones_meanwhile()
+ {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let record = books.locked("bank_balance_sum_verification").await;
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::WhenDue).await });
+    books
+        .until_a_statement_waits_for("bank_balance_sum_verification")
+        .await;
+
+    books
+        .banking
+        .answer("2026-01-10", reconciled("2026-01-11", 0, [0, 0, 0], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-3", "2026-01-09T11:00:00Z", 40)
+        .await;
+    let balances = books.balances.clone();
+    let comparing = tokio::spawn(async move { balances.compare_due_days().await });
+    books
+        .until(
+            "the comparison of the next day",
+            "SELECT count(*) = 2 FROM bank_balance_comparison WHERE summed_until IS NOT NULL",
+        )
+        .await;
+    record.rollback().await.unwrap();
+
+    assert_eq!(
+        verifying.await.unwrap(),
+        Ok(SumsRun::Ended(SumsState::Verified))
+    );
+    comparing.await.unwrap().unwrap();
+    let kept: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT comparison_id, summed_until::text, other_summed FROM bank_balance_comparison ORDER BY day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept[0].1, "2026-01-08 15:00:00+00");
+    assert_eq!(kept[1].1, "2026-01-09 15:00:00+00");
+    assert_eq!((kept[0].2, kept[1].2), (1900, 1951));
+    let verified = books.verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].comparison_id, kept[0].0);
+    assert_eq!(verified[0].summed_until, kept[0].1);
+    assert_eq!(verified[0].kept, [5000, -70, -300, 1900, 900]);
+    assert_eq!(verified[0].counted, Some(vec![5000, -70, -300, 1900, 900]));
+    assert_eq!(
+        books.gauge(&sums_state("UNVERIFIED", "")),
+        sums_state("UNVERIFIED", "1.0")
+    );
+}
+
+#[tokio::test]
+async fn the_worker_verifies_the_sums_when_it_starts_and_again_when_they_are_due() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    assert_eq!(books.verify().await, SumsRun::Ended(SumsState::Verified));
+    let due_at_once = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums: VerificationTiming {
+                every: Duration::ZERO,
+                ..BALANCE_TIMING.verifies_the_sums
+            },
+            ..BALANCE_TIMING
+        },
+    ));
+
+    let at_the_start = tokio::spawn(money_service::verify_bank_balance_sums_every(
+        books.balances.clone(),
+        Duration::from_millis(10),
+    ));
+    books
+        .until(
+            "the verification at the start",
+            "SELECT count(*) = 2 FROM bank_balance_sum_verification",
+        )
+        .await;
+    at_the_start.abort();
+    let when_due = tokio::spawn(money_service::verify_bank_balance_sums_every(
+        due_at_once,
+        Duration::from_millis(10),
+    ));
+    books
+        .until(
+            "the verifications that are due",
+            "SELECT count(*) >= 5 FROM bank_balance_sum_verification",
+        )
+        .await;
+    when_due.abort();
+
+    let verified = books.verifications().await;
+    assert!(verified.iter().all(|run| run.state == "VERIFIED"));
+}
+
+const BANK: &str = "BANK";
+const FIRST_HOUR: u32 = 3 * 24;
+const LAST_HOUR: u32 = 14 * 24;
+const KINDS: u8 = 11;
+const CASES: u32 = 24;
+
+#[derive(Clone, Debug)]
+struct Drawn {
+    key: String,
+    recorded: u32,
+    committed: u32,
+    lines: Vec<(&'static str, String, i64)>,
+}
+
+impl Drawn {
+    fn new(number: usize, (kind, recorded, late, amount): (u8, u32, u32, i64)) -> Self {
+        let nobody = String::new;
+        let top_up = format!("recharge-{number}");
+        let (key, lines) = match kind {
+            0 => (
+                format!("opening:{number}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("WALLET", "5".to_owned(), -amount),
+                ],
+            ),
+            1 => (
+                format!("remittance-{number}-decrease"),
+                vec![
+                    ("WALLET", "5".to_owned(), amount),
+                    (BANK, nobody(), -amount),
+                ],
+            ),
+            2 => (
+                format!("remittance-{number}-refund"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("WALLET", "5".to_owned(), -amount),
+                ],
+            ),
+            3 => (
+                format!("confirmed:remittance-{number}-decrease"),
+                vec![
+                    ("BANK_TRANSFER_CLEARING", nobody(), amount),
+                    (BANK, nobody(), -amount),
+                ],
+            ),
+            4 => (
+                format!("confirmed:payout:{number}"),
+                vec![
+                    ("BANK_TRANSFER_CLEARING", nobody(), amount),
+                    (BANK, nobody(), -amount),
+                ],
+            ),
+            5 => (
+                format!("top-up-{number}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("WALLET", "7".to_owned(), -amount),
+                ],
+            ),
+            6 => (
+                format!("held:{top_up}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("RECHARGE_SUSPENSE", top_up, -amount),
+                ],
+            ),
+            7 => (
+                format!("released:{top_up}"),
+                vec![
+                    ("RECHARGE_SUSPENSE", top_up, amount),
+                    (BANK, nobody(), -amount),
+                ],
+            ),
+            8 => (
+                format!("adjustment:{number}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("RECHARGE_SUSPENSE", top_up, -amount),
+                ],
+            ),
+            9 => (
+                format!("payout:{number}"),
+                vec![
+                    ("MERCHANT_PAYABLE", "3".to_owned(), amount),
+                    ("BANK_TRANSFER_CLEARING", nobody(), -amount),
+                ],
+            ),
+            _ => (
+                format!("order-{number}-held"),
+                vec![
+                    (BANK, nobody(), amount),
+                    (BANK, nobody(), 1),
+                    ("RECHARGE_SUSPENSE", top_up, -amount - 1),
+                ],
+            ),
+        };
+        Self {
+            key,
+            recorded,
+            committed: recorded + late,
+            lines,
+        }
+    }
+
+    fn recorded_at(&self) -> String {
+        format!(
+            "2026-01-{:02}T{:02}:00:00Z",
+            self.recorded / 24 + 1,
+            self.recorded % 24
+        )
+    }
+
+    fn in_the_bank(&self) -> Vec<i64> {
+        self.lines
+            .iter()
+            .filter(|(account, _, _)| *account == BANK)
+            .map(|(_, _, amount)| *amount)
+            .collect()
+    }
+
+    fn sums(&self) -> [i64; 5] {
+        let bank: i64 = self.in_the_bank().iter().sum();
+        let of = |prefixes: &[&str]| prefixes.iter().any(|prefix| self.key.starts_with(prefix));
+        let moves_the_suspense = self
+            .lines
+            .iter()
+            .any(|(account, _, _)| *account == "RECHARGE_SUSPENSE");
+        let held = moves_the_suspense && !of(&["adjustment:"]);
+        let opening = of(&["opening:"]);
+        let remittance = of(&["remittance-", "confirmed:remittance-"]);
+        let payout = of(&["confirmed:payout:"]);
+        let amount_if = |named: bool| if named { bank } else { 0 };
+        [
+            amount_if(opening),
+            amount_if(remittance),
+            amount_if(payout),
+            amount_if(!opening && !remittance && !payout),
+            amount_if(held),
+        ]
+    }
+}
+
+fn cut_off_hour(day: u32) -> u32 {
+    (day - 1) * 24 + 15
+}
+
+impl Books {
+    async fn forget_everything(&self) {
+        self.banking.forget();
+        self.sql(
+            "TRUNCATE bank_balance_sum_verification, bank_balance_difference_change, \
+               bank_balance_difference, bank_balance_comparison, ledger_line, ledger_entry CASCADE",
+        )
+        .await;
+    }
+
+    async fn kept_sums_are_what_the_ledger_holds(
+        &self,
+        entries: &[Drawn],
+        days: &[u32],
+    ) -> Result<(), String> {
+        self.forget_everything().await;
+        let mut committed = vec![false; entries.len()];
+        let mut day_before = String::new();
+        for day in days {
+            for (number, entry) in entries.iter().enumerate() {
+                if !committed[number] && entry.committed <= cut_off_hour(*day) {
+                    let lines: Vec<(&str, &str, i64)> = entry
+                        .lines
+                        .iter()
+                        .map(|(account, owner, amount)| (*account, owner.as_str(), *amount))
+                        .collect();
+                    self.entry(&entry.key, &entry.recorded_at(), &lines).await;
+                    committed[number] = true;
+                }
+            }
+            let day_named = format!("2026-01-{day:02}");
+            self.banking
+                .answer(&day_before, reconciled(&day_named, 0, [0, 0, 0], [0, 0]));
+            self.compare().await;
+            day_before = day_named;
+
+            let run = self.verify().await;
+
+            let summed: Vec<&Drawn> = entries
+                .iter()
+                .filter(|entry| entry.recorded + 48 < cut_off_hour(*day))
+                .collect();
+            let mut expected = [0; 5];
+            for entry in &summed {
+                for (sum, amount) in expected.iter_mut().zip(entry.sums()) {
+                    *sum += amount;
+                }
+            }
+            let in_the_bank: Vec<Vec<i64>> = summed
+                .iter()
+                .map(|entry| entry.in_the_bank())
+                .filter(|lines| !lines.is_empty())
+                .collect();
+            let last = self.verifications().await.pop();
+            let expected = Some(Verification {
+                comparison_id: last.as_ref().map_or(0, |last| last.comparison_id),
+                summed_until: format!("2026-01-{:02} 15:00:00+00", day - 2),
+                held_summed_by_suspense: true,
+                state: "VERIFIED".to_owned(),
+                kept: expected.to_vec(),
+                counted: Some(expected.to_vec()),
+                entries_counted: Some(in_the_bank.len() as i64),
+                lines_counted: Some(in_the_bank.iter().map(Vec::len).sum::<usize>() as i64),
+                failure: None,
+            });
+            if run != SumsRun::Ended(SumsState::Verified) || last != expected {
+                return Err(format!(
+                    "after the comparison of day {day}: {run:?}, recorded {last:?}, expected {expected:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn any_entries_committed_in_any_order_leave_kept_sums_that_the_whole_ledger_summed_again_gives() {
+    let mut config = Config {
+        failure_persistence: None,
+        ..Config::default()
+    };
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = CASES;
+    }
+    if config.rng_seed == RngSeed::Random {
+        config.rng_seed = RngSeed::Fixed(Uuid::new_v4().as_u64_pair().0);
+    }
+    let again = format!(
+        "PROPTEST_RNG_SEED={} PROPTEST_CASES={} cargo test -p money-service --test bank_balance any_entries",
+        config.rng_seed, config.cases
+    );
+    let runtime = Runtime::new().unwrap();
+    let books = runtime.block_on(Books::start());
+    let drawn = (
+        vec(
+            (0..KINDS, FIRST_HOUR..LAST_HOUR, 0u32..48, 1i64..10_000),
+            1..40,
+        ),
+        subsequence((8u32..=14).collect::<Vec<_>>(), 1..=7),
+    );
+
+    let outcome = TestRunner::new(config).run(&drawn, |(entries, days)| {
+        let entries: Vec<Drawn> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(number, entry)| Drawn::new(number, entry))
+            .collect();
+        runtime
+            .block_on(books.kept_sums_are_what_the_ledger_holds(&entries, &days))
+            .map_err(TestCaseError::fail)
+    });
+
+    runtime.block_on(async move { drop(books) });
+    if let Err(failure) = outcome {
+        panic!("{failure}\nRun it again with: {again}");
+    }
 }
