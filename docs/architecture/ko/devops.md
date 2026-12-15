@@ -61,7 +61,7 @@ flowchart LR
 | 0.10.0 | Dockerfile 하나가 모든 서비스를 distroless 위의 정적 바이너리로 빌드 | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
 | 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
 | 0.14.0 | 환경은 local, dev, staging, prod이고, 후보가 차트를 버전으로 게시 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |

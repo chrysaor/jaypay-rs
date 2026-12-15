@@ -220,6 +220,12 @@ dir=$(copy_repo docs-volume-claim)
 printf -- '---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: planted\n' >>"$dir/deploy/charts/service/templates/service.yaml"
 expect docs fail "$dir" "deploy/charts/service/templates/service.yaml claims a volume outside dependency.dataClaim"
 
+dir=$(copy_repo docs-decisions-over-the-limit)
+for number in $(seq 9001 $((9101 - $(find "$dir/docs/decisions" -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-*.md' | wc -l)))); do
+  echo "# $number. Planted" >"$dir/docs/decisions/$number-planted.md"
+done
+expect docs fail "$dir" "docs/decisions holds 101 records and may hold 100"
+
 dir=$(copy_repo images-released)
 perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-rs-banking-service:v0.10.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect docs fail "$dir" "every entry must be"

@@ -29,7 +29,7 @@ JayPay を見る八つの視点です。視点の文書は、一つの関心事�
 
 ## 開発の目標アーキテクチャ
 
-2026-12-09 にオーナーが JayPay の目標を決めました。元帳を中心に置いたイベント駆動の金融プラットフォームです。そのレビューから、[0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) の上に決定 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) から [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md) までが生まれました。開発はこの目標に向かいます。新しい設計と新しい issue はこれに従い、ここから外れる選択はその issue か決定記録に理由を書きます。各視点の目標アーキテクチャの節はその視点が扱う部分を持ち、評価の節はコードがどこまで来たかを示します。
+2026-12-09 にオーナーが JayPay の目標を決めました。元帳を中心に置いたイベント駆動の金融プラットフォームです。そのレビューから、[0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) の上に決定 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) から [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md) までが生まれました。開発はこの目標に向かいます。新しい設計と新しい issue はこれに従い、ここから外れる選択はその issue か決定記録に理由を書きます。各視点の目標アーキテクチャの節はその視点が扱う部分を持ち、評価の節はコードがどこまで来たかを示します。
 
 ```mermaid
 flowchart LR

@@ -23,7 +23,7 @@ Decided by the owner on 2026-12-07: closing a remittance or a payout by hand and
 
 ## Decision
 
-- The targets are the routes listed under Approval of an action on money in [services.md](../services.md): close as paid and close as not paid of a remittance and of a payout, the refund of a remittance by hand, the resolution of a top-up the bank did not settle, and an adjustment of the ledger. The refund of a remittance and the resolution of a top-up were unclear and are included. Confirming a mismatch or acknowledging money paid twice moves no money and is not a target.
+- The targets are the routes listed under Approval of an action on money in [services.md](../../../services.md): close as paid and close as not paid of a remittance and of a payout, the refund of a remittance by hand, the resolution of a top-up the bank did not settle, and an adjustment of the ledger. The refund of a remittance and the resolution of a top-up were unclear and are included. Confirming a mismatch or acknowledging money paid twice moves no money and is not a target.
 - Every target needs the reference of the evidence at every amount. The rules are pure functions in `jaypay_common::approval`: the tier of an amount, the effect of the total of the day, and who may approve. `APPROVAL_SECOND_PERSON_ABOVE`, `APPROVAL_ADMIN_ABOVE` and `APPROVAL_ALONE_DAILY_LIMIT` are required environment values without a default, set to 100000, 1000000 and 1000000 in `infra/docker/compose.yaml` and `deploy/envs`, so every change of them is a commit.
 - Each service keeps its requests in `approval_request` and every decision in `approval_decision` of its own database, through `jaypay_common::approval_book`. A decision row is written in the transaction that changes the request, and a trigger refuses any UPDATE or DELETE of it. A request is `WAITING`, `APPROVED`, `CARRIED_OUT`, `REFUSED`, `CANCELLED`, `EXPIRED` or `OVERTAKEN`. The subject keeps its own state while the request waits, a second action on it answers 409 `APPROVAL_ALREADY_OPEN`, and an answer of the bank that ends it first ends the request as `OVERTAKEN`.
 - The action of an approved request writes its row with the id of the approval and marks the request `CARRIED_OUT` in its own transaction. The sweep runs an `APPROVED` request again until that happened, so a process that stops between the approval and the action runs it once.
@@ -36,7 +36,7 @@ Decided by the owner on 2026-12-07: closing a remittance or a payout by hand and
 - An action taken alone is counted before it runs, so an action that then fails still counts toward the day.
 - The check for an open request and the action are not one transaction. Two staff members acting alone on one subject at the same moment are stopped by the state of the subject, not by the approval book.
 - When money-service cannot be reached, every target of remittance-service and payment-service waits for a second person.
-- A payout closed as not paid without the bank is not booked in `PAID_AHEAD_OF_BANK`, and a `RECOVERABLE` claim that was claimed back is not marked as recovered, see gap 14 of [flow-states.md](../flow-states.md).
+- A payout closed as not paid without the bank is not booked in `PAID_AHEAD_OF_BANK`, and a `RECOVERABLE` claim that was claimed back is not marked as recovered, see gap 14 of [flow-states.md](../../../flow-states.md).
 - The amounts are environment values, so a change needs a deploy and is recorded by the commit, not by a row.
 
 ## When to decide again

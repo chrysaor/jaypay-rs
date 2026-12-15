@@ -61,7 +61,7 @@ flowchart LR
 | 0.10.0 | Dockerfile 一つがすべてのサービスを distroless 上の静的バイナリとしてビルド | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
 | 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
 | 0.14.0 | 環境は local、dev、staging、prod で、候補がチャートをバージョンで公開 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md)、[0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |

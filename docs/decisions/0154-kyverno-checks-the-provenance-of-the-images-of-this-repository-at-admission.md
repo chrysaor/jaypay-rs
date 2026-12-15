@@ -56,4 +56,4 @@ The owner chose 4. It runs released images that Dependabot and the scans follow,
 
 - [#588](https://github.com/chrysaor/jaypay-rs/issues/588)
 - [0133](0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)
-- [0097](0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md)
+- [0097](archive/0051-0100/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md)

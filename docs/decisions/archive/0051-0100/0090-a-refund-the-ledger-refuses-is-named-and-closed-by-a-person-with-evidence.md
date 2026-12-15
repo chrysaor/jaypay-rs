@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-A remittance in `REFUNDING` asks money-service for `POST /money/refund`. When money-service answered 409 `NOT_REFUNDABLE`, remittance-service read it as no answer: the sweep asked five more times, got the same refusal, and the remittance stayed in the review list as `SWEEP_GAVE_UP`. Trying again got the same refusal, so nothing could end it, and the list did not say that the ledger had refused. This is gap 4 of [flow-states.md](../flow-states.md) and [#264](https://github.com/chrysaor/jaypay-rs/issues/264). The issue asks for the entry to say why the refund is refused, and for either an action that closes it with a reason and evidence, or a final state that it reaches by itself when the refusal means there is nothing to refund. The owner does not accept a state that nothing can end, nor a way to close one without checking the fact that the service can check.
+A remittance in `REFUNDING` asks money-service for `POST /money/refund`. When money-service answered 409 `NOT_REFUNDABLE`, remittance-service read it as no answer: the sweep asked five more times, got the same refusal, and the remittance stayed in the review list as `SWEEP_GAVE_UP`. Trying again got the same refusal, so nothing could end it, and the list did not say that the ledger had refused. This is gap 4 of [flow-states.md](../../../flow-states.md) and [#264](https://github.com/chrysaor/jaypay-rs/issues/264). The issue asks for the entry to say why the refund is refused, and for either an action that closes it with a reason and evidence, or a final state that it reaches by itself when the refusal means there is nothing to refund. The owner does not accept a state that nothing can end, nor a way to close one without checking the fact that the service can check.
 
 ## Options
 
@@ -44,4 +44,4 @@ A remittance in `REFUNDING` asks money-service for `POST /money/refund`. When mo
 ## Links
 
 - [#264](https://github.com/chrysaor/jaypay-rs/issues/264)
-- Decisions [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), [0055](0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md), [0071](0071-a-person-closes-a-remittance-the-bank-does-not-settle-with-evidence.md) and [0077](0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)
+- Decisions [0050](../0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), [0055](0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md), [0071](0071-a-person-closes-a-remittance-the-bank-does-not-settle-with-evidence.md) and [0077](0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)

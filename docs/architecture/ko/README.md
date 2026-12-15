@@ -29,7 +29,7 @@ JayPay를 보는 여덟 가지 관점입니다. 관점 문서 하나는 한 가�
 
 ## 개발의 목표 구조
 
-2026-12-09에 소유자가 JayPay의 목표를 정했습니다. 원장을 중심에 둔 이벤트 기반 금융 플랫폼입니다. 그 리뷰에서 [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) 위에 결정 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)부터 [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md)까지가 나왔습니다. 개발은 이 목표를 향합니다. 새 설계와 새 이슈는 이것을 따르고, 여기서 벗어나는 선택은 그 이슈나 결정 기록에 이유를 적습니다. 각 관점의 목표 구조 절은 그 관점이 다루는 부분을 담고, 평가 절은 코드가 어디까지 왔는지 말합니다.
+2026-12-09에 소유자가 JayPay의 목표를 정했습니다. 원장을 중심에 둔 이벤트 기반 금융 플랫폼입니다. 그 리뷰에서 [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) 위에 결정 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)부터 [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md)까지가 나왔습니다. 개발은 이 목표를 향합니다. 새 설계와 새 이슈는 이것을 따르고, 여기서 벗어나는 선택은 그 이슈나 결정 기록에 이유를 적습니다. 각 관점의 목표 구조 절은 그 관점이 다루는 부분을 담고, 평가 절은 코드가 어디까지 왔는지 말합니다.
 
 ```mermaid
 flowchart LR

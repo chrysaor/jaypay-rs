@@ -66,6 +66,10 @@ REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
 ERRORS_OF_SERVICES = "## Codes of the services"
 ERRORS_OF_GATEWAY = "## Codes of the gateway"
 ERROR_CODE = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+DECISIONS_DIR = os.path.join("docs", "decisions")
+DECISION_RECORD = re.compile(r"\d{4}-.+\.md$")
+DECISIONS_AT_MOST = 100
+DECISIONS_MOVED_AT_ONCE = 50
 ERROR_CODE_FORMS = [
     rf'error:\s*"({ERROR_CODE})"',
     rf'"error":\s*"({ERROR_CODE})"',
@@ -941,6 +945,17 @@ def check_cluster_state(root):
     return problems
 
 
+def check_decisions(root):
+    folder = os.path.join(root, DECISIONS_DIR)
+    records = sorted(name for name in os.listdir(folder) if DECISION_RECORD.match(name)) if os.path.isdir(folder) else []
+    if len(records) <= DECISIONS_AT_MOST:
+        return []
+    oldest = records[:DECISIONS_MOVED_AT_ONCE]
+    archive = f"{DECISIONS_DIR}/archive/{oldest[0][:4]}-{oldest[-1][:4]}"
+    return [f"{DECISIONS_DIR} holds {len(records)} records and may hold {DECISIONS_AT_MOST}: move the {len(oldest)} oldest, {oldest[0][:4]} to {oldest[-1][:4]}, "
+            f"to {archive}/ with git mv, give that folder a README.md with their rows of the index, and change every link to them, see {DECISIONS_DIR}/README.md"]
+
+
 def report(problems, message):
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -978,7 +993,8 @@ def main():
     problems += check_repeated_series(root)
     problems += check_error_codes(root)
     problems += check_cluster_state(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the Service table of the system reference, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources")
+    problems += check_decisions(root)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the Service table of the system reference, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources, and {DECISIONS_DIR} holds at most {DECISIONS_AT_MOST} records")
 
 
 if __name__ == "__main__":

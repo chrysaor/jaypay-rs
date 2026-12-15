@@ -12,7 +12,7 @@ accepted
 
 A credited top-up was told on `jaypay.wallet.recharged` through a row of `outlast_outbox`, which a sender locked, sent and deleted. The wallet wrote the event `wallet-charged-from-bank` in the same transaction, so the fact was stored twice, and nothing but the outbox row left the service.
 
-[#159](https://github.com/chrysaor/jaypay-rs/issues/159) asks for a reader that leases a partition of the log of events, keeps one position for it and reads in batches without locking or deleting a row, and for `wallet-recharged` to come from that reader. The owner decided on 2026-12-08 that the events are a history and a source of facts for other services, and do not decide the balance, decision [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md).
+[#159](https://github.com/chrysaor/jaypay-rs/issues/159) asks for a reader that leases a partition of the log of events, keeps one position for it and reads in batches without locking or deleting a row, and for `wallet-recharged` to come from that reader. The owner decided on 2026-12-08 that the events are a history and a source of facts for other services, and do not decide the balance, decision [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md).
 
 ## Options
 

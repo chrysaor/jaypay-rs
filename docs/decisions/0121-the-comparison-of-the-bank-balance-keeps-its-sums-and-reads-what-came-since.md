@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-money-service compares the `BANK` account of the ledger with the closing balance of each reconciled statement day, decision [0080](0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). The query read every line of the ledger for each day. On a ledger of 282,466 entries one run was still active after 22 minutes, PostgreSQL removed no dead row of `outlast_outbox` while it ran, and the outbox drained 20 messages a second instead of about 300, [#457](https://github.com/chrysaor/jaypay-rs/issues/457). Nothing limited its time, and it went on after money-service was started again.
+money-service compares the `BANK` account of the ledger with the closing balance of each reconciled statement day, decision [0080](archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). The query read every line of the ledger for each day. On a ledger of 282,466 entries one run was still active after 22 minutes, PostgreSQL removed no dead row of `outlast_outbox` while it ran, and the outbox drained 20 messages a second instead of about 300, [#457](https://github.com/chrysaor/jaypay-rs/issues/457). Nothing limited its time, and it went on after money-service was started again.
 
 On a database with 400,000 entries, 100,000 of them of remittances, the query did not end in 60 seconds. The part that looks for the second entry of each remittance compared every remittance with every entry.
 

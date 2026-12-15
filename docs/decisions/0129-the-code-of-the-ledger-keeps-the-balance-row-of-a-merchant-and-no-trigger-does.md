@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) gives the wallet of a member and the payables of a merchant a balance row, and [#356](https://github.com/chrysaor/jaypay-rs/issues/356) is that step. A wallet has had its row from the start, and the code that writes an entry changes it in the same transaction. What a merchant is owed was only the sum of the lines of `MERCHANT_PAYABLES`.
+Decision [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) gives the wallet of a member and the payables of a merchant a balance row, and [#356](https://github.com/chrysaor/jaypay-rs/issues/356) is that step. A wallet has had its row from the start, and the code that writes an entry changes it in the same transaction. What a merchant is owed was only the sum of the lines of `MERCHANT_PAYABLES`.
 
 A release is rolled out while the release before it still serves requests on the same database. The release before writes the lines of a payment and knows nothing of a new row, so the question was who adds a line to the row.
 
@@ -47,4 +47,4 @@ Option 2. The owner chose it because with a trigger a part of the logic of the l
 ## Links
 
 - [#356](https://github.com/chrysaor/jaypay-rs/issues/356)
-- Decision [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)
+- Decision [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)
