@@ -84,7 +84,7 @@ The comparison stays in READ COMMITTED and reads all of it in one statement. The
 
 The four business figures are the bounds within which `compare_balances` explains the gap of a family. An item older than 2 days leaves its bound, and a gap it explained becomes `unexplained` and a `DIFFERENCE_FOUND` that a person reads. Decision [0080](archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md) set the 2 days and lists them under what it gave up. #679 does not change that rule: its invariants keep the meaning of the categories, and the review warns that removing the window everywhere changes the business logic. From step 3 the 2 days have a name of their own as a rule of the business, apart from any cursor, and a test fixes what an item older than the window does.
 
-Whether an open payout, remittance or top-up older than 2 days should stay in the figures in flight is not decided here. No issue, record or document gives a reason for either answer.
+An open payout, remittance or top-up older than 2 days leaves the figures in flight on purpose. The owner decided on 2026-12-15 that an item still open after 2 days is one for a person to look at, so the gap it leaves is a `DIFFERENCE_FOUND` that a person reads.
 
 ### A compared day
 
@@ -94,14 +94,14 @@ The first result of a day is kept as it was written. An entry that becomes visib
 
 Today `compare` returns at once for a compared day, reads nothing and records nothing, so such an entry changes the day unseen, and with the cursor of decision 0121 it can be in no sum at all. The early return stays for the first result, which is what keeps two instances from writing a day twice. What changes is that the entry always enters the sums through `A`, and that the day it is dated in gets a revision. The trigger of decision 0080 that refuses a change of a finished comparison stays, so a revision is a new row.
 
-A revision opens and closes no difference. The sums are cumulative, so the next compared day carries the entry and opens or closes a difference as today, as with a statement the bank corrected after its day was compared.
+A revision opens and closes no difference. The sums are cumulative, so the next compared day carries the entry and opens or closes a difference as today, as with a statement the bank corrected after its day was compared. A revision of a day whose difference a person already resolved raises an alert, so that the person sees the resolution rested on other figures. The owner decided both on 2026-12-15.
 
 ### Verification and repair
 
 - A reference query written apart from the incremental one, not a copy of its filters, sums every category for the same `(W, C, generation, algorithm_version)` under one snapshot, with the counts of the entries and the lines. The net balance of `BANK` is not enough: two errors can cancel.
 - It runs once a day, and at once after a migration, a change of the algorithm or a mismatch. One instance runs it under a time limit. A run that times out is not a success.
 - A checkpoint has a verification state of its own. The names the review proposes are `VERIFIED`, `UNVERIFIED`, `VERIFICATION_FAILED`, `SUM_MISMATCH` and `REBUILD_PENDING`, and step 2 fixes them. They are states of a checkpoint, with their own gauges and alerts, and no value of the outcome of a day: a mismatch of the sums is never `DIFFERENCE_FOUND` and never `LEDGER_NOT_READ`.
-- A mismatch quarantines the checkpoint and every one built on it. No day is `AGREES` or `EXPLAINED` on a quarantined checkpoint, and no difference with the bank is closed on a quarantined or an unverified one. While the reference query fits its time limit the comparison uses it instead. When it does not, the day says that the sums of the ledger are not available, not that the bank differs.
+- A mismatch quarantines the checkpoint and every one built on it. No day is `AGREES` or `EXPLAINED` on a quarantined checkpoint, and no difference with the bank is closed on a quarantined or an unverified one. A day can be `AGREES` or `EXPLAINED` on an unverified checkpoint, so that a comparison does not wait a day for the verification; closing a difference waits for it. The owner decided this on 2026-12-15. While the reference query fits its time limit the comparison uses it instead. When it does not, the day says that the sums of the ledger are not available, not that the bank differs.
 - Posting goes on. Stopping it needs evidence that the journal itself is broken, and is a decision of its own.
 - The reference query computes a candidate checkpoint by itself. The old and the new sums, the boundaries, the generation, the algorithm version, the times and the reason are kept. An operator approves the candidate before it replaces the quarantined one, in one step that checks the version it replaces, with an audit record. The days it touches are compared again as revisions.
 - Nothing changes money of the journal or a statement of the bank to make the two equal.
@@ -110,7 +110,9 @@ A revision opens and closes no difference. The sums are cumulative, so the next 
 
 The journal is append-only by privileges, and no new trigger is added. A `NOLOGIN` role owns the tables, a migration role changes them, and the role the service runs as owns nothing, cannot `SET ROLE` to the owner and has `SELECT` and `INSERT` on the journal, with no `UPDATE`, `DELETE` or `TRUNCATE`. `PUBLIC`, inherited and default privileges are checked, with the credentials of the service and not those of the migration. A correction is a reversing or an adjusting entry.
 
-`INSERT` alone still lets a line be attached to an old entry. Step 4 makes the contract of posting refuse it: one writer, an entry and its lines in one transaction, and a test that tries it.
+`INSERT` alone still lets a line be attached to an old entry. Step 4 makes the contract of posting refuse it: one writer, an entry and its lines in one transaction, and a test that tries it. SQL run directly with the credentials of the service can still attach one; that stays a stated limitation, and a boundary that stops it is decided again below.
+
+The service no longer runs its migrations with the account it serves requests with. A run of the same image that migrates and exits does it with the migration role, before the service starts, which changes decision [0005](archive/0001-0050/0005-postgres-through-sqlx-with-migrations-applied-at-start.md) for money-service in step 4. The role of the service gets `pg_read_all_stats`, so that it still sees the age of the transactions of other roles, which the alerts of step 5 read; it reads statistics and no data. The owner decided these on 2026-12-15.
 
 A `transaction_timeout` is hygiene and comes in a change of its own. Nothing above depends on it, and a prepared transaction is exempt from it.
 
@@ -127,7 +129,7 @@ The acceptance tests are the list under Done when in [#679](https://github.com/c
 - A compared day is an observation. What had committed by a cut-off is not answered.
 - Privileges do not stop an account of the service that was taken over from inserting a line into an old entry or an entry with an invented `posting_xid`. The migration role and a database administrator stay a boundary of trust of their own.
 - The comparison reads the writer only. A replica needs a fence on how far it has replayed and on its history.
-- The 2 days of work in flight stay as decision 0080 left them.
+- The 2 days of work in flight stay as decision 0080 left them, now on purpose.
 - The rows from before `posting_xid` never get the id of the transaction that wrote them.
 
 ## When to decide again
@@ -137,7 +139,6 @@ The acceptance tests are the list under Done when in [#679](https://github.com/c
 - When repairs of a kept sum alone prove unambiguous: replacing a checkpoint without an approval.
 - When the business needs what had committed by a cut-off.
 - When a taken over account of the service has to be kept from the journal: a narrow interface for posting or another boundary of the schema.
-- When an open payout, remittance or top-up older than 2 days has to stay in the figures in flight: the comparison then counts open obligations and not recent entries.
 
 ## Links
 
