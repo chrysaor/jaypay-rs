@@ -918,13 +918,30 @@ impl Store for PgMoney {
             .execute(&mut *snapshot)
             .await
             .map_err(failed)?;
+        let scopes: Vec<String> = sqlx::query_scalar(
+            "WITH RECURSIVE kept (scope) AS ( \
+             SELECT min(scope) FROM ledger_command \
+             UNION ALL SELECT (SELECT min(scope) FROM ledger_command WHERE scope > kept.scope) \
+             FROM kept WHERE kept.scope IS NOT NULL) \
+             SELECT scope FROM kept WHERE scope IS NOT NULL",
+        )
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        let unknown_scopes: Vec<&str> = scopes
+            .iter()
+            .map(String::as_str)
+            .filter(|scope| Scope::named(scope).is_none())
+            .collect();
         let ids: Vec<String> = match asked {
             RecordsAsked::Of(request_id) => vec![request_id.to_owned()],
             RecordsAsked::After(after, read) => sqlx::query_scalar(
                 "SELECT request_id FROM ( \
                  (SELECT request_id FROM wallet_change WHERE ($1::text IS NULL OR request_id > $1) \
                  ORDER BY request_id LIMIT $2) \
-                 UNION (SELECT business_id FROM ledger_command WHERE (scope = $3 OR scope <> ALL($8)) \
+                 UNION (SELECT business_id FROM ledger_command WHERE scope = $3 \
+                 AND ($1::text IS NULL OR business_id > $1) ORDER BY business_id LIMIT $2) \
+                 UNION (SELECT business_id FROM ledger_command WHERE scope = ANY($8) \
                  AND ($1::text IS NULL OR business_id > $1) ORDER BY business_id LIMIT $2) \
                  UNION (SELECT request_id FROM ledger_top_up_opened WHERE ($1::text IS NULL OR request_id > $1) \
                  ORDER BY request_id LIMIT $2) \
@@ -946,12 +963,7 @@ impl Store for PgMoney {
             .bind(AccountType::RechargeSuspense.name())
             .bind(AccountType::Wallet.name())
             .bind(AccountType::Bank.name())
-            .bind(
-                Scope::ALL
-                    .iter()
-                    .map(|scope| scope.name())
-                    .collect::<Vec<_>>(),
-            )
+            .bind(&unknown_scopes)
             .fetch_all(&mut *snapshot)
             .await
             .map_err(failed)?,
@@ -1003,9 +1015,10 @@ impl Store for PgMoney {
         }
         let commands: Vec<KeptCommandRow> = sqlx::query_as(
             "SELECT scope, business_id, operation, fingerprint, fingerprint_version, result \
-             FROM ledger_command WHERE business_id = ANY($1) ORDER BY business_id, scope",
+             FROM ledger_command WHERE scope = ANY($2) AND business_id = ANY($1) ORDER BY business_id, scope",
         )
         .bind(&ids)
+        .bind(&scopes)
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
