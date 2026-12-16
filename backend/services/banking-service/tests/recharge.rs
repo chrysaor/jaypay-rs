@@ -308,6 +308,46 @@ async fn a_rollback_of_a_charge_stored_and_never_sent_cancels_it_and_sends_nothi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_that_charge_one_recharge_at_once_move_the_money_once_and_another_amount_moves_none()
+ {
+    let banking = Arc::new(Banking::start().await);
+    banking.bank.slow_down(Duration::from_millis(20));
+    let recharge_id = Arc::new(new_request_id());
+    let start = Arc::new(Barrier::new(CONCURRENT_REQUESTS));
+
+    let copies: Vec<_> = (0..CONCURRENT_REQUESTS)
+        .map(|copy| {
+            let (banking, recharge_id, start) =
+                (banking.clone(), recharge_id.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                let amount = if copy % 4 == 3 { 4100 } else { 4000 };
+                (amount, banking.charge(&recharge_id, "912", amount).await)
+            })
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for copy in copies {
+        answers.push(copy.await.unwrap());
+    }
+
+    let delivered = banking.bank.delivered();
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(banking.bank.sent(&charge_id(&recharge_id)), 1);
+    assert_eq!(banking.bank.sent(&refund_id(&recharge_id)), 0);
+    let moved = delivered[0].amount;
+    for (amount, (status, answer)) in answers {
+        if amount == moved {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["moneyAmount"], moved, "{answer}");
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+            assert_eq!(answer["error"], "REQUEST_ID_REUSED", "{answer}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_charges_and_rollbacks_of_one_recharge_move_the_money_at_most_once_each_way() {
     let banking = Arc::new(Banking::start().await);
     banking.bank.slow_down(Duration::from_millis(20));

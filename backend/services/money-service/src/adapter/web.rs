@@ -306,6 +306,52 @@ impl From<VoidFailed> for Refused {
     }
 }
 
+fn refused_by_the_evidence(refusal: jaypay_top_up_review::Refusal) -> Rejection {
+    use jaypay_top_up_review::Refusal as R;
+    match refusal {
+        R::NotOwnedHere => Rejection::new(
+            "TOP_UP_OWNED_ELSEWHERE",
+            "Another service opened this top-up and settles it, so nothing changed here.",
+        ),
+        R::NotInReview => Rejection::new(
+            "NOT_IN_REVIEW",
+            "No top-up with this requestId waits for review, so nothing changed.",
+        ),
+        R::AnotherActionPending => Rejection::new(
+            "REVIEW_ACTION_NOT_FINISHED",
+            "Another action on this top-up has not finished, so nothing changed.",
+        ),
+        R::ApprovalMissing => Rejection::new(
+            "APPROVAL_MISSING",
+            "This action needs an approval it does not have, so nothing changed.",
+        ),
+        R::EvidenceConflicts => Rejection::new(
+            "REFUND_EVIDENCE_CONFLICTS",
+            "The bank said both that the refund finished and that it was refused, so nothing changed and no action settles this top-up.",
+        ),
+        R::RefundedByTheBank => Rejection::new(
+            "REFUNDED_BY_THE_BANK",
+            "The bank refunded this top-up, so it cannot be settled as charged and nothing changed.",
+        ),
+        R::RefundNotSettled => Rejection::new(
+            "REFUND_NOT_SETTLED",
+            "The bank has not said for good what became of the refund, so nothing changed. Ask the bank again.",
+        ),
+        R::ChargeNotConfirmed => Rejection::new(
+            "CHARGE_NOT_CONFIRMED",
+            "The bank did not confirm that the charge moved the money, so nothing changed.",
+        ),
+        R::ChargeOfAnotherAmount => Rejection::new(
+            "CHARGE_OF_ANOTHER_AMOUNT",
+            "The bank moved another amount than this top-up asks for, so nothing changed.",
+        ),
+        R::NotHeldOnTheLedger => Rejection::new(
+            "NOT_HELD_ON_THE_LEDGER",
+            "The ledger does not hold the amount of this top-up, so nothing changed.",
+        ),
+    }
+}
+
 impl From<ReviewFailed> for Refused {
     fn from(failed: ReviewFailed) -> Self {
         match failed {
@@ -313,10 +359,7 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
-            ReviewFailed::Refused(refusal) => Self::Conflict(Rejection::new(
-                refusal.name(),
-                "What is known about the bank, the ledger and the review does not allow this, so nothing changed.",
-            )),
+            ReviewFailed::Refused(refusal) => Self::Conflict(refused_by_the_evidence(refusal)),
             ReviewFailed::NotPosted(defect) => Self::Defect(defect),
             ReviewFailed::StoreFailed => Self::Failed,
         }

@@ -963,6 +963,45 @@ async fn a_step_the_ledger_refuses_ends_the_top_up_with_the_refusal() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_money_service_holds_on_the_ledger_is_charged_once_and_never_rolled_back_by_wallet_service()
+ {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script.ledger_answers.push_back((
+            StatusCode::CONFLICT,
+            json!({"error": "TOP_UP_OPENED_ELSEWHERE"}),
+        ))
+    });
+
+    stack.start_top_up(&request_id, &member).await;
+    assert_eq!(stack.settle().await, None);
+    sqlx::query("UPDATE outlast_deadline SET due_at = now() - interval '1 second'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    while stack.deadlines.run_once().await.unwrap().is_some() {}
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(
+        stack.state(&request_id).await,
+        (
+            json!({"LedgerRefused": {"step": "Credit", "error": "TOP_UP_OPENED_ELSEWHERE"}}),
+            true
+        )
+    );
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.charged, script.rolled_back)),
+        (1, 0)
+    );
+    assert_eq!(stack.waiting_messages().await, 0);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn while_the_ledger_takes_no_top_ups_from_wallet_service_the_step_waits_and_is_sent_again() {
     let stack = Stack::start().await;
     let (request_id, member) = (new_request_id(), new_member());

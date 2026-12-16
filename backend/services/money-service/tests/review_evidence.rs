@@ -22,6 +22,10 @@ struct Stack {
 
 impl Stack {
     async fn started(charge: Charge) -> Self {
+        Self::started_for(charge, AMOUNT).await
+    }
+
+    async fn started_for(charge: Charge, amount: i64) -> Self {
         let banking = Banking::default();
         let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
         let process = money.process().await;
@@ -39,7 +43,7 @@ impl Stack {
             .money
             .post_json(
                 "/money/increase-eda",
-                &change_body(&stack.id, &stack.member, "700"),
+                &change_body(&stack.id, &stack.member, &amount.to_string()),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -412,4 +416,35 @@ async fn a_top_up_that_another_service_opened_is_neither_resolved_nor_asked_abou
     assert_eq!(body["error"], "TOP_UP_OWNED_ELSEWHERE");
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
     stack.nothing_moved_on_the_ledger().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_resolution_is_decided_again_by_the_evidence_when_it_is_carried_out() {
+    let above_the_first_tier = 150_000;
+    let stack = Stack::started_for(Charge::RefusedButMoved, above_the_first_tier).await;
+    assert_eq!(stack.status().await, "CHARGE_REFUSED_BUT_MOVED");
+    stack.banking.inquiry(Inquiry::RefusedButMoved);
+    let (status, waiting) = stack.resolve("CHARGED").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{waiting}");
+    let (status, asked) = stack.ask_again().await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["outcome"], "UNCONFIRMED");
+
+    let approve = stack
+        .money
+        .client()
+        .post(format!(
+            "{}/money/approvals/{}/approve",
+            stack.money.service, waiting["approvalId"]
+        ))
+        .header("x-jaypay-staff", "operator-lee")
+        .header("content-type", "application/json")
+        .body(json!({"reasonCode": "OTHER", "reason": "Checked the evidence"}).to_string());
+    let (status, approved) = stack.money.send(approve).await;
+
+    assert!(status.is_success(), "{approved}");
+    assert_eq!(stack.status().await, "CHARGE_REFUSED_BUT_MOVED");
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.suspense().await, above_the_first_tier);
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
 }
