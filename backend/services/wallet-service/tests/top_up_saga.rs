@@ -213,15 +213,18 @@ fn old_top_up(request_id: &str, member: &str, status: &str, at: &str, running: b
     })
 }
 
-async fn charge(State(world): State<World>) -> Json<Value> {
-    Json(world.with(|script| {
+async fn charge(State(world): State<World>, Json(body): Json<Value>) -> Json<Value> {
+    let mut answer = world.with(|script| {
         script.charged += 1;
         script.order.push("charge".to_owned());
         script
             .charges
             .pop_front()
             .unwrap_or_else(|| json!({"status": 0}))
-    }))
+    });
+    answer["rechargeRequestId"] = body["rechargeRequestId"].clone();
+    answer["moneyAmount"] = body["moneyAmount"].clone();
+    Json(answer)
 }
 
 async fn inquire(State(world): State<World>, Json(body): Json<Value>) -> Json<Value> {
@@ -229,12 +232,13 @@ async fn inquire(State(world): State<World>, Json(body): Json<Value>) -> Json<Va
     Json(json!({"requestId": body["requestId"], "outcome": outcome}))
 }
 
-async fn rollback(State(world): State<World>) -> Json<Value> {
-    Json(world.with(|script| {
+async fn rollback(State(world): State<World>, Json(body): Json<Value>) -> Json<Value> {
+    let outcome = world.with(|script| {
         script.rolled_back += 1;
         script.order.push("rollback".to_owned());
-        json!({"outcome": script.rollbacks.pop_front().unwrap_or("FINISHED")})
-    }))
+        script.rollbacks.pop_front().unwrap_or("FINISHED")
+    });
+    Json(json!({"rechargeRequestId": body["rechargeRequestId"], "outcome": outcome}))
 }
 
 async fn ledger_step(

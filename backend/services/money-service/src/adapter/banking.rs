@@ -1,7 +1,7 @@
 use std::fmt;
 
 use jaypay_common::{
-    http_client::{HttpClient, Reply, Unanswered, Url},
+    http_client::{HttpClient, Method, Unanswered, Url},
     java::is_blank,
 };
 use reqwest::StatusCode;
@@ -88,6 +88,10 @@ struct ChargeRequest<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Charge {
+    #[serde(default)]
+    recharge_request_id: Option<String>,
+    #[serde(default)]
+    money_amount: Option<i64>,
     status: Option<u8>,
     #[serde(default)]
     bank_decision: Option<String>,
@@ -117,9 +121,25 @@ struct RollbackRequest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Rollback {
+    #[serde(default)]
+    recharge_request_id: Option<String>,
+    #[serde(default)]
     outcome: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct Rejected {
+    error: String,
+}
+
+const CHARGES_NEVER_TAKEN: [(StatusCode, &str); 4] = [
+    (StatusCode::BAD_REQUEST, "INVALID_REQUEST_ID"),
+    (StatusCode::BAD_REQUEST, "INVALID_BANK_ACCOUNT"),
+    (StatusCode::BAD_REQUEST, "INVALID_AMOUNT"),
+    (StatusCode::CONFLICT, "REQUEST_ID_REUSED"),
+];
 
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
@@ -145,7 +165,7 @@ impl BankingService {
         };
         match self.ask::<_, Info>("/banking/info", &request).await? {
             Answer::Body(info) => Ok(info.valid),
-            Answer::Refused => Ok(false),
+            Answer::Refused { .. } => Ok(false),
         }
     }
 
@@ -162,26 +182,49 @@ impl BankingService {
             from_bank_account_number: bank_account_number,
             money_amount: amount,
         };
-        match self
+        let charge = match self
             .ask::<_, Charge>("/banking/firmbanking/recharge", &request)
             .await?
         {
-            Answer::Body(Charge {
+            Answer::Body(charge) => charge,
+            Answer::Refused {
+                status,
+                error: Some(error),
+            } if CHARGES_NEVER_TAKEN.contains(&(status, error.as_str())) => {
+                return Ok(ChargeAnswer::Refused);
+            }
+            Answer::Refused { status, error } => {
+                return Err(NotAnswered(format!(
+                    "banking-service answered the charge {recharge_request_id} with the status {} and the error {error:?}, which says nothing about the bank",
+                    status.as_u16()
+                )));
+            }
+        };
+        if charge.recharge_request_id.as_deref() != Some(recharge_request_id)
+            || charge.money_amount != Some(amount)
+        {
+            return Err(NotAnswered(format!(
+                "banking-service answered the charge {recharge_request_id} of {amount} about the charge {:?} of {:?}",
+                charge.recharge_request_id, charge.money_amount
+            )));
+        }
+        match charge {
+            Charge {
                 status: Some(0),
                 bank_decision: Some(decision),
                 money_moved: Some(true),
-            }) if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
-            Answer::Body(Charge {
+                ..
+            } if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
+            Charge {
                 status: Some(0), ..
-            }) => Ok(ChargeAnswer::Succeeded),
-            Answer::Body(Charge {
+            } => Ok(ChargeAnswer::Succeeded),
+            Charge {
                 status: Some(1), ..
-            })
-            | Answer::Refused => Ok(ChargeAnswer::Refused),
-            Answer::Body(Charge {
+            } => Ok(ChargeAnswer::Refused),
+            Charge {
                 status: Some(2), ..
-            }) => Ok(ChargeAnswer::Unconfirmed),
-            Answer::Body(Charge { status, .. }) => Err(NotAnswered(format!(
+            } => Ok(ChargeAnswer::Unconfirmed),
+            Charge { status, .. } => Err(NotAnswered(format!(
                 "banking-service answered the charge {recharge_request_id} with the status {status:?}"
             ))),
         }
@@ -221,15 +264,27 @@ impl BankingService {
             .ask::<_, Rollback>("/banking/firmbanking/recharge/rollback", &request)
             .await?
         {
-            Answer::Body(Rollback { outcome }) => match outcome.as_deref() {
-                Some("FINISHED") => Ok(RefundAnswer::Finished),
-                Some("UNCONFIRMED") => Ok(RefundAnswer::Unconfirmed),
-                Some("REFUSED") => Ok(RefundAnswer::Refused),
+            Answer::Body(Rollback {
+                recharge_request_id: Some(answered),
+                outcome: Some(outcome),
+            }) if answered == recharge_request_id => match outcome.as_str() {
+                "FINISHED" => Ok(RefundAnswer::Finished),
+                "UNCONFIRMED" => Ok(RefundAnswer::Unconfirmed),
+                "REFUSED" => Ok(RefundAnswer::Refused),
                 _ => Err(NotAnswered(format!(
                     "banking-service answered the rollback of {recharge_request_id} with the outcome {outcome:?}"
                 ))),
             },
-            Answer::Refused => Ok(RefundAnswer::Refused),
+            Answer::Body(Rollback {
+                recharge_request_id: answered,
+                outcome,
+            }) => Err(NotAnswered(format!(
+                "banking-service answered the rollback of {recharge_request_id} about {answered:?} with the outcome {outcome:?}"
+            ))),
+            Answer::Refused { status, error } => Err(NotAnswered(format!(
+                "banking-service answered the rollback of {recharge_request_id} with the status {} and the error {error:?}, which says nothing about the bank",
+                status.as_u16()
+            ))),
         }
     }
 
@@ -238,36 +293,54 @@ impl BankingService {
         route: &'static str,
         body: &B,
     ) -> Result<Answer<T>, NotAnswered> {
-        let reply: Reply<T> = self
+        let reply = self
             .client
-            .post(&self.base, route, &[], body)
+            .exchange(Method::POST, &self.base, route, &[], |request| {
+                request.json(body)
+            })
             .await
             .map_err(|unanswered: Unanswered| {
                 NotAnswered(format!(
                     "banking-service did not answer {route}: {unanswered}"
                 ))
             })?;
-        match reply.body {
-            Some(body) => Ok(Answer::Body(body)),
-            None if reply.status.is_client_error() => {
-                warn!(
-                    route,
-                    status = reply.status.as_u16(),
-                    "banking-service refused a step of a recharge"
-                );
-                Ok(Answer::Refused)
-            }
-            None => Err(NotAnswered(format!(
-                "banking-service answered {route} with the status {}",
-                reply.status.as_u16()
-            ))),
+        if reply.status.is_success() {
+            return serde_json::from_slice(&reply.body)
+                .map(Answer::Body)
+                .map_err(|unreadable| {
+                    NotAnswered(format!(
+                        "banking-service answered {route} with a body nobody can read: {unreadable}"
+                    ))
+                });
         }
+        if reply.status.is_client_error() {
+            let error = serde_json::from_slice::<Rejected>(&reply.body)
+                .ok()
+                .map(|rejected| rejected.error);
+            warn!(
+                route,
+                status = reply.status.as_u16(),
+                error,
+                "banking-service refused a step of a recharge"
+            );
+            return Ok(Answer::Refused {
+                status: reply.status,
+                error,
+            });
+        }
+        Err(NotAnswered(format!(
+            "banking-service answered {route} with the status {}",
+            reply.status.as_u16()
+        )))
     }
 }
 
 enum Answer<T> {
     Body(T),
-    Refused,
+    Refused {
+        status: StatusCode,
+        error: Option<String>,
+    },
 }
 
 impl Refunds for BankingService {
