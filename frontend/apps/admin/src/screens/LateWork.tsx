@@ -1,3 +1,5 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
@@ -37,14 +39,11 @@ type ActProps = { work: LateWorkAction['work']; subject: string; button: string;
 
 function Act({ work, subject, button, onDone }: ActProps) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const act = useMutation({
     mutationFn: actOnLateWork,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       onDone()
       void queryClient.invalidateQueries({ queryKey: ['late-work'] })
       void queryClient.invalidateQueries({ queryKey: ['reviews'] })
@@ -52,47 +51,13 @@ function Act({ work, subject, button, onDone }: ActProps) {
   })
   return (
     <div className="stack">
-      <label>
-        Reason code for {subject}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {subject}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {subject}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={subject} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={act.isPending || reason.trim() === ''}
+          disabled={act.isPending || !evidence.given}
           onClick={() => {
-            act.mutate({ work, reasonCode, reason: reason.trim(), reference: reference.trim() })
+            act.mutate({ work, ...evidence.taken() })
           }}
         >
           {button}

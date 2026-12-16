@@ -110,7 +110,7 @@ pre {
   padding: 14px 16px;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--panel);
 }
 
@@ -151,7 +151,7 @@ td {
 .links li {
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 
 @media (max-width: 720px) {

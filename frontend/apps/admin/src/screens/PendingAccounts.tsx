@@ -1,8 +1,9 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import { checkPendingAccountAgain, findPendingAccounts, type PendingAccount } from '../api/membership'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
@@ -18,64 +19,25 @@ const outcomes = {
 
 function Actions({ pending }: { pending: PendingAccount }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const check = useMutation({
     mutationFn: checkPendingAccountAgain,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['pending-accounts'] })
     },
   })
   return (
     <div className="stack">
-      <label>
-        Reason code for member {pending.membershipId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for member {pending.membershipId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for member {pending.membershipId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={`member ${pending.membershipId}`} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={check.isPending || reason.trim() === ''}
+          disabled={check.isPending || !evidence.given}
           onClick={() => {
             check.mutate({
               membershipId: pending.membershipId,
-              reasonCode,
-              reason: reason.trim(),
-              reference: reference.trim(),
+              ...evidence.taken(),
             })
           }}
         >

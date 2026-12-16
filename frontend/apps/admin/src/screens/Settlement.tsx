@@ -1,3 +1,4 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatFeeRate } from '@jaypay/api/payment'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -104,7 +105,7 @@ export function Settlement() {
                       <td>{formatWon(payment.payout)}</td>
                       <td>{formatDateTime(payment.approvedAt)}</td>
                       <td>
-                        <span className="badge badge-warn">Awaiting payout</span>
+                        <StatusBadge tone="warn">Awaiting payout</StatusBadge>
                       </td>
                     </tr>
                   ))}

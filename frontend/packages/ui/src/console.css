@@ -12,7 +12,7 @@ body {
 
 h1 {
   margin: 0 0 20px;
-  font-size: 24px;
+  font-size: var(--text-xl);
 }
 
 h2 {
@@ -41,7 +41,7 @@ a {
   padding: 0 12px 20px;
   color: var(--side-strong);
   font-weight: 800;
-  font-size: 18px;
+  font-size: var(--text-lg);
   text-decoration: none;
 }
 
@@ -57,7 +57,7 @@ a {
 
 .sidebar nav a {
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   color: var(--side-ink);
   text-decoration: none;
 }
@@ -85,7 +85,7 @@ a {
 .back {
   display: inline-block;
   margin-bottom: 8px;
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .heading-row {
@@ -138,7 +138,7 @@ a {
 label {
   display: grid;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--ink-soft);
 }
@@ -156,7 +156,7 @@ select {
   font-weight: 400;
   padding: 8px 10px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
 }
@@ -165,7 +165,7 @@ button {
   font: inherit;
   font-weight: 600;
   padding: 8px 14px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
@@ -206,7 +206,7 @@ td {
 }
 
 th {
-  font-size: 12px;
+  font-size: var(--text-xs);
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
@@ -232,33 +232,10 @@ tbody tr:last-child td {
   border-radius: 12px;
 }
 
-.badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-}
 
-.badge-ok {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
 
-.badge-warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
 
-.badge-off {
-  background: var(--off-soft);
-  color: var(--off);
-}
 
-.badge-danger {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
 
 .flow-layout {
   display: grid;
@@ -333,20 +310,20 @@ tr[aria-current='true'] td {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 12px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
 .step-reason {
   margin: 4px 0 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   color: var(--danger);
 }
 
 .notice {
   margin: 12px 0;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   white-space: pre-wrap;
 }
 
@@ -381,7 +358,7 @@ tr[aria-current='true'] td {
 
 .hint {
   margin: -6px 0 0;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--muted);
 }
 
@@ -400,7 +377,7 @@ tr[aria-current='true'] td {
 }
 
 .staff-role {
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .link-button {
@@ -515,7 +492,7 @@ tr.clickable:hover td {
 .pager-range {
   margin-left: auto;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .member-layout {

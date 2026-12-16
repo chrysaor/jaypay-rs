@@ -1,10 +1,11 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { keepPreviousData, useIsFetching, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
@@ -29,58 +30,21 @@ const outcomes: Record<string, string> = {
 
 function Actions({ review }: { review: Review }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const act = useMutation({
     mutationFn: actOnReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['reviews'] })
     },
   })
   const send = (action: ReviewAction['action']) => {
-    act.mutate({ requestId: review.requestId, action, reasonCode, reason: reason.trim(), reference: reference.trim() })
+    act.mutate({ requestId: review.requestId, action, ...evidence.taken() })
   }
-  const blocked = act.isPending || reason.trim() === ''
+  const blocked = act.isPending || !evidence.given
   return (
     <div className="stack">
-      <label>
-        Reason code for {review.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {review.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {review.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={review.requestId} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"

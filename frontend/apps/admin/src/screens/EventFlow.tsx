@@ -1,3 +1,4 @@
+import { StatusBadge } from "@jaypay/ui/StatusBadge";
 import { Card } from "@jaypay/ui/Card";
 import { ErrorNotice } from "@jaypay/ui/ErrorNotice";
 import { readForm } from "@jaypay/ui/form";
@@ -56,7 +57,7 @@ function withFlow(params: URLSearchParams, selection: Selection) {
 
 function OutcomeBadge({ outcome }: { outcome: Outcome }) {
   const { label, tone } = outcomes[outcome];
-  return <span className={`badge badge-${tone}`}>{label}</span>;
+  return <StatusBadge tone={tone}>{label}</StatusBadge>;
 }
 
 function Steps({ flow }: { flow: FlowDetail }) {

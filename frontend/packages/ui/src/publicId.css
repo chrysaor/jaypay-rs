@@ -63,7 +63,7 @@
   max-width: min(420px, 90vw);
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
 }
@@ -82,7 +82,7 @@
 .public-id-pop-title,
 .public-id-refused {
   grid-column: 1 / -1;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .visually-hidden {

@@ -1,3 +1,5 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
+import type { Tone } from '@jaypay/ui/tones'
 import type { TopUp } from '@jaypay/api/money'
 import type { MadePayment } from '@jaypay/api/payment'
 import type { Remittance } from '@jaypay/api/remittance'
@@ -12,7 +14,6 @@ import { Link } from 'react-router'
 import type { FlowType } from '../api/eventFlow'
 import { findPayments, findRemittances, findTopUps } from '../api/member'
 
-type Tone = 'ok' | 'warn' | 'off' | 'danger'
 
 type Outcome = { label: string; tone: Tone }
 
@@ -219,7 +220,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
                     {formatWon(entry.amount)}
                   </td>
                   <td>
-                    <span className={`badge badge-${entry.outcome.tone}`}>{entry.outcome.label}</span>
+                    <StatusBadge tone={entry.outcome.tone}>{entry.outcome.label}</StatusBadge>
                   </td>
                   <td>
                     <Link to={flowLink(entry)}>{entry.requestId}</Link>

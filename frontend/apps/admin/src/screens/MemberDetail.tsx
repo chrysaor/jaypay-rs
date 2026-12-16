@@ -1,3 +1,4 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { findMembership, type Membership } from '@jaypay/api/membership'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
@@ -135,9 +136,9 @@ function BankAccount({ membershipId }: { membershipId: string }) {
           <dd>{account.data.bankAccountNumber}</dd>
           <dt>Status</dt>
           <dd>
-            <span className={account.data.linkedStatusIsValid ? 'badge badge-ok' : 'badge badge-off'}>
+            <StatusBadge tone={account.data.linkedStatusIsValid ? 'ok' : 'off'}>
               {account.data.linkedStatusIsValid ? 'Linked' : 'Not valid'}
-            </span>
+            </StatusBadge>
           </dd>
         </dl>
       ) : null}
@@ -383,7 +384,7 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
                   <td>{shown(key)}</td>
                   <td>{key.scopes.join(', ')}</td>
                   <td>{formatDateTime(key.createdAt)}</td>
-                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <span className="badge badge-ok">Active</span>}</td>
+                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <StatusBadge tone="ok">Active</StatusBadge>}</td>
                   <td>
                     {editMembers && !key.revokedAt ? (
                       <button

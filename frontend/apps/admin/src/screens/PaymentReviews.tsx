@@ -1,3 +1,5 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -6,7 +8,6 @@ import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import { closePaymentReview, findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
@@ -21,73 +22,33 @@ const closedAs = {
 
 function Actions({ review }: { review: PaymentReview }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const retry = useMutation({
     mutationFn: retryPaymentReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
     },
   })
   const close = useMutation({
     mutationFn: closePaymentReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
     },
   })
   const pending = retry.isPending || close.isPending
   const action = () => ({
     paymentId: review.paymentId,
-    reasonCode,
-    reason: reason.trim(),
-    reference: reference.trim(),
+    ...evidence.taken(),
   })
   return (
     <div className="stack">
-      <label>
-        Reason code for {review.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {review.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {review.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={review.requestId} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={pending || reason.trim() === ''}
+          disabled={pending || !evidence.given}
           onClick={() => {
             retry.mutate(action())
           }}
@@ -96,7 +57,7 @@ function Actions({ review }: { review: PaymentReview }) {
         </button>
         <button
           type="button"
-          disabled={pending || reason.trim() === ''}
+          disabled={pending || !evidence.given}
           onClick={() => {
             close.mutate(action())
           }}
