@@ -244,7 +244,7 @@ groups:
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_ups_moved_without_an_owner) > 0
         annotations:
-          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved and no top-up on the ledger that either service owns, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
       - alert: HandoverTopUpsDiffer
         labels:
           severity: critical
