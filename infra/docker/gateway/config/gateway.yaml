@@ -254,6 +254,9 @@ spec:
       name: admin-admin-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-banking
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -273,6 +276,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-wallet
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-banking
@@ -300,6 +306,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-wallet
   mergeType: StrategicMerge
   timeout:
     tcp:
@@ -837,6 +846,36 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-admin-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/approvals/[0-9]+/approve-as-admin
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-wallet
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: wallet-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-banking
   labels:
     app.kubernetes.io/name: gateway
@@ -1191,6 +1230,56 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/reviews/[^/]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/reviews/[^/]+/resolve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/handover-comparisons
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/approvals/[0-9]+/approve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/approvals/[0-9]+/refuse
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/approvals/[0-9]+/cancel
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-wallet
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: wallet-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-viewer-banking
   labels:
     app.kubernetes.io/name: gateway
@@ -1336,6 +1425,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+
         - method: GET
           path:
             type: RegularExpression
@@ -1624,6 +1717,48 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: remittance-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-viewer-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/reviews/[^/]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/handover-comparisons
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/wallet/wallet/approvals
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-wallet
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: wallet-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -3290,6 +3425,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-admin-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-wallet
   jwt:
     providers:
       - name: staff
@@ -3346,6 +3484,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-wallet
   jwt:
     providers:
       - name: staff
@@ -3409,6 +3550,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-wallet
   jwt:
     providers:
       - name: staff

@@ -66,6 +66,7 @@ adminConsole:
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: viewer, service: money, method: GET, path: /money/reviews }
+    - { role: viewer, service: money, method: GET, path: "/money/reviews/[^/]+" }
     - { role: viewer, service: money, method: GET, path: "/money/late-work(/(deadlines|messages|set-aside))?" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
@@ -94,6 +95,17 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/reviews }
+    - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/resolve" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/handover-comparisons }
+    - { role: operator, service: wallet, method: POST, path: /wallet/handover-comparisons }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/approvals }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve" }
+    - { role: admin, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve-as-admin" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/refuse" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/cancel" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
