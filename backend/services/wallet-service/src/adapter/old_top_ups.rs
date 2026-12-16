@@ -66,6 +66,12 @@ impl OldTopUps {
         .await
     }
 
+    pub async fn certified(&self) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT certified_at IS NOT NULL FROM old_top_up_copy")
+            .fetch_one(&self.pool)
+            .await
+    }
+
     async fn open_again(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE old_top_up_copy SET opened_again_in_round = rounds_started \
@@ -86,11 +92,12 @@ impl OldTopUps {
         Ok(())
     }
 
-    async fn keep(connection: &mut PgConnection, old: &OldTopUp) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    async fn keep(connection: &mut PgConnection, old: &OldTopUp) -> Result<bool, sqlx::Error> {
+        let kept = sqlx::query(
             "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (request_id) DO UPDATE SET copied_status = EXCLUDED.copied_status \
-             WHERE top_up.copied_status IS NOT NULL AND top_up.copied_status <> 'SUCCEEDED'",
+             WHERE top_up.copied_status IS NOT NULL AND top_up.copied_status <> 'SUCCEEDED' \
+             AND top_up.copied_status IS DISTINCT FROM EXCLUDED.copied_status",
         )
         .bind(&old.request_id)
         .bind(&old.member)
@@ -99,7 +106,7 @@ impl OldTopUps {
         .bind(old.status.name())
         .execute(connection)
         .await?;
-        Ok(())
+        Ok(kept.rows_affected() > 0)
     }
 
     async fn keep_what_was_read(
@@ -108,11 +115,25 @@ impl OldTopUps {
         money_service_starts_top_ups: bool,
     ) -> Result<(), sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
+        let certified: bool =
+            sqlx::query_scalar("SELECT certified_at IS NOT NULL FROM old_top_up_copy FOR UPDATE")
+                .fetch_one(&mut *transaction)
+                .await?;
+        if certified {
+            return Ok(());
+        }
+        let mut changed = false;
         for old in top_ups {
-            Self::keep(&mut transaction, old).await?;
+            changed |= Self::keep(&mut transaction, old).await?;
         }
         if money_service_starts_top_ups || top_ups.iter().any(|old| old.running || old.in_review) {
             Self::open_again(&mut transaction).await?;
+            changed = true;
+        }
+        if changed {
+            sqlx::query("UPDATE old_top_up_copy SET revision = revision + 1")
+                .execute(&mut *transaction)
+                .await?;
         }
         transaction.commit().await
     }
@@ -182,7 +203,8 @@ impl OldTopUps {
                  CASE WHEN drain_version = $6 AND drain_version_finished_at = finished_at THEN finished_at ELSE now() END END, \
              drain_version_finished_at = CASE WHEN $4 AND (opened_again_in_round IS NULL OR opened_again_in_round < $5) THEN \
                  CASE WHEN drain_version = $6 AND drain_version_finished_at = finished_at THEN finished_at ELSE now() END END, \
-             drain_version = CASE WHEN $4 AND (opened_again_in_round IS NULL OR opened_again_in_round < $5) THEN $6 END",
+             drain_version = CASE WHEN $4 AND (opened_again_in_round IS NULL OR opened_again_in_round < $5) THEN $6 END \
+             WHERE certified_at IS NULL",
         )
         .bind(round.copied)
         .bind(round.running)
@@ -197,6 +219,9 @@ impl OldTopUps {
 
     async fn turn(&self, every: Duration) -> Result<(), BoxError> {
         history::keep_those_started_without_a_row(&self.pool, None).await?;
+        if self.certified().await? {
+            return Ok(());
+        }
         let was_copied = self.copied().await?;
         if was_copied {
             if self.source.starts_top_ups().await? {

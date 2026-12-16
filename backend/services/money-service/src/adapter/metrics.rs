@@ -23,7 +23,11 @@ use prometheus_client::{
 use sqlx::PgPool;
 
 use crate::{
-    adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+    adapter::{
+        notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+        persistence::legacy_top_up_work,
+    },
+    application::TopUpDrain,
     domain::{Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState},
 };
 
@@ -220,6 +224,8 @@ struct GaveUp {
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
     entries_not_posted: i64,
+    legacy_work: TopUpDrain,
+    legacy_retired: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -326,7 +332,10 @@ impl GaveUpGauges {
             sqlx::query_scalar("SELECT count(*) FROM entry_not_posted WHERE closed_at IS NULL")
                 .fetch_one(pool)
                 .await?;
+        let (legacy_work, legacy_retired) = legacy_top_up_work(pool).await?;
         let found = GaveUp {
+            legacy_work,
+            legacy_retired,
             entries_not_posted,
             holds_past_their_time,
             oldest_hold_past_its_time,
@@ -417,7 +426,23 @@ impl Collector for GaveUpGauges {
             "jaypay_entries_not_posted",
             "Entries the code built that cannot be posted and that no staff member closed, each a defect of the service",
             found.entries_not_posted as f64,
-        )
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_legacy_top_ups_retired",
+            "1 once the old top-ups of money-service were retired, 0 before",
+            f64::from(u8::from(found.legacy_retired)),
+        )?;
+        let mut work = encoder.encode_descriptor(
+            "jaypay_legacy_top_up_work",
+            "Work left of the old top-ups of money-service, by what it is, as the drain of GET /money/top-up-retirement counts it",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (what, left) in found.legacy_work.by_name() {
+            ConstGauge::new(left as f64).encode(work.encode_family(&[("what", what)])?)?;
+        }
+        Ok(())
     }
 }
 

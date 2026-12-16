@@ -4,6 +4,7 @@ use std::{
 };
 
 use jaypay_top_up_review::RefundObserved;
+use sha2::{Digest, Sha256};
 use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -1813,6 +1814,7 @@ pub enum ReviewActionKind {
     SetMessageAside,
     SendMessageAgain,
     RecoverBankClaim,
+    RetireTopUps,
 }
 
 impl ReviewActionKind {
@@ -1825,6 +1827,7 @@ impl ReviewActionKind {
             Self::SetMessageAside => "SET_MESSAGE_ASIDE",
             Self::SendMessageAgain => "SEND_MESSAGE_AGAIN",
             Self::RecoverBankClaim => "RECOVER_BANK_CLAIM",
+            Self::RetireTopUps => "RETIRE_TOP_UPS",
         }
     }
 }
@@ -3800,5 +3803,124 @@ mod tests {
             ]
         );
         assert_eq!(ControlResult::of(&[], 0), ControlResult::NotApplicable);
+    }
+}
+
+pub const RETIREMENT_OF_THE_TOP_UPS: &str = "top-up-retirement";
+
+const NOTICE_SET_FORMAT: &[u8] = b"jaypay-legacy-notices/1\n";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyNotice {
+    pub message_id: String,
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: String,
+    pub recharged_at: String,
+}
+
+impl LegacyNotice {
+    fn line(&self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}\t{}",
+            self.message_id, self.request_id, self.membership_id, self.amount, self.recharged_at
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyNotices {
+    pub notices: Vec<LegacyNotice>,
+    pub digest: String,
+}
+
+impl LegacyNotices {
+    pub fn of(mut notices: Vec<LegacyNotice>) -> Self {
+        notices.sort_by(|one, other| one.message_id.cmp(&other.message_id));
+        let mut hasher = Sha256::new();
+        hasher.update(NOTICE_SET_FORMAT);
+        for notice in &notices {
+            hasher.update(notice.line().as_bytes());
+            hasher.update(b"\n");
+        }
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Self { notices, digest }
+    }
+
+    pub fn count(&self) -> i64 {
+        i64::try_from(self.notices.len()).unwrap_or(i64::MAX)
+    }
+
+    pub fn bound_by(&self, count: i64, digest: &str) -> bool {
+        self.count() == count && self.digest == digest
+    }
+}
+
+pub fn well_formed_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[cfg(test)]
+mod legacy_notices {
+    use super::*;
+
+    fn notice(message_id: &str) -> LegacyNotice {
+        LegacyNotice {
+            message_id: message_id.to_owned(),
+            request_id: "r".to_owned(),
+            membership_id: "7".to_owned(),
+            amount: "700".to_owned(),
+            recharged_at: "2026-12-01T10:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_digest_does_not_depend_on_the_order_the_notices_were_read_in() {
+        let one = LegacyNotices::of(vec![notice("b"), notice("a")]);
+        let other = LegacyNotices::of(vec![notice("a"), notice("b")]);
+
+        assert_eq!(one, other);
+        assert!(one.bound_by(2, &other.digest));
+        assert!(!one.bound_by(1, &other.digest));
+    }
+
+    #[test]
+    fn a_notice_more_or_changed_changes_the_digest() {
+        let two = LegacyNotices::of(vec![notice("a"), notice("b")]);
+        let mut changed = notice("b");
+        changed.amount = "701".to_owned();
+
+        assert_ne!(two.digest, LegacyNotices::of(vec![notice("a")]).digest);
+        assert_ne!(
+            two.digest,
+            LegacyNotices::of(vec![notice("a"), changed]).digest
+        );
+    }
+
+    #[test]
+    fn the_digest_is_the_one_the_release_script_computes() {
+        assert_eq!(
+            LegacyNotices::of(vec![notice("b"), notice("a")]).digest,
+            "98938a59ce634415ba950d6111b16195e10ab1d8808cd9e94c915e08ac1abf45"
+        );
+        assert_eq!(
+            LegacyNotices::of(Vec::new()).digest,
+            "1eba745cc84d5fee0c6465016ef2f0a02990243ed4448b8f9cb1a55112976b5c"
+        );
+    }
+
+    #[test]
+    fn only_a_digest_of_64_small_hex_digits_is_well_formed() {
+        assert!(well_formed_digest(&"0a".repeat(32)));
+        assert!(!well_formed_digest(&"0A".repeat(32)));
+        assert!(!well_formed_digest(&"0a".repeat(31)));
+        assert!(!well_formed_digest(&"0g".repeat(32)));
     }
 }

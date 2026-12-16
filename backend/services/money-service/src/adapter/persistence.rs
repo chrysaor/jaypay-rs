@@ -23,17 +23,18 @@ use crate::{
         TIMEOUT, WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
     application::{
-        Books, ChangeKept, CommandKept, LineKept, OldTopUpsAsked, RecordsAsked, RequestIdRecords,
-        Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
+        Books, ChangeKept, CommandKept, DRAIN_VERSION, LineKept, NewRetirement, OldTopUpsAsked,
+        RecordsAsked, RequestIdRecords, Retirement, RetirementMethod, RetirementState, Store,
+        StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
-        LateMessage, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-        MessageNamed, MessageSentAgain, MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund,
-        Posting, RegisteredAccount, Review, ReviewAction, ReviewActionKept, ReviewEvidence,
-        ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletEventMismatches, holds_the_recharge_of,
+        LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger, MerchantLedgerPage,
+        MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside,
+        OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
+        ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -536,6 +537,195 @@ fn account_type(name: &str) -> Result<AccountType, StoreFailed> {
     })
 }
 
+async fn drain_in(connection: &mut PgConnection) -> Result<TopUpDrain, sqlx::Error> {
+    let left: DrainRow = sqlx::query_as(
+        "WITH own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
+         WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+         AND change.request_id NOT LIKE 'remittance-%' \
+         AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
+         running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
+         suspense AS (SELECT line.account_owner FROM ledger_line line WHERE line.account_type = 'RECHARGE_SUSPENSE' \
+             GROUP BY line.account_owner HAVING sum(line.amount) <> 0), \
+         last_asked AS (SELECT DISTINCT ON (action.request_id) action.request_id, action.observed FROM review_action action \
+             WHERE action.action = 'ASK_AGAIN' ORDER BY action.request_id, action.action_id DESC) \
+         SELECT (SELECT count(*) FROM running) AS running, \
+         (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) AS in_review, \
+         (SELECT count(*) FROM own WHERE own.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
+             AND NOT (own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) \
+             AND NOT EXISTS (SELECT 1 FROM running WHERE running.id = own.request_id)) AS unsettled, \
+         (SELECT count(*) FROM own JOIN suspense ON suspense.account_owner = own.request_id \
+             WHERE own.status IN ('SUCCEEDED', 'FAILED', 'VOIDED')) AS held, \
+         (SELECT count(*) FROM own JOIN last_asked asked ON asked.request_id = own.request_id \
+             WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL \
+             AND asked.observed = $7) AS refunds, \
+         (SELECT count(*) FROM outlast_outbox message WHERE message.kind = ANY($2)) AS messages, \
+         (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind = $3) AS deadlines, \
+         (SELECT count(*) FROM approval_request approval WHERE approval.action = $4 AND approval.status IN ('WAITING', 'APPROVED')) AS approvals, \
+         (SELECT count(*) FROM wallet_recharged_set_aside aside WHERE aside.sent_again_at IS NULL) AS set_aside, \
+         (SELECT count(*) FROM outlast_outbox message WHERE message.kind = $5) AS notices, \
+         (SELECT count(*) FROM outlast_outbox message WHERE message.kind <> ALL($2) AND message.kind NOT IN ($5, $6)) \
+         + (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind <> $3) \
+         + (SELECT count(*) FROM outlast_saga saga WHERE saga.kind <> $1 AND saga.ended_at IS NULL) AS unknown, \
+         (SELECT closed_at IS NULL FROM top_up_admission) AS starts_top_ups",
+    )
+    .bind(Recharge::KIND)
+    .bind(STEPS.as_slice())
+    .bind(TIMEOUT)
+    .bind(crate::adapter::approvals::RESOLVE_REVIEW)
+    .bind(WALLET_RECHARGED)
+    .bind(ENTRY_POSTED_KIND)
+    .bind(RefundObserved::Requested.name())
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(TopUpDrain {
+        running: left.running,
+        in_review: left.in_review,
+        unsettled: left.unsettled,
+        held: left.held,
+        refunds: left.refunds,
+        messages: left.messages,
+        deadlines: left.deadlines,
+        approvals: left.approvals,
+        set_aside: left.set_aside,
+        notices: left.notices,
+        unknown: left.unknown,
+        starts_top_ups: left.starts_top_ups,
+    })
+}
+
+pub async fn legacy_top_up_work(pool: &sqlx::PgPool) -> Result<(TopUpDrain, bool), sqlx::Error> {
+    let mut snapshot = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *snapshot)
+        .await?;
+    let drain = drain_in(&mut snapshot).await?;
+    let retired = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM top_up_retirement)")
+        .fetch_one(&mut *snapshot)
+        .await?;
+    Ok((drain, retired))
+}
+
+pub async fn retired_until_the_commit(connection: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query("SELECT 1 FROM top_up_admission FOR SHARE")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM top_up_retirement)")
+        .fetch_one(&mut *connection)
+        .await
+}
+
+#[derive(FromRow)]
+struct RetirementRow {
+    retirement_id: Uuid,
+    method: String,
+    drain_version: i32,
+    admission_closed_at: OffsetDateTime,
+    certified_at: OffsetDateTime,
+    certified_by: String,
+    reason_code: String,
+    reason_note: String,
+    reason_reference: Option<String>,
+    legacy_top_ups: i64,
+    notices_expected: i64,
+    notice_set_digest: String,
+    notice_evidence_digest: String,
+    notice_evidence_reference: String,
+}
+
+const RETIREMENT_COLUMNS: &str = "retirement_id, method, drain_version, admission_closed_at, certified_at, certified_by, \
+     reason_code, reason_note, reason_reference, legacy_top_ups, notices_expected, notice_set_digest, \
+     notice_evidence_digest, notice_evidence_reference";
+
+impl TryFrom<RetirementRow> for Retirement {
+    type Error = StoreFailed;
+
+    fn try_from(row: RetirementRow) -> Result<Self, StoreFailed> {
+        let Some(method) = RetirementMethod::named(&row.method) else {
+            error!(
+                method = row.method,
+                "top_up_retirement holds a method this version does not know"
+            );
+            return Err(StoreFailed);
+        };
+        Ok(Self {
+            retirement_id: row.retirement_id,
+            method,
+            drain_version: row.drain_version,
+            admission_closed_at: row.admission_closed_at,
+            certified_at: row.certified_at,
+            certified_by: row.certified_by,
+            reason_code: row.reason_code,
+            reason_note: row.reason_note,
+            reason_reference: row.reason_reference,
+            legacy_top_ups: row.legacy_top_ups,
+            notices_expected: row.notices_expected,
+            notice_set_digest: row.notice_set_digest,
+            notice_evidence_digest: row.notice_evidence_digest,
+            notice_evidence_reference: row.notice_evidence_reference,
+        })
+    }
+}
+
+async fn retirement_in(connection: &mut PgConnection) -> Result<Option<Retirement>, StoreFailed> {
+    let row: Option<RetirementRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {RETIREMENT_COLUMNS} FROM top_up_retirement"
+    )))
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(failed)?;
+    row.map(Retirement::try_from).transpose()
+}
+
+#[derive(FromRow)]
+struct LegacyNoticeRow {
+    message_id: String,
+    request_id: String,
+    membership_id: String,
+    amount: String,
+    recharged_at: String,
+}
+
+async fn legacy_notices_in(
+    connection: &mut PgConnection,
+) -> Result<Vec<LegacyNotice>, StoreFailed> {
+    let rows: Vec<LegacyNoticeRow> = sqlx::query_as(
+        "SELECT message_id::text AS message_id, request_id, membership_id, \
+         coalesce(payload ->> 'amount', '') AS amount, coalesce(payload ->> 'rechargedAt', '') AS recharged_at \
+         FROM wallet_recharged_set_aside WHERE sent_again_at IS NOT NULL ORDER BY message_id",
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(failed)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| LegacyNotice {
+            message_id: row.message_id,
+            request_id: row.request_id,
+            membership_id: row.membership_id,
+            amount: row.amount,
+            recharged_at: row.recharged_at,
+        })
+        .collect())
+}
+
+fn drain_kept(drain: TopUpDrain) -> Value {
+    json!({
+        "version": DRAIN_VERSION,
+        "running": drain.running,
+        "inReview": drain.in_review,
+        "unsettled": drain.unsettled,
+        "held": drain.held,
+        "refunds": drain.refunds,
+        "messages": drain.messages,
+        "deadlines": drain.deadlines,
+        "approvals": drain.approvals,
+        "setAside": drain.set_aside,
+        "notices": drain.notices,
+        "unknown": drain.unknown,
+        "startsTopUps": drain.starts_top_ups,
+    })
+}
+
 impl Store for PgMoney {
     type Work = PgWork;
 
@@ -854,60 +1044,33 @@ impl Store for PgMoney {
     }
 
     async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
-        let left: DrainRow = sqlx::query_as(
-            "WITH own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
-             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
-             AND change.request_id NOT LIKE 'remittance-%' \
-             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
-             running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
-             suspense AS (SELECT line.account_owner FROM ledger_line line WHERE line.account_type = 'RECHARGE_SUSPENSE' \
-                 GROUP BY line.account_owner HAVING sum(line.amount) <> 0), \
-             last_asked AS (SELECT DISTINCT ON (action.request_id) action.request_id, action.observed FROM review_action action \
-                 WHERE action.action = 'ASK_AGAIN' ORDER BY action.request_id, action.action_id DESC) \
-             SELECT (SELECT count(*) FROM running) AS running, \
-             (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) AS in_review, \
-             (SELECT count(*) FROM own WHERE own.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
-                 AND NOT (own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) \
-                 AND NOT EXISTS (SELECT 1 FROM running WHERE running.id = own.request_id)) AS unsettled, \
-             (SELECT count(*) FROM own JOIN suspense ON suspense.account_owner = own.request_id \
-                 WHERE own.status IN ('SUCCEEDED', 'FAILED', 'VOIDED')) AS held, \
-             (SELECT count(*) FROM own JOIN last_asked asked ON asked.request_id = own.request_id \
-                 WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL \
-                 AND asked.observed = $7) AS refunds, \
-             (SELECT count(*) FROM outlast_outbox message WHERE message.kind = ANY($2)) AS messages, \
-             (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind = $3) AS deadlines, \
-             (SELECT count(*) FROM approval_request approval WHERE approval.action = $4 AND approval.status IN ('WAITING', 'APPROVED')) AS approvals, \
-             (SELECT count(*) FROM wallet_recharged_set_aside aside WHERE aside.sent_again_at IS NULL) AS set_aside, \
-             (SELECT count(*) FROM outlast_outbox message WHERE message.kind = $5) AS notices, \
-             (SELECT count(*) FROM outlast_outbox message WHERE message.kind <> ALL($2) AND message.kind NOT IN ($5, $6)) \
-             + (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind <> $3) \
-             + (SELECT count(*) FROM outlast_saga saga WHERE saga.kind <> $1 AND saga.ended_at IS NULL) AS unknown, \
-             (SELECT closed_at IS NULL FROM top_up_admission) AS starts_top_ups",
-        )
-        .bind(Recharge::KIND)
-        .bind(STEPS.as_slice())
-        .bind(TIMEOUT)
-        .bind(crate::adapter::approvals::RESOLVE_REVIEW)
-        .bind(WALLET_RECHARGED)
-        .bind(ENTRY_POSTED_KIND)
-        .bind(RefundObserved::Requested.name())
-        .fetch_one(self.database.pool())
-        .await
-        .map_err(failed)?;
-        Ok(TopUpDrain {
-            running: left.running,
-            in_review: left.in_review,
-            unsettled: left.unsettled,
-            held: left.held,
-            refunds: left.refunds,
-            messages: left.messages,
-            deadlines: left.deadlines,
-            approvals: left.approvals,
-            set_aside: left.set_aside,
-            notices: left.notices,
-            unknown: left.unknown,
-            starts_top_ups: left.starts_top_ups,
+        let mut connection = self.database.pool().acquire().await.map_err(failed)?;
+        drain_in(&mut connection).await.map_err(failed)
+    }
+
+    async fn retirement(&self) -> Result<RetirementState, StoreFailed> {
+        let mut snapshot = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *snapshot)
+            .await
+            .map_err(failed)?;
+        let admission_closed_at: Option<OffsetDateTime> =
+            sqlx::query_scalar("SELECT closed_at FROM top_up_admission")
+                .fetch_one(&mut *snapshot)
+                .await
+                .map_err(failed)?;
+        let record = retirement_in(&mut snapshot).await?;
+        let drain = drain_in(&mut snapshot).await.map_err(failed)?;
+        Ok(RetirementState {
+            admission_closed_at,
+            record,
+            drain,
         })
+    }
+
+    async fn legacy_notices(&self) -> Result<LegacyNotices, StoreFailed> {
+        let mut connection = self.database.pool().acquire().await.map_err(failed)?;
+        Ok(LegacyNotices::of(legacy_notices_in(&mut connection).await?))
     }
 
     async fn request_id_records(
@@ -1754,6 +1917,73 @@ impl Books for PgConnection {
             .fetch_one(&mut *self)
             .await
             .map_err(failed)
+    }
+
+    async fn retired_until_the_commit(&mut self) -> Result<bool, StoreFailed> {
+        retired_until_the_commit(self).await.map_err(failed)
+    }
+
+    async fn admission_closed_at_for_good(
+        &mut self,
+    ) -> Result<Option<OffsetDateTime>, StoreFailed> {
+        sqlx::query_scalar("SELECT closed_at FROM top_up_admission FOR UPDATE")
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn kept_retirement(&mut self) -> Result<Option<Retirement>, StoreFailed> {
+        retirement_in(self).await
+    }
+
+    async fn top_up_drain(&mut self) -> Result<TopUpDrain, StoreFailed> {
+        drain_in(self).await.map_err(failed)
+    }
+
+    async fn legacy_notices(&mut self) -> Result<Vec<LegacyNotice>, StoreFailed> {
+        legacy_notices_in(self).await
+    }
+
+    async fn legacy_top_ups(&mut self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_change change WHERE change.change_type = 'INCREASE' \
+             AND change.refunded_request_id IS NULL AND change.request_id NOT LIKE 'remittance-%' \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)",
+        )
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)
+    }
+
+    async fn record_retirement(
+        &mut self,
+        retirement: &NewRetirement<'_>,
+    ) -> Result<Retirement, StoreFailed> {
+        let asked = retirement.asked;
+        let row: RetirementRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO top_up_retirement (retirement_id, method, drain_version, admission_closed_at, certified_by, \
+             reason_code, reason_note, reason_reference, drain, legacy_top_ups, notices_expected, notice_set_digest, \
+             notice_evidence_digest, notice_evidence_reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING {RETIREMENT_COLUMNS}"
+        )))
+        .bind(retirement.retirement_id)
+        .bind(retirement.method.name())
+        .bind(i32::try_from(DRAIN_VERSION).unwrap_or(i32::MAX))
+        .bind(retirement.admission_closed_at)
+        .bind(&asked.reason.staff)
+        .bind(asked.reason.code.name())
+        .bind(&asked.reason.note)
+        .bind(asked.reason.reference.as_deref())
+        .bind(drain_kept(retirement.drain))
+        .bind(retirement.legacy_top_ups)
+        .bind(asked.notices_expected)
+        .bind(&asked.notice_set_digest)
+        .bind(&asked.notice_evidence_digest)
+        .bind(&asked.notice_evidence_reference)
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)?;
+        row.try_into()
     }
 
     async fn need_review(

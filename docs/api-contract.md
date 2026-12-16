@@ -64,6 +64,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-query-service | GET | `/money/query/messages/{messageId}` |
 | money-query-service | GET | `/money/query/parked-records` |
 | money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/close` |
 | money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/process-again` |
@@ -94,6 +95,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/reviews/{requestId}` |
 | money-service | GET | `/money/old-top-ups` |
+| money-service | GET | `/money/top-up-retirement` |
+| money-service | GET | `/money/top-up-retirement/notices` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
 | money-service | POST | `/ledger/account-balances/recount` |
@@ -136,6 +139,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/money/refund` |
 | money-service | POST | `/money/reviews/{requestId}/ask-again` |
 | money-service | POST | `/money/reviews/{requestId}/resolve` |
+| money-service | POST | `/money/top-up-retirement` |
 | payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
 | payment-service | GET | `/checkout/sessions/{sessionId}` |
 | payment-service | GET | `/merchants/{merchantId}` |
@@ -1120,6 +1124,25 @@ Response body: `int64`
 
 The total leaves out the top-ups that wait for the address of their member. `GET /money/query/recharges-waiting-for-address` says how many wait.
 
+### GET `/money/query/messages/{messageId}`
+
+`GET /money/query/messages/{messageId}` says what money-query-service holds of one message of `jaypay.wallet.recharged`, from one snapshot, for the check of the notices before the old top-ups are retired. `state` is `APPLIED` with `appliedAt` when the total holds it and no waiting row was kept, `WAITING_APPLIED` with `addedTo` when it waited for an address and was added, `WAITING` while it waits, `CLOSED` with `closedCode`, `closedReference` and `corroborated`, true when the receipt of the message is kept too, when it was closed without being added, and `UNKNOWN` when none holds it, also when its receipt was deleted after 30 days. `parked` is true while an open parked record of the reader holds the id. It answers 400 `MESSAGE_ID_INVALID` for an id that is no UUID.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `addedTo` | `string`, only with `WAITING_APPLIED` |
+| `appliedAt` | `string`, a time, only with `APPLIED` |
+| `closedCode` | `string`, only with `CLOSED` |
+| `closedReference` | `string`, only with `CLOSED` |
+| `corroborated` | `boolean`, only with `CLOSED` |
+| `messageId` | `string` |
+| `parked` | `boolean` |
+| `state` | `one of APPLIED, WAITING_APPLIED, WAITING, CLOSED, UNKNOWN` |
+
 ### GET `/money/query/parked-records`
 
 The Kafka records the reader of this service parked because their handler does not take them, and how many there are. A record leaves the list when it is processed again or closed.
@@ -2007,6 +2030,7 @@ Response body: `object`
 | `drain.startsTopUps` | `boolean` |
 | `drain.unknown` | `int64` |
 | `drain.unsettled` | `int64` |
+| `drain.retirementId` | `string`, only once the old top-ups were retired |
 | `drain.version` | `int32` |
 | `next` | `string` |
 | `requestIdTaken` | `boolean` |
@@ -2018,6 +2042,55 @@ Response body: `object`
 | `topUps[].requestedAt` | `instant` |
 | `topUps[].running` | `boolean` |
 | `topUps[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |
+
+### GET `/money/top-up-retirement`
+
+`GET /money/top-up-retirement` says whether the old top-ups of money-service were retired and what work of them is left, read from one snapshot of the database, see [flow-states.md](flow-states.md#retiring-the-old-top-ups). `retired` is true once the one row of `top_up_retirement` exists, and `safeNow` only while it exists and `drain` is drained too: a database restored from before the retirement, or a release before that writes work again, shows `retired` with `safeNow` false. `admissionClosedAt` is when `top_up_admission` was closed, null while money-service starts top-ups. `record` is null before the retirement. It answers 503 `RETIREMENT_UNREADABLE` when the database does not answer, and never an empty or partial state.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `admissionClosedAt` | `instant`, null while top-ups are admitted |
+| `drain` | `object`, the `drain` of [`GET /money/old-top-ups`](#get-moneyold-top-ups) |
+| `record` | `object, null` |
+| `record.admissionClosedAt` | `instant` |
+| `record.certifiedAt` | `instant` |
+| `record.certifiedBy` | `string` |
+| `record.drainVersion` | `int32` |
+| `record.legacyTopUps` | `int64` |
+| `record.method` | `one of CERTIFIED, FRESH_INSTALL` |
+| `record.noticeEvidenceDigest` | `string` |
+| `record.noticeEvidenceReference` | `string` |
+| `record.noticeSetDigest` | `string` |
+| `record.noticesExpected` | `int64` |
+| `record.reason` | `string` |
+| `record.reasonCode` | `string` |
+| `record.reference` | `string` |
+| `record.retirementId` | `string`, a UUID |
+| `retired` | `boolean` |
+| `safeNow` | `boolean` |
+
+### GET `/money/top-up-retirement/notices`
+
+`GET /money/top-up-retirement/notices` lists the notices of credited top-ups that money-service set aside and sent again, the rows of `wallet_recharged_set_aside` with `sent_again_at`, in the order of their `messageId`, with their `count` and `digest`. `digest` is the SHA-256, in 64 small hex digits, of `jaypay-legacy-notices/1` and a line break followed by one line for each notice, `messageId`, `requestId`, `membershipId`, `amount` and `rechargedAt` joined by tabs, each line ending in a line break. The script `scripts/release/top_up_retirement.py notices` checks each of them at [`GET /money/query/messages/{messageId}`](#get-moneyquerymessagesmessageid), see the [runbook](runbooks/wallet-top-ups.md#retiring-the-old-top-ups).
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `digest` | `string` |
+| `notices` | `list of object` |
+| `notices[].amount` | `string`, as the notice carried it |
+| `notices[].membershipId` | `string` |
+| `notices[].messageId` | `string` |
+| `notices[].rechargedAt` | `string`, as the notice carried it |
+| `notices[].requestId` | `string` |
 
 ### GET `/money/top-ups/{membershipId}`
 
@@ -3055,6 +3128,26 @@ Response body: `object`
 | `moneyChangingRequestId` | `string` |
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
+
+### POST `/money/top-up-retirement`
+
+`POST /money/top-up-retirement` retires the old top-ups of money-service, once, see decision [0170](decisions/0170-money-service-retires-its-old-top-ups-once-under-a-record-and-wallet-service-certifies-its-copy-against-it.md). It needs the header `X-JayPay-Staff`, answering 403 `STAFF_NOT_NAMED` without it, and the gateway lets only an admin send it. In one transaction it locks `top_up_admission`, answers the retirement kept when there is one, and otherwise refuses with 409 `TOP_UPS_NOT_CLOSED` while top-ups are admitted, with 409 `TOP_UPS_NOT_DRAINED` and the `drain` while work is left, and with 409 `NOTICES_CHANGED` and the `count` and `noticeSetDigest` it read when the notices of [`GET /money/top-up-retirement/notices`](#get-moneytop-up-retirementnotices) are not `noticesExpected` notices of `noticeSetDigest`. A refusal is kept in `review_action` too. Otherwise it keeps the record, an audit row with `noticeEvidenceDigest` and `noticeEvidenceReference`, and answers the state as [`GET /money/top-up-retirement`](#get-moneytop-up-retirement) does. Every request after it answers that same `retirementId`. `noticeEvidenceDigest` is what the operator attests: money-service checks its form, not its content. An invalid body answers 400 `INVALID_RETIREMENT`, and one without `reference` 400 `EVIDENCE_REQUIRED`.
+
+After the retirement, `POST /money/reviews/{requestId}/resolve` and `/ask-again`, the four actions under `/money/late-work`, and a request that opens an approval of them answer 409 `TOP_UPS_RETIRED`. An approval granted before is not carried out: it ends as `OVERTAKEN` with `TOP_UPS_RETIRED`. An ask whose bank answers after the retirement keeps the answer and settles nothing.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `noticeEvidenceDigest` | `string`, 64 small hex digits |
+| `noticeEvidenceReference` | `string`, 1 to 500 characters |
+| `noticeSetDigest` | `string`, 64 small hex digits |
+| `noticesExpected` | `int64`, 0 or more |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`, as `GET /money/top-up-retirement` answers
 
 ## payment-service
 
@@ -5962,7 +6055,7 @@ Response body: `object`
 
 ### GET `/wallet/handover-comparisons`
 
-`GET /wallet/handover-comparisons` lists the newest 24 comparisons of the handover, newest first, each with what it counted, what money-service said it has left, `moneyServiceLeft`, the `drain` of [`GET /money/old-top-ups`](#get-moneyold-top-ups) read on its first and last page, and up to 200 of the top-ups it found different, `found`. A comparison that has not ended has no `endedAt`, one that could not read a side has `failure` and no counts, and `askedBy` names the staff member who asked for it and is null for one the worker started. `found[].kind` is `ONLY_ON_THE_LEDGER`, a top-up wallet-service opened on the ledger and does not keep as its own, `ONLY_IN_WALLET_SERVICE`, one it ended that the ledger does not keep for it, `TOP_UP_DIFFERS`, one whose member, amount, status, credit or hold differs between the two, `RUN_BY_BOTH`, a `requestId` both services run a saga for, `OLD_TOP_UP_NOT_COPIED`, a top-up money-service started that the finished copy does not hold, `OLD_TOP_UP_DIFFERS`, a copied one whose member, amount or status differs from what money-service lists, and `COPIED_NOT_IN_MONEY_SERVICE`, a copied one money-service no longer lists once the copy is finished. `copyFinished` is true only for a copy a round finished with `version` 2 of the drain. `moneyServiceLeft` is the `drain` of the first page when every page that sent one says it is drained in that version, and otherwise the first page that does not, with `drained` false; it is null when the first or the last page sent none. `found[].walletService` and `found[].moneyService` say what each side holds. See the [runbook](runbooks/wallet-top-ups.md#the-comparison-of-the-handover).
+`GET /wallet/handover-comparisons` lists the newest 24 comparisons of the handover, newest first, each with what it counted, what money-service said it has left, `moneyServiceLeft`, the `drain` of [`GET /money/old-top-ups`](#get-moneyold-top-ups) read on its first and last page, and up to 200 of the top-ups it found different, `found`. A comparison that has not ended has no `endedAt`, one that could not read a side has `failure` and no counts, and `askedBy` names the staff member who asked for it and is null for one the worker started. `found[].kind` is `ONLY_ON_THE_LEDGER`, a top-up wallet-service opened on the ledger and does not keep as its own, `ONLY_IN_WALLET_SERVICE`, one it ended that the ledger does not keep for it, `TOP_UP_DIFFERS`, one whose member, amount, status, credit or hold differs between the two, `RUN_BY_BOTH`, a `requestId` both services run a saga for, `OLD_TOP_UP_NOT_COPIED`, a top-up money-service started that the finished copy does not hold, `OLD_TOP_UP_DIFFERS`, a copied one whose member, amount or status differs from what money-service lists, and `COPIED_NOT_IN_MONEY_SERVICE`, a copied one money-service no longer lists once the copy is finished. `copyFinished` is true only for a copy a round finished with `version` 2 of the drain. `moneyServiceLeft` is the `drain` of the first page when every page that sent one says it is drained in that version, and otherwise the first page that does not, with `drained` false; it is null when the first or the last page sent none. `found[].walletService` and `found[].moneyService` say what each side holds. `certification` is null until a comparison certified the copy against the retirement of the old top-ups of money-service, see [flow-states.md](flow-states.md#retiring-the-old-top-ups), and then names that retirement, the comparison and when. See the [runbook](runbooks/wallet-top-ups.md#the-comparison-of-the-handover).
 
 Request body: none
 
@@ -5970,6 +6063,10 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `certification` | `object, null` |
+| `certification.certifiedAt` | `instant` |
+| `certification.finalComparisonId` | `int64` |
+| `certification.retirementId` | `string`, a UUID |
 | `comparisons` | `list of object` |
 | `comparisons[].askedBy` | `string` |
 | `comparisons[].compared` | `int64` |
