@@ -1447,7 +1447,7 @@ Response body: `object`
 | `topUps[].membershipId` | `string` |
 | `topUps[].openedBy` | `string` |
 | `topUps[].operation` | `string` |
-| `topUps[].problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
+| `topUps[].problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, SCOPE_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
 | `topUps[].registeredIn` | `one of LEDGER_COMMAND, SAGA, WALLET_CHANGE_ONLY` |
 | `topUps[].requestId` | `string` |
 | `topUps[].requestedAt` | `instant` |
@@ -1672,6 +1672,7 @@ Response body: `object`
 
 `use` is decided in this order:
 
+0. A command in a scope this release does not know, such as one a later release wrote before a rollback: `UNKNOWN` with `SCOPE_UNKNOWN`, and the id is listed.
 1. No change of a wallet, no command, no `ledger_top_up_opened` row, no saga of money-service, no line of an entry under the id and no line of `RECHARGE_SUSPENSE` of the id: `NONE`. An id that only commands of other scopes, such as `HOLD` or `PAYOUT`, name is `OTHER_CHANGE`. An id that only lines of the journal name is `UNKNOWN` with `CHANGE_MISSING`.
 2. A row of `ledger_top_up_opened`, a command `TOP_UP` in the scope `CHANGE`, or a saga of money-service claims the id as a top-up. Each record is then checked against the change of the wallet and the journal: the change is an increase that refunds nothing, the command is `TOP_UP` with the fingerprint of the request id, the member and the amount of the change, its result is the status of the change, and the entry under the request id credits that amount to the wallet of that member from `BANK` only when the change `SUCCEEDED`, while each line of `RECHARGE_SUSPENSE` of the id in its own entries `held:<id>`, `released:<id>`, `<id>-held` and `<id>-released` holds that amount. A line of that account in another entry, such as an adjustment, is not compared. A change that `SUCCEEDED` without that entry is `UNKNOWN` with `JOURNAL_MISSING`, whichever of the three records claims it. With all of them in agreement, the id is `WALLET_TOP_UP` when `ledger_top_up_opened` has it, with `openedBy`, `LEGACY_TOP_UP` with `registeredIn` `LEDGER_COMMAND` when the command has it, and `LEGACY_TOP_UP` with `registeredIn` `SAGA` when only the saga does. The `caller` of the command is not read: a step of wallet-service records `TOP_UP` with the caller `money-service`, the name of the business flow, as the saga does. A recharge that fails at once because the member has no registered bank account records `TOP_UP` with the result `FAILED` and no entry, so it is `LEGACY_TOP_UP` with `registeredIn` `LEDGER_COMMAND` too.
 3. A change of the wallet with another command in the scope `CHANGE`, such as `CREDIT`, `DEBIT_TO_BANK` or `REVERSAL`: `OTHER_CHANGE`.
@@ -1695,7 +1696,7 @@ Response body: `object`
 | `membershipId` | `string` |
 | `openedBy` | `string` |
 | `operation` | `string` |
-| `problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
+| `problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, SCOPE_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
 | `registeredIn` | `one of LEDGER_COMMAND, SAGA, WALLET_CHANGE_ONLY` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |

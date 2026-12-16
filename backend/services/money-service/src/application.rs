@@ -878,6 +878,7 @@ pub enum RecordProblem {
     ChangeTypeUnknown,
     StatusUnknown,
     OperationUnknown,
+    ScopeUnknown,
     FingerprintVersionUnknown,
     CommandMissing,
     JournalMissing,
@@ -897,6 +898,7 @@ impl RecordProblem {
             Self::ChangeTypeUnknown => "CHANGE_TYPE_UNKNOWN",
             Self::StatusUnknown => "STATUS_UNKNOWN",
             Self::OperationUnknown => "OPERATION_UNKNOWN",
+            Self::ScopeUnknown => "SCOPE_UNKNOWN",
             Self::FingerprintVersionUnknown => "FINGERPRINT_VERSION_UNKNOWN",
             Self::CommandMissing => "COMMAND_MISSING",
             Self::JournalMissing => "JOURNAL_MISSING",
@@ -974,6 +976,13 @@ impl RequestIdUsed {
 }
 
 fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) {
+    if records
+        .commands
+        .iter()
+        .any(|command| Scope::named(&command.scope).is_none())
+    {
+        return (RequestIdUse::Unknown, vec![RecordProblem::ScopeUnknown]);
+    }
     let of_the_change = records.of_the_change();
     let named_a_top_up =
         of_the_change.is_some_and(|command| command.operation == Operation::TopUp.name());

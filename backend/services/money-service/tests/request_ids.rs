@@ -910,3 +910,22 @@ async fn a_succeeded_top_up_without_its_wallet_credit_is_unknown_whatever_record
         assert_eq!(problems(&body), ["JOURNAL_MISSING"], "{body}");
     }
 }
+
+#[tokio::test]
+async fn a_command_in_a_scope_this_release_does_not_know_is_unknown_and_listed() {
+    let money = Money::start().await;
+    let request_id = new_request_id();
+    sql(
+        &money,
+        "INSERT INTO ledger_command (scope, business_id, operation, fingerprint, fingerprint_version, result) \
+         VALUES ('A_LATER_SCOPE', $1, 'A_LATER_OPERATION', 'later', 1, 'SUCCEEDED')",
+        &request_id,
+    )
+    .await;
+
+    let body = used(&money, &request_id).await;
+    assert_eq!(body["use"], "UNKNOWN", "{body}");
+    assert_eq!(problems(&body), ["SCOPE_UNKNOWN"], "{body}");
+    let listed = every_legacy_top_up(&money, 10).await;
+    assert!(listed.contains_key(&request_id), "{listed:?}");
+}
