@@ -28,11 +28,12 @@ use crate::{
     },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, LONGEST_REQUEST_ID, LateDeadline, LateMessage,
-        Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
-        MessageSentAgain, MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund, Posting,
-        RegisteredAccount, Review, ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState,
-        SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+        DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
+        LateMessage, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
+        MessageNamed, MessageSentAgain, MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund,
+        Posting, RegisteredAccount, Review, ReviewAction, ReviewActionKept, ReviewEvidence,
+        ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
+        WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -948,9 +949,9 @@ impl Store for PgMoney {
                  UNION (SELECT id FROM outlast_saga WHERE kind = $4 AND ($1::text IS NULL OR id > $1) \
                  ORDER BY id LIMIT $2) \
                  UNION (SELECT DISTINCT account_owner FROM ledger_line WHERE account_type = $5 \
-                 AND account_owner ~ $9 AND ($1::text IS NULL OR account_owner > $1) ORDER BY account_owner LIMIT $2) \
+                 AND ($1::text IS NULL OR account_owner > $1) ORDER BY account_owner LIMIT $2) \
                  UNION (SELECT DISTINCT wallet.entry_key FROM ledger_line wallet WHERE wallet.account_type = $6 \
-                 AND wallet.entry_key ~ $9 \
+                 AND NOT wallet.entry_key LIKE ANY($9) \
                  AND ($1::text IS NULL OR wallet.entry_key > $1) \
                  AND EXISTS (SELECT 1 FROM ledger_line bank WHERE bank.entry_key = wallet.entry_key \
                  AND bank.account_type = $7) ORDER BY wallet.entry_key LIMIT $2) \
@@ -964,7 +965,12 @@ impl Store for PgMoney {
             .bind(AccountType::Wallet.name())
             .bind(AccountType::Bank.name())
             .bind(&unknown_scopes)
-            .bind(format!("^[A-Za-z0-9_-]{{1,{LONGEST_REQUEST_ID}}}$"))
+            .bind(
+                KEY_PREFIXES_OF_THE_LEDGER
+                    .iter()
+                    .map(|prefix| format!("{prefix}%"))
+                    .collect::<Vec<_>>(),
+            )
             .fetch_all(&mut *snapshot)
             .await
             .map_err(failed)?,
@@ -1057,7 +1063,18 @@ impl Store for PgMoney {
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
+        let holds: Vec<String> = lines
+            .iter()
+            .filter(|(entry_key, account_type, account_owner, _)| {
+                account_type == AccountType::RechargeSuspense.name()
+                    && holds_the_recharge_of(entry_key, account_owner)
+            })
+            .map(|(entry_key, ..)| entry_key.clone())
+            .collect();
         for (entry_key, account_type, account_owner, amount) in lines {
+            if holds.contains(&entry_key) {
+                continue;
+            }
             if let Some(place) = of(&entry_key) {
                 found[place].lines.push(LineKept {
                     account_type,

@@ -931,12 +931,12 @@ async fn a_command_in_a_scope_this_release_does_not_know_is_unknown_and_listed()
 }
 
 #[tokio::test]
-async fn an_entry_whose_key_is_no_request_id_is_not_listed_whatever_it_moves() {
+async fn an_entry_the_ledger_keyed_itself_is_not_listed_and_any_other_key_is() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     for entry_key in [
         format!("adjustment:{}", new_request_id()),
-        format!("payout:{}", new_request_id()),
+        format!("opening:wallet:{}", new_request_id()),
     ] {
         posted_by_hand(
             &money,
@@ -945,6 +945,30 @@ async fn an_entry_whose_key_is_no_request_id_is_not_listed_whatever_it_moves() {
         )
         .await;
     }
+    let from_java = format!("java top-up/{}:x", new_request_id());
+    posted_by_hand(
+        &money,
+        &from_java,
+        &[("BANK", "", 500), ("WALLET", &member, -500)],
+    )
+    .await;
 
-    assert!(every_legacy_top_up(&money, 10).await.is_empty());
+    let listed = every_legacy_top_up(&money, 10).await;
+    assert_eq!(listed.keys().collect::<Vec<_>>(), vec![&from_java]);
+    assert_eq!(listed[&from_java]["use"], "UNKNOWN");
+}
+
+#[tokio::test]
+async fn the_hold_of_another_top_up_is_no_record_of_the_id_its_key_reads_as() {
+    let money = Money::start().await;
+    let held = new_request_id();
+    let key_of_the_hold = format!("{held}-held");
+    posted_by_hand(
+        &money,
+        &key_of_the_hold,
+        &[("BANK", "", 500), ("RECHARGE_SUSPENSE", &held, -500)],
+    )
+    .await;
+
+    assert_eq!(used(&money, &key_of_the_hold).await["use"], "NONE");
 }
