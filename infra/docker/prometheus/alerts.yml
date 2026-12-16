@@ -266,7 +266,7 @@ groups:
         expr: max by (namespace) (jaypay_wallet_top_ups_not_checked_for_an_owner) > 0
         for: 30m
         annotations:
-          summary: '{{ $value }} top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, and the log of look-for-unowned-top-ups names each'
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, what was known of each stays, and top_up_owner_check of the database wallet names each with its failure'
       - alert: WalletTopUpReviewActionNotFinished
         labels:
           severity: warning

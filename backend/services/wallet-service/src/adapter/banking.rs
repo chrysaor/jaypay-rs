@@ -25,6 +25,14 @@ pub enum ChargeInquiry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeSeen {
+    Moved { amount: i64 },
+    NotMovedForGood,
+    NoTransfer,
+    NotSettled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefundAnswer {
     Finished,
     Unconfirmed,
@@ -280,10 +288,7 @@ impl BankingService {
         }
     }
 
-    pub async fn charge_evidence(
-        &self,
-        recharge_request_id: &str,
-    ) -> Result<ChargeEvidence, NotAnswered> {
+    pub async fn charge_seen(&self, recharge_request_id: &str) -> Result<ChargeSeen, NotAnswered> {
         let request_id = format!("{RECHARGE_PREFIX}{recharge_request_id}");
         let request = InquiryRequest {
             request_id: &request_id,
@@ -297,16 +302,26 @@ impl BankingService {
                 outcome: Some(outcome),
                 money_amount,
             }) if answered == request_id => Ok(match (outcome.as_str(), money_amount) {
-                ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeEvidence::Moved { amount },
-                ("REFUSED" | "NEVER_RECEIVED" | "VOIDED" | "NO_TRANSFER", _) => {
-                    ChargeEvidence::NotMoved
-                }
-                _ => ChargeEvidence::Unknown,
+                ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeSeen::Moved { amount },
+                ("REFUSED" | "NEVER_RECEIVED" | "VOIDED", _) => ChargeSeen::NotMovedForGood,
+                ("NO_TRANSFER", _) => ChargeSeen::NoTransfer,
+                _ => ChargeSeen::NotSettled,
             }),
             _ => Err(NotAnswered(format!(
                 "banking-service did not answer the inquiry about the charge {recharge_request_id}"
             ))),
         }
+    }
+
+    pub async fn charge_evidence(
+        &self,
+        recharge_request_id: &str,
+    ) -> Result<ChargeEvidence, NotAnswered> {
+        Ok(match self.charge_seen(recharge_request_id).await? {
+            ChargeSeen::Moved { amount } => ChargeEvidence::Moved { amount },
+            ChargeSeen::NotMovedForGood | ChargeSeen::NoTransfer => ChargeEvidence::NotMoved,
+            ChargeSeen::NotSettled => ChargeEvidence::Unknown,
+        })
     }
 
     pub async fn roll_back(&self, recharge_request_id: &str) -> Result<RefundAnswer, NotAnswered> {

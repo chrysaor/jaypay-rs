@@ -30,7 +30,7 @@ use uuid::Uuid;
 use wallet_service::{
     Settings,
     adapter::{
-        reviews::{ReviewGauges, Reviews},
+        reviews::{LookedForOwners, OwnersRound, ReviewGauges, Reviews, owners_counted},
         top_up::{Review, Stage, TopUp, TopUpOrder, TopUpState, TopUpTiming},
     },
 };
@@ -105,10 +105,12 @@ struct Script {
 struct World {
     script: Arc<Mutex<Script>>,
     bank: Gate,
+    inquiries: Gate,
     ledger: Gate,
 }
 
 async fn inquire(State(world): State<World>, Json(sent): Json<Value>) -> Response {
+    world.inquiries.pass().await;
     let mut script = world.script.lock().unwrap();
     script.inquiries += 1;
     let charge = sent["requestId"]
@@ -367,6 +369,31 @@ impl Stack {
 
     async fn in_review(&self, reason: Review) -> String {
         self.in_review_of(reason, AMOUNT).await
+    }
+
+    async fn looked_for_owners(&self) -> LookedForOwners {
+        assert!(matches!(
+            self.reviews.look_for_owners().await.unwrap(),
+            OwnersRound::Looked { .. }
+        ));
+        owners_counted(&self.pool).await.unwrap()
+    }
+
+    async fn refused_by_the_ledger(&self) -> String {
+        self.ended_as(
+            Stage::LedgerRefused {
+                step: wallet_service::adapter::ledger::LedgerStep::Hold(
+                    wallet_service::adapter::ledger::Held::RefusedCharge,
+                ),
+                error: "TOP_UP_OPENED_ELSEWHERE".to_owned(),
+            },
+            AMOUNT,
+        )
+        .await
+    }
+
+    fn inquiries(&self) -> usize {
+        self.script().inquiries
     }
 
     fn on_the_ledger(&self, request_id: &str, status: &str, amount: i64) {
@@ -1156,10 +1183,7 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
     }
     stack.the_bank_moved(AMOUNT + 700);
 
-    assert_eq!(
-        stack.reviews.moved_without_an_owner().await.unwrap().found,
-        2
-    );
+    assert_eq!(stack.looked_for_owners().await.found, 2);
 
     let (_, found) = stack
         .get(&format!("/wallet/reviews/{credited_by_money_service}"))
@@ -1194,10 +1218,7 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
     }
     assert_eq!(stack.moved(), NOTHING_MOVED);
     stack.script().charge = Some(("NO_TRANSFER", None));
-    assert_eq!(
-        stack.reviews.moved_without_an_owner().await.unwrap().found,
-        0
-    );
+    assert_eq!(stack.looked_for_owners().await.found, 0);
     stack.stop().await;
 }
 
@@ -1229,7 +1250,7 @@ async fn every_top_up_the_ledger_refused_is_looked_at_however_many_came_before_i
             .insert(newest.clone(), Some(("APPLIED", Some(AMOUNT))));
     }
 
-    let looked = stack.reviews.moved_without_an_owner().await.unwrap();
+    let looked = stack.looked_for_owners().await;
 
     assert_eq!(looked.found, 1);
     assert_eq!(looked.not_checked, 0);
@@ -1257,10 +1278,208 @@ async fn a_top_up_nobody_answers_about_is_counted_apart_and_the_others_are_still
             .insert(pending, Some(("PENDING", Some(AMOUNT))));
     }
 
-    let looked = stack.reviews.moved_without_an_owner().await.unwrap();
+    let looked = stack.looked_for_owners().await;
 
     assert_eq!(looked.found, 1, "{unowned}");
     assert_eq!(looked.not_checked, 2);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_found_without_an_owner_stays_counted_while_nobody_answers_about_it() {
+    let stack = Stack::start().await;
+    let unowned = stack.refused_by_the_ledger().await;
+    stack.the_bank_moved(AMOUNT);
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 1,
+            not_checked: 0
+        }
+    );
+
+    stack.script().charge = None;
+    let looked = stack.looked_for_owners().await;
+
+    assert_eq!(
+        looked,
+        LookedForOwners {
+            found: 1,
+            not_checked: 1
+        },
+        "{unowned}"
+    );
+    let gauges = stack.gauges().await;
+    assert!(
+        gauges.contains("jaypay_wallet_top_ups_moved_without_an_owner 1"),
+        "{gauges}"
+    );
+    assert!(
+        gauges.contains("jaypay_wallet_top_ups_not_checked_for_an_owner 1"),
+        "{gauges}"
+    );
+    let kept: (String, Option<i64>, bool) = sqlx::query_as(
+        "SELECT verdict, moved_amount, failure IS NOT NULL FROM top_up_owner_check WHERE request_id = $1",
+    )
+    .bind(&unowned)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, ("BY_NOBODY".to_owned(), Some(AMOUNT), true));
+
+    stack.the_bank_moved(AMOUNT);
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 1,
+            not_checked: 0
+        }
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_whose_owner_is_settled_is_not_asked_about_again() {
+    let stack = Stack::start().await;
+    let kept_by_the_ledger = stack.refused_by_the_ledger().await;
+    stack.on_the_ledger(&kept_by_the_ledger, "PENDING", AMOUNT);
+    let refused_by_the_bank = stack.refused_by_the_ledger().await;
+    let credited_by_money_service = stack.refused_by_the_ledger().await;
+    {
+        let mut script = stack.script();
+        script.charge = Some(("APPLIED", Some(AMOUNT)));
+        script
+            .charge_of
+            .insert(refused_by_the_bank.clone(), Some(("REFUSED", None)));
+        script
+            .money_service
+            .insert(credited_by_money_service.clone(), ("SUCCEEDED", AMOUNT));
+    }
+    assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
+    assert_eq!(stack.inquiries(), 2);
+
+    {
+        let mut script = stack.script();
+        script.ledger.clear();
+        script.charge_of.clear();
+        script.money_service.clear();
+    }
+    let looked = stack.looked_for_owners().await;
+
+    assert_eq!(looked, LookedForOwners::default());
+    assert_eq!(stack.inquiries(), 2);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_the_bank_has_no_transfer_of_or_that_money_service_still_runs_is_asked_about_again()
+ {
+    let stack = Stack::start().await;
+    let no_transfer = stack.refused_by_the_ledger().await;
+    let run_by_money_service = stack.refused_by_the_ledger().await;
+    {
+        let mut script = stack.script();
+        script.charge = Some(("APPLIED", Some(AMOUNT)));
+        script
+            .charge_of
+            .insert(no_transfer.clone(), Some(("NO_TRANSFER", None)));
+        script
+            .money_service
+            .insert(run_by_money_service.clone(), ("PENDING", AMOUNT));
+    }
+    assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
+    assert_eq!(stack.inquiries(), 2);
+
+    stack
+        .script()
+        .charge_of
+        .insert(no_transfer.clone(), Some(("APPLIED", Some(AMOUNT))));
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 1,
+            not_checked: 0
+        }
+    );
+    assert_eq!(stack.inquiries(), 4);
+
+    stack
+        .script()
+        .money_service
+        .insert(run_by_money_service.clone(), ("FAILED", AMOUNT));
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 2,
+            not_checked: 0
+        }
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_that_look_at_once_ask_about_a_top_up_once() {
+    let stack = Stack::start().await;
+    stack.refused_by_the_ledger().await;
+    stack.the_bank_moved(AMOUNT);
+    let metrics = Metrics::default();
+    let other = wallet_service::staff(
+        stack.postgres.database(&metrics).await.pool().clone(),
+        &stack.settings,
+        &metrics,
+    )
+    .unwrap()
+    .reviews;
+    stack.world.inquiries.hold_the_next(1);
+    let first = tokio::spawn({
+        let reviews = stack.reviews.clone();
+        async move { reviews.look_for_owners().await }
+    });
+    stack.world.inquiries.reached().await;
+
+    let second = other.look_for_owners().await.unwrap();
+
+    assert_eq!(second, OwnersRound::LeftToAnother);
+    stack.world.inquiries.let_one_through();
+    assert_eq!(
+        first.await.unwrap().unwrap(),
+        OwnersRound::Looked { asked: 1 }
+    );
+    assert_eq!(stack.inquiries(), 1);
+    assert_eq!(
+        owners_counted(&stack.pool).await.unwrap(),
+        LookedForOwners {
+            found: 1,
+            not_checked: 0
+        }
+    );
+    assert_eq!(
+        other.look_for_owners().await.unwrap(),
+        OwnersRound::Looked { asked: 1 }
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_without_an_owner_that_the_ledger_or_money_service_takes_later_is_no_longer_counted()
+ {
+    let stack = Stack::start().await;
+    let taken_by_the_ledger = stack.refused_by_the_ledger().await;
+    let taken_by_money_service = stack.refused_by_the_ledger().await;
+    stack.the_bank_moved(AMOUNT);
+    assert_eq!(stack.looked_for_owners().await.found, 2);
+
+    stack.on_the_ledger(&taken_by_the_ledger, "PENDING", AMOUNT);
+    assert_eq!(stack.looked_for_owners().await.found, 1);
+
+    stack
+        .script()
+        .money_service
+        .insert(taken_by_money_service, ("SUCCEEDED", AMOUNT));
+    assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
+    let asked = stack.inquiries();
+    assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
+    assert_eq!(stack.inquiries(), asked);
     stack.stop().await;
 }
 

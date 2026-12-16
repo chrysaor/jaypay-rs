@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     NotAnswered,
-    banking::{BankingService, RefundAnswer},
+    banking::{BankingService, ChargeSeen, RefundAnswer},
     history::Listed,
     ledger::{Held, Ledger, LedgerAnswer, LedgerStep, LedgerTopUp},
     money::{MoneyService, OldTopUp},
@@ -48,9 +48,9 @@ pub const REFUND_CONFLICTS_HELP: &str = "Top-ups of wallet-service about whose r
 pub const ACTIONS_NOT_FINISHED: &str = "jaypay_wallet_top_up_review_actions_not_finished";
 pub const ACTIONS_NOT_FINISHED_HELP: &str = "Actions on a top-up in review of wallet-service that began, did not end and whose lease is over, which only the same action finishes";
 pub const MOVED_WITHOUT_AN_OWNER: &str = "jaypay_wallet_top_ups_moved_without_an_owner";
-pub const MOVED_WITHOUT_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose charge moved money at the bank, which the ledger does not keep for wallet-service and which money-service did not start with that amount or ended as failed";
+pub const MOVED_WITHOUT_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose charge moved money at the bank when it last answered, which the ledger does not keep for wallet-service and which money-service did not start with that amount or ended as failed";
 pub const NOT_CHECKED_FOR_AN_OWNER: &str = "jaypay_wallet_top_ups_not_checked_for_an_owner";
-pub const NOT_CHECKED_FOR_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused about which the ledger, banking-service or money-service did not answer in the last look for money moved without an owner";
+pub const NOT_CHECKED_FOR_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose owner is not settled and about which the ledger, banking-service or money-service did not answer when they were last asked, or whose charge the bank had not settled";
 
 pub fn subject(request_id: &str) -> String {
     format!("{SUBJECT_PREFIX}{request_id}")
@@ -349,17 +349,27 @@ impl ReviewGauges {
         )
         .fetch_one(pool)
         .await?;
+        let owners = owners_counted(pool).await?;
         self.waiting.set(waiting);
         self.ledger_refused.set(ledger_refused);
         self.conflicts.set(conflicts);
         self.not_finished.set(not_finished);
+        self.moved_without_an_owner.set(owners.found);
+        self.not_checked_for_an_owner.set(owners.not_checked);
         Ok(())
     }
+}
 
-    pub fn moved_without_an_owner(&self, looked: LookedForOwners) {
-        self.moved_without_an_owner.set(looked.found);
-        self.not_checked_for_an_owner.set(looked.not_checked);
-    }
+pub async fn owners_counted(pool: &PgPool) -> Result<LookedForOwners, sqlx::Error> {
+    let (found, not_checked): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE verdict = $1), \
+         count(*) FILTER (WHERE failure IS NOT NULL AND verdict = ANY($2)) FROM top_up_owner_check",
+    )
+    .bind(Owned::BY_NOBODY)
+    .bind(Owned::ASKED_AGAIN.as_slice())
+    .fetch_one(pool)
+    .await?;
+    Ok(LookedForOwners { found, not_checked })
 }
 
 pub struct Reviews {
@@ -1141,48 +1151,106 @@ impl Reviews {
         })
     }
 
-    pub async fn moved_without_an_owner(&self) -> Result<LookedForOwners, Refused> {
-        let mut looked = LookedForOwners::default();
+    pub async fn look_for_owners(&self) -> Result<OwnersRound, Refused> {
+        let mut alone = self.pool.acquire().await?;
+        let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
+            .bind(OWNERS_ROUND)
+            .fetch_one(&mut *alone)
+            .await?;
+        if !taken {
+            return Ok(OwnersRound::LeftToAnother);
+        }
+        alone.close_on_drop();
+        let asked = self.asked_about_owners().await;
+        if let Err(failure) = sqlx::query("SELECT pg_advisory_unlock(hashtext($1))")
+            .bind(OWNERS_ROUND)
+            .execute(&mut *alone)
+            .await
+        {
+            warn!(error = %failure, "Could not give back the round of the look for money moved without an owner, so it is given back when its connection closes");
+        }
+        Ok(OwnersRound::Looked { asked: asked? })
+    }
+
+    async fn asked_about_owners(&self) -> Result<i64, Refused> {
+        let mut asked = 0;
         let mut after: Option<(OffsetDateTime, String)> = None;
         loop {
             let refused: Vec<(OffsetDateTime, String)> = sqlx::query_as(
-                "SELECT ended_at, id FROM outlast_saga WHERE kind = $1 AND ended_at IS NOT NULL \
-                 AND jsonb_typeof(state -> 'stage') = 'object' AND jsonb_exists(state -> 'stage', 'LedgerRefused') \
-                 AND ($3::timestamptz IS NULL OR (ended_at, id) > ($3, $4)) \
-                 ORDER BY ended_at, id LIMIT $2",
+                "SELECT saga.ended_at, saga.id FROM outlast_saga saga \
+                 LEFT JOIN top_up_owner_check checked ON checked.request_id = saga.id \
+                 WHERE saga.kind = $1 AND saga.ended_at IS NOT NULL \
+                 AND jsonb_typeof(saga.state -> 'stage') = 'object' AND jsonb_exists(saga.state -> 'stage', 'LedgerRefused') \
+                 AND (checked.verdict IS NULL OR checked.verdict = ANY($5)) \
+                 AND ($3::timestamptz IS NULL OR (saga.ended_at, saga.id) > ($3, $4)) \
+                 ORDER BY saga.ended_at, saga.id LIMIT $2",
             )
             .bind(TopUp::KIND)
             .bind(UNOWNED_CHECKED_AT_ONCE)
             .bind(after.as_ref().map(|(ended_at, _)| *ended_at))
             .bind(after.as_ref().map(|(_, id)| id.as_str()))
+            .bind(Owned::ASKED_AGAIN.as_slice())
             .fetch_all(&self.pool)
             .await?;
             let Some(last) = refused.last().cloned() else {
-                return Ok(looked);
+                return Ok(asked);
             };
             for (_, request_id) in refused {
+                asked += 1;
                 match self.owner_of_what_moved(&request_id).await {
-                    Ok(Owned::Kept) => {}
-                    Ok(Owned::ByNobody(amount)) => {
-                        looked.found += 1;
-                        warn!(
-                            request_id,
-                            amount,
-                            "The bank moved the money of a top-up that the ledger does not keep for wallet-service and that money-service did not start with that amount or ended as failed, so a person looks into it"
-                        );
+                    Ok(owned) => {
+                        if let Owned::ByNobody(amount) = owned {
+                            warn!(
+                                request_id,
+                                amount,
+                                "The bank moved the money of a top-up that the ledger does not keep for wallet-service and that money-service did not start with that amount or ended as failed, so a person looks into it"
+                            );
+                        }
+                        self.owner_learned(&request_id, owned).await?;
                     }
                     Err(failure) => {
-                        looked.not_checked += 1;
                         warn!(
                             request_id,
                             %failure,
-                            "Could not learn whether the bank moved the money of a top-up the ledger refused, so it is looked at again next round"
+                            "Could not learn whether the bank moved the money of a top-up the ledger refused, so what was known of it stays and it is looked at again next round"
                         );
+                        self.owner_not_learned(&request_id, &failure).await?;
                     }
                 }
             }
             after = Some(last);
         }
+    }
+
+    async fn owner_learned(&self, request_id: &str, owned: Owned) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO top_up_owner_check AS checked (request_id, verdict, moved_amount, checked_at) \
+             VALUES ($1, $2, $3, now()) ON CONFLICT (request_id) DO UPDATE SET verdict = EXCLUDED.verdict, \
+             moved_amount = EXCLUDED.moved_amount, checked_at = EXCLUDED.checked_at, failure = NULL, failed_at = NULL \
+             WHERE checked.verdict = ANY($4)",
+        )
+        .bind(request_id)
+        .bind(owned.name())
+        .bind(owned.moved())
+        .bind(Owned::ASKED_AGAIN.as_slice())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn owner_not_learned(&self, request_id: &str, failure: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO top_up_owner_check AS checked (request_id, verdict, failure, failed_at) \
+             VALUES ($1, $2, $3, now()) ON CONFLICT (request_id) DO UPDATE SET failure = EXCLUDED.failure, \
+             failed_at = EXCLUDED.failed_at WHERE checked.verdict = ANY($4)",
+        )
+        .bind(request_id)
+        .bind(NOT_KNOWN)
+        .bind(failure)
+        .bind(Owned::ASKED_AGAIN.as_slice())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn owner_of_what_moved(&self, request_id: &str) -> Result<Owned, String> {
@@ -1191,15 +1259,16 @@ impl Reviews {
             .map_err(|failure| format!("{failure:?}"))?
             .is_some()
         {
-            return Ok(Owned::Kept);
+            return Ok(Owned::KeptByTheLedger);
         }
-        let amount = match within(self.banking.charge_evidence(request_id))
+        let amount = match within(self.banking.charge_seen(request_id))
             .await
             .map_err(|failure| format!("{failure:?}"))?
         {
-            ChargeEvidence::Moved { amount } => amount,
-            ChargeEvidence::NotMoved => return Ok(Owned::Kept),
-            ChargeEvidence::Unknown => {
+            ChargeSeen::Moved { amount } => amount,
+            ChargeSeen::NotMovedForGood => return Ok(Owned::NotMoved),
+            ChargeSeen::NoTransfer => return Ok(Owned::NoTransfer),
+            ChargeSeen::NotSettled => {
                 return Err("the bank has not settled the charge".to_owned());
             }
         };
@@ -1207,11 +1276,67 @@ impl Reviews {
             .await
             .map_err(|failure| format!("{failure:?}"))?
             .top_up;
-        Ok(if kept_by_money_service(started.as_ref(), amount) {
-            Owned::Kept
-        } else {
-            Owned::ByNobody(amount)
+        Ok(match started {
+            Some(top_up) if top_up.amount == amount => match top_up.status {
+                Listed::Succeeded => Owned::KeptByMoneyService(amount),
+                Listed::Failed => Owned::ByNobody(amount),
+                Listed::Pending | Listed::RollbackUnconfirmed | Listed::ChargeRefusedButMoved => {
+                    Owned::RunByMoneyService(amount)
+                }
+            },
+            _ => Owned::ByNobody(amount),
         })
+    }
+}
+
+const OWNERS_ROUND: &str = "wallet_top_up_owner_check";
+const NOT_KNOWN: &str = "NOT_KNOWN";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnersRound {
+    Looked { asked: i64 },
+    LeftToAnother,
+}
+
+#[derive(Clone, Copy)]
+enum Owned {
+    KeptByTheLedger,
+    NotMoved,
+    NoTransfer,
+    KeptByMoneyService(i64),
+    RunByMoneyService(i64),
+    ByNobody(i64),
+}
+
+impl Owned {
+    const BY_NOBODY: &str = "BY_NOBODY";
+    const NO_TRANSFER: &str = "NO_TRANSFER";
+    const RUN_BY_MONEY_SERVICE: &str = "RUN_BY_MONEY_SERVICE";
+    const ASKED_AGAIN: [&str; 4] = [
+        NOT_KNOWN,
+        Self::NO_TRANSFER,
+        Self::RUN_BY_MONEY_SERVICE,
+        Self::BY_NOBODY,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::KeptByTheLedger => "KEPT_BY_THE_LEDGER",
+            Self::NotMoved => "NOT_MOVED",
+            Self::NoTransfer => Self::NO_TRANSFER,
+            Self::KeptByMoneyService(_) => "KEPT_BY_MONEY_SERVICE",
+            Self::RunByMoneyService(_) => Self::RUN_BY_MONEY_SERVICE,
+            Self::ByNobody(_) => Self::BY_NOBODY,
+        }
+    }
+
+    fn moved(self) -> Option<i64> {
+        match self {
+            Self::KeptByTheLedger | Self::NotMoved | Self::NoTransfer => None,
+            Self::KeptByMoneyService(amount)
+            | Self::RunByMoneyService(amount)
+            | Self::ByNobody(amount) => Some(amount),
+        }
     }
 }
 
@@ -1225,11 +1350,6 @@ fn asked(request: &ApprovalRequest) -> Option<(&str, Resolution)> {
 pub struct LookedForOwners {
     pub found: i64,
     pub not_checked: i64,
-}
-
-enum Owned {
-    Kept,
-    ByNobody(i64),
 }
 
 pub struct ReviewCarry {

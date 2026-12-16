@@ -187,17 +187,12 @@ pub fn running(
     });
     let staff = staff(database.pool().clone(), settings, &metrics)?;
     let (gauges, watched) = (ReviewGauges::new(&metrics), database.pool().clone());
-    let counted = gauges.clone();
     workers.start("watch-top-up-reviews", RESTART_AFTER, move || {
-        watch_top_up_reviews_every(watched.clone(), counted.clone(), WATCH_EVERY)
+        watch_top_up_reviews_every(watched.clone(), gauges.clone(), WATCH_EVERY)
     });
     let reviews = staff.reviews.clone();
     workers.start("look-for-unowned-top-ups", RESTART_AFTER, move || {
-        look_for_unowned_top_ups_every(
-            reviews.clone(),
-            gauges.clone(),
-            LOOK_FOR_UNOWNED_TOP_UPS_EVERY,
-        )
+        look_for_unowned_top_ups_every(reviews.clone(), LOOK_FOR_UNOWNED_TOP_UPS_EVERY)
     });
     let (handover, compared) = (staff.handover.clone(), ComparisonGauges::new(&metrics));
     let every = settings.compare_the_handover_every;
@@ -363,20 +358,13 @@ pub async fn watch_top_up_reviews_every(pool: PgPool, gauges: ReviewGauges, ever
     }
 }
 
-pub async fn look_for_unowned_top_ups_every(
-    reviews: Arc<Reviews>,
-    gauges: ReviewGauges,
-    every: Duration,
-) {
+pub async fn look_for_unowned_top_ups_every(reviews: Arc<Reviews>, every: Duration) {
     loop {
-        match reviews.moved_without_an_owner().await {
-            Ok(found) => gauges.moved_without_an_owner(found),
-            Err(refused) => {
-                tracing::warn!(
-                    ?refused,
-                    "Could not look for top-ups the ledger refused whose charge moved money"
-                );
-            }
+        if let Err(refused) = reviews.look_for_owners().await {
+            tracing::warn!(
+                ?refused,
+                "Could not look for top-ups the ledger refused whose charge moved money"
+            );
         }
         sleep(every).await;
     }
