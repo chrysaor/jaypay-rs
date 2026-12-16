@@ -309,6 +309,12 @@ describe('the ledger', () => {
     await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 4 is recorded as the entry adjustment:4.')
+    await user.type(screen.getByLabelText('Reason for the adjustment'), 'Again')
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Start a new adjustment' }))
+    expect(screen.getByLabelText('Incident')).toHaveValue('')
+    expect(screen.getByLabelText('Amount of line 1')).toHaveValue('')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
     const sent = requests.find((request) => request.url.endsWith('/ledger/adjustments'))
     expect(jsonBody(sent)).toEqual({
       incident: 'INC-31',
@@ -363,6 +369,21 @@ describe('the ledger', () => {
     await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('The action waits for approval 12')
+  })
+
+  test('an amount the browser cannot hold exactly is not sent', async () => {
+    fakeRoutes({ ...signedInAs() })
+    const user = renderApp('/ledger?view=adjustment')
+
+    await user.type(await screen.findByLabelText('Incident'), 'INC-33')
+    await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Bank')
+    await user.type(screen.getByLabelText('Amount of line 1'), '9007199254740993')
+    await user.type(screen.getByLabelText('Amount of line 2'), '-9007199254740992')
+    await user.type(screen.getByLabelText('Reason for the adjustment'), 'r')
+    await user.type(screen.getByLabelText('Evidence for the adjustment'), 'INC-33')
+
+    expect(screen.getByText('Line 1 needs a whole amount other than 0, at most 9,007,199,254,740,991 either way.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
   })
 
   test('a viewer reads what an adjustment is and cannot record one', async () => {

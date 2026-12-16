@@ -1,3 +1,4 @@
+import { OutcomeUnknown } from '@jaypay/api/client'
 import { useEvidence } from '@jaypay/ui/evidence'
 import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { StatusBadge } from '@jaypay/ui/StatusBadge'
@@ -675,22 +676,26 @@ const mostLines = 20
 
 function wholeOf(amount: string) {
   const trimmed = amount.trim()
-  return /^-?[0-9]+$/.test(trimmed) ? Number(trimmed) : null
+  if (!/^-?[0-9]+$/.test(trimmed)) return null
+  const whole = Number(trimmed)
+  return Number.isSafeInteger(whole) && whole !== 0 ? whole : null
 }
 
 function ownedBy(accountType: LedgerAccount) {
   return ledgerAccounts[accountType].owner
 }
 
+const firstLines: DraftLine[] = [
+  { key: 1, accountType: 'MERCHANT_PAYABLES', accountOwner: '', amount: '' },
+  { key: 2, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' },
+]
+
 function AdjustmentForm() {
   const queryClient = useQueryClient()
   const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const [incident, setIncident] = useState('')
   const [next, setNext] = useState(fewestLines + 1)
-  const [lines, setLines] = useState<DraftLine[]>([
-    { key: 1, accountType: 'MERCHANT_PAYABLES', accountOwner: '', amount: '' },
-    { key: 2, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' },
-  ])
+  const [lines, setLines] = useState<DraftLine[]>(firstLines)
   const record = useMutation({
     mutationFn: recordAdjustment,
     onSuccess: () => {
@@ -702,12 +707,21 @@ function AdjustmentForm() {
     setLines((current) => current.map((line) => (line.key === key ? { ...line, ...changed } : line)))
   }
   const amounts = lines.map((line) => wholeOf(line.amount))
-  const sum = amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0)
+  const sum = amounts.reduce<bigint>((total, amount) => total + BigInt(amount ?? 0), 0n)
   const linesReady = lines.every(
-    (line, index) =>
-      amounts[index] !== null && amounts[index] !== 0 && (ownedBy(line.accountType) === null || line.accountOwner.trim() !== ''),
+    (line, index) => amounts[index] !== null && (ownedBy(line.accountType) === null || line.accountOwner.trim() !== ''),
   )
-  const ready = incident.trim() !== '' && linesReady && sum === 0 && evidence.given && evidence.referenced
+  const unreadable = lines.flatMap((line, index) =>
+    line.amount.trim() !== '' && amounts[index] === null ? [index + 1] : [],
+  )
+  const sent = record.data !== undefined || record.error instanceof OutcomeUnknown
+  const ready = !sent && incident.trim() !== '' && linesReady && sum === 0n && evidence.given && evidence.referenced
+  const startAgain = () => {
+    record.reset()
+    evidence.clear()
+    setIncident('')
+    setLines(firstLines)
+  }
   return (
     <form
       className="card stack"
@@ -817,7 +831,13 @@ function AdjustmentForm() {
           Add a line
         </button>
       </div>
-      {sum === 0 ? null : <p className="summary">The lines add up to {formatWon(sum)} and must add up to 0.</p>}
+      {unreadable.map((number) => (
+        <p key={number} className="summary">
+          Line {String(number)} needs a whole amount other than 0, at most {Number.MAX_SAFE_INTEGER.toLocaleString('en-US')} either
+          way.
+        </p>
+      ))}
+      {sum === 0n ? null : <p className="summary">The lines add up to {formatWon(Number(sum))} and must add up to 0.</p>}
       <EvidenceFields subject="the adjustment" codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <div className="toolbar">
         <button className="primary" disabled={record.isPending || !ready}>
@@ -833,6 +853,13 @@ function AdjustmentForm() {
         </Done>
       ) : null}
       <ErrorNotice error={record.error} />
+      {sent ? (
+        <div className="toolbar">
+          <button type="button" onClick={startAgain}>
+            Start a new adjustment
+          </button>
+        </div>
+      ) : null}
     </form>
   )
 }
