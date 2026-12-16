@@ -674,13 +674,21 @@ pub struct MoneyService<S, M, A, F> {
     steps: F,
 }
 
+pub const DRAIN_VERSION: u32 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TopUpDrain {
     pub running: i64,
     pub in_review: i64,
+    pub unsettled: i64,
+    pub held: i64,
+    pub refunds: i64,
     pub messages: i64,
     pub deadlines: i64,
     pub approvals: i64,
+    pub set_aside: i64,
+    pub notices: i64,
+    pub unknown: i64,
     pub starts_top_ups: bool,
 }
 
@@ -690,10 +698,18 @@ impl TopUpDrain {
             && [
                 self.running,
                 self.in_review,
+                self.unsettled,
+                self.held,
+                self.refunds,
                 self.messages,
                 self.deadlines,
                 self.approvals,
-            ] == [0; 5]
+                self.set_aside,
+                self.notices,
+                self.unknown,
+            ]
+            .iter()
+            .all(|left| *left == 0)
     }
 }
 

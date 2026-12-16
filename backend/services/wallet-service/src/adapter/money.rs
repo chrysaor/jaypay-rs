@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use super::{NotAnswered, history::Listed};
 
 const ROUTE: &str = "/money/old-top-ups";
+pub const DRAIN_VERSION: i32 = 2;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,13 +35,50 @@ struct Page {
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Drain {
+    #[serde(default)]
+    pub version: Option<i32>,
     pub running: i64,
     pub in_review: i64,
+    #[serde(default)]
+    pub unsettled: i64,
+    #[serde(default)]
+    pub held: i64,
+    #[serde(default)]
+    pub refunds: i64,
     pub messages: i64,
     pub deadlines: i64,
     pub approvals: i64,
+    #[serde(default)]
+    pub set_aside: i64,
+    #[serde(default)]
+    pub notices: i64,
+    #[serde(default)]
+    pub unknown: i64,
     pub starts_top_ups: bool,
     pub drained: bool,
+}
+
+impl Drain {
+    pub fn is_drained(self) -> bool {
+        self.drained && self.version == Some(DRAIN_VERSION)
+    }
+
+    pub fn of_every_page(pages: &[Option<Self>]) -> Option<Self> {
+        let first = (*pages.first()?)?;
+        (*pages.last()?)?;
+        match pages
+            .iter()
+            .flatten()
+            .copied()
+            .find(|page| !page.is_drained())
+        {
+            Some(left) => Some(Self {
+                drained: false,
+                ..left
+            }),
+            None => Some(first),
+        }
+    }
 }
 
 pub struct Read {
@@ -161,5 +199,43 @@ impl MoneyService {
             .ask(&[("size", "1")])
             .await?
             .money_service_starts_top_ups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DRAIN_VERSION, Drain};
+
+    fn left(messages: i64) -> Option<Drain> {
+        Some(Drain {
+            version: Some(DRAIN_VERSION),
+            running: 0,
+            in_review: 0,
+            unsettled: 0,
+            held: 0,
+            refunds: 0,
+            messages,
+            deadlines: 0,
+            approvals: 0,
+            set_aside: 0,
+            notices: 0,
+            unknown: 0,
+            starts_top_ups: false,
+            drained: messages == 0,
+        })
+    }
+
+    #[test]
+    fn a_walk_is_drained_when_its_first_and_last_page_and_every_page_between_that_tells_say_so() {
+        let drained =
+            |pages: &[Option<Drain>]| Drain::of_every_page(pages).map(|left| left.drained);
+
+        assert_eq!(drained(&[left(0)]), Some(true));
+        assert_eq!(drained(&[left(0), None, None, left(0)]), Some(true));
+        assert_eq!(drained(&[left(0), left(1), None, left(0)]), Some(false));
+        assert_eq!(drained(&[left(0), None, left(1)]), Some(false));
+        assert_eq!(drained(&[None, left(0)]), None);
+        assert_eq!(drained(&[left(0), None]), None);
+        assert_eq!(drained(&[]), None);
     }
 }

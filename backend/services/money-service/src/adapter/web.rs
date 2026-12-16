@@ -41,11 +41,11 @@ use crate::{
         reconciliation::PgReconciliations,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
-        LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE,
-        MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand, PaidTwiceFailed, PayoutFailed,
-        PayoutRequest, ReadRefused, RefundFailed, ReviewFailed, StoreFailed, TopUpAnswer,
-        TopUpCommand, TopUpStep, VoidFailed, WalletStep,
+        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
+        DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
+        MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
+        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, ReviewFailed,
+        StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -960,19 +960,47 @@ struct OldTopUpsPage {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
-    drain: Drain,
+    drain: Option<Drain>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Drain {
+    version: u32,
     running: i64,
     in_review: i64,
+    unsettled: i64,
+    held: i64,
+    refunds: i64,
     messages: i64,
     deadlines: i64,
     approvals: i64,
+    set_aside: i64,
+    notices: i64,
+    unknown: i64,
     starts_top_ups: bool,
     drained: bool,
+}
+
+impl From<TopUpDrain> for Drain {
+    fn from(left: TopUpDrain) -> Self {
+        Self {
+            version: DRAIN_VERSION,
+            running: left.running,
+            in_review: left.in_review,
+            unsettled: left.unsettled,
+            held: left.held,
+            refunds: left.refunds,
+            messages: left.messages,
+            deadlines: left.deadlines,
+            approvals: left.approvals,
+            set_aside: left.set_aside,
+            notices: left.notices,
+            unknown: left.unknown,
+            starts_top_ups: left.starts_top_ups,
+            drained: left.drained(),
+        }
+    }
 }
 
 fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
@@ -1038,7 +1066,19 @@ async fn old_top_ups(
         let next = more
             .then(|| found.last().map(|last| last.request_id.clone()))
             .flatten();
-        let drain = money.top_up_drain().await?;
+        let ends_a_walk_of_every_top_up = match &asked {
+            OldTopUpsAsked::After(after) => after.is_none() || next.is_none(),
+            OldTopUpsAsked::Only(_) | OldTopUpsAsked::OfMember { .. } => false,
+        };
+        let drain = if ends_a_walk_of_every_top_up {
+            Some(money.top_up_drain().await?)
+        } else {
+            None
+        };
+        let starts_top_ups = match drain {
+            Some(drain) => drain.starts_top_ups,
+            None => money.starts_top_ups().await?,
+        };
         Ok(OldTopUpsPage {
             top_ups: found
                 .into_iter()
@@ -1053,17 +1093,9 @@ async fn old_top_ups(
                 })
                 .collect(),
             next,
-            starts_top_ups: drain.starts_top_ups,
+            starts_top_ups,
             request_id_taken,
-            drain: Drain {
-                running: drain.running,
-                in_review: drain.in_review,
-                messages: drain.messages,
-                deadlines: drain.deadlines,
-                approvals: drain.approvals,
-                starts_top_ups: drain.starts_top_ups,
-                drained: drain.drained(),
-            },
+            drain: drain.map(Drain::from),
         })
     };
     answered(uri.path(), answer.await)
