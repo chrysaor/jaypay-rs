@@ -832,3 +832,81 @@ async fn an_id_only_the_journal_knows_is_unknown_and_listed() {
     expected.sort();
     assert_eq!(listed.keys().cloned().collect::<Vec<_>>(), expected);
 }
+
+#[tokio::test]
+async fn a_recharge_failed_for_want_of_a_bank_account_is_told_by_its_ledger_command() {
+    let (money, _process, banking) = recharging().await;
+    let member = money.member_with_balance(0).await;
+    banking.without_account(&member);
+    let request_id = new_request_id();
+
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let (status, body) = money
+            .post_json(
+                "/money/increase-eda",
+                &change_body(&request_id, &member, "700"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        answers.push(body["moneyChangingResultStatus"].as_u64());
+    }
+    assert_eq!(answers, [Some(2), Some(2)]);
+
+    let body = used(&money, &request_id).await;
+    assert_eq!(
+        shown(&body),
+        ("LEGACY_TOP_UP", Some("LEDGER_COMMAND"), Some("TOP_UP")),
+        "{body}"
+    );
+    assert_eq!(body["status"], "FAILED", "{body}");
+    assert_eq!(body["amount"], 700, "{body}");
+    assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
+    let entry_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT unnest(entry_keys) FROM ledger_command WHERE scope = 'CHANGE' AND business_id = $1",
+    )
+    .bind(&request_id)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(entry_keys, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_succeeded_top_up_without_its_wallet_credit_is_unknown_whatever_record_claims_it() {
+    let (money, process, _banking) = recharging().await;
+    let member = money.member_with_balance(0).await;
+    let saga_alone = recharged_by_the_saga(&money, &process, &member).await;
+    forget_the_command(&money, &saga_alone).await;
+    sql(
+        &money,
+        "DELETE FROM ledger_line WHERE entry_key = $1",
+        &saga_alone,
+    )
+    .await;
+    sqlx::query("DELETE FROM ledger_fact WHERE entry_key = $1")
+        .bind(&saga_alone)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    sql(
+        &money,
+        "DELETE FROM ledger_entry WHERE entry_key = $1",
+        &saga_alone,
+    )
+    .await;
+    let held_alone = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
+    posted_by_hand(
+        &money,
+        &format!("held:{held_alone}"),
+        &[("BANK", "", 400), ("RECHARGE_SUSPENSE", &held_alone, -400)],
+    )
+    .await;
+
+    for request_id in [&held_alone, &saga_alone] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "UNKNOWN", "{body}");
+        assert_eq!(body["registeredIn"], Value::Null, "{body}");
+        assert_eq!(problems(&body), ["JOURNAL_MISSING"], "{body}");
+    }
+}

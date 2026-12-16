@@ -1009,7 +1009,8 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
             return (RequestIdUse::OtherChange, Vec::new());
         }
         if let Some(status) = status {
-            journal_checked(records, change, status, false, &mut problems);
+            let held = records.held().next().is_some();
+            journal_checked(records, change, status, held, &mut problems);
         }
         if problems.contradicting.is_empty() && !records.shown_as_a_top_up_by_the_journal() {
             problems.unknown.push(RecordProblem::KindNotProvable);
@@ -1047,13 +1048,7 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
         None => {}
     }
     if let (Some(ChangeType::Increase), Some(status)) = (change_type, status) {
-        journal_checked(
-            records,
-            change,
-            status,
-            of_the_change.is_some(),
-            &mut problems,
-        );
+        journal_checked(records, change, status, true, &mut problems);
     }
     let sound = if records.opened_by.is_some() {
         RequestIdUse::WalletTopUp
@@ -1188,10 +1183,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(moved());
         }
         let Some(account) = account else {
-            let failed = work
-                .books()
-                .settle(request_id, ChangeStatus::Failed)
-                .await?;
+            let books = work.books();
+            let failed = books.settle(request_id, ChangeStatus::Failed).await?;
+            top_up_recorded(books, &failed, &[]).await?;
             work.commit().await?;
             info!(
                 request_id,
