@@ -1,3 +1,4 @@
+import { payoutStopCauses } from '@jaypay/ui/words'
 import { CursorPager } from '@jaypay/ui/CursorPager'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
@@ -17,10 +18,6 @@ import { EvidenceForm } from '../EvidenceForm'
 import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
 
-const causes: Record<string, string> = {
-  LEDGER_DOES_NOT_RECONCILE: 'The ledger does not reconcile',
-  STAFF: 'Stopped by a person',
-}
 
 function labelOf(labels: Record<string, string>, code: string | null) {
   return code === null ? '-' : (labels[code] ?? code)
@@ -217,7 +214,7 @@ export function PayoutStop() {
           <dt>Payouts</dt>
           <dd>{stop.data.stopped ? 'Stopped' : 'Running'}</dd>
           <dt>Cause</dt>
-          <dd>{labelOf(causes, stop.data.cause)}</dd>
+          <dd>{labelOf(payoutStopCauses, stop.data.cause)}</dd>
           <dt>Stopped at</dt>
           <dd>{stop.data.stoppedAt === null ? '-' : formatDateTime(stop.data.stoppedAt)}</dd>
           <dt>Stopped by</dt>

@@ -1,15 +1,11 @@
+import { evidenceReasonCodes, type EvidenceReasonCode } from '@jaypay/ui/words'
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
 import { approvalSchema } from './approval'
 
-export const reasonCodes = {
-  SYSTEM_FAULT: 'System fault',
-  CONFIRMED_WITH_THE_OTHER_SIDE: 'Confirmed with the other side',
-  CUSTOMER_REQUEST: 'Customer request',
-  OTHER: 'Other',
-}
+export const reasonCodes = evidenceReasonCodes
 
-export type ReasonCode = keyof typeof reasonCodes
+export type ReasonCode = EvidenceReasonCode
 
 const unpaidPaymentSchema = z.object({
   paymentId: z.number(),
