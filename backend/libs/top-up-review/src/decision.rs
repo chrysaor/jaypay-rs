@@ -115,16 +115,16 @@ pub fn decide(resolution: Resolution, facts: &Facts) -> Result<(), Refusal> {
     if facts.approval == Approval::Missing {
         return Err(Refusal::ApprovalMissing);
     }
-    if facts.refund == RefundSafety::Conflict {
-        return Err(Refusal::EvidenceConflicts);
+    match (facts.refund, resolution) {
+        (RefundSafety::Conflict, _) => return Err(Refusal::EvidenceConflicts),
+        (RefundSafety::Unknown, _) => return Err(Refusal::RefundNotSettled),
+        (RefundSafety::RollbackCompleted, Resolution::Charged) => {
+            return Err(Refusal::RefundedByTheBank);
+        }
+        (RefundSafety::RollbackCompleted, Resolution::Refunded)
+        | (RefundSafety::NeverRequested | RefundSafety::TerminalNoRefund, _) => {}
     }
     if resolution == Resolution::Charged {
-        match facts.refund {
-            RefundSafety::NeverRequested | RefundSafety::TerminalNoRefund => {}
-            RefundSafety::RollbackCompleted => return Err(Refusal::RefundedByTheBank),
-            RefundSafety::Unknown => return Err(Refusal::RefundNotSettled),
-            RefundSafety::Conflict => return Err(Refusal::EvidenceConflicts),
-        }
         match facts.charge {
             ChargeEvidence::Moved { amount } if amount == facts.amount => {}
             ChargeEvidence::Moved { .. } => return Err(Refusal::ChargeOfAnotherAmount),

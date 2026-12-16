@@ -105,6 +105,31 @@ fn an_outcome_of_the_refund_nobody_knows_never_allows_charged() {
 }
 
 #[test]
+fn an_outcome_of_the_refund_nobody_knows_allows_no_resolution_at_all() {
+    for facts in every_fact() {
+        if facts.refund == RefundSafety::Unknown {
+            for resolution in Resolution::ALL {
+                assert!(
+                    decide(resolution, &facts).is_err(),
+                    "{resolution:?} {facts:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        decide(Resolution::Refunded, &open(RefundSafety::Unknown)),
+        Err(Refusal::RefundNotSettled)
+    );
+    for settled in [
+        RefundSafety::NeverRequested,
+        RefundSafety::TerminalNoRefund,
+        RefundSafety::RollbackCompleted,
+    ] {
+        assert_eq!(decide(Resolution::Refunded, &open(settled)), Ok(()));
+    }
+}
+
+#[test]
 fn evidence_that_conflicts_blocks_both_resolutions() {
     for facts in every_fact() {
         if facts.refund == RefundSafety::Conflict {

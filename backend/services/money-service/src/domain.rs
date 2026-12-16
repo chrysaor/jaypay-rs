@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use jaypay_top_up_review::RefundObserved;
 use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -1685,6 +1686,13 @@ impl Resolution {
         }
     }
 
+    pub fn asked(self) -> jaypay_top_up_review::Resolution {
+        match self {
+            Self::Refunded => jaypay_top_up_review::Resolution::Refunded,
+            Self::Charged => jaypay_top_up_review::Resolution::Charged,
+        }
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         [Self::Refunded, Self::Charged]
             .into_iter()
@@ -1700,6 +1708,9 @@ pub enum RefundAsked {
     NotAnswered,
 }
 
+pub const REFUND_EVIDENCE_CONFLICTS: &str =
+    "The bank said that the refund finished and that it was refused";
+
 impl RefundAsked {
     pub fn name(self) -> &'static str {
         match self {
@@ -1707,6 +1718,15 @@ impl RefundAsked {
             Self::Unconfirmed => "UNCONFIRMED",
             Self::Refused => "REFUSED",
             Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+
+    pub fn observed(self) -> RefundObserved {
+        match self {
+            Self::Finished => RefundObserved::Finished,
+            Self::Unconfirmed => RefundObserved::Unconfirmed,
+            Self::Refused => RefundObserved::Refused,
+            Self::NotAnswered => RefundObserved::NotAnswered,
         }
     }
 

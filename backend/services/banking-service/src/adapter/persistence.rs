@@ -572,6 +572,14 @@ impl Transfers for PgBanking {
         .map_err(failed)
     }
 
+    async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {
+        sqlx::query_scalar("SELECT amount FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(failed)
+    }
+
     async fn cancel_unsent(&self, request_id: &str) -> Result<bool, StoreFailed> {
         let cancelled = sqlx::query(
             "UPDATE bank_transfer SET status = 'CANCELLED' \

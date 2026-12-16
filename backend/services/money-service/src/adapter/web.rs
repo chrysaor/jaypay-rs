@@ -313,6 +313,10 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
+            ReviewFailed::Refused(refusal) => Self::Conflict(Rejection::new(
+                refusal.name(),
+                "What is known about the bank, the ledger and the review does not allow this, so nothing changed.",
+            )),
             ReviewFailed::NotPosted(defect) => Self::Defect(defect),
             ReviewFailed::StoreFailed => Self::Failed,
         }
@@ -991,7 +995,7 @@ async fn old_top_ups(
                 })
                 .collect(),
             next,
-            starts_top_ups: money.starts_top_ups(),
+            starts_top_ups: money.starts_top_ups().await?,
             request_id_taken,
         })
     };
@@ -2499,8 +2503,9 @@ async fn resolve_review(
         if acting.reason.reference.is_none() {
             return Ok(Err(evidence_required()));
         }
-        let Some(change) = money.in_review(&request_id).await? else {
-            return Err(Refused::from(ReviewFailed::NotInReview));
+        let change = match money.may_resolve(&request_id, resolution).await {
+            Ok(change) => change,
+            Err(failed) => return Err(Refused::from(failed)),
         };
         let by = staff_reason_of(&acting.reason);
         let subject = format!("money:review:{request_id}");

@@ -4,6 +4,7 @@ use jaypay_common::{
     http_client::{HttpClient, Method, Unanswered, Url},
     java::is_blank,
 };
+use jaypay_top_up_review::ChargeEvidence;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
@@ -112,6 +113,8 @@ struct Inquired {
     request_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
+    #[serde(default)]
+    money_amount: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -245,10 +248,40 @@ impl BankingService {
             Answer::Body(Inquired {
                 request_id: Some(answered),
                 outcome: Some(outcome),
+                ..
             }) if answered == request_id => Ok(match outcome.as_str() {
                 "APPLIED" => ChargeInquiry::Applied,
                 "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved,
                 _ => ChargeInquiry::NotSettled,
+            }),
+            _ => Err(NotAnswered(format!(
+                "banking-service did not answer the inquiry about the charge {recharge_request_id}"
+            ))),
+        }
+    }
+
+    pub async fn charge_evidence(
+        &self,
+        recharge_request_id: &str,
+    ) -> Result<ChargeEvidence, NotAnswered> {
+        let request_id = format!("{RECHARGE_PREFIX}{recharge_request_id}");
+        let request = InquiryRequest {
+            request_id: &request_id,
+        };
+        match self
+            .ask::<_, Inquired>("/banking/firmbanking/inquire", &request)
+            .await?
+        {
+            Answer::Body(Inquired {
+                request_id: Some(answered),
+                outcome: Some(outcome),
+                money_amount,
+            }) if answered == request_id => Ok(match (outcome.as_str(), money_amount) {
+                ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeEvidence::Moved { amount },
+                ("REFUSED" | "NEVER_RECEIVED" | "VOIDED" | "NO_TRANSFER", _) => {
+                    ChargeEvidence::NotMoved
+                }
+                _ => ChargeEvidence::Unknown,
             }),
             _ => Err(NotAnswered(format!(
                 "banking-service did not answer the inquiry about the charge {recharge_request_id}"
@@ -344,6 +377,16 @@ enum Answer<T> {
 }
 
 impl Refunds for BankingService {
+    async fn charge_of(&self, request_id: &str) -> ChargeEvidence {
+        match self.charge_evidence(request_id).await {
+            Ok(evidence) => evidence,
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered.0, "banking-service did not say whether the charge of a top-up in review moved money");
+                ChargeEvidence::Unknown
+            }
+        }
+    }
+
     async fn ask_refund(&self, request_id: &str) -> RefundAsked {
         match self.roll_back(request_id).await {
             Ok(RefundAnswer::Finished) => RefundAsked::Finished,

@@ -10,6 +10,7 @@ use support::{
 };
 
 const STAFF: &str = "operator-kim";
+const SETUP: &str = "The bank is asked once before the test";
 
 struct Stack {
     money: Money,
@@ -75,6 +76,17 @@ impl Stack {
         stack
     }
 
+    async fn with_a_recharge_whose_refund_the_bank_refused() -> Self {
+        let stack = Self::with_a_recharge_that_needs_review().await;
+        let (status, body) = stack
+            .act("ask-again", Some(STAFF), json!({"reason": SETUP}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["outcome"], "REFUSED");
+        stack.banking.inquiry(Inquiry::Applied);
+        stack
+    }
+
     async fn pass_time(&self) {
         self.money
             .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
@@ -130,9 +142,10 @@ impl Stack {
     async fn actions(&self) -> Vec<(String, String, String, String)> {
         sqlx::query_as(
             "SELECT action, outcome, reason, staff FROM review_action \
-             WHERE request_id = $1 ORDER BY action_id",
+             WHERE request_id = $1 AND outcome <> 'REQUESTED' AND reason <> $2 ORDER BY action_id",
         )
         .bind(&self.id)
+        .bind(SETUP)
         .fetch_all(self.money.database.pool())
         .await
         .unwrap()
@@ -141,9 +154,10 @@ impl Stack {
     async fn evidence(&self) -> Vec<(String, Option<String>)> {
         sqlx::query_as(
             "SELECT reason_code, reference FROM review_action \
-             WHERE request_id = $1 ORDER BY action_id",
+             WHERE request_id = $1 AND outcome <> 'REQUESTED' AND reason <> $2 ORDER BY action_id",
         )
         .bind(&self.id)
+        .bind(SETUP)
         .fetch_all(self.money.database.pool())
         .await
         .unwrap()
@@ -278,7 +292,7 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recharge_resolved_as_refunded_fails_leaves_the_suspense_and_the_list_and_keeps_who_resolved_it()
  {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
 
     let (status, body) = stack
         .act(
@@ -317,7 +331,7 @@ async fn a_recharge_resolved_as_refunded_fails_leaves_the_suspense_and_the_list_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledger_and_tells_it_once()
  {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
 
     let (status, body) = stack
         .act(
@@ -345,7 +359,7 @@ async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledg
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_audit_row_is_neither_changed_nor_deleted() {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
     stack
         .act(
             "resolve",
@@ -423,11 +437,11 @@ async fn asking_again_keeps_the_recharge_listed_while_the_bank_does_not_confirm_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resolution_whose_audit_row_cannot_be_written_changes_nothing() {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
     stack
         .money
         .execute(
-            "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER')",
+            "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER') NOT VALID",
         )
         .await;
 
@@ -477,6 +491,7 @@ async fn settles_as_charged_once(stack: &Stack) {
     assert_eq!(stack.suspense().await, 700);
     assert_eq!(stack.money.balance_of(&stack.member).await, 0);
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
+    stack.banking.inquiry(Inquiry::RefusedButMoved);
 
     let resolution = json!({"outcome": "CHARGED", "reason": "The statement shows the charge"});
     let (first, body) = stack.act("resolve", Some(STAFF), resolution.clone()).await;

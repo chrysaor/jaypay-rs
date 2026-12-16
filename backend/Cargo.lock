@@ -2057,6 +2057,7 @@ dependencies = [
  "banking-service",
  "fail-parallel",
  "jaypay-common",
+ "jaypay-top-up-review",
  "jsonschema",
  "money-service",
  "opentelemetry",

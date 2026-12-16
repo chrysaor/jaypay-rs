@@ -402,3 +402,19 @@ async fn refuses_a_recharge_it_cannot_send_to_the_bank() {
     assert_eq!(answer["error"], "INVALID_REQUEST_ID");
     assert!(banking.bank.delivered().is_empty());
 }
+
+#[tokio::test]
+async fn an_inquiry_about_a_charge_says_the_amount_that_the_charge_was_recorded_with() {
+    let banking = Banking::start().await;
+    let recharge_id = new_request_id();
+    charged(&banking, &recharge_id, "888", 3000).await;
+
+    let (status, inquired) = banking.inquire(&charge_id(&recharge_id)).await;
+    let (_, unknown) = banking.inquire(&charge_id(&new_request_id())).await;
+
+    assert_eq!(status, StatusCode::OK, "{inquired}");
+    assert_eq!(inquired["outcome"], "APPLIED");
+    assert_eq!(inquired["moneyAmount"], 3000);
+    assert_eq!(unknown["outcome"], "NO_TRANSFER");
+    assert_eq!(unknown.get("moneyAmount"), None);
+}

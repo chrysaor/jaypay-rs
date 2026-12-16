@@ -28,6 +28,7 @@ fn answered(request_id: &str, outcome: &str, decision: Value, moved: Value) -> V
     json!({
         "requestId": request_id,
         "outcome": outcome,
+        "moneyAmount": AMOUNT.parse::<i64>().unwrap(),
         "bankDecision": decision,
         "moneyMoved": moved,
         "refusalCode": null,
@@ -39,6 +40,7 @@ fn refused(request_id: &str, outcome: &str, code: RefusalCode, moved: bool) -> V
     json!({
         "requestId": request_id,
         "outcome": outcome,
+        "moneyAmount": AMOUNT.parse::<i64>().unwrap(),
         "bankDecision": "REFUSED",
         "moneyMoved": moved,
         "refusalCode": code.name(),
@@ -395,10 +397,9 @@ async fn an_inquiry_of_a_settled_transfer_answers_the_row_without_asking_the_ban
         refused_answer.1,
         refused(&refused_id, "REFUSED", RefusalCode::NoSuchAccount, false)
     );
-    assert_eq!(
-        voided.1,
-        answered(&voided_id, "VOIDED", Value::Null, json!(false))
-    );
+    let mut closed_before_it_was_sent = answered(&voided_id, "VOIDED", Value::Null, json!(false));
+    closed_before_it_was_sent["moneyAmount"] = json!(0);
+    assert_eq!(voided.1, closed_before_it_was_sent);
     for request_id in [&landed_id, &refused_id, &voided_id] {
         assert_eq!(banking.bank.inquired(request_id), 0);
     }
@@ -416,10 +417,12 @@ async fn an_inquiry_of_a_request_id_nobody_sent_stores_nothing_and_a_malformed_o
         .await;
 
     assert_eq!(unknown.0, StatusCode::OK, "{}", unknown.1);
-    assert_eq!(
-        unknown.1,
-        answered(&request_id, "NO_TRANSFER", Value::Null, Value::Null)
-    );
+    let mut nothing_recorded = answered(&request_id, "NO_TRANSFER", Value::Null, Value::Null);
+    nothing_recorded
+        .as_object_mut()
+        .unwrap()
+        .remove("moneyAmount");
+    assert_eq!(unknown.1, nothing_recorded);
     assert_eq!(banking.bank.inquired(&request_id), 0);
     for refused in [malformed, missing] {
         assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{}", refused.1);

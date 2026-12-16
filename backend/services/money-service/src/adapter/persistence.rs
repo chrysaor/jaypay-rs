@@ -1,4 +1,5 @@
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
+use jaypay_top_up_review::RefundObserved;
 use outlast::deadline::DeadlineId;
 use outlast::events::{Appended, Expected, NewEvent, Stream, append};
 use outlast::outbox::Wake;
@@ -467,6 +468,24 @@ fn account_type(name: &str) -> Result<AccountType, StoreFailed> {
 
 impl Store for PgMoney {
     type Work = PgWork;
+
+    async fn admits_top_ups(&self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM top_up_admission")
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(failed)
+    }
+
+    async fn close_top_ups(&self, by: &str) -> Result<bool, StoreFailed> {
+        sqlx::query(
+            "UPDATE top_up_admission SET closed_at = now(), closed_by = $1 WHERE closed_at IS NULL",
+        )
+        .bind(by)
+        .execute(self.database.pool())
+        .await
+        .map(|closed| closed.rows_affected() == 1)
+        .map_err(failed)
+    }
 
     async fn begin(&self) -> Result<PgWork, StoreFailed> {
         let transaction = self.database.begin().await.map_err(failed)?;
@@ -1299,6 +1318,13 @@ impl Books for PgConnection {
         .try_into()
     }
 
+    async fn admits_top_ups_until_the_commit(&mut self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM top_up_admission FOR SHARE")
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
     async fn need_review(
         &mut self,
         request_id: &str,
@@ -1384,23 +1410,36 @@ impl Books for PgConnection {
     }
 
     async fn audit(&mut self, action: &ReviewAction) -> Result<(), StoreFailed> {
-        sqlx::query(
-            "INSERT INTO review_action \
-             (request_id, action, outcome, reason, staff, reason_code, reference, subject) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        kept(self, action, None).await
+    }
+
+    async fn audit_refund(
+        &mut self,
+        action: &ReviewAction,
+        observed: RefundObserved,
+    ) -> Result<(), StoreFailed> {
+        kept(self, action, Some(observed)).await
+    }
+
+    async fn refund_observed(
+        &mut self,
+        request_id: &str,
+    ) -> Result<Vec<RefundObserved>, StoreFailed> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT outcome, observed FROM review_action \
+             WHERE request_id = $1 AND action = 'ASK_AGAIN' ORDER BY action_id",
         )
-        .bind(&action.request_id)
-        .bind(action.action.name())
-        .bind(action.outcome)
-        .bind(&action.reason.note)
-        .bind(&action.reason.staff)
-        .bind(action.reason.code.name())
-        .bind(&action.reason.reference)
-        .bind(&action.subject)
-        .execute(&mut *self)
+        .bind(request_id)
+        .fetch_all(&mut *self)
         .await
         .map_err(failed)?;
-        Ok(())
+        Ok(rows
+            .into_iter()
+            .map(|(outcome, observed)| match observed {
+                Some(observed) => RefundObserved::kept(&observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&outcome),
+            })
+            .collect())
     }
 
     async fn settle_refund(
@@ -1805,4 +1844,29 @@ fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The money store failed");
     StoreFailed
+}
+
+async fn kept(
+    connection: &mut PgConnection,
+    action: &ReviewAction,
+    observed: Option<RefundObserved>,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO review_action \
+         (request_id, action, outcome, reason, staff, reason_code, reference, subject, observed) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(&action.request_id)
+    .bind(action.action.name())
+    .bind(action.outcome)
+    .bind(&action.reason.note)
+    .bind(&action.reason.staff)
+    .bind(action.reason.code.name())
+    .bind(&action.reason.reference)
+    .bind(&action.subject)
+    .bind(observed.map(RefundObserved::name))
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
