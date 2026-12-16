@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::{
     Money,
@@ -144,13 +143,101 @@ pub async fn takes_held_money(
         .map_err(|_| sqlx::Error::Protocol("the balance row of an account was not read".to_owned()))
 }
 
+const ADJUSTMENT_SUBJECT: &str = "money:adjustment:";
+
+pub fn adjustment_subject(request_id: &str) -> String {
+    format!("{ADJUSTMENT_SUBJECT}{request_id}")
+}
+
+fn adjustment_entry_key(request_id: &str) -> String {
+    format!("adjustment:{request_id}")
+}
+
+pub enum Stored {
+    Same(Adjusted),
+    Other,
+}
+
+pub async fn hold_the_request_id(
+    connection: &mut PgConnection,
+    request_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(adjustment_entry_key(request_id))
+        .execute(&mut *connection)
+        .await
+        .map(|_| ())
+}
+
+pub async fn stored_under(
+    connection: &mut PgConnection,
+    request_id: &str,
+    adjustment: &Adjustment,
+) -> Result<Option<Stored>, sqlx::Error> {
+    let key = adjustment_entry_key(request_id);
+    let Some((adjustment_id, amount, incident, proposed_by, approval_id)) =
+        sqlx::query_as::<_, (i64, i64, String, String, Option<i64>)>(
+            "SELECT adjustment_id, amount, incident, proposed_by, approval_id \
+             FROM ledger_adjustment WHERE entry_key = $1",
+        )
+        .bind(&key)
+        .fetch_optional(&mut *connection)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mut stored: Vec<AdjustmentLine> = sqlx::query_as::<_, (String, String, i64)>(
+        "SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1",
+    )
+    .bind(&key)
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .map(|(account_type, account_owner, amount)| AdjustmentLine {
+        account_type,
+        account_owner,
+        amount,
+    })
+    .collect();
+    let mut sent: Vec<AdjustmentLine> = adjustment
+        .lines
+        .iter()
+        .map(|line| AdjustmentLine {
+            account_owner: line.account_owner.trim().to_owned(),
+            ..line.clone()
+        })
+        .collect();
+    let order = |line: &AdjustmentLine| {
+        (
+            line.account_type.clone(),
+            line.account_owner.clone(),
+            line.amount,
+        )
+    };
+    stored.sort_by_key(order);
+    sent.sort_by_key(order);
+    if incident != adjustment.incident || stored != sent {
+        return Ok(Some(Stored::Other));
+    }
+    Ok(Some(Stored::Same(Adjusted {
+        adjustment_id,
+        entry_key: key,
+        amount,
+        incident,
+        proposed_by,
+        approval_id,
+        lines: stored,
+    })))
+}
+
 pub async fn adjust(
     connection: &mut PgConnection,
     adjustment: &Adjustment,
     by: &StaffReason,
     approval_id: Option<i64>,
+    request_id: &str,
 ) -> Result<Adjusted, sqlx::Error> {
-    let key = format!("adjustment:{}", Uuid::new_v4());
+    let key = adjustment_entry_key(request_id);
     adjust_under(
         connection,
         Command::adjustment,
@@ -642,11 +729,15 @@ impl AloneBook for PgAloneBook {
 
 impl MoneyCarry {
     async fn adjust_approved(&self, request: &ApprovalRequest) -> CarriedOut {
-        let Some(adjustment) = Adjustment::of(&request.detail) else {
+        let (Some(adjustment), Some(request_id)) = (
+            Adjustment::of(&request.detail),
+            request.subject.strip_prefix(ADJUSTMENT_SUBJECT),
+        ) else {
             return CarriedOut::Overtaken("ADJUSTMENT_UNREADABLE".to_owned());
         };
         let written = async {
             let mut transaction = self.pool.begin().await?;
+            hold_the_request_id(&mut transaction, request_id).await?;
             let earlier: Option<i64> = sqlx::query_scalar(
                 "SELECT adjustment_id FROM ledger_adjustment WHERE approval_id = $1",
             )
@@ -662,6 +753,7 @@ impl MoneyCarry {
                     &adjustment,
                     &request.requester(),
                     Some(request.id),
+                    request_id,
                 )
                 .await?;
             }

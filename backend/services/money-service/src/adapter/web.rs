@@ -1601,6 +1601,8 @@ struct ActingSent {
     currency: Sent<String>,
     #[serde(default, rename = "membershipId")]
     membership_id: Sent<String>,
+    #[serde(default, rename = "requestId")]
+    request_id: Sent<String>,
 }
 
 #[derive(Deserialize)]
@@ -2605,6 +2607,25 @@ async fn settle_direct_top_up(
     }
 }
 
+enum Written {
+    Recorded(approvals::Adjusted),
+    Stored(approvals::Stored),
+    Held,
+}
+
+fn stored_answer(path: &str, stored: approvals::Stored) -> Response {
+    match stored {
+        approvals::Stored::Same(adjusted) => (StatusCode::OK, Json(adjusted)).into_response(),
+        approvals::Stored::Other => answered::<()>(
+            path,
+            Err(Refused::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different adjustment.",
+            ))),
+        ),
+    }
+}
+
 async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let acting = match acting(&headers, &body) {
         Ok(acting) => acting,
@@ -2613,6 +2634,13 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     if acting.reason.reference.is_none() {
         return evidence_required();
     }
+    let request_id = match acting.sent.request_id.read() {
+        Ok(None) => Uuid::new_v4().to_string(),
+        sent => match request_id(sent.ok().flatten()) {
+            Ok(request_id) => request_id,
+            Err(rejection) => return Refused::Rejected(rejection).answer(uri.path()),
+        },
+    };
     let incident = acting.sent.incident.read().ok().flatten();
     let Some(adjustment) = acting
         .sent
@@ -2628,8 +2656,20 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
         ))
         .answer(uri.path());
     };
+    let earlier = async {
+        let mut connection = staff.money.store().pool().acquire().await?;
+        approvals::stored_under(&mut connection, &request_id, &adjustment).await
+    };
+    match earlier.await {
+        Ok(Some(stored)) => return stored_answer(uri.path(), stored),
+        Ok(None) => {}
+        Err(failure) => {
+            jaypay_common::database::noted(&failure);
+            return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path());
+        }
+    }
     let by = staff_reason_of(&acting.reason);
-    let subject = format!("money:adjustment:{}", Uuid::new_v4());
+    let subject = approvals::adjustment_subject(&request_id);
     let action = AloneAction {
         staff: &by.staff,
         amount: adjustment.amount,
@@ -2652,16 +2692,24 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     }
     let written = async {
         let mut transaction = staff.money.store().pool().begin().await?;
-        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
-            return Ok(None);
+        approvals::hold_the_request_id(&mut transaction, &request_id).await?;
+        if let Some(stored) =
+            approvals::stored_under(&mut transaction, &request_id, &adjustment).await?
+        {
+            return Ok(Written::Stored(stored));
         }
-        let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
+        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
+            return Ok(Written::Held);
+        }
+        let adjusted =
+            approvals::adjust(&mut transaction, &adjustment, &by, None, &request_id).await?;
         transaction.commit().await?;
-        Ok::<_, sqlx::Error>(Some(adjusted))
+        Ok::<_, sqlx::Error>(Written::Recorded(adjusted))
     };
     match written.await {
-        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
-        Ok(None) => answered::<()>(
+        Ok(Written::Recorded(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Written::Stored(stored)) => stored_answer(uri.path(), stored),
+        Ok(Written::Held) => answered::<()>(
             uri.path(),
             Err(Refused::Conflict(Rejection::new(
                 MERCHANT_MONEY_HELD,

@@ -562,3 +562,128 @@ async fn a_claim_the_bank_paid_anyway_stays_open_to_recover_and_a_claim_missing_
     let reconciled = money.reconciliation().await;
     assert_eq!(reconciled["bankClaimsDifference"], 30_000, "{reconciled}");
 }
+
+fn keyed(member: &str, amount: i64, request_id: &str) -> Value {
+    let mut body = moved(member, amount);
+    body["requestId"] = json!(request_id);
+    body
+}
+
+#[tokio::test]
+async fn an_adjustment_sent_again_under_its_request_id_answers_the_one_recorded() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(10_000).await;
+    let request_id = new_request_id();
+
+    let (status, first) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 500, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["entryKey"], format!("adjustment:{request_id}"));
+    let (status, again) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 500, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["adjustmentId"], first["adjustmentId"]);
+    assert_eq!(again["entryKey"], first["entryKey"]);
+    assert_eq!(adjustments(&money).await, 1);
+
+    let (status, other) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 400, &request_id),
+    )
+    .await;
+    assert_eq!(
+        (status, &other["error"]),
+        (StatusCode::CONFLICT, &json!("REQUEST_ID_REUSED")),
+        "{other}"
+    );
+    let (status, badly) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 500, "not a key"),
+    )
+    .await;
+    assert_eq!(
+        (status, &badly["error"]),
+        (StatusCode::BAD_REQUEST, &json!("INVALID_REQUEST_ID")),
+        "{badly}"
+    );
+    assert_eq!(adjustments(&money).await, 1);
+}
+
+#[tokio::test]
+async fn copies_of_an_adjustment_sent_at_once_under_one_request_id_record_it_once() {
+    let money = Arc::new(Money::start().await);
+    let member = money.member_with_balance(10_000).await;
+    let request_id = new_request_id();
+    let answers = concurrently(4, || {
+        let money = money.clone();
+        let body = keyed(&member, 500, &request_id);
+        async move { by(&money, KIM, "/ledger/adjustments", body).await }
+    })
+    .await;
+    let mut statuses: Vec<u16> = answers.iter().map(|(status, _)| status.as_u16()).collect();
+    statuses.sort();
+    assert_eq!(statuses, [200, 200, 200, 201], "{answers:?}");
+    let ids: std::collections::BTreeSet<String> = answers
+        .iter()
+        .map(|(_, answer)| answer["adjustmentId"].to_string())
+        .collect();
+    assert_eq!(ids.len(), 1, "{answers:?}");
+    assert_eq!(adjustments(&money).await, 1);
+}
+
+#[tokio::test]
+async fn an_adjustment_that_waits_for_approval_is_not_opened_again_and_once_approved_answers_under_its_request_id()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(10_000).await;
+    let request_id = new_request_id();
+
+    let (status, waiting) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 200_000, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{waiting}");
+    let (status, again) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 200_000, &request_id),
+    )
+    .await;
+    assert_eq!(
+        (status, &again["error"]),
+        (StatusCode::CONFLICT, &json!("APPROVAL_ALREADY_OPEN")),
+        "{again}"
+    );
+
+    let (status, approved) = decide(&money, LEE, &waiting["approvalId"], "approve").await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let (status, done) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 200_000, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["entryKey"], format!("adjustment:{request_id}"));
+    assert_eq!(done["approvalId"], waiting["approvalId"]);
+    assert_eq!(adjustments(&money).await, 1);
+}
