@@ -17,18 +17,22 @@ import {
   findOpenHolds,
   findOpenItems,
   findReconciliation,
+  ledgerAccounts,
   holdAccountTypes,
   openItemAccounts,
   recountAccountBalance,
   recountWalletReserved,
+  recordAdjustment,
   releaseHold,
   type EntryNotPosted,
   type Evidence,
   type HoldAccountType,
+  type LedgerAccount,
   type OpenHold,
   type OpenItemAccount,
   type Reconciliation,
 } from '../api/ledger'
+import { isApproval, waitingFor } from '../api/approval'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { Paged } from './Paged'
@@ -39,6 +43,7 @@ const views = {
   'not-posted': 'Entries not posted',
   'open-items': 'Open items',
   reconciliation: 'Reconciliation',
+  adjustment: 'Adjustment',
 } as const
 
 type View = keyof typeof views
@@ -663,6 +668,190 @@ function ReconciliationView() {
   )
 }
 
+type DraftLine = { key: number; accountType: LedgerAccount; accountOwner: string; amount: string }
+
+const fewestLines = 2
+const mostLines = 20
+
+function wholeOf(amount: string) {
+  const trimmed = amount.trim()
+  return /^-?[0-9]+$/.test(trimmed) ? Number(trimmed) : null
+}
+
+function ownedBy(accountType: LedgerAccount) {
+  return ledgerAccounts[accountType].owner
+}
+
+function AdjustmentForm() {
+  const queryClient = useQueryClient()
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
+  const [incident, setIncident] = useState('')
+  const [next, setNext] = useState(fewestLines + 1)
+  const [lines, setLines] = useState<DraftLine[]>([
+    { key: 1, accountType: 'MERCHANT_PAYABLES', accountOwner: '', amount: '' },
+    { key: 2, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' },
+  ])
+  const record = useMutation({
+    mutationFn: recordAdjustment,
+    onSuccess: () => {
+      evidence.clear()
+      void queryClient.invalidateQueries({ queryKey: ['ledger'] })
+    },
+  })
+  const change = (key: number, changed: Partial<DraftLine>) => {
+    setLines((current) => current.map((line) => (line.key === key ? { ...line, ...changed } : line)))
+  }
+  const amounts = lines.map((line) => wholeOf(line.amount))
+  const sum = amounts.reduce<number>((total, amount) => total + (amount ?? 0), 0)
+  const linesReady = lines.every(
+    (line, index) =>
+      amounts[index] !== null && amounts[index] !== 0 && (ownedBy(line.accountType) === null || line.accountOwner.trim() !== ''),
+  )
+  const ready = incident.trim() !== '' && linesReady && sum === 0 && evidence.given && evidence.referenced
+  return (
+    <form
+      className="card stack"
+      onSubmit={(event) => {
+        event.preventDefault()
+        record.mutate({
+          incident: incident.trim(),
+          lines: lines.map((line, index) => ({
+            accountType: line.accountType,
+            accountOwner: ownedBy(line.accountType) === null ? '' : line.accountOwner.trim(),
+            amount: amounts[index] ?? 0,
+          })),
+          ...evidence.taken(),
+        })
+      }}
+    >
+      <label>
+        Incident
+        <input
+          value={incident}
+          maxLength={200}
+          onChange={(event) => {
+            setIncident(event.target.value)
+          }}
+        />
+      </label>
+      <table>
+        <thead>
+          <tr>
+            <th>Line</th>
+            <th>Account</th>
+            <th>Owner</th>
+            <th>Amount, a debit positive</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((line, index) => {
+            const number = String(index + 1)
+            const owner = ownedBy(line.accountType)
+            return (
+              <tr key={line.key}>
+                <td>{number}</td>
+                <td>
+                  <select
+                    aria-label={`Account of line ${number}`}
+                    value={line.accountType}
+                    onChange={(event) => {
+                      change(line.key, { accountType: event.target.value as LedgerAccount })
+                    }}
+                  >
+                    {Object.entries(ledgerAccounts).map(([code, account]) => (
+                      <option key={code} value={code}>
+                        {account.label}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    aria-label={`Owner of line ${number}`}
+                    placeholder={owner ?? 'No owner'}
+                    disabled={owner === null}
+                    value={owner === null ? '' : line.accountOwner}
+                    maxLength={200}
+                    onChange={(event) => {
+                      change(line.key, { accountOwner: event.target.value })
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`Amount of line ${number}`}
+                    inputMode="numeric"
+                    value={line.amount}
+                    onChange={(event) => {
+                      change(line.key, { amount: event.target.value })
+                    }}
+                  />
+                </td>
+                <td>
+                  {lines.length > fewestLines ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLines((current) => current.filter((kept) => kept.key !== line.key))
+                      }}
+                    >
+                      Remove line {number}
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+      <div className="toolbar">
+        <button
+          type="button"
+          disabled={lines.length >= mostLines}
+          onClick={() => {
+            setLines((current) => [...current, { key: next, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' }])
+            setNext(next + 1)
+          }}
+        >
+          Add a line
+        </button>
+      </div>
+      {sum === 0 ? null : <p className="summary">The lines add up to {formatWon(sum)} and must add up to 0.</p>}
+      <EvidenceFields subject="the adjustment" codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
+      <div className="toolbar">
+        <button className="primary" disabled={record.isPending || !ready}>
+          Record the adjustment
+        </button>
+      </div>
+      <Sending pending={record.isPending} />
+      {record.data ? (
+        <Done>
+          {isApproval(record.data)
+            ? waitingFor(record.data)
+            : `Adjustment ${String(record.data.adjustmentId)} is recorded as the entry ${record.data.entryKey}.`}
+        </Done>
+      ) : null}
+      <ErrorNotice error={record.error} />
+    </form>
+  )
+}
+
+function AdjustmentView() {
+  const { editMembers: acts } = useAccess()
+  return (
+    <section>
+      <h2>Adjustment</h2>
+      <p className="summary">
+        An adjustment corrects the ledger with an entry of its own: lines that add up to 0, a debit positive, under an
+        incident, with the reason and the evidence. Above the limit a second person approves it before it is recorded,
+        and one that would take what an open hold sets aside of what a merchant is owed is refused.
+      </p>
+      {acts ? <AdjustmentForm /> : <p className="empty">Only an operator or an admin records an adjustment.</p>}
+    </section>
+  )
+}
+
 export function Ledger() {
   const [params, setParams] = useSearchParams()
   const view = viewOf(params.get('view'))
@@ -687,6 +876,7 @@ export function Ledger() {
       {view === 'not-posted' ? <NotPosted /> : null}
       {view === 'open-items' ? <OpenItems /> : null}
       {view === 'reconciliation' ? <ReconciliationView /> : null}
+      {view === 'adjustment' ? <AdjustmentView /> : null}
     </>
   )
 }

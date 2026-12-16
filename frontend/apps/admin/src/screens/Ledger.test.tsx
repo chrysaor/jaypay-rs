@@ -273,6 +273,106 @@ describe('the ledger', () => {
     })
   })
 
+  test('an operator records an adjustment of lines that add up to 0, with the incident, the reason and the evidence', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      'POST /api/money/ledger/adjustments': {
+        status: 201,
+        body: {
+          adjustmentId: 4,
+          amount: 3000,
+          approvalId: 0,
+          entryKey: 'adjustment:4',
+          incident: 'INC-31',
+          lines: [],
+          proposedBy: 'operator',
+        },
+      },
+    })
+    const user = renderApp('/ledger?view=adjustment')
+
+    await user.type(await screen.findByLabelText('Incident'), 'INC-31')
+    await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Merchant payables')
+    await user.type(screen.getByLabelText('Owner of line 1'), '71')
+    await user.type(screen.getByLabelText('Amount of line 1'), '3000')
+    await user.selectOptions(screen.getByLabelText('Account of line 2'), 'Adjustments')
+    expect(screen.getByLabelText('Owner of line 2')).toBeDisabled()
+    await user.type(screen.getByLabelText('Amount of line 2'), '-2000')
+    await user.type(screen.getByLabelText('Reason for the adjustment'), 'The fee of payout 9 was taken twice')
+    await user.type(screen.getByLabelText('Evidence for the adjustment'), 'INC-31')
+
+    expect(screen.getByText('The lines add up to ₩1,000 and must add up to 0.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+
+    await user.clear(screen.getByLabelText('Amount of line 2'))
+    await user.type(screen.getByLabelText('Amount of line 2'), '-3000')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 4 is recorded as the entry adjustment:4.')
+    const sent = requests.find((request) => request.url.endsWith('/ledger/adjustments'))
+    expect(jsonBody(sent)).toEqual({
+      incident: 'INC-31',
+      lines: [
+        { accountType: 'MERCHANT_PAYABLES', accountOwner: '71', amount: 3000 },
+        { accountType: 'ADJUSTMENTS', accountOwner: '', amount: -3000 },
+      ],
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The fee of payout 9 was taken twice',
+      reference: 'INC-31',
+    })
+  })
+
+  test('an adjustment above the limit waits for a second person, and a third line can be added and taken away', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      'POST /api/money/ledger/adjustments': {
+        status: 202,
+        body: {
+          approvalId: 12,
+          action: 'LEDGER_ADJUSTMENT',
+          subject: 'money:adjustment:x',
+          amount: 5000000,
+          needed: 'SECOND_PERSON',
+          why: 'AMOUNT',
+          requestedBy: 'operator',
+          reasonCode: 'SYSTEM_FAULT',
+          reason: 'r',
+          reference: 'INC-32',
+          status: 'WAITING',
+          outcome: null,
+          requestedAt: '2026-12-17T00:00:00.000Z',
+          decisions: [],
+        },
+      },
+    })
+    const user = renderApp('/ledger?view=adjustment')
+
+    await user.click(await screen.findByRole('button', { name: 'Add a line' }))
+    expect(screen.getByLabelText('Amount of line 3')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove line 3' }))
+    expect(screen.queryByLabelText('Amount of line 3')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove line 2' })).not.toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Incident'), 'INC-32')
+    await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Bank')
+    await user.type(screen.getByLabelText('Amount of line 1'), '5000000')
+    await user.selectOptions(screen.getByLabelText('Account of line 2'), 'Adjustments')
+    await user.type(screen.getByLabelText('Amount of line 2'), '-5000000')
+    await user.type(screen.getByLabelText('Reason for the adjustment'), 'r')
+    await user.type(screen.getByLabelText('Evidence for the adjustment'), 'INC-32')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The action waits for approval 12')
+  })
+
+  test('a viewer reads what an adjustment is and cannot record one', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER') })
+    renderApp('/ledger?view=adjustment')
+
+    expect(await screen.findByText('Only an operator or an admin records an adjustment.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Record the adjustment' })).not.toBeInTheDocument()
+  })
+
   test('the menu leads to the ledger', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), [holdsRoute]: { body: { holds: [], more: false } } })
     const user = renderApp('/account')

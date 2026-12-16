@@ -1,5 +1,6 @@
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
+import { approvalSchema } from './approval'
 import type { ReasonCode } from './remittanceReview'
 
 export type Evidence = { reasonCode: ReasonCode; reason: string; reference: string }
@@ -171,4 +172,34 @@ export function recountAccountBalance({
     z.object({ accountOwner: z.string(), bookedAfter: z.number(), reservedAfter: z.number() }),
     postJson({ accountType, accountOwner, currency, ...evidenceOf(evidence) }),
   )
+}
+
+export const ledgerAccounts = {
+  WALLET: { label: 'Wallet', owner: 'Member number' },
+  MERCHANT_PAYABLES: { label: 'Merchant payables', owner: 'Merchant number' },
+  MERCHANT_RECEIVABLES: { label: 'Merchant receivables', owner: 'Merchant number' },
+  FEE_REVENUE: { label: 'Fee revenue', owner: null },
+  BANK: { label: 'Bank', owner: null },
+  DIRECT_TOP_UP_CLEARING: { label: 'Direct top-ups not yet seen at the bank', owner: 'Entry key' },
+  BANK_TRANSFER_CLEARING: { label: 'Bank transfers on their way', owner: 'Entry key' },
+  RECHARGE_SUSPENSE: { label: 'Top-ups in suspense', owner: 'Request id' },
+  PAID_AHEAD_OF_BANK: { label: 'Paid ahead of the bank', owner: 'Request id' },
+  ADJUSTMENTS: { label: 'Adjustments', owner: null },
+} as const
+
+export type LedgerAccount = keyof typeof ledgerAccounts
+
+export type AdjustmentLine = { accountType: LedgerAccount; accountOwner: string; amount: number }
+
+const adjustedSchema = z.union([
+  z.object({ adjustmentId: z.number(), entryKey: z.string(), amount: z.number() }),
+  approvalSchema,
+])
+
+export function recordAdjustment({
+  incident,
+  lines,
+  ...evidence
+}: Evidence & { incident: string; lines: AdjustmentLine[] }) {
+  return call('money', '/ledger/adjustments', adjustedSchema, postJson({ incident, lines, ...evidence }))
 }
