@@ -490,6 +490,9 @@ impl Money {
             )
             .unwrap(),
         );
+        if !settings.starts_top_ups {
+            money.close_top_ups_for_good("money-service").await.unwrap();
+        }
         let reconciliations = Arc::new(money_service::reconciliations(
             &database,
             &settings,

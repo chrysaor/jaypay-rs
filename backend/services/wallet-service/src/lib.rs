@@ -3,6 +3,8 @@ pub mod adapter;
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
     config,
     consumer::{Consumer, Subscription},
     database::Database,
@@ -22,12 +24,15 @@ use tokio::time::sleep;
 
 use crate::adapter::{
     banking::BankingService,
+    comparison::{ComparisonGauges, Handover},
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
     membership::MembershipService,
     money::MoneyService,
     old_top_ups::OldTopUps,
+    reviews::{ReviewCarry, ReviewGauges, Reviews},
+    staff_routes::{ReviewApprovals, Staff},
     top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
     web::{self, TopUps},
 };
@@ -42,6 +47,10 @@ pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const COPY_OLD_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
+pub const COMPARE_THE_HANDOVER_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const CONFIRM_A_DIFFERENCE_AFTER: Duration = Duration::from_secs(5);
+pub const LOOK_FOR_UNOWNED_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
+pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -53,6 +62,10 @@ pub struct Settings {
     pub deadline_attempts: u32,
     pub top_ups_open: bool,
     pub copy_old_top_ups_every: Duration,
+    pub approval: Tiers,
+    pub approval_waits_at_most: Duration,
+    pub compare_the_handover_every: Duration,
+    pub confirm_a_difference_after: Duration,
 }
 
 impl Settings {
@@ -66,6 +79,13 @@ impl Settings {
             deadline_attempts: DEADLINE_ATTEMPTS,
             top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
             copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
+            compare_the_handover_every: COMPARE_THE_HANDOVER_EVERY,
+            confirm_a_difference_after: CONFIRM_A_DIFFERENCE_AFTER,
+            approval: config::approval_tiers()?,
+            approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
+                "APPROVAL_WAITS_AT_MOST_SECONDS",
+                APPROVAL_WAITS_AT_MOST_SECONDS,
+            )?)),
         })
     }
 }
@@ -165,7 +185,60 @@ pub fn running(
     workers.start("copy-old-top-ups", RESTART_AFTER, move || {
         old.clone().copy_every(every)
     });
-    serving(metrics, database, settings, flow, Some(wake))
+    let staff = staff(database.pool().clone(), settings, &metrics)?;
+    let (gauges, watched) = (ReviewGauges::new(&metrics), database.pool().clone());
+    workers.start("watch-top-up-reviews", RESTART_AFTER, move || {
+        watch_top_up_reviews_every(watched.clone(), gauges.clone(), WATCH_EVERY)
+    });
+    let reviews = staff.reviews.clone();
+    workers.start("look-for-unowned-top-ups", RESTART_AFTER, move || {
+        look_for_unowned_top_ups_every(reviews.clone(), LOOK_FOR_UNOWNED_TOP_UPS_EVERY)
+    });
+    let (handover, compared) = (staff.handover.clone(), ComparisonGauges::new(&metrics));
+    let every = settings.compare_the_handover_every;
+    workers.start("compare-the-handover", RESTART_AFTER, move || {
+        handover.clone().compare_every(every, compared.clone())
+    });
+    let approvals = staff.approvals.clone();
+    workers.start("approvals", RESTART_AFTER, move || {
+        approvals_every(approvals.clone(), SWEEP_EVERY)
+    });
+    served(metrics, database, settings, flow, Some(wake), staff)
+}
+
+pub fn staff(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: &Metrics,
+) -> Result<Staff, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), settings.request_timeout)?;
+    let reviews = Arc::new(Reviews::new(
+        pool.clone(),
+        Ledger::new(client.clone(), settings.money.clone()),
+        BankingService::new(client.clone(), settings.banking.clone()),
+        MoneyService::new(client.clone(), settings.money.clone()),
+    ));
+    let handed_over = pool.clone();
+    let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {
+        book: ApprovalBook::new(pool),
+        carry: Arc::new(ReviewCarry {
+            reviews: reviews.clone(),
+        }),
+        gauges: ApprovalGauges::new(metrics),
+        waits_at_most: settings.approval_waits_at_most,
+    });
+    Ok(Staff {
+        reviews,
+        approvals,
+        tiers: settings.approval,
+        alone: HttpAloneBook::new(client.clone(), settings.money.clone()),
+        handover: Handover::new(
+            handed_over,
+            Ledger::new(client.clone(), settings.money.clone()),
+            MoneyService::new(client, settings.money.clone()),
+            settings.confirm_a_difference_after,
+        ),
+    })
 }
 
 pub fn old_top_ups(
@@ -186,6 +259,18 @@ pub fn serving(
     settings: &Settings,
     flow: FlowEvents,
     steps: Option<Wake>,
+) -> Result<App, reqwest::Error> {
+    let staff = staff(database.pool().clone(), settings, &metrics)?;
+    served(metrics, database, settings, flow, steps, staff)
+}
+
+fn served(
+    metrics: Metrics,
+    database: Database,
+    settings: &Settings,
+    flow: FlowEvents,
+    steps: Option<Wake>,
+    staff: Staff,
 ) -> Result<App, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics.clone(), settings.request_timeout)?;
     let parked = web::parked(
@@ -209,7 +294,13 @@ pub fn serving(
         ),
     };
     Ok(App::with_database(
-        web::routes(Arc::new(top_ups)).merge(parked),
+        web::routes(Arc::new(top_ups))
+            .merge(parked)
+            .merge(jaypay_common::approval_book::routes(
+                "/wallet",
+                staff.approvals.clone(),
+            ))
+            .merge(web::staff(Arc::new(staff))),
         metrics,
         database,
     ))
@@ -255,6 +346,36 @@ pub async fn watch_what_gave_up_every(pool: PgPool, gauges: OutlastGauges, every
             tracing::warn!(error = %failure, "Could not read the steps and deadlines of the top-ups that wait or gave up");
         }
         tokio::time::sleep(every).await;
+    }
+}
+
+pub async fn watch_top_up_reviews_every(pool: PgPool, gauges: ReviewGauges, every: Duration) {
+    loop {
+        if let Err(failure) = gauges.read(&pool).await {
+            tracing::warn!(error = %failure, "Could not count the top-ups that wait for a person");
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn look_for_unowned_top_ups_every(reviews: Arc<Reviews>, every: Duration) {
+    loop {
+        if let Err(refused) = reviews.look_for_owners().await {
+            tracing::warn!(
+                ?refused,
+                "Could not look for top-ups the ledger refused whose charge moved money"
+            );
+        }
+        sleep(every).await;
+    }
+}
+
+async fn approvals_every(approvals: Arc<ReviewApprovals>, every: Duration) {
+    loop {
+        if let Err(error) = approvals.sweep().await {
+            tracing::warn!(%error, "Could not sweep the actions of staff that wait for approval");
+        }
+        sleep(every).await;
     }
 }
 

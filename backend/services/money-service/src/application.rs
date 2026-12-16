@@ -1,3 +1,7 @@
+use jaypay_top_up_review::{
+    Approval, ChargeEvidence, Entered, Facts, OnTheLedger, Owner, Pending, RefundObserved,
+    RefundSafety, Refusal, decide, refund_safety,
+};
 use std::{
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -13,11 +17,12 @@ use crate::domain::{
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding, KeptRun, LateDeadline,
     LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp, PaidTwice,
-    Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind,
-    RunOutcome, RunReason, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet,
-    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp,
+    OpenedTopUp, PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage,
+    SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -207,11 +212,14 @@ pub trait Accounts: Send + Sync {
 
 pub trait Refunds: Send + Sync {
     fn ask_refund(&self, request_id: &str) -> impl Future<Output = RefundAsked> + Send;
+
+    fn charge_of(&self, request_id: &str) -> impl Future<Output = ChargeEvidence> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewFailed {
     NotInReview,
+    Refused(Refusal),
     StoreFailed,
     NotPosted(NotPosted),
 }
@@ -349,6 +357,10 @@ pub trait Store: Send + Sync {
         request_id: &str,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
+    fn admits_top_ups(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn close_top_ups(&self, by: &str) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn command(
         &self,
         scope: Scope,
@@ -372,6 +384,21 @@ pub trait Store: Send + Sync {
         asked: &OldTopUpsAsked,
         shown: i64,
     ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
+
+    fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
+
+    fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> impl Future<Output = Result<Vec<OpenedTopUp>, StoreFailed>> + Send;
+
+    fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<ReviewEvidence>, StoreFailed>> + Send;
 
     fn request_id_taken(
         &self,
@@ -531,6 +558,10 @@ pub trait Books: Send {
         posting: Posting<'_>,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn admits_top_ups_until_the_commit(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn need_review(
         &mut self,
         request_id: &str,
@@ -553,6 +584,17 @@ pub trait Books: Send {
         &mut self,
         action: &ReviewAction,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn audit_refund(
+        &mut self,
+        action: &ReviewAction,
+        observed: RefundObserved,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn refund_observed(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Vec<RefundObserved>, StoreFailed>> + Send;
 
     fn find_entry(
         &mut self,
@@ -630,7 +672,29 @@ pub struct MoneyService<S, M, A, F> {
     members: M,
     accounts: A,
     steps: F,
-    starts_top_ups: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopUpDrain {
+    pub running: i64,
+    pub in_review: i64,
+    pub messages: i64,
+    pub deadlines: i64,
+    pub approvals: i64,
+    pub starts_top_ups: bool,
+}
+
+impl TopUpDrain {
+    pub fn drained(self) -> bool {
+        !self.starts_top_ups
+            && [
+                self.running,
+                self.in_review,
+                self.messages,
+                self.deadlines,
+                self.approvals,
+            ] == [0; 5]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -653,17 +717,21 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             members,
             accounts,
             steps,
-            starts_top_ups: true,
         }
     }
 
-    pub fn starts_top_ups(&self) -> bool {
-        self.starts_top_ups
+    pub async fn starts_top_ups(&self) -> Result<bool, StoreFailed> {
+        self.store.admits_top_ups().await
     }
 
-    pub fn starting_top_ups(mut self, starts: bool) -> Self {
-        self.starts_top_ups = starts;
-        self
+    pub async fn close_top_ups_for_good(&self, by: &str) -> Result<(), StoreFailed> {
+        if self.store.close_top_ups(by).await? {
+            warn!(
+                by,
+                "money-service starts no top-up from now on, and nothing opens it again"
+            );
+        }
+        Ok(())
     }
 
     pub async fn recharge(
@@ -685,21 +753,28 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 Err(ChangeFailed::RequestIdReused)
             };
         }
-        if !self.starts_top_ups {
+        let moved = || {
             info!(
                 request_id,
                 membership_id,
                 "A new top-up was refused, because wallet-service starts the top-ups now"
             );
-            return Err(ChangeFailed::TopUpsMoved);
+            ChangeFailed::TopUpsMoved
+        };
+        if !self.store.admits_top_ups().await? {
+            return Err(moved());
         }
         let account = self.accounts.registered_account(membership_id).await?;
         let mut work = self.store.begin().await?;
+        let admitted = work.books().admits_top_ups_until_the_commit().await?;
         if let Some(earlier) = self
             .earlier(work.books(), &pending, None, Repeatable::Recharge)
             .await?
         {
             return Ok(earlier);
+        }
+        if !admitted {
+            return Err(moved());
         }
         let Some(account) = account else {
             let failed = work
@@ -1113,6 +1188,22 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         shown: i64,
     ) -> Result<Vec<OldTopUp>, StoreFailed> {
         self.store.old_top_ups(asked, shown).await
+    }
+
+    pub async fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> Result<Vec<OpenedTopUp>, StoreFailed> {
+        self.store
+            .top_ups_opened_by(caller, after, only, shown)
+            .await
+    }
+
+    pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
+        self.store.top_up_drain().await
     }
 
     pub async fn request_id_taken(
@@ -1552,6 +1643,20 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(change)
     }
 
+    pub async fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<(ReviewEvidence, RefundSafety)>, StoreFailed> {
+        Ok(self
+            .store
+            .review_evidence(request_id)
+            .await?
+            .map(|evidence| {
+                let safety = refund_safety_of(evidence.change.status, &evidence.actions);
+                (evidence, safety)
+            }))
+    }
+
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         self.store.reviews(None, None).await
     }
@@ -1595,34 +1700,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         limit: i64,
     ) -> Result<(Vec<SetAsideMessage>, i64), StoreFailed> {
         self.store.set_aside_messages(after, limit).await
-    }
-
-    pub async fn resolve_review(
-        &self,
-        request_id: &str,
-        resolution: Resolution,
-        reason: &Reason,
-        approval: Option<i64>,
-    ) -> Result<(), ReviewFailed> {
-        let mut work = self.store.begin().await?;
-        let change = reviewed(work.books(), request_id).await?;
-        settle_review(&mut work, &change, resolution).await?;
-        if let Some(approval_id) = approval {
-            work.books()
-                .approval_carried_out(approval_id, resolution.name())
-                .await?;
-        }
-        work.books()
-            .audit(&ReviewAction {
-                request_id: request_id.to_owned(),
-                action: ReviewActionKind::Resolve,
-                outcome: resolution.name(),
-                reason: reason.clone(),
-                subject: None,
-            })
-            .await?;
-        work.commit().await?;
-        Ok(())
     }
 
     pub async fn run_deadline_again(
@@ -1851,6 +1928,66 @@ async fn reviewed<B: Books>(books: &mut B, request_id: &str) -> Result<WalletCha
     }
 }
 
+pub fn refund_safety_of(status: ChangeStatus, actions: &[ReviewActionKept]) -> RefundSafety {
+    let entered = match status {
+        ChangeStatus::ChargeRefusedButMoved => Entered::ChargeRefusedButMoved,
+        _ => Entered::RefundUnconfirmed,
+    };
+    refund_safety(
+        entered,
+        actions
+            .iter()
+            .filter(|kept| kept.action == "ASK_AGAIN")
+            .map(|kept| match &kept.observed {
+                Some(observed) => RefundObserved::kept(observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&kept.outcome),
+            }),
+    )
+}
+
+async fn refund_safety_in<B: Books>(
+    books: &mut B,
+    change: &WalletChange,
+) -> Result<RefundSafety, StoreFailed> {
+    let entered = match change.status {
+        ChangeStatus::ChargeRefusedButMoved => Entered::ChargeRefusedButMoved,
+        _ => Entered::RefundUnconfirmed,
+    };
+    Ok(refund_safety(
+        entered,
+        books.refund_observed(&change.request_id).await?,
+    ))
+}
+
+async fn facts_of<B: Books>(
+    books: &mut B,
+    change: &WalletChange,
+    charge: ChargeEvidence,
+    approval: Option<i64>,
+) -> Result<Facts, StoreFailed> {
+    Ok(Facts {
+        amount: change.amount,
+        owner: match books.opened_by(&change.request_id).await? {
+            None => Owner::Here,
+            Some(_) => Owner::Elsewhere,
+        },
+        review: jaypay_top_up_review::Review::Open,
+        pending: Pending::Nothing,
+        approval: match approval {
+            Some(_) => Approval::Given,
+            None => Approval::NotNeeded,
+        },
+        refund: refund_safety_in(books, change).await?,
+        charge,
+        ledger: match Held::of(change.status) {
+            Some(_) => OnTheLedger::Held {
+                amount: change.amount,
+            },
+            None => OnTheLedger::Unknown,
+        },
+    })
+}
+
 async fn settle_review<W: Work>(
     work: &mut W,
     change: &WalletChange,
@@ -1883,32 +2020,124 @@ async fn settle_review<W: Work>(
 impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedRequests>
     MoneyService<S, M, A, F>
 {
+    pub async fn resolve_review(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+        reason: &Reason,
+        approval: Option<i64>,
+    ) -> Result<(), ReviewFailed> {
+        let charge = match resolution {
+            Resolution::Charged => self.accounts.charge_of(request_id).await,
+            Resolution::Refunded => ChargeEvidence::Unknown,
+        };
+        let mut work = self.store.begin().await?;
+        let change = reviewed(work.books(), request_id).await?;
+        let facts = facts_of(work.books(), &change, charge, approval).await?;
+        if let Err(refusal) = decide(resolution.asked(), &facts) {
+            warn!(
+                request_id,
+                resolution = resolution.name(),
+                refusal = refusal.name(),
+                refund = facts.refund.name(),
+                "A review was not resolved, because what is known about the bank does not allow it"
+            );
+            return Err(ReviewFailed::Refused(refusal));
+        }
+        settle_review(&mut work, &change, resolution).await?;
+        if let Some(approval_id) = approval {
+            work.books()
+                .approval_carried_out(approval_id, resolution.name())
+                .await?;
+        }
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.to_owned(),
+                action: ReviewActionKind::Resolve,
+                outcome: resolution.name(),
+                reason: reason.clone(),
+                subject: None,
+            })
+            .await?;
+        work.commit().await?;
+        Ok(())
+    }
+
+    pub async fn may_resolve(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+    ) -> Result<WalletChange, ReviewFailed> {
+        let charge = match resolution {
+            Resolution::Charged => self.accounts.charge_of(request_id).await,
+            Resolution::Refunded => ChargeEvidence::Unknown,
+        };
+        let mut work = self.store.begin().await?;
+        let change = reviewed(work.books(), request_id).await?;
+        let facts = facts_of(work.books(), &change, charge, None).await?;
+        decide(resolution.asked(), &facts).map_err(ReviewFailed::Refused)?;
+        Ok(change)
+    }
+
     pub async fn ask_again(
         &self,
         request_id: &str,
         reason: &Reason,
     ) -> Result<RefundAsked, ReviewFailed> {
+        let asking = |outcome: &'static str| ReviewAction {
+            request_id: request_id.to_owned(),
+            action: ReviewActionKind::AskAgain,
+            outcome,
+            reason: reason.clone(),
+            subject: None,
+        };
         {
             let mut work = self.store.begin().await?;
-            reviewed(work.books(), request_id).await?;
+            let change = reviewed(work.books(), request_id).await?;
+            if work.books().opened_by(request_id).await?.is_some() {
+                return Err(ReviewFailed::Refused(Refusal::NotOwnedHere));
+            }
+            if refund_safety_in(work.books(), &change).await? == RefundSafety::Conflict {
+                return Err(ReviewFailed::Refused(Refusal::EvidenceConflicts));
+            }
+            work.books()
+                .audit_refund(
+                    &asking(RefundObserved::Requested.name()),
+                    RefundObserved::Requested,
+                )
+                .await?;
+            work.commit().await?;
         }
         let asked = self.accounts.ask_refund(request_id).await;
         let mut work = self.store.begin().await?;
-        let change = reviewed(work.books(), request_id).await?;
-        if asked == RefundAsked::Finished {
-            settle_review(&mut work, &change, Resolution::Refunded).await?;
-        } else {
-            work.books().note_review(request_id, asked.error()).await?;
-        }
+        let change = work.books().find_for_update(request_id).await?;
         work.books()
-            .audit(&ReviewAction {
-                request_id: request_id.to_owned(),
-                action: ReviewActionKind::AskAgain,
-                outcome: asked.name(),
-                reason: reason.clone(),
-                subject: None,
-            })
+            .audit_refund(&asking(asked.name()), asked.observed())
             .await?;
+        match change {
+            Some(change) if work.books().in_review(request_id).await? => {
+                match refund_safety_in(work.books(), &change).await? {
+                    RefundSafety::RollbackCompleted => {
+                        settle_review(&mut work, &change, Resolution::Refunded).await?;
+                    }
+                    RefundSafety::Conflict => {
+                        error!(
+                            request_id,
+                            "The bank said that the refund of a top-up in review finished and that it was refused, so nobody resolves it until a person has looked"
+                        );
+                        work.books()
+                            .note_review(request_id, crate::domain::REFUND_EVIDENCE_CONFLICTS)
+                            .await?;
+                    }
+                    _ => work.books().note_review(request_id, asked.error()).await?,
+                }
+            }
+            _ => warn!(
+                request_id,
+                outcome = asked.name(),
+                "The bank answered about the refund of a top-up that is no longer in review, so the answer was kept and nothing else changed"
+            ),
+        }
         work.commit().await?;
         Ok(asked)
     }
@@ -1952,9 +2181,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             if books.opened_by(request_id).await?.as_deref() != Some(caller) {
                 return Ok(WalletStep::OpenedElsewhere);
             }
-            if command.step.settles_a_hold() && books.in_review(request_id).await? {
-                return Ok(WalletStep::InReview);
-            }
         } else if !command.step.may_open_the_top_up() {
             return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
         } else if books.claim(&command.pending()).await?.is_none() {
@@ -1962,12 +2188,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
             return Ok(WalletStep::OpenedElsewhere);
         }
-        let answer = match command.step {
-            TopUpStep::Hold(Held::RefusedCharge) => {
-                need_review(books, command, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED).await?
-            }
-            _ => carry_top_up(books, command).await?,
-        };
+        let answer = carry_top_up(books, command).await?;
         if books.run_by_the_saga(request_id).await? {
             return Ok(WalletStep::OpenedElsewhere);
         }
@@ -1998,7 +2219,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 pub enum WalletStep {
     Answered(TopUpAnswer),
     OpenedElsewhere,
-    InReview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2016,10 +2236,6 @@ impl TopUpStep {
             self,
             Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
-    }
-
-    fn settles_a_hold(self) -> bool {
-        matches!(self, Self::CreditHeld(_) | Self::Release(_))
     }
 }
 

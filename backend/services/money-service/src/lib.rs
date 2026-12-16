@@ -226,6 +226,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.clone(),
         Some(steps.wake()),
     )?);
+    if !settings.starts_top_ups {
+        money
+            .close_top_ups_for_good(NAME)
+            .await
+            .map_err(|_| "the store failed to close the top-ups of money-service for good")?;
+    }
     workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
         let steps = steps.clone();
         async move { steps.run(pending()).await }
@@ -337,8 +343,7 @@ pub fn money(
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
-    )
-    .starting_top_ups(settings.starts_top_ups))
+    ))
 }
 
 pub fn bank_balances(

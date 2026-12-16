@@ -12,6 +12,7 @@ banking-service = { path = "services/banking-service" }
 outlast = { version = "0.6.0", default-features = false }
 jaypay-common = { path = "libs/common" }
 jaypay-id = { path = "libs/id" }
+jaypay-top-up-review = { path = "libs/top-up-review" }
 money-service = { path = "services/money-service" }
 payment-service = { path = "services/payment-service" }
 remittance-service = { path = "services/remittance-service" }

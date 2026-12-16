@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use jaypay_top_up_review::RefundObserved;
 use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -1492,6 +1493,46 @@ pub struct Review {
     pub deadline_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedTopUp {
+    pub change: WalletChange,
+    pub credited: i64,
+    pub held: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewEvidence {
+    pub change: WalletChange,
+    pub review_needed_at: Option<SystemTime>,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+    pub opened_by: Option<String>,
+    pub actions: Vec<ReviewActionKept>,
+    pub entries: Vec<(String, SystemTime)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewActionKept {
+    pub action: String,
+    pub outcome: String,
+    pub observed: Option<String>,
+    pub staff: String,
+    pub reason_code: Option<String>,
+    pub reference: Option<String>,
+    pub reason: String,
+    pub acted_at: SystemTime,
+}
+
+impl ReviewEvidence {
+    pub fn in_review(&self) -> bool {
+        self.review_needed_at.is_some()
+            && matches!(
+                self.change.status,
+                ChangeStatus::RollbackUnconfirmed | ChangeStatus::ChargeRefusedButMoved
+            )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewState {
     RollbackUnconfirmed,
@@ -1685,6 +1726,13 @@ impl Resolution {
         }
     }
 
+    pub fn asked(self) -> jaypay_top_up_review::Resolution {
+        match self {
+            Self::Refunded => jaypay_top_up_review::Resolution::Refunded,
+            Self::Charged => jaypay_top_up_review::Resolution::Charged,
+        }
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         [Self::Refunded, Self::Charged]
             .into_iter()
@@ -1700,6 +1748,9 @@ pub enum RefundAsked {
     NotAnswered,
 }
 
+pub const REFUND_EVIDENCE_CONFLICTS: &str =
+    "The bank said that the refund finished and that it was refused";
+
 impl RefundAsked {
     pub fn name(self) -> &'static str {
         match self {
@@ -1707,6 +1758,15 @@ impl RefundAsked {
             Self::Unconfirmed => "UNCONFIRMED",
             Self::Refused => "REFUSED",
             Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+
+    pub fn observed(self) -> RefundObserved {
+        match self {
+            Self::Finished => RefundObserved::Finished,
+            Self::Unconfirmed => RefundObserved::Unconfirmed,
+            Self::Refused => RefundObserved::Refused,
+            Self::NotAnswered => RefundObserved::NotAnswered,
         }
     }
 

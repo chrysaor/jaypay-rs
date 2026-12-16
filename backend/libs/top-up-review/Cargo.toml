@@ -1,0 +1,9 @@
+[package]
+name = "jaypay-top-up-review"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

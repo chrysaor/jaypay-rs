@@ -217,6 +217,71 @@ groups:
         expr: max by (namespace) (jaypay_recharges_needing_review) > 0
         annotations:
           summary: '{{ $value }} top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved'
+      - alert: RechargeRefundEvidenceConflicts
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_recharge_refund_evidence_conflicts) > 0
+        annotations:
+          summary: '{{ $value }} top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept'
+      - alert: WalletTopUpWaitsForAPerson
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_waiting_for_a_person) > 0
+        annotations:
+          summary: '{{ $value }} top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them'
+      - alert: WalletTopUpRefundEvidenceConflicts
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_up_refund_evidence_conflicts) > 0
+        annotations:
+          summary: '{{ $value }} top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept'
+      - alert: WalletTopUpMovedWithoutAnOwner
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_moved_without_an_owner) > 0
+        annotations:
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
+      - alert: HandoverTopUpsDiffer
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_handover_differences) > 0
+        annotations:
+          summary: The newest comparison of the handover found {{ $value }} top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
+      - alert: WalletTopUpRefusedByTheLedger
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_ledger_refused) > max by (namespace) (jaypay_wallet_top_ups_ledger_refused offset 1h)
+        annotations:
+          summary: '{{ $value }} top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error'
+      - alert: WalletTopUpsNotCheckedForAnOwner
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_not_checked_for_an_owner) > 0
+        for: 30m
+        annotations:
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, what was known of each stays, and top_up_owner_check of the database wallet names each with its failure'
+      - alert: WalletTopUpReviewActionNotFinished
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_up_review_actions_not_finished) > 0
+        for: 10m
+        annotations:
+          summary: '{{ $value }} actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them'
+      - alert: HandoverNotCompared
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_handover_comparison_age_seconds) > 7200
+        annotations:
+          summary: No comparison of the handover of the top-ups has finished for {{ $value | humanizeDuration }}, so nobody knows whether wallet-service and money-service still agree
       - alert: OutboxMessageWaits
         labels:
           severity: warning

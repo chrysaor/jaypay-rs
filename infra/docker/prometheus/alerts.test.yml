@@ -598,6 +598,198 @@ tests:
         alertname: RechargeNeedsReview
         exp_alerts: []
 
+  - name: answers of the bank that conflict about a refund at money-service raise the alert until a person settled it outside the routes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_refund_evidence_conflicts{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: 2 top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept
+      - eval_time: 18m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts: []
+
+  - name: a top-up of wallet-service that waits for a person raises the alert until a person settles it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_waiting_for_a_person{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them
+      - eval_time: 18m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts: []
+
+  - name: answers of the bank that conflict about a refund at wallet-service raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_refund_evidence_conflicts{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept
+      - eval_time: 18m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts: []
+
+  - name: a top-up the ledger refused whose charge moved and that nobody owns raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_moved_without_an_owner{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each
+      - eval_time: 18m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts: []
+
+  - name: top-ups the look for an owner could not check for half an hour raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_not_checked_for_an_owner{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 3x40 0x5'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 3 top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, what was known of each stays, and top_up_owner_check of the database wallet names each with its failure
+      - eval_time: 50m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts: []
+
+  - name: a comparison of the handover that found a difference raises the alert until a comparison finds none
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_handover_differences{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: The newest comparison of the handover found 2 top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
+      - eval_time: 18m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts: []
+
+  - name: a top-up the ledger refused raises the alert for an hour and not for the ones known before
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_ledger_refused{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '1x90 2x120'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error
+      - eval_time: 160m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts: []
+
+  - name: an action on a top-up in review that stays unfinished raises the alert after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_review_actions_not_finished{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 1x3 0x5 1x20 0x5'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 1 actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them
+      - eval_time: 38m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+
+  - name: a handover nobody compared for two hours raises the alert until a comparison finishes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_handover_comparison_age_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x130 0x10'
+    alert_rule_test:
+      - eval_time: 119m
+        alertname: HandoverNotCompared
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: HandoverNotCompared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No comparison of the handover of the top-ups has finished for 2h 5m 0s, so nobody knows whether wallet-service and money-service still agree
+      - eval_time: 135m
+        alertname: HandoverNotCompared
+        exp_alerts: []
+
   - name: a direct top-up that stays open in its clearing account for more than an hour raises the alert
     interval: 1m
     input_series:

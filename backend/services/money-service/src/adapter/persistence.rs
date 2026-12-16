@@ -1,4 +1,5 @@
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
+use jaypay_top_up_review::RefundObserved;
 use outlast::deadline::DeadlineId;
 use outlast::events::{Appended, Expected, NewEvent, Stream, append};
 use outlast::outbox::Wake;
@@ -18,14 +19,14 @@ use crate::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
         WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
-    application::{Books, OldTopUpsAsked, Store, StoreFailed, Work},
+    application::{Books, OldTopUpsAsked, Store, StoreFailed, TopUpDrain, Work},
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-        MessageSetAside, OldTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
-        ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletEventMismatches,
+        MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review,
+        ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
+        Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -127,6 +128,29 @@ macro_rules! late_deadline {
 }
 
 #[derive(FromRow)]
+struct OpenedTopUpRow {
+    request_id: String,
+    membership_id: i64,
+    change_type: String,
+    amount: i64,
+    status: String,
+    credited: i64,
+    held: i64,
+}
+
+#[derive(FromRow)]
+struct ReviewActionRow {
+    action: String,
+    outcome: String,
+    observed: Option<String>,
+    staff: String,
+    reason_code: Option<String>,
+    reference: Option<String>,
+    reason: String,
+    acted_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
 struct LateDeadlineRow {
     id: Uuid,
     kind: String,
@@ -182,6 +206,8 @@ macro_rules! to_review {
          NULL::uuid AS deadline_id, request_id AS row_key FROM wallet_change \
          WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
          AND review_needed_at IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
+         WHERE opened.request_id = wallet_change.request_id) \
          UNION ALL \
          SELECT change.request_id, change.membership_id::text, change.amount, \
          'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
@@ -467,6 +493,24 @@ fn account_type(name: &str) -> Result<AccountType, StoreFailed> {
 
 impl Store for PgMoney {
     type Work = PgWork;
+
+    async fn admits_top_ups(&self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM top_up_admission")
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(failed)
+    }
+
+    async fn close_top_ups(&self, by: &str) -> Result<bool, StoreFailed> {
+        sqlx::query(
+            "UPDATE top_up_admission SET closed_at = now(), closed_by = $1 WHERE closed_at IS NULL",
+        )
+        .bind(by)
+        .execute(self.database.pool())
+        .await
+        .map(|closed| closed.rows_affected() == 1)
+        .map_err(failed)
+    }
 
     async fn begin(&self) -> Result<PgWork, StoreFailed> {
         let transaction = self.database.begin().await.map_err(failed)?;
@@ -762,6 +806,153 @@ impl Store for PgMoney {
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)
+    }
+
+    async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
+        let (running, in_review, messages, deadlines, approvals, starts_top_ups): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            bool,
+        ) = sqlx::query_as(
+            "WITH own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
+             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+             AND change.request_id NOT LIKE 'remittance-%' \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)) \
+             SELECT (SELECT count(*) FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
+             (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL), \
+             (SELECT count(*) FROM outlast_outbox message JOIN own ON own.request_id = message.key WHERE message.kind <> $2), \
+             (SELECT count(*) FROM outlast_deadline deadline JOIN own ON own.request_id = deadline.payload #>> '{}'), \
+             (SELECT count(*) FROM approval_request approval WHERE approval.action = $3 AND approval.status IN ('WAITING', 'APPROVED')), \
+             (SELECT closed_at IS NULL FROM top_up_admission)",
+        )
+        .bind(Recharge::KIND)
+        .bind(ENTRY_POSTED_KIND)
+        .bind(crate::adapter::approvals::RESOLVE_REVIEW)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(TopUpDrain {
+            running,
+            in_review,
+            messages,
+            deadlines,
+            approvals,
+            starts_top_ups,
+        })
+    }
+
+    async fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> Result<Vec<OpenedTopUp>, StoreFailed> {
+        let rows: Vec<OpenedTopUpRow> = sqlx::query_as(
+            "SELECT change.request_id, change.membership_id, change.change_type, change.amount, change.status, \
+             coalesce((SELECT abs(sum(line.amount)) FROM ledger_line line \
+                 WHERE line.entry_key = change.request_id AND line.account_type = 'WALLET'), 0)::bigint AS credited, \
+             coalesce((SELECT abs(sum(line.amount)) FROM ledger_line line \
+                 WHERE line.account_type = 'RECHARGE_SUSPENSE' AND line.account_owner = change.request_id), 0)::bigint AS held \
+             FROM ledger_top_up_opened opened JOIN wallet_change change ON change.request_id = opened.request_id \
+             WHERE opened.opened_by = $1 AND ($2::text IS NULL OR opened.request_id > $2) \
+             AND ($3::text IS NULL OR opened.request_id = $3) \
+             ORDER BY opened.request_id LIMIT $4",
+        )
+        .bind(caller)
+        .bind(after)
+        .bind(only)
+        .bind(shown)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OpenedTopUp {
+                    change: WalletChange {
+                        request_id: row.request_id,
+                        membership_id: row.membership_id.to_string(),
+                        change_type: ChangeType::named(&row.change_type).ok_or(StoreFailed)?,
+                        amount: row.amount,
+                        status: ChangeStatus::named(&row.status).ok_or(StoreFailed)?,
+                    },
+                    credited: row.credited,
+                    held: row.held,
+                })
+            })
+            .collect()
+    }
+
+    async fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<ReviewEvidence>, StoreFailed> {
+        let mut snapshot = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *snapshot)
+            .await
+            .map_err(failed)?;
+        let Some(change) = snapshot.find(request_id).await? else {
+            return Ok(None);
+        };
+        let (review_needed_at, attempts, last_error, opened_by): (
+            Option<OffsetDateTime>,
+            Option<i32>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT change.review_needed_at, change.review_attempts, change.review_error, \
+             (SELECT opened.opened_by FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id) \
+             FROM wallet_change change WHERE change.request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        let actions: Vec<ReviewActionRow> = sqlx::query_as(
+            "SELECT action, outcome, observed, staff, reason_code, reference, reason, acted_at \
+             FROM review_action WHERE request_id = $1 ORDER BY action_id",
+        )
+        .bind(request_id)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        let entries: Vec<(String, OffsetDateTime)> = sqlx::query_as(
+            "SELECT entry_key, recorded_at FROM ledger_entry WHERE entry_key IN \
+             ($1, 'held:' || $1, 'released:' || $1, $1 || '-held', $1 || '-released') \
+             ORDER BY recorded_at, entry_key",
+        )
+        .bind(request_id)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        Ok(Some(ReviewEvidence {
+            change,
+            review_needed_at: review_needed_at.map(SystemTime::from),
+            attempts: attempts.unwrap_or(0),
+            last_error,
+            opened_by,
+            actions: actions
+                .into_iter()
+                .map(|row| ReviewActionKept {
+                    action: row.action,
+                    outcome: row.outcome,
+                    observed: row.observed,
+                    staff: row.staff,
+                    reason_code: row.reason_code,
+                    reference: row.reference,
+                    reason: row.reason,
+                    acted_at: row.acted_at.into(),
+                })
+                .collect(),
+            entries: entries
+                .into_iter()
+                .map(|(key, at)| (key, at.into()))
+                .collect(),
+        }))
     }
 
     async fn old_top_ups(
@@ -1299,6 +1490,13 @@ impl Books for PgConnection {
         .try_into()
     }
 
+    async fn admits_top_ups_until_the_commit(&mut self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM top_up_admission FOR SHARE")
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
     async fn need_review(
         &mut self,
         request_id: &str,
@@ -1384,23 +1582,36 @@ impl Books for PgConnection {
     }
 
     async fn audit(&mut self, action: &ReviewAction) -> Result<(), StoreFailed> {
-        sqlx::query(
-            "INSERT INTO review_action \
-             (request_id, action, outcome, reason, staff, reason_code, reference, subject) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        kept(self, action, None).await
+    }
+
+    async fn audit_refund(
+        &mut self,
+        action: &ReviewAction,
+        observed: RefundObserved,
+    ) -> Result<(), StoreFailed> {
+        kept(self, action, Some(observed)).await
+    }
+
+    async fn refund_observed(
+        &mut self,
+        request_id: &str,
+    ) -> Result<Vec<RefundObserved>, StoreFailed> {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT outcome, observed FROM review_action \
+             WHERE request_id = $1 AND action = 'ASK_AGAIN' ORDER BY action_id",
         )
-        .bind(&action.request_id)
-        .bind(action.action.name())
-        .bind(action.outcome)
-        .bind(&action.reason.note)
-        .bind(&action.reason.staff)
-        .bind(action.reason.code.name())
-        .bind(&action.reason.reference)
-        .bind(&action.subject)
-        .execute(&mut *self)
+        .bind(request_id)
+        .fetch_all(&mut *self)
         .await
         .map_err(failed)?;
-        Ok(())
+        Ok(rows
+            .into_iter()
+            .map(|(outcome, observed)| match observed {
+                Some(observed) => RefundObserved::kept(&observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&outcome),
+            })
+            .collect())
     }
 
     async fn settle_refund(
@@ -1805,4 +2016,29 @@ fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The money store failed");
     StoreFailed
+}
+
+async fn kept(
+    connection: &mut PgConnection,
+    action: &ReviewAction,
+    observed: Option<RefundObserved>,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO review_action \
+         (request_id, action, outcome, reason, staff, reason_code, reference, subject, observed) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(&action.request_id)
+    .bind(action.action.name())
+    .bind(action.outcome)
+    .bind(&action.reason.note)
+    .bind(&action.reason.staff)
+    .bind(action.reason.code.name())
+    .bind(&action.reason.reference)
+    .bind(&action.subject)
+    .bind(observed.map(RefundObserved::name))
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }

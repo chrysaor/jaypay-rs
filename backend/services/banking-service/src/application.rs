@@ -178,6 +178,11 @@ pub trait Transfers: Send + Sync {
         &self,
         request_id: &str,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn amount_of(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,6 +436,10 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
 
     pub async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
         self.store.recount_refused_but_moved().await
+    }
+
+    pub async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {
+        self.store.amount_of(request_id).await
     }
 
     pub async fn inquire(&self, request_id: &str) -> Result<Inquired, StoreFailed> {

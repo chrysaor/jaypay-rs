@@ -734,6 +734,10 @@ impl MoneyCarry {
         {
             Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
             Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
+            Err(ReviewFailed::Refused(refusal)) if refusal.may_pass_without_a_person() => {
+                CarriedOut::NotYet(refusal.name().to_owned())
+            }
+            Err(ReviewFailed::Refused(refusal)) => CarriedOut::Overtaken(refusal.name().to_owned()),
             Err(ReviewFailed::NotPosted(defect)) => {
                 crate::adapter::defects::note(&self.pool, &defect, "approval: resolve a review")
                     .await;

@@ -308,6 +308,46 @@ async fn a_rollback_of_a_charge_stored_and_never_sent_cancels_it_and_sends_nothi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_that_charge_one_recharge_at_once_move_the_money_once_and_another_amount_moves_none()
+ {
+    let banking = Arc::new(Banking::start().await);
+    banking.bank.slow_down(Duration::from_millis(20));
+    let recharge_id = Arc::new(new_request_id());
+    let start = Arc::new(Barrier::new(CONCURRENT_REQUESTS));
+
+    let copies: Vec<_> = (0..CONCURRENT_REQUESTS)
+        .map(|copy| {
+            let (banking, recharge_id, start) =
+                (banking.clone(), recharge_id.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                let amount = if copy % 4 == 3 { 4100 } else { 4000 };
+                (amount, banking.charge(&recharge_id, "912", amount).await)
+            })
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for copy in copies {
+        answers.push(copy.await.unwrap());
+    }
+
+    let delivered = banking.bank.delivered();
+    assert_eq!(delivered.len(), 1, "{delivered:?}");
+    assert_eq!(banking.bank.sent(&charge_id(&recharge_id)), 1);
+    assert_eq!(banking.bank.sent(&refund_id(&recharge_id)), 0);
+    let moved = delivered[0].amount;
+    for (amount, (status, answer)) in answers {
+        if amount == moved {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["moneyAmount"], moved, "{answer}");
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+            assert_eq!(answer["error"], "REQUEST_ID_REUSED", "{answer}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_charges_and_rollbacks_of_one_recharge_move_the_money_at_most_once_each_way() {
     let banking = Arc::new(Banking::start().await);
     banking.bank.slow_down(Duration::from_millis(20));
@@ -401,4 +441,20 @@ async fn refuses_a_recharge_it_cannot_send_to_the_bank() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["error"], "INVALID_REQUEST_ID");
     assert!(banking.bank.delivered().is_empty());
+}
+
+#[tokio::test]
+async fn an_inquiry_about_a_charge_says_the_amount_that_the_charge_was_recorded_with() {
+    let banking = Banking::start().await;
+    let recharge_id = new_request_id();
+    charged(&banking, &recharge_id, "888", 3000).await;
+
+    let (status, inquired) = banking.inquire(&charge_id(&recharge_id)).await;
+    let (_, unknown) = banking.inquire(&charge_id(&new_request_id())).await;
+
+    assert_eq!(status, StatusCode::OK, "{inquired}");
+    assert_eq!(inquired["outcome"], "APPLIED");
+    assert_eq!(inquired["moneyAmount"], 3000);
+    assert_eq!(unknown["outcome"], "NO_TRANSFER");
+    assert_eq!(unknown.get("moneyAmount"), None);
 }

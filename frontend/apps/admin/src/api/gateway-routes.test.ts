@@ -168,7 +168,19 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor']
 
 const routesWithoutAScreenYet = [
+  'GET /money/reviews/[^/]+',
   'POST /ledger/adjustments',
+  'GET /wallet/reviews',
+  'GET /wallet/reviews/[^/]+',
+  'POST /wallet/reviews/[^/]+/ask-again',
+  'POST /wallet/reviews/[^/]+/resolve',
+  'GET /wallet/handover-comparisons',
+  'POST /wallet/handover-comparisons',
+  'GET /wallet/approvals',
+  'POST /wallet/approvals/[0-9]+/approve',
+  'POST /wallet/approvals/[0-9]+/approve-as-admin',
+  'POST /wallet/approvals/[0-9]+/refuse',
+  'POST /wallet/approvals/[0-9]+/cancel',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -232,7 +244,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -259,6 +271,13 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/late-work/set-aside/[^/]+/send-again',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
+      'operator POST /wallet/reviews/[^/]+/ask-again',
+      'operator POST /wallet/reviews/[^/]+/resolve',
+      'operator POST /wallet/handover-comparisons',
+      'operator POST /wallet/approvals/[0-9]+/approve',
+      'admin POST /wallet/approvals/[0-9]+/approve-as-admin',
+      'operator POST /wallet/approvals/[0-9]+/refuse',
+      'operator POST /wallet/approvals/[0-9]+/cancel',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',

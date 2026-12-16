@@ -26,7 +26,7 @@ flowchart LR
 | membership-service | 会員と Keycloak の会員アカウント |
 | banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
 | money-service | ウォレット、複式簿記の元帳、そして引き継ぎの前に始めて最後まで進める入金 |
-| wallet-service | 自分のデータベース上の入金の saga。gateway が顧客の入金をこのサービスに送り、このサービスがその手順を元帳に送り、money-service が始めた入金と合わせて一つの一覧で返します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| wallet-service | 自分のデータベース上の入金の saga。gateway が顧客の入金をこのサービスに送り、このサービスがその手順を元帳に送り、money-service が始めた入金と合わせて一つの一覧で返します。このサービスの入金のうち人の判断を待つものは、担当者がこのサービスで処理します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 会員または銀行口座への送金 |
 | payment-service | 決済、加盟店、返金、精算と支払い |
 | money-aggregation-service | 一つの住所にあるウォレットの合計。リクエスト時に計算します |

@@ -1,9 +1,10 @@
 use std::fmt;
 
 use jaypay_common::{
-    http_client::{HttpClient, Reply, Unanswered, Url},
+    http_client::{HttpClient, Method, Unanswered, Url},
     java::is_blank,
 };
+use jaypay_top_up_review::ChargeEvidence;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
@@ -88,6 +89,10 @@ struct ChargeRequest<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Charge {
+    #[serde(default)]
+    recharge_request_id: Option<String>,
+    #[serde(default)]
+    money_amount: Option<i64>,
     status: Option<u8>,
     #[serde(default)]
     bank_decision: Option<String>,
@@ -108,6 +113,8 @@ struct Inquired {
     request_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
+    #[serde(default)]
+    money_amount: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -117,9 +124,25 @@ struct RollbackRequest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Rollback {
+    #[serde(default)]
+    recharge_request_id: Option<String>,
+    #[serde(default)]
     outcome: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct Rejected {
+    error: String,
+}
+
+const CHARGES_NEVER_TAKEN: [(StatusCode, &str); 4] = [
+    (StatusCode::BAD_REQUEST, "INVALID_REQUEST_ID"),
+    (StatusCode::BAD_REQUEST, "INVALID_BANK_ACCOUNT"),
+    (StatusCode::BAD_REQUEST, "INVALID_AMOUNT"),
+    (StatusCode::CONFLICT, "REQUEST_ID_REUSED"),
+];
 
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
@@ -145,7 +168,7 @@ impl BankingService {
         };
         match self.ask::<_, Info>("/banking/info", &request).await? {
             Answer::Body(info) => Ok(info.valid),
-            Answer::Refused => Ok(false),
+            Answer::Refused { .. } => Ok(false),
         }
     }
 
@@ -162,26 +185,49 @@ impl BankingService {
             from_bank_account_number: bank_account_number,
             money_amount: amount,
         };
-        match self
+        let charge = match self
             .ask::<_, Charge>("/banking/firmbanking/recharge", &request)
             .await?
         {
-            Answer::Body(Charge {
+            Answer::Body(charge) => charge,
+            Answer::Refused {
+                status,
+                error: Some(error),
+            } if CHARGES_NEVER_TAKEN.contains(&(status, error.as_str())) => {
+                return Ok(ChargeAnswer::Refused);
+            }
+            Answer::Refused { status, error } => {
+                return Err(NotAnswered(format!(
+                    "banking-service answered the charge {recharge_request_id} with the status {} and the error {error:?}, which says nothing about the bank",
+                    status.as_u16()
+                )));
+            }
+        };
+        if charge.recharge_request_id.as_deref() != Some(recharge_request_id)
+            || charge.money_amount != Some(amount)
+        {
+            return Err(NotAnswered(format!(
+                "banking-service answered the charge {recharge_request_id} of {amount} about the charge {:?} of {:?}",
+                charge.recharge_request_id, charge.money_amount
+            )));
+        }
+        match charge {
+            Charge {
                 status: Some(0),
                 bank_decision: Some(decision),
                 money_moved: Some(true),
-            }) if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
-            Answer::Body(Charge {
+                ..
+            } if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
+            Charge {
                 status: Some(0), ..
-            }) => Ok(ChargeAnswer::Succeeded),
-            Answer::Body(Charge {
+            } => Ok(ChargeAnswer::Succeeded),
+            Charge {
                 status: Some(1), ..
-            })
-            | Answer::Refused => Ok(ChargeAnswer::Refused),
-            Answer::Body(Charge {
+            } => Ok(ChargeAnswer::Refused),
+            Charge {
                 status: Some(2), ..
-            }) => Ok(ChargeAnswer::Unconfirmed),
-            Answer::Body(Charge { status, .. }) => Err(NotAnswered(format!(
+            } => Ok(ChargeAnswer::Unconfirmed),
+            Charge { status, .. } => Err(NotAnswered(format!(
                 "banking-service answered the charge {recharge_request_id} with the status {status:?}"
             ))),
         }
@@ -202,10 +248,40 @@ impl BankingService {
             Answer::Body(Inquired {
                 request_id: Some(answered),
                 outcome: Some(outcome),
+                ..
             }) if answered == request_id => Ok(match outcome.as_str() {
                 "APPLIED" => ChargeInquiry::Applied,
                 "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved,
                 _ => ChargeInquiry::NotSettled,
+            }),
+            _ => Err(NotAnswered(format!(
+                "banking-service did not answer the inquiry about the charge {recharge_request_id}"
+            ))),
+        }
+    }
+
+    pub async fn charge_evidence(
+        &self,
+        recharge_request_id: &str,
+    ) -> Result<ChargeEvidence, NotAnswered> {
+        let request_id = format!("{RECHARGE_PREFIX}{recharge_request_id}");
+        let request = InquiryRequest {
+            request_id: &request_id,
+        };
+        match self
+            .ask::<_, Inquired>("/banking/firmbanking/inquire", &request)
+            .await?
+        {
+            Answer::Body(Inquired {
+                request_id: Some(answered),
+                outcome: Some(outcome),
+                money_amount,
+            }) if answered == request_id => Ok(match (outcome.as_str(), money_amount) {
+                ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeEvidence::Moved { amount },
+                ("REFUSED" | "NEVER_RECEIVED" | "VOIDED" | "NO_TRANSFER", _) => {
+                    ChargeEvidence::NotMoved
+                }
+                _ => ChargeEvidence::Unknown,
             }),
             _ => Err(NotAnswered(format!(
                 "banking-service did not answer the inquiry about the charge {recharge_request_id}"
@@ -221,15 +297,27 @@ impl BankingService {
             .ask::<_, Rollback>("/banking/firmbanking/recharge/rollback", &request)
             .await?
         {
-            Answer::Body(Rollback { outcome }) => match outcome.as_deref() {
-                Some("FINISHED") => Ok(RefundAnswer::Finished),
-                Some("UNCONFIRMED") => Ok(RefundAnswer::Unconfirmed),
-                Some("REFUSED") => Ok(RefundAnswer::Refused),
+            Answer::Body(Rollback {
+                recharge_request_id: Some(answered),
+                outcome: Some(outcome),
+            }) if answered == recharge_request_id => match outcome.as_str() {
+                "FINISHED" => Ok(RefundAnswer::Finished),
+                "UNCONFIRMED" => Ok(RefundAnswer::Unconfirmed),
+                "REFUSED" => Ok(RefundAnswer::Refused),
                 _ => Err(NotAnswered(format!(
                     "banking-service answered the rollback of {recharge_request_id} with the outcome {outcome:?}"
                 ))),
             },
-            Answer::Refused => Ok(RefundAnswer::Refused),
+            Answer::Body(Rollback {
+                recharge_request_id: answered,
+                outcome,
+            }) => Err(NotAnswered(format!(
+                "banking-service answered the rollback of {recharge_request_id} about {answered:?} with the outcome {outcome:?}"
+            ))),
+            Answer::Refused { status, error } => Err(NotAnswered(format!(
+                "banking-service answered the rollback of {recharge_request_id} with the status {} and the error {error:?}, which says nothing about the bank",
+                status.as_u16()
+            ))),
         }
     }
 
@@ -238,39 +326,67 @@ impl BankingService {
         route: &'static str,
         body: &B,
     ) -> Result<Answer<T>, NotAnswered> {
-        let reply: Reply<T> = self
+        let reply = self
             .client
-            .post(&self.base, route, &[], body)
+            .exchange(Method::POST, &self.base, route, &[], |request| {
+                request.json(body)
+            })
             .await
             .map_err(|unanswered: Unanswered| {
                 NotAnswered(format!(
                     "banking-service did not answer {route}: {unanswered}"
                 ))
             })?;
-        match reply.body {
-            Some(body) => Ok(Answer::Body(body)),
-            None if reply.status.is_client_error() => {
-                warn!(
-                    route,
-                    status = reply.status.as_u16(),
-                    "banking-service refused a step of a recharge"
-                );
-                Ok(Answer::Refused)
-            }
-            None => Err(NotAnswered(format!(
-                "banking-service answered {route} with the status {}",
-                reply.status.as_u16()
-            ))),
+        if reply.status.is_success() {
+            return serde_json::from_slice(&reply.body)
+                .map(Answer::Body)
+                .map_err(|unreadable| {
+                    NotAnswered(format!(
+                        "banking-service answered {route} with a body nobody can read: {unreadable}"
+                    ))
+                });
         }
+        if reply.status.is_client_error() {
+            let error = serde_json::from_slice::<Rejected>(&reply.body)
+                .ok()
+                .map(|rejected| rejected.error);
+            warn!(
+                route,
+                status = reply.status.as_u16(),
+                error,
+                "banking-service refused a step of a recharge"
+            );
+            return Ok(Answer::Refused {
+                status: reply.status,
+                error,
+            });
+        }
+        Err(NotAnswered(format!(
+            "banking-service answered {route} with the status {}",
+            reply.status.as_u16()
+        )))
     }
 }
 
 enum Answer<T> {
     Body(T),
-    Refused,
+    Refused {
+        status: StatusCode,
+        error: Option<String>,
+    },
 }
 
 impl Refunds for BankingService {
+    async fn charge_of(&self, request_id: &str) -> ChargeEvidence {
+        match self.charge_evidence(request_id).await {
+            Ok(evidence) => evidence,
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered.0, "banking-service did not say whether the charge of a top-up in review moved money");
+                ChargeEvidence::Unknown
+            }
+        }
+    }
+
     async fn ask_refund(&self, request_id: &str) -> RefundAsked {
         match self.roll_back(request_id).await {
             Ok(RefundAnswer::Finished) => RefundAsked::Finished,

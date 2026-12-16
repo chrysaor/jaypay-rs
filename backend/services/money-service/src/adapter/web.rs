@@ -107,6 +107,7 @@ pub fn routes(money: Arc<Money>) -> Router {
             "/money/late-work/set-aside/{messageId}/send-again",
             post(send_message_again),
         )
+        .route("/money/reviews/{requestId}", get(review_evidence))
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
@@ -306,6 +307,52 @@ impl From<VoidFailed> for Refused {
     }
 }
 
+fn refused_by_the_evidence(refusal: jaypay_top_up_review::Refusal) -> Rejection {
+    use jaypay_top_up_review::Refusal as R;
+    match refusal {
+        R::NotOwnedHere => Rejection::new(
+            "TOP_UP_OWNED_ELSEWHERE",
+            "Another service opened this top-up and settles it, so nothing changed here.",
+        ),
+        R::NotInReview => Rejection::new(
+            "NOT_IN_REVIEW",
+            "No top-up with this requestId waits for review, so nothing changed.",
+        ),
+        R::AnotherActionPending => Rejection::new(
+            "REVIEW_ACTION_NOT_FINISHED",
+            "Another action on this top-up has not finished, so nothing changed.",
+        ),
+        R::ApprovalMissing => Rejection::new(
+            "APPROVAL_MISSING",
+            "This action needs an approval it does not have, so nothing changed.",
+        ),
+        R::EvidenceConflicts => Rejection::new(
+            "REFUND_EVIDENCE_CONFLICTS",
+            "The bank said both that the refund finished and that it was refused, so nothing changed and no action settles this top-up.",
+        ),
+        R::RefundedByTheBank => Rejection::new(
+            "REFUNDED_BY_THE_BANK",
+            "The bank refunded this top-up, so it cannot be settled as charged and nothing changed.",
+        ),
+        R::RefundNotSettled => Rejection::new(
+            "REFUND_NOT_SETTLED",
+            "The bank has not said for good what became of the refund, so nothing changed. Ask the bank again.",
+        ),
+        R::ChargeNotConfirmed => Rejection::new(
+            "CHARGE_NOT_CONFIRMED",
+            "The bank did not confirm that the charge moved the money, so nothing changed.",
+        ),
+        R::ChargeOfAnotherAmount => Rejection::new(
+            "CHARGE_OF_ANOTHER_AMOUNT",
+            "The bank moved another amount than this top-up asks for, so nothing changed.",
+        ),
+        R::NotHeldOnTheLedger => Rejection::new(
+            "NOT_HELD_ON_THE_LEDGER",
+            "The ledger does not hold the amount of this top-up, so nothing changed.",
+        ),
+    }
+}
+
 impl From<ReviewFailed> for Refused {
     fn from(failed: ReviewFailed) -> Self {
         match failed {
@@ -313,6 +360,7 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
+            ReviewFailed::Refused(refusal) => Self::Conflict(refused_by_the_evidence(refusal)),
             ReviewFailed::NotPosted(defect) => Self::Defect(defect),
             ReviewFailed::StoreFailed => Self::Failed,
         }
@@ -912,6 +960,19 @@ struct OldTopUpsPage {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
+    drain: Drain,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Drain {
+    running: i64,
+    in_review: i64,
+    messages: i64,
+    deadlines: i64,
+    approvals: i64,
+    starts_top_ups: bool,
+    drained: bool,
 }
 
 fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
@@ -977,6 +1038,7 @@ async fn old_top_ups(
         let next = more
             .then(|| found.last().map(|last| last.request_id.clone()))
             .flatten();
+        let drain = money.top_up_drain().await?;
         Ok(OldTopUpsPage {
             top_ups: found
                 .into_iter()
@@ -991,8 +1053,17 @@ async fn old_top_ups(
                 })
                 .collect(),
             next,
-            starts_top_ups: money.starts_top_ups(),
+            starts_top_ups: drain.starts_top_ups,
             request_id_taken,
+            drain: Drain {
+                running: drain.running,
+                in_review: drain.in_review,
+                messages: drain.messages,
+                deadlines: drain.deadlines,
+                approvals: drain.approvals,
+                starts_top_ups: drain.starts_top_ups,
+                drained: drain.drained(),
+            },
         })
     };
     answered(uri.path(), answer.await)
@@ -1406,6 +1477,93 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
         },
         sent,
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewEvidenceDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    in_review: bool,
+    review_needed_at: Option<String>,
+    attempts: i32,
+    last_error: Option<String>,
+    owner: String,
+    refund_safety: &'static str,
+    actions: Vec<ReviewActionDetail>,
+    ledger_entries: Vec<LedgerEntryDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewActionDetail {
+    action: String,
+    outcome: String,
+    observed: Option<String>,
+    staff: String,
+    reason_code: Option<String>,
+    reference: Option<String>,
+    reason: String,
+    acted_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerEntryDetail {
+    entry_key: String,
+    recorded_at: String,
+}
+
+async fn review_evidence(
+    State(money): Service,
+    uri: Uri,
+    Path(request_id): Path<String>,
+) -> Response {
+    let answer = async {
+        let (evidence, safety) = money
+            .review_evidence(&request_id)
+            .await?
+            .ok_or_else(top_up_not_found)?;
+        Ok(ReviewEvidenceDetail {
+            in_review: evidence.in_review(),
+            request_id: evidence.change.request_id,
+            membership_id: evidence.change.membership_id,
+            amount: evidence.change.amount,
+            status: evidence.change.status.name(),
+            review_needed_at: evidence.review_needed_at.map(instant),
+            attempts: evidence.attempts,
+            last_error: evidence.last_error,
+            owner: evidence
+                .opened_by
+                .unwrap_or_else(|| "money-service".to_owned()),
+            refund_safety: safety.name(),
+            actions: evidence
+                .actions
+                .into_iter()
+                .map(|kept| ReviewActionDetail {
+                    action: kept.action,
+                    outcome: kept.outcome,
+                    observed: kept.observed,
+                    staff: kept.staff,
+                    reason_code: kept.reason_code,
+                    reference: kept.reference,
+                    reason: kept.reason,
+                    acted_at: instant(kept.acted_at),
+                })
+                .collect(),
+            ledger_entries: evidence
+                .entries
+                .into_iter()
+                .map(|(entry_key, recorded_at)| LedgerEntryDetail {
+                    entry_key,
+                    recorded_at: instant(recorded_at),
+                })
+                .collect(),
+        })
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn ask_again(
@@ -2499,8 +2657,9 @@ async fn resolve_review(
         if acting.reason.reference.is_none() {
             return Ok(Err(evidence_required()));
         }
-        let Some(change) = money.in_review(&request_id).await? else {
-            return Err(Refused::from(ReviewFailed::NotInReview));
+        let change = match money.may_resolve(&request_id, resolution).await {
+            Ok(change) => change,
+            Err(failed) => return Err(Refused::from(failed)),
         };
         let by = staff_reason_of(&acting.reason);
         let subject = format!("money:review:{request_id}");
@@ -2899,6 +3058,7 @@ pub struct TopUps {
 
 pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
     Router::new()
+        .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
         .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
         .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
@@ -2935,12 +3095,6 @@ async fn carried(
             return Err(Refused::Conflict(Rejection::new(
                 "TOP_UP_OPENED_ELSEWHERE",
                 "Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged.",
-            )));
-        }
-        WalletStep::InReview => {
-            return Err(Refused::Conflict(Rejection::new(
-                "TOP_UP_IN_REVIEW",
-                "The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged.",
             )));
         }
     };
@@ -3020,6 +3174,67 @@ async fn top_up_of(
             .await?
             .ok_or_else(top_up_not_found)?;
         Ok(LedgerTopUp::of(&change, None))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTopUpDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    credited: i64,
+    held: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTopUpsPage {
+    top_ups: Vec<OpenedTopUpDetail>,
+    next: Option<String>,
+}
+
+async fn top_ups_opened_by_the_caller(
+    State(top_ups): State<Arc<TopUps>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /ledger/top-ups")?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(invalid)?;
+        let (after, only) = match &asked {
+            OldTopUpsAsked::After(after) => (after.as_deref(), None),
+            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
+            OldTopUpsAsked::OfMember { .. } => return Err(invalid()),
+        };
+        let shown = usize::try_from(size).unwrap_or(usize::MAX);
+        let mut found = top_ups
+            .money
+            .top_ups_opened_by(caller, after, only, size + 1)
+            .await?;
+        let more = found.len() > shown;
+        found.truncate(shown);
+        let next = more
+            .then(|| found.last().map(|last| last.change.request_id.clone()))
+            .flatten();
+        Ok(OpenedTopUpsPage {
+            top_ups: found
+                .into_iter()
+                .map(|top_up| OpenedTopUpDetail {
+                    request_id: top_up.change.request_id,
+                    membership_id: top_up.change.membership_id,
+                    amount: top_up.change.amount,
+                    status: top_up.change.status.name(),
+                    credited: top_up.credited,
+                    held: top_up.held,
+                })
+                .collect(),
+            next,
+        })
     };
     answered(uri.path(), answer.await)
 }

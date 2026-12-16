@@ -122,6 +122,9 @@ A member who reads its own history through the customer site gets every row with
 | wallet-service | `POST /wallet/top-ups` | Exempt | Moves money. `outlast_saga` keeps each top-up under its request id with its order and its state, and the ledger keeps the credit or the void with the request id |
 | wallet-service | `POST /wallet/parked-records/{topic}/{partition}/{offset}/process-again` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
 | wallet-service | `POST /wallet/parked-records/{topic}/{partition}/{offset}/close` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
+| wallet-service | `POST /wallet/reviews/{requestId}/ask-again` | Exempt | Already recorded in `top_up_review_action` with the staff member, the reason, the reference and what the bank answered, and the rows are only added |
+| wallet-service | `POST /wallet/reviews/{requestId}/resolve` | Exempt | Already recorded in `top_up_review_action` with the staff member, the reason and the reference, and above the amount one person settles in `approval_request` |
+| wallet-service | `POST /wallet/handover-comparisons` | Exempt | Moves no money. `handover_comparison` keeps each comparison with the staff member who asked for it and what it found |
 | shop-server | `POST /api/orders` | Exempt | The demo shop stands for a company outside JayPay. Its orders live in its memory and change nothing JayPay holds, and the checkout session it opens is kept by payment-service |
 | shop-server | `POST /api/orders/{orderId}/confirm` | Exempt | Reads the checkout session from JayPay and changes only the order in the memory of the demo shop |
 

@@ -1,0 +1,308 @@
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+};
+use jaypay_common::{
+    approval::Tiers,
+    approval_book::{
+        APPROVAL_ALREADY_OPEN, AloneAction, Approvals, EVIDENCE_REQUIRED, Gate, HttpAloneBook,
+        NewApproval, Opened, gate, waiting_answer,
+    },
+    body::{self, Sent},
+    database,
+    error::{Refusal, default_error},
+    staff::{self, ReasonSent, StaffReason},
+};
+use jaypay_top_up_review::Refusal as Decided;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tracing::{Instrument, error};
+
+use super::{
+    comparison::Handover,
+    reviews::{self, Refused, ReviewCarry, Reviews},
+};
+
+pub type ReviewApprovals = Approvals<ReviewCarry>;
+
+pub struct Staff {
+    pub reviews: Arc<Reviews>,
+    pub approvals: Arc<ReviewApprovals>,
+    pub tiers: Tiers,
+    pub alone: HttpAloneBook,
+    pub handover: Handover,
+}
+
+#[derive(Serialize)]
+struct Answered {
+    error: String,
+    message: &'static str,
+}
+
+fn decided(refusal: Decided) -> &'static str {
+    match refusal {
+        Decided::NotOwnedHere => {
+            "The ledger does not keep this top-up for wallet-service, so wallet-service settles nothing of it."
+        }
+        Decided::NotInReview => {
+            "This top-up does not wait for a person, so nothing changed. Read the reviews again."
+        }
+        Decided::AnotherActionPending => {
+            "Another action on this top-up began and did not end, so only that action finishes it. Send that action again."
+        }
+        Decided::ApprovalMissing => "This action needs an approval it does not have.",
+        Decided::EvidenceConflicts => {
+            "The bank answered both that the refund finished and that it refused it, so no route settles this top-up. Follow the runbook of the top-ups."
+        }
+        Decided::RefundedByTheBank => {
+            "The bank finished the refund of this top-up, so it is not resolved as CHARGED. Resolve it as REFUNDED."
+        }
+        Decided::RefundNotSettled => {
+            "The bank has not said how the refund of this top-up ended, so nothing changed. Ask the bank again first."
+        }
+        Decided::ChargeNotConfirmed => {
+            "The bank does not confirm that the charge of this top-up moved money, so it is not resolved as CHARGED."
+        }
+        Decided::ChargeOfAnotherAmount => {
+            "The bank moved another amount than this top-up asked for, so it is not resolved as CHARGED."
+        }
+        Decided::NotHeldOnTheLedger => {
+            "The ledger does not hold the money of this top-up, so nothing changed. Compare the top-up with the ledger."
+        }
+    }
+}
+
+fn refused(refused: Refused, path: &str) -> Response {
+    let conflict = |error: String, message: &'static str| {
+        (StatusCode::CONFLICT, Json(Answered { error, message })).into_response()
+    };
+    match refused {
+        Refused::Unknown => Refusal {
+            error: "TOP_UP_NOT_FOUND",
+            message: "wallet-service knows no top-up with this requestId.",
+        }
+        .answer(StatusCode::NOT_FOUND),
+        Refused::Decided(refusal) => Refusal {
+            error: refusal.name(),
+            message: decided(refusal),
+        }
+        .answer(StatusCode::CONFLICT),
+        Refused::Running => Refusal {
+            error: "REVIEW_ACTION_RUNNING",
+            message: "Another action on this top-up has not ended, so nothing changed. Send the request again in five minutes.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Refused::ByTheLedger(error) => conflict(
+            error,
+            "The ledger refused to settle this top-up, so nothing changed. Compare the top-up with the ledger.",
+        ),
+        Refused::RefundNotReleased(_) => Refusal {
+            error: "REFUND_NOT_RELEASED",
+            message: "The bank finished the refund and the ledger did not release what it holds. The answer of the bank is recorded, and this top-up is resolved as CHARGED no more. Ask again once the ledger can release it.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Refused::NotConfirmed(_) => Refusal {
+            error: "NOT_CONFIRMED",
+            message: "Another service did not answer, so the action is not confirmed. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Refused::Unavailable => default_error(StatusCode::SERVICE_UNAVAILABLE, path),
+    }
+}
+
+fn unavailable(failure: sqlx::Error, path: &str) -> Response {
+    database::noted(&failure);
+    error!(error = %failure, "An action of staff on the top-ups could not be read or recorded");
+    default_error(StatusCode::SERVICE_UNAVAILABLE, path)
+}
+
+async fn apart_from_the_request<T: Send + 'static>(
+    action: impl Future<Output = Result<T, Refused>> + Send + 'static,
+) -> Result<T, Refused> {
+    tokio::spawn(action.in_current_span())
+        .await
+        .unwrap_or_else(|stopped| {
+            error!(error = %stopped, "An action on a top-up in review stopped before it ended");
+            Err(Refused::Unavailable)
+        })
+}
+
+fn reason_sent(
+    headers: &HeaderMap,
+    sent: &Bytes,
+    path: &str,
+) -> Result<StaffReason, Box<Response>> {
+    let sent: ReasonSent =
+        body::read(headers, sent).map_err(|refused| Box::new(refused.answer(path)))?;
+    staff::staff_reason(sent, headers)
+}
+
+pub async fn listed(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
+    match staff.reviews.listed().await {
+        Ok(list) => Json(list).into_response(),
+        Err(refusal) => refused(refusal, uri.path()),
+    }
+}
+
+pub async fn investigated(
+    State(staff): State<Arc<Staff>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+) -> Response {
+    match staff.reviews.investigated(&request_id).await {
+        Ok(found) => Json(found).into_response(),
+        Err(refusal) => refused(refusal, uri.path()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveSent {
+    #[serde(default)]
+    outcome: Sent<String>,
+    #[serde(default)]
+    reason: Sent<String>,
+    #[serde(default)]
+    reason_code: Sent<String>,
+    #[serde(default)]
+    reference: Sent<String>,
+}
+
+pub async fn resolve(
+    State(staff): State<Arc<Staff>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
+    let sent: ResolveSent = match body::read(&headers, &sent) {
+        Ok(sent) => sent,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Some(resolution) = sent
+        .outcome
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|name| reviews::resolution_named(&name))
+    else {
+        return Refusal {
+            error: "INVALID_OUTCOME",
+            message: "Send the outcome REFUNDED or CHARGED.",
+        }
+        .answer(StatusCode::BAD_REQUEST);
+    };
+    let reason = ReasonSent {
+        reason: sent.reason,
+        reason_code: sent.reason_code,
+        reference: sent.reference,
+    };
+    let by = match staff::staff_reason(reason, &headers) {
+        Ok(by) => by,
+        Err(answer) => return *answer,
+    };
+    if by.reference.is_none() {
+        return EVIDENCE_REQUIRED.answer(StatusCode::BAD_REQUEST);
+    }
+    let amount = match staff
+        .reviews
+        .amount_to_resolve(&request_id, resolution)
+        .await
+    {
+        Ok(amount) => amount,
+        Err(refusal) => return refused(refusal, uri.path()),
+    };
+    let subject = reviews::subject(&request_id);
+    match staff.approvals.book.open_on(&subject).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Err(failure) => return unavailable(failure, uri.path()),
+    }
+    let action = AloneAction {
+        staff: &by.staff,
+        amount,
+        service: reviews::SERVICE,
+        action: reviews::RESOLVE,
+        subject: &subject,
+    };
+    if let Gate::NeedsApproval(needed, why) = gate(staff.tiers, &staff.alone, &action).await {
+        let new = NewApproval {
+            action: reviews::RESOLVE,
+            subject,
+            amount,
+            needed,
+            why,
+            reason: by,
+            detail: json!({
+                "requestId": request_id,
+                "outcome": reviews::resolution_name(resolution),
+            }),
+        };
+        return match staff.approvals.book.open(&new).await {
+            Ok(Opened::Waiting(request)) => waiting_answer(&request),
+            Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+            Err(failure) => unavailable(failure, uri.path()),
+        };
+    }
+    let resolving = async move {
+        staff
+            .reviews
+            .resolve(&request_id, resolution, &by, None)
+            .await
+    };
+    match apart_from_the_request(resolving).await {
+        Ok(acted) => Json(acted).into_response(),
+        Err(refusal) => refused(refusal, uri.path()),
+    }
+}
+
+pub async fn ask_again(
+    State(staff): State<Arc<Staff>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
+    let by = match reason_sent(&headers, &sent, uri.path()) {
+        Ok(by) => by,
+        Err(answer) => return *answer,
+    };
+    let asking = async move { staff.reviews.ask_again(&request_id, &by).await };
+    match apart_from_the_request(asking).await {
+        Ok(acted) => Json(acted).into_response(),
+        Err(refusal) => refused(refusal, uri.path()),
+    }
+}
+
+pub async fn comparisons(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
+    match staff.handover.shown(None).await {
+        Ok(shown) => Json(json!({"comparisons": shown})).into_response(),
+        Err(failure) => unavailable(failure, uri.path()),
+    }
+}
+
+pub async fn compare(State(staff): State<Arc<Staff>>, uri: Uri, headers: HeaderMap) -> Response {
+    let Some(asked_by) = staff::staff_named(&headers) else {
+        return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    };
+    let comparison_id = match staff.handover.begin(Some(asked_by)).await {
+        Ok(comparison_id) => comparison_id,
+        Err(failure) => return unavailable(failure, uri.path()),
+    };
+    let comparing = async move {
+        if let Err(failure) = staff.handover.finish(comparison_id).await {
+            error!(comparison_id, error = %failure, "Could not record how a comparison of the handover ended, so the next one records it as failed");
+        }
+    };
+    tokio::spawn(comparing.in_current_span());
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"comparisonId": comparison_id})),
+    )
+        .into_response()
+}
