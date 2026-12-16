@@ -102,6 +102,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "review_action",
             "staff_alone_action",
             "top_up_admission",
+            "top_up_retirement",
             "wallet",
             "wallet_change",
             "wallet_recharged_set_aside",

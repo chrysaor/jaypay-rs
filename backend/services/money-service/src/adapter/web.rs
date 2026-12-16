@@ -14,7 +14,7 @@ use jaypay_common::{
     approval::{Needed, Why},
     approval_book::{
         ALONE_ROUTE, APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, NewApproval,
-        Opened, gate, waiting_answer,
+        Opened, gate, open_in, waiting_answer,
     },
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
@@ -37,7 +37,7 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
-        persistence::PgMoney,
+        persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
     },
     application::{
@@ -45,16 +45,18 @@ use crate::{
         DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
         MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
         PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep,
-        VoidFailed, WalletStep,
+        RequestIdUsed, Retirement, RetirementAsked, RetirementFailed, RetirementState,
+        ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
+        WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
-        KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, Reason,
-        ReasonCode, Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp,
-        Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, LegacyNotices,
+        MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee,
+        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
+        SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_digest,
+        well_formed_number, well_formed_request_id,
     },
 };
 
@@ -87,6 +89,11 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
         .route(OLD_TOP_UPS_ROUTE, get(old_top_ups))
+        .route(
+            RETIREMENT_ROUTE,
+            get(top_up_retirement).post(retire_top_ups),
+        )
+        .route(RETIREMENT_NOTICES_ROUTE, get(legacy_notices))
         .route("/money/reviews", get(reviews))
         .route("/money/late-work", get(late_work))
         .route("/money/late-work/deadlines", get(late_deadlines))
@@ -365,9 +372,17 @@ impl From<ReviewFailed> for Refused {
             )),
             ReviewFailed::Refused(refusal) => Self::Conflict(refused_by_the_evidence(refusal)),
             ReviewFailed::NotPosted(defect) => Self::Defect(defect),
+            ReviewFailed::TopUpsRetired => Self::Conflict(top_ups_retired()),
             ReviewFailed::StoreFailed => Self::Failed,
         }
     }
+}
+
+fn top_ups_retired() -> Rejection {
+    Rejection::new(
+        approvals::TOP_UPS_RETIRED,
+        "The old top-ups of money-service were retired, so no action of staff starts their work again. Nothing changed.",
+    )
 }
 
 impl From<LateWorkFailed> for Refused {
@@ -405,6 +420,7 @@ impl From<LateWorkFailed> for Refused {
                 "TOP_UP_HAS_NO_DEADLINE",
                 "The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed.",
             ),
+            LateWorkFailed::TopUpsRetired => return Self::Conflict(top_ups_retired()),
             LateWorkFailed::StoreFailed => return Self::Failed,
         };
         Self::Conflict(Rejection::new(error, message))
@@ -983,6 +999,8 @@ struct Drain {
     unknown: i64,
     starts_top_ups: bool,
     drained: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retirement_id: Option<String>,
 }
 
 impl From<TopUpDrain> for Drain {
@@ -1002,6 +1020,7 @@ impl From<TopUpDrain> for Drain {
             unknown: left.unknown,
             starts_top_ups: left.starts_top_ups,
             drained: left.drained(),
+            retirement_id: None,
         }
     }
 }
@@ -1073,15 +1092,21 @@ async fn old_top_ups(
             OldTopUpsAsked::After(after) => after.is_none() || next.is_none(),
             OldTopUpsAsked::Only(_) | OldTopUpsAsked::OfMember { .. } => false,
         };
-        let drain = if ends_a_walk_of_every_top_up {
-            Some(money.top_up_drain().await?)
+        let retirement = if ends_a_walk_of_every_top_up {
+            Some(money.retirement().await?)
         } else {
             None
         };
-        let starts_top_ups = match drain {
-            Some(drain) => drain.starts_top_ups,
+        let starts_top_ups = match &retirement {
+            Some(retirement) => retirement.drain.starts_top_ups,
             None => money.starts_top_ups().await?,
         };
+        let drain = retirement.map(|retirement| Drain {
+            retirement_id: retirement
+                .record
+                .map(|record| record.retirement_id.to_string()),
+            ..Drain::from(retirement.drain)
+        });
         Ok(OldTopUpsPage {
             top_ups: found
                 .into_iter()
@@ -1098,7 +1123,7 @@ async fn old_top_ups(
             next,
             starts_top_ups,
             request_id_taken,
-            drain: drain.map(Drain::from),
+            drain,
         })
     };
     answered(uri.path(), answer.await)
@@ -2092,6 +2117,28 @@ async fn gated(
     action: AloneAction<'_>,
     new: impl FnOnce(Needed, Why) -> NewApproval,
 ) -> Option<Response> {
+    gated_on(staff, action, new, false).await
+}
+
+async fn opened_while_top_ups_kept(
+    staff: &StaffActions,
+    new: &NewApproval,
+) -> Result<Option<Opened>, sqlx::Error> {
+    let mut transaction = staff.money.store().pool().begin().await?;
+    if retired_until_the_commit(&mut transaction).await? {
+        return Ok(None);
+    }
+    let opened = open_in(&mut transaction, new).await?;
+    transaction.commit().await?;
+    Ok(Some(opened))
+}
+
+async fn gated_on(
+    staff: &StaffActions,
+    action: AloneAction<'_>,
+    new: impl FnOnce(Needed, Why) -> NewApproval,
+    of_an_old_top_up: bool,
+) -> Option<Response> {
     match staff.approvals.book.open_on(action.subject).await {
         Ok(None) => {}
         Ok(Some(_)) => return Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT)),
@@ -2105,9 +2152,16 @@ async fn gated(
     let Gate::NeedsApproval(needed, why) = gate(staff.tiers, &staff.alone, &action).await else {
         return None;
     };
-    Some(match staff.approvals.book.open(&new(needed, why)).await {
-        Ok(Opened::Waiting(request)) => waiting_answer(&request),
-        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+    let new = new(needed, why);
+    let opened = if of_an_old_top_up {
+        opened_while_top_ups_kept(staff, &new).await
+    } else {
+        staff.approvals.book.open(&new).await.map(Some)
+    };
+    Some(match opened {
+        Ok(Some(Opened::Waiting(request))) => waiting_answer(&request),
+        Ok(Some(Opened::AlreadyOpen(_))) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Ok(None) => (StatusCode::CONFLICT, Json(top_ups_retired())).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
     })
 }
@@ -2882,15 +2936,20 @@ async fn resolve_review(
             action: approvals::RESOLVE_REVIEW,
             subject: &subject,
         };
-        if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
-            action: approvals::RESOLVE_REVIEW,
-            subject: subject.clone(),
-            amount: change.amount,
-            needed,
-            why,
-            reason: by.clone(),
-            detail: json!({"requestId": request_id, "outcome": resolution.name()}),
-        })
+        if let Some(waiting) = gated_on(
+            &staff,
+            action,
+            |needed, why| NewApproval {
+                action: approvals::RESOLVE_REVIEW,
+                subject: subject.clone(),
+                amount: change.amount,
+                needed,
+                why,
+                reason: by.clone(),
+                detail: json!({"requestId": request_id, "outcome": resolution.name()}),
+            },
+            true,
+        )
         .await
         {
             return Ok(Err(waiting));
@@ -4363,5 +4422,265 @@ async fn resolve_balance_difference(
         &body,
         BalanceDifferenceAction::Resolve,
     );
+    answered(uri.path(), answer.await)
+}
+
+pub const RETIREMENT_ROUTE: &str = "/money/top-up-retirement";
+pub const RETIREMENT_NOTICES_ROUTE: &str = "/money/top-up-retirement/notices";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementDetail {
+    retirement_id: String,
+    method: &'static str,
+    drain_version: i32,
+    admission_closed_at: String,
+    certified_at: String,
+    certified_by: String,
+    reason_code: String,
+    reason: String,
+    reference: Option<String>,
+    legacy_top_ups: i64,
+    notices_expected: i64,
+    notice_set_digest: String,
+    notice_evidence_digest: String,
+    notice_evidence_reference: String,
+}
+
+impl From<Retirement> for RetirementDetail {
+    fn from(kept: Retirement) -> Self {
+        Self {
+            retirement_id: kept.retirement_id.to_string(),
+            method: kept.method.name(),
+            drain_version: kept.drain_version,
+            admission_closed_at: text(kept.admission_closed_at),
+            certified_at: text(kept.certified_at),
+            certified_by: kept.certified_by,
+            reason_code: kept.reason_code,
+            reason: kept.reason_note,
+            reference: kept.reason_reference,
+            legacy_top_ups: kept.legacy_top_ups,
+            notices_expected: kept.notices_expected,
+            notice_set_digest: kept.notice_set_digest,
+            notice_evidence_digest: kept.notice_evidence_digest,
+            notice_evidence_reference: kept.notice_evidence_reference,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementStateDetail {
+    retired: bool,
+    safe_now: bool,
+    admission_closed_at: Option<String>,
+    record: Option<RetirementDetail>,
+    drain: Drain,
+}
+
+impl From<RetirementState> for RetirementStateDetail {
+    fn from(state: RetirementState) -> Self {
+        let safe_now = state.safe_now();
+        Self {
+            retired: state.record.is_some(),
+            safe_now,
+            admission_closed_at: state.admission_closed_at.map(text),
+            drain: state.drain.into(),
+            record: state.record.map(RetirementDetail::from),
+        }
+    }
+}
+
+async fn top_up_retirement(State(money): Service) -> Response {
+    match money.retirement().await {
+        Ok(state) => Json(RetirementStateDetail::from(state)).into_response(),
+        Err(StoreFailed) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(Rejection::new(
+                "RETIREMENT_UNREADABLE",
+                "The retirement of the old top-ups and what is left of them could not be read. Nothing is known about them until they are.",
+            )),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyNoticeDetail {
+    message_id: String,
+    request_id: String,
+    membership_id: String,
+    amount: String,
+    recharged_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyNoticesDetail {
+    count: i64,
+    digest: String,
+    notices: Vec<LegacyNoticeDetail>,
+}
+
+impl From<LegacyNotices> for LegacyNoticesDetail {
+    fn from(set: LegacyNotices) -> Self {
+        Self {
+            count: set.count(),
+            digest: set.digest,
+            notices: set
+                .notices
+                .into_iter()
+                .map(|notice| LegacyNoticeDetail {
+                    message_id: notice.message_id,
+                    request_id: notice.request_id,
+                    membership_id: notice.membership_id,
+                    amount: notice.amount,
+                    recharged_at: notice.recharged_at,
+                })
+                .collect(),
+        }
+    }
+}
+
+async fn legacy_notices(State(money): Service, uri: Uri) -> Response {
+    let answer = async { Ok(LegacyNoticesDetail::from(money.legacy_notices().await?)) };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementSent {
+    #[serde(flatten)]
+    reason: ReasonSent,
+    #[serde(default)]
+    notices_expected: Sent<Whole>,
+    #[serde(default)]
+    notice_set_digest: Sent<String>,
+    #[serde(default)]
+    notice_evidence_digest: Sent<String>,
+    #[serde(default)]
+    notice_evidence_reference: Sent<String>,
+}
+
+fn invalid_retirement() -> Refused {
+    Refused::Rejected(Rejection::new(
+        "INVALID_RETIREMENT",
+        "Send noticesExpected as a count of 0 or more, noticeSetDigest and noticeEvidenceDigest as 64 small hex digits, and noticeEvidenceReference naming where the evidence is kept.",
+    ))
+}
+
+fn retirement_asked(headers: &HeaderMap, body: &Bytes) -> Result<RetirementAsked, Refused> {
+    let sent: RetirementSent = body::read(headers, body)?;
+    let reason = staff_reason(sent.reason, headers).map_err(Refused::Answered)?;
+    if reason.reference.is_none() {
+        return Err(Refused::Answered(Box::new(evidence_required())));
+    }
+    let code = ReasonCode::named(reason.code).ok_or(Refused::Failed)?;
+    let digest = |sent: Sent<String>| {
+        sent.read()
+            .ok()
+            .flatten()
+            .filter(|digest| well_formed_digest(digest))
+    };
+    let notices_expected = sent
+        .notices_expected
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|count| count.within(0, i64::MAX))
+        .ok_or_else(invalid_retirement)?;
+    let notice_set_digest = digest(sent.notice_set_digest).ok_or_else(invalid_retirement)?;
+    let notice_evidence_digest =
+        digest(sent.notice_evidence_digest).ok_or_else(invalid_retirement)?;
+    let notice_evidence_reference = sent
+        .notice_evidence_reference
+        .read()
+        .ok()
+        .flatten()
+        .map(|reference| reference.trim().to_owned())
+        .filter(|reference| !reference.is_empty() && reference.chars().count() <= 500)
+        .ok_or_else(invalid_retirement)?;
+    Ok(RetirementAsked {
+        reason: Reason {
+            code,
+            note: reason.note,
+            reference: reason.reference,
+            staff: reason.staff,
+        },
+        notices_expected,
+        notice_set_digest,
+        notice_evidence_digest,
+        notice_evidence_reference,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementRefused {
+    error: &'static str,
+    message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drain: Option<Drain>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notices: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_set_digest: Option<String>,
+}
+
+impl From<RetirementFailed> for Refused {
+    fn from(failed: RetirementFailed) -> Self {
+        let refused = |error, message, drain, notices: Option<(i64, String)>| {
+            let (notices, notice_set_digest) = notices.unzip();
+            Self::Answered(Box::new(
+                (
+                    StatusCode::CONFLICT,
+                    Json(RetirementRefused {
+                        error,
+                        message,
+                        drain,
+                        notices,
+                        notice_set_digest,
+                    }),
+                )
+                    .into_response(),
+            ))
+        };
+        match failed {
+            RetirementFailed::NotClosed => refused(
+                "TOP_UPS_NOT_CLOSED",
+                "money-service still starts top-ups, so its old top-ups are not retired. Close the admission first. Nothing changed.",
+                None,
+                None,
+            ),
+            RetirementFailed::NotDrained(drain) => refused(
+                "TOP_UPS_NOT_DRAINED",
+                "Work of the old top-ups is left, as drain says, so they are not retired. Nothing changed.",
+                Some(drain.into()),
+                None,
+            ),
+            RetirementFailed::NoticesChanged { count, digest } => refused(
+                "NOTICES_CHANGED",
+                "The notices sent again are not the set the evidence was checked against. Read them again, check them again and send the new count and digest. Nothing changed.",
+                None,
+                Some((count, digest)),
+            ),
+            RetirementFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+async fn retire_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let asked = retirement_asked(&headers, &body)?;
+        Ok(RetirementStateDetail::from(
+            money.retire_top_ups(&asked).await?,
+        ))
+    };
     answered(uri.path(), answer.await)
 }

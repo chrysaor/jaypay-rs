@@ -8,6 +8,10 @@ use time::OffsetDateTime;
 use super::{NotAnswered, history::Listed};
 
 const ROUTE: &str = "/money/old-top-ups";
+const LEGACY_ROUTE: &str = "/ledger/legacy-top-ups";
+const REQUEST_ID_ROUTE: &str = "/ledger/request-ids/{requestId}";
+pub const LEGACY_TOP_UP: &str = "LEGACY_TOP_UP";
+pub const OTHER_CHANGE: &str = "OTHER_CHANGE";
 pub const DRAIN_VERSION: i32 = 2;
 
 #[derive(Deserialize)]
@@ -29,7 +33,39 @@ struct Page {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
-    drain: Option<Drain>,
+    drain: Option<DrainSent>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrainSent {
+    #[serde(flatten)]
+    left: Drain,
+    #[serde(default)]
+    retirement_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyListed {
+    pub request_id: String,
+    #[serde(rename = "use")]
+    pub used_as: String,
+    #[serde(default)]
+    pub problems: Vec<String>,
+}
+
+impl LegacyListed {
+    pub fn proven(&self, used_as: &str) -> bool {
+        self.used_as == used_as && self.problems.is_empty()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyPage {
+    top_ups: Vec<LegacyListed>,
+    next: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +122,22 @@ pub struct Read {
     pub next: Option<String>,
     pub money_service_starts_top_ups: bool,
     pub money_service_left: Option<Drain>,
+    pub money_service_retired_as: Option<Option<String>>,
     request_id_taken: bool,
+}
+
+pub fn retired_on_every_page(pages: &[Option<Option<String>>]) -> Option<String> {
+    let Some(Some(Some(first))) = pages.first() else {
+        return None;
+    };
+    let Some(Some(Some(_))) = pages.last() else {
+        return None;
+    };
+    pages
+        .iter()
+        .flatten()
+        .all(|retired_as| retired_as.as_ref() == Some(first))
+        .then(|| first.clone())
 }
 
 pub struct Asked {
@@ -164,7 +215,8 @@ impl MoneyService {
             top_ups,
             next: page.next,
             money_service_starts_top_ups: page.starts_top_ups,
-            money_service_left: page.drain,
+            money_service_left: page.drain.as_ref().map(|drain| drain.left),
+            money_service_retired_as: page.drain.map(|drain| drain.retirement_id),
             request_id_taken: page.request_id_taken,
         })
     }
@@ -192,6 +244,59 @@ impl MoneyService {
             top_up,
             money_service_starts_top_ups: read.money_service_starts_top_ups,
         })
+    }
+
+    pub async fn legacy_after(
+        &self,
+        after: Option<&str>,
+    ) -> Result<(Vec<LegacyListed>, Option<String>), NotAnswered> {
+        let query: Vec<(&str, &str)> = after.map(|after| ("after", after)).into_iter().collect();
+        let reply = self
+            .client
+            .get_with_query::<LegacyPage>(&self.base, LEGACY_ROUTE, &[], &query)
+            .await
+            .map_err(|unanswered| {
+                NotAnswered(format!(
+                    "money-service did not answer {LEGACY_ROUTE}: {unanswered}"
+                ))
+            })?;
+        let Some(page) = reply.body.filter(|_| reply.status.is_success()) else {
+            return Err(NotAnswered(format!(
+                "money-service answered {LEGACY_ROUTE} with the status {}",
+                reply.status.as_u16()
+            )));
+        };
+        Ok((page.top_ups, page.next))
+    }
+
+    pub async fn used_as(&self, request_id: &str) -> Result<LegacyListed, NotAnswered> {
+        let route = REQUEST_ID_ROUTE;
+        let reply = self
+            .client
+            .get_with_query::<LegacyListed>(&self.base, route, &[request_id], &[])
+            .await
+            .map_err(|unanswered| {
+                NotAnswered(format!(
+                    "money-service did not answer {route}: {unanswered}"
+                ))
+            })?;
+        reply
+            .body
+            .filter(|_| reply.status.is_success())
+            .ok_or_else(|| {
+                NotAnswered(format!(
+                    "money-service answered {route} with the status {}",
+                    reply.status.as_u16()
+                ))
+            })
+    }
+
+    pub async fn retired_as(&self) -> Result<Option<String>, NotAnswered> {
+        let read = self.ask(&[("size", "1")]).await?;
+        Ok(read
+            .money_service_left
+            .filter(|left| left.is_drained())
+            .and(read.money_service_retired_as.flatten()))
     }
 
     pub async fn starts_top_ups(&self) -> Result<bool, NotAnswered> {
@@ -237,5 +342,21 @@ mod tests {
         assert_eq!(drained(&[None, left(0)]), None);
         assert_eq!(drained(&[left(0), None]), None);
         assert_eq!(drained(&[]), None);
+    }
+
+    #[test]
+    fn a_walk_names_a_retirement_only_when_its_first_and_last_page_and_every_page_between_that_tells_name_the_same()
+     {
+        let id = |text: &str| Some(Some(text.to_owned()));
+        let retired = |pages: &[Option<Option<String>>]| super::retired_on_every_page(pages);
+
+        assert_eq!(retired(&[id("a")]), Some("a".to_owned()));
+        assert_eq!(retired(&[id("a"), None, id("a")]), Some("a".to_owned()));
+        assert_eq!(retired(&[Some(None), id("a")]), None);
+        assert_eq!(retired(&[id("a"), Some(None)]), None);
+        assert_eq!(retired(&[id("a"), id("b"), id("a")]), None);
+        assert_eq!(retired(&[id("a"), None]), None);
+        assert_eq!(retired(&[None, id("a")]), None);
+        assert_eq!(retired(&[]), None);
     }
 }

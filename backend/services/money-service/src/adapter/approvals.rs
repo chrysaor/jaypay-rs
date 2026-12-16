@@ -37,6 +37,8 @@ pub struct MoneyCarry {
     pub failpoints: Arc<crate::failpoints::FailPointRegistry>,
 }
 
+pub const TOP_UPS_RETIRED: &str = "TOP_UPS_RETIRED";
+
 pub struct StaffActions {
     pub money: Arc<Money>,
     pub approvals: Arc<Approvals<MoneyCarry>>,
@@ -734,6 +736,7 @@ impl MoneyCarry {
         {
             Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
             Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
+            Err(ReviewFailed::TopUpsRetired) => CarriedOut::Overtaken(TOP_UPS_RETIRED.to_owned()),
             Err(ReviewFailed::Refused(refusal)) if refusal.may_pass_without_a_person() => {
                 CarriedOut::NotYet(refusal.name().to_owned())
             }

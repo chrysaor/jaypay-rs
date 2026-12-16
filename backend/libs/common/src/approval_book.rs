@@ -312,6 +312,43 @@ async fn decide(
     Ok(())
 }
 
+pub async fn open_in(
+    connection: &mut sqlx::PgConnection,
+    new: &NewApproval,
+) -> Result<Opened, sqlx::Error> {
+    let row = sqlx::query(concat!(
+        "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'WAITING') \
+         ON CONFLICT (subject) WHERE status IN ('WAITING', 'APPROVED') DO NOTHING RETURNING ",
+        columns!()
+    ))
+    .bind(new.action)
+    .bind(&new.subject)
+    .bind(new.amount)
+    .bind(new.needed.as_str())
+    .bind(new.why.as_str())
+    .bind(&new.reason.staff)
+    .bind(new.reason.code)
+    .bind(&new.reason.note)
+    .bind(new.reason.reference.as_deref().unwrap_or_default())
+    .bind(&new.detail)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        let open: i64 = sqlx::query_scalar(
+            "SELECT approval_id FROM approval_request WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
+        )
+        .bind(&new.subject)
+        .fetch_one(&mut *connection)
+        .await?;
+        return Ok(Opened::AlreadyOpen(open));
+    };
+    let mut request = request_of(&row)?;
+    decide(&mut *connection, request.id, "REQUESTED", Some(&new.reason)).await?;
+    decisions_of(&mut *connection, &mut request).await?;
+    Ok(Opened::Waiting(Box::new(request)))
+}
+
 pub async fn carried_out_in(
     connection: &mut sqlx::PgConnection,
     approval_id: i64,
@@ -356,49 +393,21 @@ impl ApprovalBook {
 
     pub async fn open(&self, new: &NewApproval) -> Result<Opened, sqlx::Error> {
         let mut transaction = self.begin().await?;
-        let row = sqlx::query(concat!(
-            "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'WAITING') \
-             ON CONFLICT (subject) WHERE status IN ('WAITING', 'APPROVED') DO NOTHING RETURNING ",
-            columns!()
-        ))
-        .bind(new.action)
-        .bind(&new.subject)
-        .bind(new.amount)
-        .bind(new.needed.as_str())
-        .bind(new.why.as_str())
-        .bind(&new.reason.staff)
-        .bind(new.reason.code)
-        .bind(&new.reason.note)
-        .bind(new.reason.reference.as_deref().unwrap_or_default())
-        .bind(&new.detail)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let Some(row) = row else {
-            let open: i64 = sqlx::query_scalar(
-                "SELECT approval_id FROM approval_request WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
-            )
-            .bind(&new.subject)
-            .fetch_one(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
-            return Ok(Opened::AlreadyOpen(open));
-        };
-        let mut request = request_of(&row)?;
-        decide(&mut transaction, request.id, "REQUESTED", Some(&new.reason)).await?;
-        decisions_of(&mut transaction, &mut request).await?;
+        let opened = open_in(&mut transaction, new).await?;
         transaction.commit().await?;
-        info!(
-            approval_id = request.id,
-            action = request.action,
-            subject = request.subject,
-            amount = request.amount,
-            needed = request.needed.as_str(),
-            why = request.why.as_str(),
-            staff = request.requested_by,
-            "An action of staff on money waits for approval"
-        );
-        Ok(Opened::Waiting(Box::new(request)))
+        if let Opened::Waiting(request) = &opened {
+            info!(
+                approval_id = request.id,
+                action = request.action,
+                subject = request.subject,
+                amount = request.amount,
+                needed = request.needed.as_str(),
+                why = request.why.as_str(),
+                staff = request.requested_by,
+                "An action of staff on money waits for approval"
+            );
+        }
+        Ok(opened)
     }
 
     pub async fn open_on(&self, subject: &str) -> Result<Option<i64>, sqlx::Error> {

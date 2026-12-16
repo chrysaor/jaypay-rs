@@ -674,3 +674,84 @@ fn urlencoding(text: &str) -> String {
         })
         .collect()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_the_bank_answers_after_the_old_top_ups_were_retired_is_kept_and_settles_nothing()
+{
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack.banking.refunds(&[], Refund::Finished);
+    stack.banking.hold_rollbacks();
+
+    let asked = stack.act(
+        "ask-again",
+        Some(STAFF),
+        json!({"reason": "Asked before the retirement"}),
+    );
+    let retired_meanwhile = async {
+        stack.banking.rollbacks_waiting(1).await;
+        stack
+            .money
+            .execute(
+                "INSERT INTO top_up_retirement (retirement_id, method, drain_version, admission_closed_at, certified_by, \
+                 reason_code, reason_note, drain, legacy_top_ups, notices_expected, notice_set_digest, \
+                 notice_evidence_digest, notice_evidence_reference) \
+                 VALUES (gen_random_uuid(), 'CERTIFIED', 2, now(), 'test', 'OTHER', 'retired by a test', '{}', 0, 0, \
+                 repeat('0', 64), repeat('0', 64), 'test')",
+            )
+            .await;
+        stack.banking.release_rollbacks();
+    };
+    let ((status, body), ()) = tokio::join!(asked, retired_meanwhile);
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "REFUNDED", "{body}");
+    assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
+    assert_eq!(stack.reviews().await.len(), 1);
+    assert_eq!(
+        stack.actions().await,
+        [action(
+            "ASK_AGAIN",
+            "REFUNDED",
+            "Asked before the retirement"
+        )]
+    );
+    let (status, body) = stack
+        .act("ask-again", Some(STAFF), json!({"reason": "Asked after"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "TOP_UPS_RETIRED", "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_asking_the_bank_again_at_once_settle_the_refund_once() {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack.banking.refunds(&[], Refund::Finished);
+    let asked_before = stack.banking.rollbacks_of(&stack.id);
+    stack.banking.hold_rollbacks();
+
+    let one = stack.act("ask-again", Some(STAFF), json!({"reason": "One"}));
+    let other = stack.act(
+        "ask-again",
+        Some("operator-lee"),
+        json!({"reason": "Other"}),
+    );
+    let both_wait = async {
+        stack.banking.rollbacks_waiting(2).await;
+        stack.banking.release_rollbacks();
+    };
+    let ((one, one_body), (other, other_body), ()) = tokio::join!(one, other, both_wait);
+
+    assert_eq!(one, StatusCode::OK, "{one_body}");
+    assert_eq!(other, StatusCode::OK, "{other_body}");
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), asked_before + 2);
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+    let outcomes: Vec<String> = stack
+        .actions()
+        .await
+        .into_iter()
+        .map(|(kind, outcome, ..)| format!("{kind} {outcome}"))
+        .collect();
+    assert_eq!(outcomes, ["ASK_AGAIN REFUNDED", "ASK_AGAIN REFUNDED"]);
+}

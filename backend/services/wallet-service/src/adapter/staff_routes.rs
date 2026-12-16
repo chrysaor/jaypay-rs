@@ -280,8 +280,16 @@ pub async fn ask_again(
 }
 
 pub async fn comparisons(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
-    match staff.handover.shown(None).await {
-        Ok(shown) => Json(json!({"comparisons": shown})).into_response(),
+    let read = async {
+        Ok::<_, sqlx::Error>((
+            staff.handover.shown(None).await?,
+            staff.handover.certification().await?,
+        ))
+    };
+    match read.await {
+        Ok((shown, certification)) => {
+            Json(json!({"comparisons": shown, "certification": certification})).into_response()
+        }
         Err(failure) => unavailable(failure, uri.path()),
     }
 }

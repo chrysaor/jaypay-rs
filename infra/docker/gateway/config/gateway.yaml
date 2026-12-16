@@ -801,6 +801,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/approve-as-admin
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/top-up-retirement
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1460,6 +1464,14 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/money/top-up-retirement
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/top-up-retirement/notices
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/ledger/bank-balance/comparisons
         - method: GET
           path:
@@ -1533,6 +1545,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money-query/money/query/recharges-waiting-for-address
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money-query/money/query/messages/[0-9a-f-]+
         - method: GET
           path:
             type: RegularExpression

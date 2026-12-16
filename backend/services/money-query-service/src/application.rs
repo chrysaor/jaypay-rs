@@ -60,6 +60,29 @@ pub enum Closing {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    Applied {
+        at: OffsetDateTime,
+    },
+    WaitingApplied {
+        added_to: String,
+    },
+    Waiting,
+    Closed {
+        code: String,
+        reference: Option<String>,
+        corroborated: bool,
+    },
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    pub applied: Applied,
+    pub parked: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Round {
     pub added: u32,
@@ -107,6 +130,11 @@ pub trait RegionTotals: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Closing, StoreFailed>> + Send;
 
     fn total_at(&self, address: &str) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn evidence_of(
+        &self,
+        message_id: Uuid,
+    ) -> impl Future<Output = Result<Evidence, StoreFailed>> + Send;
 }
 
 pub trait RegionTotalUseCases: Send + Sync + 'static {
@@ -129,6 +157,11 @@ pub trait RegionTotalUseCases: Send + Sync + 'static {
         message_id: Uuid,
         by: &ClosedBy,
     ) -> impl Future<Output = Result<Closing, StoreFailed>> + Send;
+
+    fn evidence_of(
+        &self,
+        message_id: Uuid,
+    ) -> impl Future<Output = Result<Evidence, StoreFailed>> + Send;
 }
 
 pub const LISTED_AT_MOST: i64 = 100;
@@ -231,6 +264,10 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
 
     async fn close(&self, message_id: Uuid, by: &ClosedBy) -> Result<Closing, StoreFailed> {
         self.totals.close(message_id, by).await
+    }
+
+    async fn evidence_of(&self, message_id: Uuid) -> Result<Evidence, StoreFailed> {
+        self.totals.evidence_of(message_id).await
     }
 }
 
@@ -345,6 +382,13 @@ mod tests {
                         tried_at: None,
                     })
                     .collect(),
+            })
+        }
+
+        async fn evidence_of(&self, _message_id: Uuid) -> Result<Evidence, StoreFailed> {
+            Ok(Evidence {
+                applied: Applied::Unknown,
+                parked: false,
             })
         }
 

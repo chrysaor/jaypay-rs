@@ -19,7 +19,10 @@ use tracing::{error, info, warn};
 use super::{
     history::Listed,
     ledger::{Ledger, OnTheLedger},
-    money::{DRAIN_VERSION, Drain, MoneyService, OldTopUp},
+    money::{
+        DRAIN_VERSION, Drain, LEGACY_TOP_UP, MoneyService, OTHER_CHANGE, OldTopUp,
+        retired_on_every_page,
+    },
     old_top_ups::FINISHED_IN_THIS_VERSION,
     top_up::{Stage, TopUp, TopUpState},
 };
@@ -66,8 +69,16 @@ pub struct Difference {
     pub money_service: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Certifiable {
+    pub retirement_id: String,
+    pub revision: i64,
+    pub finished_at: OffsetDateTime,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compared {
+    pub certifiable: Option<Certifiable>,
     pub copy_finished: bool,
     pub compared: i64,
     pub in_flight: i64,
@@ -84,6 +95,29 @@ pub struct Compared {
     pub held: i64,
     pub held_amount: i64,
     pub differences: Vec<Difference>,
+}
+
+#[derive(FromRow)]
+struct CopySeen {
+    finished: bool,
+    revision: i64,
+    finished_at: Option<OffsetDateTime>,
+    certified: bool,
+}
+
+#[derive(FromRow)]
+struct Certified {
+    retirement_id: String,
+    certified_at: OffsetDateTime,
+    final_comparison_id: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Certification {
+    retirement_id: String,
+    certified_at: String,
+    final_comparison_id: i64,
 }
 
 #[derive(FromRow)]
@@ -457,20 +491,73 @@ impl Handover {
         Ok(confirmed)
     }
 
-    pub async fn compare(&self) -> Result<Compared, BoxError> {
-        let copy_finished: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT coalesce({FINISHED_IN_THIS_VERSION}, false) FROM old_top_up_copy copy"
+    async fn copy_seen(&self) -> Result<CopySeen, sqlx::Error> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce({FINISHED_IN_THIS_VERSION}, false) AS finished, copy.revision, copy.finished_at, \
+             copy.certified_at IS NOT NULL AS certified FROM old_top_up_copy copy"
         )))
         .bind(DRAIN_VERSION)
         .fetch_one(&self.pool)
-        .await?;
+        .await
+    }
+
+    async fn the_lists_differ_only_by_direct_credits(
+        &self,
+        listed_by_money_service: &HashSet<&str>,
+    ) -> Result<bool, BoxError> {
+        let mut legacy = HashSet::new();
+        let mut after: Option<String> = None;
+        loop {
+            let (listed, next) = self.money.legacy_after(after.as_deref()).await?;
+            for top_up in listed {
+                if !top_up.proven(LEGACY_TOP_UP)
+                    || !listed_by_money_service.contains(top_up.request_id.as_str())
+                {
+                    info!(
+                        request_id = top_up.request_id,
+                        used_as = top_up.used_as,
+                        problems = ?top_up.problems,
+                        "The copy of the old top-ups is not certified, because the ledger lists an old top-up that money-service does not list as one or cannot tell what it is"
+                    );
+                    return Ok(false);
+                }
+                legacy.insert(top_up.request_id);
+            }
+            match next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        for request_id in listed_by_money_service {
+            if legacy.contains(*request_id) {
+                continue;
+            }
+            let used = self.money.used_as(request_id).await?;
+            if !used.proven(OTHER_CHANGE) {
+                info!(
+                    request_id,
+                    used_as = used.used_as,
+                    problems = ?used.problems,
+                    "The copy of the old top-ups is not certified, because money-service lists an old top-up that the ledger neither lists nor proves a direct credit"
+                );
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub async fn compare(&self) -> Result<Compared, BoxError> {
+        let seen = self.copy_seen().await?;
+        let copy_finished = seen.finished;
         let on_the_ledger = self.ledger.top_ups().await?;
         let mut old_top_ups = Vec::new();
         let mut after: Option<String> = None;
         let mut left_on_each_page = Vec::new();
+        let mut retired_on_each_page = Vec::new();
         loop {
             let read = self.money.after(None, after.as_deref()).await?;
             left_on_each_page.push(read.money_service_left);
+            retired_on_each_page.push(read.money_service_retired_as);
             old_top_ups.extend(read.top_ups);
             match read.next {
                 Some(next) => after = Some(next),
@@ -478,7 +565,11 @@ impl Handover {
             }
         }
         let mut here = HashMap::new();
+        let mut copied_here = HashSet::new();
         for kept in self.kept(None).await? {
+            if kept.copied_status.is_some() {
+                copied_here.insert(kept.request_id.clone());
+            }
             here.insert(kept.request_id.clone(), kept.here()?);
         }
         let mut compared = Compared {
@@ -550,7 +641,46 @@ impl Handover {
         compared
             .differences
             .sort_by(|one, other| one.request_id.cmp(&other.request_id));
+        let legacy_differences = compared
+            .differences
+            .iter()
+            .filter(|difference| {
+                listed_by_money_service.contains(difference.request_id.as_str())
+                    || copied_here.contains(&difference.request_id)
+            })
+            .count();
+        let retired_as = retired_on_every_page(&retired_on_each_page);
+        if let (Some(retirement_id), Some(finished_at)) = (retired_as, seen.finished_at)
+            && copy_finished
+            && !seen.certified
+            && legacy_differences == 0
+            && compared.money_service_left.is_some_and(Drain::is_drained)
+            && self
+                .the_lists_differ_only_by_direct_credits(&listed_by_money_service)
+                .await?
+            && self.money.retired_as().await?.as_deref() == Some(retirement_id.as_str())
+        {
+            compared.certifiable = Some(Certifiable {
+                retirement_id,
+                revision: seen.revision,
+                finished_at,
+            });
+        }
         Ok(compared)
+    }
+
+    pub async fn certification(&self) -> Result<Option<Certification>, sqlx::Error> {
+        let kept: Option<Certified> = sqlx::query_as(
+            "SELECT retirement_id::text AS retirement_id, certified_at, final_comparison_id \
+             FROM old_top_up_copy WHERE certified_at IS NOT NULL",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(kept.map(|kept| Certification {
+            retirement_id: kept.retirement_id,
+            certified_at: instant::text(kept.certified_at),
+            final_comparison_id: kept.final_comparison_id,
+        }))
     }
 
     pub async fn begin(&self, asked_by: Option<&str>) -> Result<i64, sqlx::Error> {
@@ -655,7 +785,7 @@ impl Handover {
             .execute(&mut *transaction)
             .await?;
         }
-        let kept = sqlx::query(
+        let ended = sqlx::query(
             "UPDATE handover_comparison SET ended_at = now(), copy_finished = $2, compared = $3, in_flight = $4, \
              ledger_refused = $5, old_top_ups = $6, old_top_ups_not_copied_yet = $7, succeeded = $8, succeeded_amount = $9, \
              credited = $10, credited_amount = $11, waiting_for_a_person = $12, waiting_for_a_person_amount = $13, \
@@ -683,8 +813,38 @@ impl Handover {
         .execute(&mut *transaction)
         .await?
         .rows_affected();
-        if kept == 0 {
+        if ended == 0 {
             return Err(sqlx::Error::RowNotFound);
+        }
+        if let Some(certifiable) = &compared.certifiable {
+            let certified = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE old_top_up_copy copy SET retirement_id = $1::uuid, certified_at = now(), \
+                 final_comparison_id = $2, revision = copy.revision + 1 \
+                 WHERE copy.certified_at IS NULL AND copy.revision = $3 AND copy.finished_at = $4 \
+                 AND {}",
+                FINISHED_IN_THIS_VERSION.replace("$1", "$5")
+            )))
+            .bind(&certifiable.retirement_id)
+            .bind(comparison_id)
+            .bind(certifiable.revision)
+            .bind(certifiable.finished_at)
+            .bind(DRAIN_VERSION)
+            .execute(&mut *transaction)
+            .await?
+            .rows_affected()
+                == 1;
+            if certified {
+                warn!(
+                    comparison_id,
+                    retirement_id = certifiable.retirement_id,
+                    "The copy of the old top-ups was certified against the retirement of the old top-ups of money-service, and no copy round writes to it again"
+                );
+            } else {
+                info!(
+                    comparison_id,
+                    "The copy of the old top-ups changed while it was compared or was certified already, so this comparison does not certify it"
+                );
+            }
         }
         transaction.commit().await
     }

@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
@@ -99,6 +99,11 @@ struct Script {
     left: Option<Value>,
     old_top_ups_in_a_page: Option<usize>,
     left_after_the_first_page: Option<Option<Value>>,
+    retired_as: Option<String>,
+    retired_as_after_the_first_page: Option<Option<String>>,
+    legacy: Vec<Value>,
+    uses: HashMap<String, String>,
+    problems: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -161,16 +166,50 @@ async fn old_top_ups(
         Some(later) if asked.contains_key("after") => later.clone(),
         _ => script.left.clone(),
     };
+    let retired_as = match &script.retired_as_after_the_first_page {
+        Some(later) if asked.contains_key("after") => later.clone(),
+        _ => script.retired_as.clone(),
+    };
     let mut page = json!({
         "topUps": found,
         "next": next,
         "startsTopUps": false,
         "requestIdTaken": false,
     });
-    if let Some(left) = left {
+    if let Some(mut left) = left {
+        if let Some(retired_as) = retired_as {
+            left["retirementId"] = json!(retired_as);
+        }
         page["drain"] = left;
     }
     Json(page).into_response()
+}
+
+async fn legacy_top_ups(State(world): State<World>) -> Response {
+    let script = world.script.lock().unwrap();
+    Json(json!({"topUps": script.legacy, "next": null})).into_response()
+}
+
+async fn request_id_used(State(world): State<World>, Path(request_id): Path<String>) -> Response {
+    let script = world.script.lock().unwrap();
+    let used_as = script
+        .uses
+        .get(&request_id)
+        .cloned()
+        .unwrap_or_else(|| "NONE".to_owned());
+    let problems = script
+        .problems
+        .get(&request_id)
+        .cloned()
+        .unwrap_or_default();
+    Json(json!({"requestId": request_id, "use": used_as, "problems": problems})).into_response()
+}
+
+const RETIRED: &str = "0193d5a0-0000-7000-8000-000000000572";
+const RETIRED_AGAIN: &str = "0193d5a0-0000-7000-8000-000000000573";
+
+fn legacy(request_id: &str, used_as: &str) -> Value {
+    json!({"requestId": request_id, "use": used_as})
 }
 
 fn on_the_ledger(request_id: &str, status: &str, credited: i64, held: i64) -> Value {
@@ -227,6 +266,8 @@ impl Stack {
             Router::new()
                 .route("/ledger/top-ups", get(ledger_top_ups))
                 .route("/money/old-top-ups", get(old_top_ups))
+                .route("/ledger/legacy-top-ups", get(legacy_top_ups))
+                .route("/ledger/request-ids/{requestId}", get(request_id_used))
                 .with_state(world.clone()),
         )
         .await;
@@ -356,6 +397,33 @@ impl Stack {
             .unwrap();
         assert_eq!(answer.status(), StatusCode::OK);
         answer.json().await.unwrap()
+    }
+
+    async fn certified_as(&self) -> (Option<String>, Option<i64>) {
+        sqlx::query_as("SELECT retirement_id::text, final_comparison_id FROM old_top_up_copy")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn retired_with(&self, old: &[&str]) {
+        for request_id in old {
+            self.copied(request_id, "SUCCEEDED").await;
+        }
+        {
+            let mut script = self.script();
+            script.old_top_ups = old
+                .iter()
+                .map(|request_id| old_top_up(request_id, "SUCCEEDED"))
+                .collect();
+            script.legacy = old
+                .iter()
+                .map(|request_id| legacy(request_id, "LEGACY_TOP_UP"))
+                .collect();
+            script.left = Some(left(0));
+            script.retired_as = Some(RETIRED.to_owned());
+        }
+        self.execute(COPY_FINISHED).await;
     }
 
     async fn stop(self) {
@@ -815,5 +883,239 @@ async fn a_copy_finished_by_the_drain_of_an_earlier_release_is_neither_compared_
         .await;
     assert!(age().await >= 3600.0);
     assert!(!handover.compare().await.unwrap().copy_finished);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_finished_copy_compared_after_the_retirement_without_a_legacy_difference_is_certified_once()
+ {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["old-1", "old-2"]).await;
+
+    let first = handover.run(None).await.unwrap();
+    stack.script().retired_as = Some(RETIRED_AGAIN.to_owned());
+    let second = handover.run(None).await.unwrap();
+
+    assert_eq!(stack.comparison(first).await, (true, None, Some(0)));
+    assert_eq!(stack.comparison(second).await, (true, None, Some(0)));
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(first))
+    );
+    let shown = stack.shown().await;
+    assert_eq!(shown["certification"]["retirementId"], RETIRED, "{shown}");
+    assert_eq!(
+        shown["certification"]["finalComparisonId"], first,
+        "{shown}"
+    );
+    assert!(shown["certification"]["certifiedAt"].is_string(), "{shown}");
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_is_certified_only_when_the_first_page_already_names_the_retirement_and_every_page_names_the_same()
+ {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["old-1", "old-2"]).await;
+    stack.script().old_top_ups_in_a_page = Some(1);
+    let shown_before_the_retirement = stack.shown().await;
+
+    {
+        let mut script = stack.script();
+        script.retired_as = None;
+        script.retired_as_after_the_first_page = Some(Some(RETIRED.to_owned()));
+    }
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    {
+        let mut script = stack.script();
+        script.retired_as = Some(RETIRED.to_owned());
+        script.retired_as_after_the_first_page = Some(Some(RETIRED_AGAIN.to_owned()));
+    }
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    {
+        let mut script = stack.script();
+        script.retired_as_after_the_first_page = Some(None);
+    }
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack.script().retired_as_after_the_first_page = None;
+    let certified = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(certified))
+    );
+    assert_eq!(
+        shown_before_the_retirement["certification"],
+        Value::Null,
+        "{shown_before_the_retirement}"
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_legacy_difference_keeps_the_copy_from_being_certified_and_a_difference_of_a_new_top_up_does_not()
+ {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["old-1", "old-2"]).await;
+    stack.script().old_top_ups[1] = old_top_up("old-2", "FAILED");
+
+    let differs = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.differences(differs).await,
+        [("old-2".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned())]
+    );
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    {
+        let mut script = stack.script();
+        script.old_top_ups[1] = old_top_up("old-2", "SUCCEEDED");
+        script.on_the_ledger = vec![on_the_ledger("new-1", "SUCCEEDED", AMOUNT, 0)];
+    }
+    let new_differs = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.differences(new_differs).await,
+        [("new-1".to_owned(), "ONLY_ON_THE_LEDGER".to_owned())]
+    );
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(new_differs))
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn the_two_lists_of_old_top_ups_may_differ_only_by_a_direct_credit_before_the_copy_is_certified()
+ {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["credit-1", "old-1"]).await;
+    stack.script().legacy = vec![legacy("old-1", "LEGACY_TOP_UP")];
+
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack
+        .script()
+        .uses
+        .insert("credit-1".to_owned(), "OTHER_CHANGE".to_owned());
+    stack.script().legacy.push(legacy("java-1", "UNKNOWN"));
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack.script().legacy = vec![
+        legacy("old-1", "LEGACY_TOP_UP"),
+        legacy("only-legacy", "LEGACY_TOP_UP"),
+    ];
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack.script().legacy = vec![json!({
+        "requestId": "old-1", "use": "LEGACY_TOP_UP", "problems": ["JOURNAL_DIFFERS"],
+    })];
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack.script().legacy = vec![legacy("old-1", "LEGACY_TOP_UP")];
+    stack
+        .script()
+        .problems
+        .insert("credit-1".to_owned(), vec!["RESULT_DIFFERS".to_owned()]);
+    handover.run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await, (None, None));
+
+    stack.script().problems.clear();
+    let certified = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(certified))
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_round_after_the_certification_writes_nothing_and_the_copy_stays_certified() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["old-1"]).await;
+    let certified = handover.run(None).await.unwrap();
+    let copy = wallet_service::old_top_ups(stack.pool.clone(), &stack.settings, Metrics::default())
+        .unwrap();
+    let state = async || -> (i64, i64, Option<String>) {
+        sqlx::query_as(
+            "SELECT copy.rounds, copy.revision, top_up.copied_status FROM old_top_up_copy copy \
+             LEFT JOIN top_up ON top_up.request_id = 'old-1'",
+        )
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap()
+    };
+    let before = state().await;
+    stack.script().old_top_ups = vec![
+        old_top_up("old-1", "FAILED"),
+        old_top_up("old-2", "SUCCEEDED"),
+    ];
+
+    copy.round().await.unwrap();
+    copy.read_those_of(MEMBER).await.unwrap();
+
+    assert_eq!(state().await, before);
+    let not_copied: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM top_up WHERE request_id = 'old-2'")
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    assert_eq!(not_copied, 0);
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(certified))
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_that_changed_while_it_was_compared_is_not_certified_by_that_comparison() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.retired_with(&["old-1"]).await;
+    stack.world.ledger.hold_the_next(1);
+
+    let comparing = {
+        let handover = handover.clone();
+        tokio::spawn(async move { handover.run(None).await.unwrap() })
+    };
+    stack.world.ledger.reached().await;
+    stack
+        .execute("UPDATE old_top_up_copy SET revision = revision + 1")
+        .await;
+    stack.world.ledger.let_one_through();
+    let changed = comparing.await.unwrap();
+
+    assert_eq!(stack.comparison(changed).await, (true, None, Some(0)));
+    assert_eq!(stack.certified_as().await, (None, None));
+    let certified = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.certified_as().await,
+        (Some(RETIRED.to_owned()), Some(certified))
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_is_certified_with_all_three_of_its_columns_or_none() {
+    let stack = Stack::start().await;
+
+    let half = sqlx::query("UPDATE old_top_up_copy SET certified_at = now()")
+        .execute(&stack.pool)
+        .await;
+
+    assert!(half.is_err());
     stack.stop().await;
 }
