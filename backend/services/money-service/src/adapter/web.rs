@@ -44,8 +44,9 @@ use crate::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
         DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
         MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, ReviewFailed,
-        StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed, WalletStep,
+        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
+        RequestIdUsed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
+        TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -114,6 +115,8 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
+        .route(REQUEST_IDS_ROUTE, get(request_id_used))
+        .route(LEGACY_TOP_UPS_ROUTE, get(legacy_top_ups))
         .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
@@ -1096,6 +1099,131 @@ async fn old_top_ups(
             starts_top_ups,
             request_id_taken,
             drain: drain.map(Drain::from),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub const REQUEST_IDS_ROUTE: &str = "/ledger/request-ids/{requestId}";
+pub const LEGACY_TOP_UPS_ROUTE: &str = "/ledger/legacy-top-ups";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandUsed {
+    scope: String,
+    operation: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestIdDetail {
+    request_id: String,
+    #[serde(rename = "use")]
+    used_as: &'static str,
+    registered_in: Option<&'static str>,
+    opened_by: Option<String>,
+    operation: Option<String>,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    status: Option<String>,
+    change_type: Option<String>,
+    requested_at: Option<String>,
+    in_review: bool,
+    running: bool,
+    commands: Vec<CommandUsed>,
+    problems: Vec<&'static str>,
+}
+
+impl From<RequestIdUsed> for RequestIdDetail {
+    fn from(used: RequestIdUsed) -> Self {
+        let (in_review, running) = (used.in_review(), used.running());
+        let registered_in = match used.used_as {
+            RequestIdUse::LegacyTopUp(record) => Some(record.name()),
+            _ => None,
+        };
+        let records = used.records;
+        let change_type = records
+            .change
+            .as_ref()
+            .map(|change| change.change_type.clone());
+        let shown = match used.used_as {
+            RequestIdUse::None | RequestIdUse::OtherChange => None,
+            _ => records.change,
+        };
+        Self {
+            request_id: records.request_id,
+            used_as: used.used_as.name(),
+            registered_in,
+            opened_by: records.opened_by,
+            operation: used.operation,
+            membership_id: shown.as_ref().map(|change| change.membership_id.clone()),
+            amount: shown.as_ref().map(|change| change.amount),
+            status: shown.as_ref().map(|change| change.status.clone()),
+            change_type,
+            requested_at: shown.as_ref().map(|change| instant(change.requested_at)),
+            in_review,
+            running,
+            commands: records
+                .commands
+                .into_iter()
+                .map(|command| CommandUsed {
+                    scope: command.scope,
+                    operation: command.operation,
+                })
+                .collect(),
+            problems: used.problems.iter().map(|problem| problem.name()).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTopUpsPage {
+    top_ups: Vec<RequestIdDetail>,
+    next: Option<String>,
+}
+
+async fn request_id_used(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/request-ids/{requestId}")?;
+        let request_id = self::request_id(Some(request_id))?;
+        Ok(RequestIdDetail::from(
+            money.request_id_used(&request_id).await?,
+        ))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn legacy_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/legacy-top-ups")?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let Some((OldTopUpsAsked::After(after), size)) = old_top_ups_asked(&pairs) else {
+            return Err(invalid());
+        };
+        let found = money
+            .legacy_top_ups(
+                after.as_deref(),
+                usize::try_from(size).unwrap_or(usize::MAX),
+            )
+            .await?;
+        Ok(LegacyTopUpsPage {
+            top_ups: found
+                .top_ups
+                .into_iter()
+                .map(RequestIdDetail::from)
+                .collect(),
+            next: found.next,
         })
     };
     answered(uri.path(), answer.await)

@@ -7,7 +7,10 @@ use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, migrate::Migrator, types::Json};
-use std::time::{Duration, SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
@@ -19,7 +22,10 @@ use crate::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder, STEPS,
         TIMEOUT, WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
-    application::{Books, OldTopUpsAsked, Store, StoreFailed, TopUpDrain, Work},
+    application::{
+        Books, ChangeKept, CommandKept, LineKept, OldTopUpsAsked, RecordsAsked, RequestIdRecords,
+        Store, StoreFailed, TopUpDrain, Work,
+    },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
@@ -243,6 +249,28 @@ struct ReviewRow {
     review_attempts: Option<i32>,
     review_error: Option<String>,
     deadline_id: Option<Uuid>,
+}
+
+#[derive(FromRow)]
+struct KeptChangeRow {
+    request_id: String,
+    membership_id: String,
+    change_type: String,
+    amount: i64,
+    status: String,
+    requested_at: OffsetDateTime,
+    refunds_another: bool,
+    review_needed: bool,
+}
+
+#[derive(FromRow)]
+struct KeptCommandRow {
+    scope: String,
+    business_id: String,
+    operation: String,
+    fingerprint: String,
+    fingerprint_version: i16,
+    result: String,
 }
 
 #[derive(FromRow)]
@@ -879,6 +907,153 @@ impl Store for PgMoney {
             unknown: left.unknown,
             starts_top_ups: left.starts_top_ups,
         })
+    }
+
+    async fn request_id_records(
+        &self,
+        asked: RecordsAsked<'_>,
+    ) -> Result<Vec<RequestIdRecords>, StoreFailed> {
+        let mut snapshot = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *snapshot)
+            .await
+            .map_err(failed)?;
+        let ids: Vec<String> = match asked {
+            RecordsAsked::Of(request_id) => vec![request_id.to_owned()],
+            RecordsAsked::After(after, read) => sqlx::query_scalar(
+                "SELECT request_id FROM ( \
+                 (SELECT request_id FROM wallet_change WHERE ($1::text IS NULL OR request_id > $1) \
+                 ORDER BY request_id LIMIT $2) \
+                 UNION (SELECT business_id FROM ledger_command WHERE scope = $3 \
+                 AND ($1::text IS NULL OR business_id > $1) ORDER BY business_id LIMIT $2) \
+                 UNION (SELECT request_id FROM ledger_top_up_opened WHERE ($1::text IS NULL OR request_id > $1) \
+                 ORDER BY request_id LIMIT $2) \
+                 UNION (SELECT id FROM outlast_saga WHERE kind = $4 AND ($1::text IS NULL OR id > $1) \
+                 ORDER BY id LIMIT $2) \
+                 ) candidate (request_id) ORDER BY request_id LIMIT $2",
+            )
+            .bind(after)
+            .bind(read)
+            .bind(Scope::Change.name())
+            .bind(Recharge::KIND)
+            .fetch_all(&mut *snapshot)
+            .await
+            .map_err(failed)?,
+        };
+        let mut found: Vec<RequestIdRecords> =
+            ids.iter().map(|id| RequestIdRecords::none(id)).collect();
+        if ids.is_empty() {
+            return Ok(found);
+        }
+        let place: HashMap<String, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(place, id)| (id.clone(), place))
+            .collect();
+        let of = |id: &str| place.get(id).copied();
+        let changes: Vec<KeptChangeRow> = sqlx::query_as(
+            "SELECT request_id, membership_id::text AS membership_id, change_type, amount, status, requested_at, \
+             refunded_request_id IS NOT NULL AS refunds_another, review_needed_at IS NOT NULL AS review_needed \
+             FROM wallet_change WHERE request_id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for row in changes {
+            if let Some(place) = of(&row.request_id) {
+                found[place].change = Some(ChangeKept {
+                    membership_id: row.membership_id,
+                    change_type: row.change_type,
+                    amount: row.amount,
+                    status: row.status,
+                    refunds_another: row.refunds_another,
+                    requested_at: SystemTime::from(row.requested_at),
+                    review_needed: row.review_needed,
+                });
+            }
+        }
+        let opened: Vec<(String, String)> = sqlx::query_as(
+            "SELECT request_id, opened_by FROM ledger_top_up_opened WHERE request_id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for (request_id, opened_by) in opened {
+            if let Some(place) = of(&request_id) {
+                found[place].opened_by = Some(opened_by);
+            }
+        }
+        let scopes: Vec<&str> = Scope::ALL.iter().map(|scope| scope.name()).collect();
+        let commands: Vec<KeptCommandRow> = sqlx::query_as(
+            "SELECT scope, business_id, operation, fingerprint, fingerprint_version, result \
+             FROM ledger_command WHERE scope = ANY($2) AND business_id = ANY($1) ORDER BY business_id, scope",
+        )
+        .bind(&ids)
+        .bind(&scopes)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for row in commands {
+            if let Some(place) = of(&row.business_id) {
+                found[place].commands.push(CommandKept {
+                    scope: row.scope,
+                    operation: row.operation,
+                    recorded: Recorded {
+                        fingerprint: row.fingerprint,
+                        fingerprint_version: row.fingerprint_version,
+                        result: row.result,
+                    },
+                });
+            }
+        }
+        let sagas: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT id, ended_at IS NULL FROM outlast_saga WHERE kind = $2 AND id = ANY($1)",
+        )
+        .bind(&ids)
+        .bind(Recharge::KIND)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for (request_id, running) in sagas {
+            if let Some(place) = of(&request_id) {
+                found[place].saga_running = Some(running);
+            }
+        }
+        let lines: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT entry_key, account_type, account_owner, amount FROM ledger_line \
+             WHERE entry_key = ANY($1) ORDER BY line_id",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for (entry_key, account_type, account_owner, amount) in lines {
+            if let Some(place) = of(&entry_key) {
+                found[place].lines.push(LineKept {
+                    account_type,
+                    account_owner,
+                    amount,
+                });
+            }
+        }
+        let held: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT account_owner, amount FROM ledger_line \
+             WHERE account_type = $2 AND account_owner = ANY($1) ORDER BY line_id",
+        )
+        .bind(&ids)
+        .bind(AccountType::RechargeSuspense.name())
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        for (account_owner, amount) in held {
+            if let Some(place) = of(&account_owner) {
+                found[place].held.push(amount);
+            }
+        }
+        snapshot.commit().await.map_err(failed)?;
+        Ok(found)
     }
 
     async fn top_ups_opened_by(
