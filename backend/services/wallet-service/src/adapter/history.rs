@@ -181,9 +181,7 @@ pub async fn find(pool: &PgPool, request_id: &str) -> Result<Option<Known>, BoxE
     if let Some(known) = stored(pool, request_id).await? {
         return Ok(Some(known));
     }
-    if keep_those_started_without_a_row(pool, Some(request_id)).await? == 0 {
-        return Ok(None);
-    }
+    keep_those_started_without_a_row(pool, Some(request_id)).await?;
     stored(pool, request_id).await
 }
 

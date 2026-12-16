@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use outlast::outbox::BoxError;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -48,17 +48,17 @@ impl OldTopUps {
             .await
     }
 
-    async fn open_again(&self) -> Result<(), sqlx::Error> {
+    async fn open_again(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE old_top_up_copy SET opened_again_in_round = rounds_started \
              WHERE opened_again_in_round IS DISTINCT FROM rounds_started",
         )
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await?;
         let opened = sqlx::query(
             "UPDATE old_top_up_copy SET finished_at = NULL WHERE finished_at IS NOT NULL",
         )
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await?;
         if opened.rows_affected() > 0 {
             warn!(
@@ -68,7 +68,7 @@ impl OldTopUps {
         Ok(())
     }
 
-    async fn keep(&self, old: &OldTopUp) -> Result<(), sqlx::Error> {
+    async fn keep(connection: &mut PgConnection, old: &OldTopUp) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (request_id) DO UPDATE SET copied_status = EXCLUDED.copied_status \
@@ -79,9 +79,24 @@ impl OldTopUps {
         .bind(old.amount)
         .bind(old.requested_at)
         .bind(old.status.name())
-        .execute(&self.pool)
+        .execute(connection)
         .await?;
         Ok(())
+    }
+
+    async fn keep_what_was_read(
+        &self,
+        top_ups: &[OldTopUp],
+        money_service_starts_top_ups: bool,
+    ) -> Result<(), sqlx::Error> {
+        let mut transaction = self.pool.begin().await?;
+        for old in top_ups {
+            Self::keep(&mut transaction, old).await?;
+        }
+        if money_service_starts_top_ups || top_ups.iter().any(|old| old.running || old.in_review) {
+            Self::open_again(&mut transaction).await?;
+        }
+        transaction.commit().await
     }
 
     pub async fn used_by_money_service(
@@ -89,17 +104,8 @@ impl OldTopUps {
         request_id: &str,
     ) -> Result<UsedByMoneyService, BoxError> {
         let asked = self.source.one(request_id).await?;
-        if let Some(old) = &asked.top_up {
-            self.keep(old).await?;
-        }
-        if asked.money_service_starts_top_ups
-            || asked
-                .top_up
-                .as_ref()
-                .is_some_and(|old| old.running || old.in_review)
-        {
-            self.open_again().await?;
-        }
+        self.keep_what_was_read(asked.top_up.as_slice(), asked.money_service_starts_top_ups)
+            .await?;
         match asked.top_up {
             Some(_) => Ok(UsedByMoneyService::ForATopUp),
             None if asked.used_for_another_change => Ok(UsedByMoneyService::ForAnotherChange),
@@ -122,16 +128,12 @@ impl OldTopUps {
         let mut after: Option<String> = None;
         loop {
             let read = self.source.after(member, after.as_deref()).await?;
-            let mut can_still_change = read.money_service_starts_top_ups;
+            self.keep_what_was_read(&read.top_ups, read.money_service_starts_top_ups)
+                .await?;
             for old in &read.top_ups {
-                self.keep(old).await?;
                 round.copied += 1;
                 round.running += i64::from(old.running);
                 round.waiting_for_a_person += i64::from(old.in_review);
-                can_still_change |= old.running || old.in_review;
-            }
-            if can_still_change {
-                self.open_again().await?;
             }
             round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
             match read.next {
@@ -170,7 +172,7 @@ impl OldTopUps {
             if !self.source.starts_top_ups().await? {
                 return Ok(());
             }
-            self.open_again().await?;
+            self.keep_what_was_read(&[], true).await?;
         }
         let round = self.round().await?;
         if round.finished() && self.copied().await? {

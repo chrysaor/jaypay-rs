@@ -2798,6 +2798,76 @@ async fn a_repeat_of_a_top_up_an_instance_of_the_release_before_started_answers_
     stack.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn repeats_at_once_of_a_top_up_an_instance_of_the_release_before_started_all_answer_it() {
+    let stack = Stack::start().await;
+    stack
+        .world
+        .with(|script| script.old_top_ups_unanswered = true);
+    for _ in 0..5 {
+        let (request_id, member) = (new_request_id(), new_member());
+        saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
+        let repeats: Vec<_> = (0..16)
+            .map(|_| {
+                let (route, body) = (stack.route.clone(), change_body(&request_id, &member));
+                tokio::spawn(async move { asked(&route, &body).await })
+            })
+            .collect();
+        for repeat in repeats {
+            let (status, answer) = repeat.await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+    }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_is_dropped_before_it_opened_the_copy_again_keeps_nothing_of_what_it_read() {
+    let stack = Stack::start().await;
+    let member = new_member();
+    stack.world.with(|script| {
+        script.old_top_ups.push(old_top_up(
+            "old-1",
+            &member,
+            "ROLLBACK_UNCONFIRMED",
+            "2026-12-01T10:00:00Z",
+            false,
+        ));
+    });
+    let mut holds_the_copy = stack.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM old_top_up_copy FOR UPDATE")
+        .execute(&mut *holds_the_copy)
+        .await
+        .unwrap();
+    let (copy, of) = (stack.old_top_ups(), member.clone());
+    let read = tokio::spawn(async move { copy.read_those_of(&of).await.map_err(|_| ()) });
+    let waiting = "SELECT count(*) FROM pg_locks WHERE NOT granted";
+    let until = Instant::now() + Duration::from_secs(10);
+    while sqlx::query_scalar::<_, i64>(waiting)
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap()
+        == 0
+    {
+        assert!(Instant::now() < until, "the read did not wait for the copy");
+        sleep(Duration::from_millis(20)).await;
+    }
+
+    read.abort();
+    assert!(read.await.unwrap_err().is_cancelled());
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM top_up WHERE request_id = 'old-1'")
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    holds_the_copy.rollback().await.unwrap();
+
+    assert_eq!(
+        kept, 0,
+        "a top-up that can still change was kept without the copy opened again"
+    );
+    stack.stop().await;
+}
+
 async fn a_list_reads_and_is_held_before_it_keeps(
     stack: &Stack,
     member: &str,
