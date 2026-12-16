@@ -28,11 +28,11 @@ use crate::{
     },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-        MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review,
-        ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
-        Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+        DeadlineRunAgain, Entry, EventsAndJournal, LONGEST_REQUEST_ID, LateDeadline, LateMessage,
+        Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+        MessageSentAgain, MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund, Posting,
+        RegisteredAccount, Review, ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState,
+        SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -948,9 +948,9 @@ impl Store for PgMoney {
                  UNION (SELECT id FROM outlast_saga WHERE kind = $4 AND ($1::text IS NULL OR id > $1) \
                  ORDER BY id LIMIT $2) \
                  UNION (SELECT DISTINCT account_owner FROM ledger_line WHERE account_type = $5 \
-                 AND ($1::text IS NULL OR account_owner > $1) ORDER BY account_owner LIMIT $2) \
+                 AND account_owner ~ $9 AND ($1::text IS NULL OR account_owner > $1) ORDER BY account_owner LIMIT $2) \
                  UNION (SELECT DISTINCT wallet.entry_key FROM ledger_line wallet WHERE wallet.account_type = $6 \
-                 AND NOT starts_with(wallet.entry_key, 'opening:') \
+                 AND wallet.entry_key ~ $9 \
                  AND ($1::text IS NULL OR wallet.entry_key > $1) \
                  AND EXISTS (SELECT 1 FROM ledger_line bank WHERE bank.entry_key = wallet.entry_key \
                  AND bank.account_type = $7) ORDER BY wallet.entry_key LIMIT $2) \
@@ -964,6 +964,7 @@ impl Store for PgMoney {
             .bind(AccountType::Wallet.name())
             .bind(AccountType::Bank.name())
             .bind(&unknown_scopes)
+            .bind(format!("^[A-Za-z0-9_-]{{1,{LONGEST_REQUEST_ID}}}$"))
             .fetch_all(&mut *snapshot)
             .await
             .map_err(failed)?,

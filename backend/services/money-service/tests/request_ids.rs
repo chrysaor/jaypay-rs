@@ -929,3 +929,22 @@ async fn a_command_in_a_scope_this_release_does_not_know_is_unknown_and_listed()
     let listed = every_legacy_top_up(&money, 10).await;
     assert!(listed.contains_key(&request_id), "{listed:?}");
 }
+
+#[tokio::test]
+async fn an_entry_whose_key_is_no_request_id_is_not_listed_whatever_it_moves() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    for entry_key in [
+        format!("adjustment:{}", new_request_id()),
+        format!("payout:{}", new_request_id()),
+    ] {
+        posted_by_hand(
+            &money,
+            &entry_key,
+            &[("BANK", "", 500), ("WALLET", &member, -500)],
+        )
+        .await;
+    }
+
+    assert!(every_legacy_top_up(&money, 10).await.is_empty());
+}
