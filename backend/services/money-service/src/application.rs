@@ -4,7 +4,7 @@ use jaypay_top_up_review::{
 };
 use std::{
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use time::{Date, OffsetDateTime};
@@ -13,18 +13,18 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::domain::{
-    BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
-    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
-    ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding, KeptRun, LateDeadline,
-    LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp,
-    OpenedTopUp, PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
-    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage,
-    SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
-    debit_of_the_remittance,
+    AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
+    BalanceDifferenceChange, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf,
+    ClaimStatus, ComparedDay, ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding,
+    KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers,
+    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable,
+    OldTopUp, OpenedTopUp, PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure,
+    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
+    ReviewAction, ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason,
+    SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
+    WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
 };
-use crate::ledger::{Command, Recorded, Scope, staff_named};
+use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
@@ -387,6 +387,11 @@ pub trait Store: Send + Sync {
 
     fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
 
+    fn request_id_records(
+        &self,
+        asked: RecordsAsked<'_>,
+    ) -> impl Future<Output = Result<Vec<RequestIdRecords>, StoreFailed>> + Send;
+
     fn top_ups_opened_by(
         &self,
         caller: &str,
@@ -720,6 +725,415 @@ pub enum OldTopUpsAsked {
     OfMember { member: i64, after: Option<String> },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyTopUps {
+    pub top_ups: Vec<RequestIdUsed>,
+    pub next: Option<String>,
+}
+
+pub const RECORDS_READ_AT_ONCE: i64 = 500;
+pub const RECORDS_READ_FOR_A_PAGE: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordsAsked<'a> {
+    Of(&'a str),
+    After(Option<&'a str>, i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeKept {
+    pub membership_id: String,
+    pub change_type: String,
+    pub amount: i64,
+    pub status: String,
+    pub refunds_another: bool,
+    pub requested_at: SystemTime,
+    pub review_needed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandKept {
+    pub scope: String,
+    pub operation: String,
+    pub recorded: Recorded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineKept {
+    pub account_type: String,
+    pub account_owner: String,
+    pub amount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestIdRecords {
+    pub request_id: String,
+    pub change: Option<ChangeKept>,
+    pub opened_by: Option<String>,
+    pub commands: Vec<CommandKept>,
+    pub saga_running: Option<bool>,
+    pub lines: Vec<LineKept>,
+    pub suspense: Vec<SuspenseKept>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuspenseKept {
+    pub entry_key: String,
+    pub amount: i64,
+}
+
+impl RequestIdRecords {
+    pub fn none(request_id: &str) -> Self {
+        Self {
+            request_id: request_id.to_owned(),
+            change: None,
+            opened_by: None,
+            commands: Vec::new(),
+            saga_running: None,
+            lines: Vec::new(),
+            suspense: Vec::new(),
+        }
+    }
+
+    fn held(&self) -> impl Iterator<Item = i64> + '_ {
+        self.suspense
+            .iter()
+            .filter(|line| holds_the_recharge_of(&line.entry_key, &self.request_id))
+            .map(|line| line.amount)
+    }
+
+    fn known_to_the_journal(&self) -> bool {
+        !self.lines.is_empty() || !self.suspense.is_empty()
+    }
+
+    fn names_a_top_up_from_the_bank(&self) -> bool {
+        let moves = |account: AccountType| {
+            self.lines
+                .iter()
+                .any(|line| line.account_type == account.name())
+        };
+        (moves(AccountType::Wallet) && moves(AccountType::Bank)) || !self.suspense.is_empty()
+    }
+
+    fn shown_as_a_top_up_by_the_journal(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.account_type == AccountType::Wallet.name())
+            || self.held().next().is_some()
+    }
+
+    fn of_the_change(&self) -> Option<&CommandKept> {
+        self.commands
+            .iter()
+            .find(|command| command.scope == Scope::Change.name())
+    }
+
+    fn operation(&self) -> Option<String> {
+        self.of_the_change()
+            .or_else(|| self.commands.first())
+            .map(|command| command.operation.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyRecord {
+    LedgerCommand,
+    Saga,
+    WalletChangeOnly,
+}
+
+impl LegacyRecord {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LedgerCommand => "LEDGER_COMMAND",
+            Self::Saga => "SAGA",
+            Self::WalletChangeOnly => "WALLET_CHANGE_ONLY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestIdUse {
+    None,
+    WalletTopUp,
+    LegacyTopUp(LegacyRecord),
+    OtherChange,
+    Unknown,
+    Contradictory,
+}
+
+impl RequestIdUse {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::WalletTopUp => "WALLET_TOP_UP",
+            Self::LegacyTopUp(_) => "LEGACY_TOP_UP",
+            Self::OtherChange => "OTHER_CHANGE",
+            Self::Unknown => "UNKNOWN",
+            Self::Contradictory => "CONTRADICTORY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordProblem {
+    OpenedAndRunByTheSaga,
+    NotAnIncrease,
+    CommandOfAnotherOperation,
+    CommandContentDiffers,
+    ResultDiffers,
+    JournalDiffers,
+    ChangeMissing,
+    ChangeTypeUnknown,
+    StatusUnknown,
+    OperationUnknown,
+    ScopeUnknown,
+    FingerprintVersionUnknown,
+    CommandMissing,
+    JournalMissing,
+    KindNotProvable,
+}
+
+impl RecordProblem {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenedAndRunByTheSaga => "OPENED_AND_RUN_BY_THE_SAGA",
+            Self::NotAnIncrease => "NOT_AN_INCREASE",
+            Self::CommandOfAnotherOperation => "COMMAND_OF_ANOTHER_OPERATION",
+            Self::CommandContentDiffers => "COMMAND_CONTENT_DIFFERS",
+            Self::ResultDiffers => "RESULT_DIFFERS",
+            Self::JournalDiffers => "JOURNAL_DIFFERS",
+            Self::ChangeMissing => "CHANGE_MISSING",
+            Self::ChangeTypeUnknown => "CHANGE_TYPE_UNKNOWN",
+            Self::StatusUnknown => "STATUS_UNKNOWN",
+            Self::OperationUnknown => "OPERATION_UNKNOWN",
+            Self::ScopeUnknown => "SCOPE_UNKNOWN",
+            Self::FingerprintVersionUnknown => "FINGERPRINT_VERSION_UNKNOWN",
+            Self::CommandMissing => "COMMAND_MISSING",
+            Self::JournalMissing => "JOURNAL_MISSING",
+            Self::KindNotProvable => "KIND_NOT_PROVABLE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestIdUsed {
+    pub records: RequestIdRecords,
+    pub used_as: RequestIdUse,
+    pub operation: Option<String>,
+    pub problems: Vec<RecordProblem>,
+}
+
+#[derive(Default)]
+struct Problems {
+    contradicting: Vec<RecordProblem>,
+    unknown: Vec<RecordProblem>,
+}
+
+impl Problems {
+    fn into_use(self, sound: RequestIdUse) -> (RequestIdUse, Vec<RecordProblem>) {
+        let used_as = if !self.contradicting.is_empty() {
+            RequestIdUse::Contradictory
+        } else if !self.unknown.is_empty() {
+            RequestIdUse::Unknown
+        } else {
+            sound
+        };
+        let mut problems = self.contradicting;
+        problems.extend(self.unknown);
+        (used_as, problems)
+    }
+}
+
+impl RequestIdUsed {
+    pub fn of(records: RequestIdRecords) -> Self {
+        let (used_as, problems) = classified(&records);
+        let operation = match used_as {
+            RequestIdUse::WalletTopUp | RequestIdUse::LegacyTopUp(_) => {
+                Some(Operation::TopUp.name().to_owned())
+            }
+            _ => records.operation(),
+        };
+        Self {
+            records,
+            used_as,
+            operation,
+            problems,
+        }
+    }
+
+    pub fn listed_as_legacy(&self) -> bool {
+        matches!(
+            self.used_as,
+            RequestIdUse::LegacyTopUp(_) | RequestIdUse::Unknown | RequestIdUse::Contradictory
+        )
+    }
+
+    pub fn in_review(&self) -> bool {
+        self.records.change.as_ref().is_some_and(|change| {
+            change.review_needed
+                && matches!(
+                    ChangeStatus::named(&change.status),
+                    Some(ChangeStatus::RollbackUnconfirmed | ChangeStatus::ChargeRefusedButMoved)
+                )
+        })
+    }
+
+    pub fn running(&self) -> bool {
+        self.records.saga_running == Some(true)
+    }
+}
+
+fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) {
+    if records
+        .commands
+        .iter()
+        .any(|command| Scope::named(&command.scope).is_none())
+    {
+        return (RequestIdUse::Unknown, vec![RecordProblem::ScopeUnknown]);
+    }
+    let of_the_change = records.of_the_change();
+    let named_a_top_up =
+        of_the_change.is_some_and(|command| command.operation == Operation::TopUp.name());
+    let claimed = records.opened_by.is_some() || named_a_top_up || records.saga_running.is_some();
+    let Some(change) = &records.change else {
+        return if claimed || of_the_change.is_some() || records.names_a_top_up_from_the_bank() {
+            (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
+        } else if !records.commands.is_empty() || records.known_to_the_journal() {
+            (RequestIdUse::OtherChange, Vec::new())
+        } else {
+            (RequestIdUse::None, Vec::new())
+        };
+    };
+    let change_type = ChangeType::named(&change.change_type);
+    let status = ChangeStatus::named(&change.status);
+    let mut problems = Problems::default();
+    if change_type.is_none() {
+        problems.unknown.push(RecordProblem::ChangeTypeUnknown);
+    }
+    if status.is_none() {
+        problems.unknown.push(RecordProblem::StatusUnknown);
+    }
+    if of_the_change.is_some_and(|command| Operation::named(&command.operation).is_none()) {
+        problems.unknown.push(RecordProblem::OperationUnknown);
+    }
+    if !claimed {
+        if !problems.unknown.is_empty() {
+            return problems.into_use(RequestIdUse::Unknown);
+        }
+        if of_the_change.is_some() || !may_be_a_top_up(records, change, change_type, status) {
+            return (RequestIdUse::OtherChange, Vec::new());
+        }
+        if let Some(status) = status {
+            let held = records.held().next().is_some();
+            journal_checked(records, change, status, held, &mut problems);
+        }
+        if problems.contradicting.is_empty() && !records.shown_as_a_top_up_by_the_journal() {
+            problems.unknown.push(RecordProblem::KindNotProvable);
+        }
+        return problems.into_use(RequestIdUse::LegacyTopUp(LegacyRecord::WalletChangeOnly));
+    }
+    if records.opened_by.is_some() && records.saga_running.is_some() {
+        problems
+            .contradicting
+            .push(RecordProblem::OpenedAndRunByTheSaga);
+    }
+    if change_type == Some(ChangeType::Decrease) || change.refunds_another {
+        problems.contradicting.push(RecordProblem::NotAnIncrease);
+    }
+    match of_the_change {
+        Some(_) if !named_a_top_up => problems
+            .contradicting
+            .push(RecordProblem::CommandOfAnotherOperation),
+        Some(command) => {
+            let top_up = Command::top_up(&records.request_id, &change.membership_id, change.amount);
+            match top_up.is(&command.recorded) {
+                None => problems
+                    .unknown
+                    .push(RecordProblem::FingerprintVersionUnknown),
+                Some(false) => problems
+                    .contradicting
+                    .push(RecordProblem::CommandContentDiffers),
+                Some(true) => {}
+            }
+            if command.recorded.result != change.status {
+                problems.contradicting.push(RecordProblem::ResultDiffers);
+            }
+        }
+        None if records.opened_by.is_some() => problems.unknown.push(RecordProblem::CommandMissing),
+        None => {}
+    }
+    if let (Some(ChangeType::Increase), Some(status)) = (change_type, status) {
+        journal_checked(records, change, status, true, &mut problems);
+    }
+    let sound = if records.opened_by.is_some() {
+        RequestIdUse::WalletTopUp
+    } else if named_a_top_up {
+        RequestIdUse::LegacyTopUp(LegacyRecord::LedgerCommand)
+    } else {
+        RequestIdUse::LegacyTopUp(LegacyRecord::Saga)
+    };
+    problems.into_use(sound)
+}
+
+fn may_be_a_top_up(
+    records: &RequestIdRecords,
+    change: &ChangeKept,
+    change_type: Option<ChangeType>,
+    status: Option<ChangeStatus>,
+) -> bool {
+    change_type == Some(ChangeType::Increase)
+        && !change.refunds_another
+        && status != Some(ChangeStatus::Voided)
+        && debit_of_the_remittance(&records.request_id).is_none()
+        && !records
+            .lines
+            .iter()
+            .any(|line| line.account_type == AccountType::DirectTopUpClearing.name())
+}
+
+fn journal_checked(
+    records: &RequestIdRecords,
+    change: &ChangeKept,
+    status: ChangeStatus,
+    required: bool,
+    problems: &mut Problems,
+) {
+    let (wallet, counter): (Vec<&LineKept>, Vec<&LineKept>) = records
+        .lines
+        .iter()
+        .partition(|line| line.account_type == AccountType::Wallet.name());
+    let credited = -wallet
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
+    let debited = counter
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
+    let as_posted = if wallet.is_empty() {
+        counter.is_empty()
+    } else {
+        status == ChangeStatus::Succeeded
+            && wallet
+                .iter()
+                .all(|line| line.account_owner == change.membership_id)
+            && counter
+                .iter()
+                .all(|line| line.account_type == AccountType::Bank.name())
+            && credited == i128::from(change.amount)
+            && debited == i128::from(change.amount)
+    };
+    let held_as_asked = records
+        .held()
+        .all(|amount| i128::from(amount).abs() == i128::from(change.amount));
+    if !as_posted || !held_as_asked {
+        problems.contradicting.push(RecordProblem::JournalDiffers);
+    } else if wallet.is_empty() && status == ChangeStatus::Succeeded && required {
+        problems.unknown.push(RecordProblem::JournalMissing);
+    }
+}
+
 impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     MoneyService<S, M, A, F>
 {
@@ -793,10 +1207,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(moved());
         }
         let Some(account) = account else {
-            let failed = work
-                .books()
-                .settle(request_id, ChangeStatus::Failed)
-                .await?;
+            let books = work.books();
+            let failed = books.settle(request_id, ChangeStatus::Failed).await?;
+            top_up_recorded(books, &failed, &[]).await?;
             work.commit().await?;
             info!(
                 request_id,
@@ -1220,6 +1633,62 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 
     pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
         self.store.top_up_drain().await
+    }
+
+    pub async fn request_id_used(&self, request_id: &str) -> Result<RequestIdUsed, StoreFailed> {
+        let records = self
+            .store
+            .request_id_records(RecordsAsked::Of(request_id))
+            .await?
+            .pop()
+            .unwrap_or_else(|| RequestIdRecords::none(request_id));
+        Ok(RequestIdUsed::of(records))
+    }
+
+    pub async fn legacy_top_ups(
+        &self,
+        after: Option<&str>,
+        size: usize,
+    ) -> Result<LegacyTopUps, StoreFailed> {
+        let mut read_after = after.map(str::to_owned);
+        let mut listed = Vec::new();
+        let mut read = 0;
+        loop {
+            let records = self
+                .store
+                .request_id_records(RecordsAsked::After(
+                    read_after.as_deref(),
+                    RECORDS_READ_AT_ONCE,
+                ))
+                .await?;
+            let last = records.len() < usize::try_from(RECORDS_READ_AT_ONCE).unwrap_or(0);
+            for records in records {
+                read += 1;
+                read_after = Some(records.request_id.clone());
+                let used = RequestIdUsed::of(records);
+                if used.listed_as_legacy() {
+                    listed.push(used);
+                    if listed.len() >= size {
+                        return Ok(LegacyTopUps {
+                            top_ups: listed,
+                            next: read_after,
+                        });
+                    }
+                }
+            }
+            if last {
+                return Ok(LegacyTopUps {
+                    top_ups: listed,
+                    next: None,
+                });
+            }
+            if read >= RECORDS_READ_FOR_A_PAGE {
+                return Ok(LegacyTopUps {
+                    top_ups: listed,
+                    next: read_after,
+                });
+            }
+        }
     }
 
     pub async fn request_id_taken(

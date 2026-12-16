@@ -79,9 +79,11 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
+| money-service | GET | `/ledger/legacy-top-ups` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/ledger/reconciliation/runs` |
 | money-service | GET | `/ledger/reconciliation/runs/{runId}` |
+| money-service | GET | `/ledger/request-ids/{requestId}` |
 | money-service | GET | `/ledger/top-ups` |
 | money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
@@ -1413,6 +1415,48 @@ Response body: `object`
 | `endedReason` | string | no |
 | `entryKey` | string | no |
 
+### GET `/ledger/legacy-top-ups`
+
+`GET /ledger/legacy-top-ups` lists, in the order of their `requestId`, every request id that [`GET /ledger/request-ids/{requestId}`](#get-ledgerrequest-idsrequestid) answers as `LEGACY_TOP_UP`, `UNKNOWN` or `CONTRADICTORY`, each as that endpoint answers it, so that wallet-service can find a top-up the ledger keeps for money-service that its copy lacks. A top-up wallet-service opened on the ledger whose records agree, another change and an id nobody used are not listed. The gateway does not route it, only wallet-service may ask, and any other caller gets 403 as on `GET /money/old-top-ups`. It reads and changes nothing, and nothing calls it in this release.
+
+The request ids it reads are those of the changes of a wallet, of the commands in the scope `CHANGE`, of `ledger_top_up_opened`, of the sagas of money-service, the owners of `RECHARGE_SUSPENSE`, and the keys of the entries that move money between `BANK` and a wallet. The keys the ledger gives its own entries, those that start with `opening:`, `adjustment:`, `direct-top-up-settlement:`, `hold:`, `payout:`, `confirmed:`, `not-paid:`, `recovered:`, `refund:`, `held:` or `released:`, are not read, and any other key is, whatever its form, so a key of the Java release that is no request id is listed as `UNKNOWN`. An entry that holds or releases the money of another top-up, such as `<id>-held`, is a record of that top-up and of no request id its key reads as. An id that only the journal knows is listed by the rule of 1.
+
+This list and [`GET /money/old-top-ups`](#get-moneyold-top-ups), which the copy of wallet-service reads in this release, do not take the same changes. `old-top-ups` takes every increase that refunds nothing, is not `VOIDED`, is not a remittance and that wallet-service did not open, so it also takes a direct credit of `POST /money/increase`, which this list answers `OTHER_CHANGE`. Such a credit is then shown among the top-ups of its member in wallet-service and moves no money. wallet-service reads this list instead in the release that removes the saga, and the retirement of the old top-ups is certified only when the two lists differ by such credits alone.
+
+It pages forward: `size`, 1 to 1000 and 500 when it is not sent, and `after`, the `next` of the page before. `next` is an opaque mark of the last request id read, its UTF-8 bytes in lowercase hexadecimal, so a page can end on an id the ledger kept from the Java release that is not well formed, and the caller sends it back as it came. `next` is null on the last page. A page reads at most 10000 request ids of the ledger, so it can hold fewer than `size` items, none included, while `next` is not null: the caller goes on until `next` is null. Another `size`, an `after` that is not such a mark, an empty one included, `requestId`, `membershipId` or a parameter sent twice answers 400 `INVALID_PAGE`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `next` | `string` |
+| `topUps` | `list of object` |
+| `topUps[].amount` | `int64` |
+| `topUps[].changeType` | `one of INCREASE, DECREASE` |
+| `topUps[].commands` | `list of object` |
+| `topUps[].commands[].operation` | `string` |
+| `topUps[].commands[].scope` | `string` |
+| `topUps[].inReview` | `boolean` |
+| `topUps[].membershipId` | `string` |
+| `topUps[].openedBy` | `string` |
+| `topUps[].operation` | `string` |
+| `topUps[].problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, SCOPE_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
+| `topUps[].registeredIn` | `one of LEDGER_COMMAND, SAGA, WALLET_CHANGE_ONLY` |
+| `topUps[].requestId` | `string` |
+| `topUps[].requestedAt` | `instant` |
+| `topUps[].running` | `boolean` |
+| `topUps[].status` | `string` |
+| `topUps[].use` | `one of NONE, WALLET_TOP_UP, LEGACY_TOP_UP, OTHER_CHANGE, UNKNOWN, CONTRADICTORY` |
+
 ### GET `/ledger/merchants`
 
 `GET /ledger/merchants` answers the payables, the open payouts, the confirmed payouts and the receivable of each merchant and the fee revenue. Only payment-service calls it.
@@ -1623,6 +1667,44 @@ Response body: `object`
 | `runs[].slot` | `instant` |
 | `runs[].snapshotXmin` | `int64` |
 | `runs[].startedAt` | `instant` |
+
+### GET `/ledger/request-ids/{requestId}`
+
+`GET /ledger/request-ids/{requestId}` says what the ledger used a request id for, from the records it keeps, so that wallet-service can tell a top-up it opened from one money-service started and from another change. It answers 200 for every well-formed id, `NONE` included, and never 404, and a `requestId` that is not well formed answers 400 `INVALID_REQUEST_ID`. The gateway does not route it, only wallet-service may ask, and any other caller gets 403 as on `GET /money/old-top-ups`. It reads one snapshot and changes nothing: it is a question, not a claim of the id, and the steps under `/ledger/top-ups/{requestId}` still refuse an id another flow keeps with 409 `TOP_UP_OPENED_ELSEWHERE`. Nothing calls it in this release.
+
+`use` is decided in this order:
+
+0. A command in a scope this release does not know, such as one a later release wrote before a rollback: `UNKNOWN` with `SCOPE_UNKNOWN`, and the id is listed.
+1. No change of a wallet, no command, no `ledger_top_up_opened` row, no saga of money-service, no line of an entry under the id and no line of `RECHARGE_SUSPENSE` of the id: `NONE`. An id without a change whose journal names a top-up from the bank, an entry under the id with a line on `BANK` and one on a wallet, or a line of `RECHARGE_SUSPENSE` of the id, is `UNKNOWN` with `CHANGE_MISSING`, whatever commands of other scopes name it, and it is listed. Any other id without a change that commands of other scopes, such as `HOLD` or `PAYOUT`, or lines of the journal name is `OTHER_CHANGE`, and it is not listed.
+2. A row of `ledger_top_up_opened`, a command `TOP_UP` in the scope `CHANGE`, or a saga of money-service claims the id as a top-up. Each record is then checked against the change of the wallet and the journal: the change is an increase that refunds nothing, the command is `TOP_UP` with the fingerprint of the request id, the member and the amount of the change, its result is the status of the change, and the entry under the request id credits that amount to the wallet of that member from `BANK` only when the change `SUCCEEDED`, while each line of `RECHARGE_SUSPENSE` of the id in its own entries `held:<id>`, `released:<id>`, `<id>-held` and `<id>-released` holds that amount. A line of that account in another entry, such as an adjustment, is not compared. A change that `SUCCEEDED` without that entry is `UNKNOWN` with `JOURNAL_MISSING`, whichever of the three records claims it. With all of them in agreement, the id is `WALLET_TOP_UP` when `ledger_top_up_opened` has it, with `openedBy`, `LEGACY_TOP_UP` with `registeredIn` `LEDGER_COMMAND` when the command has it, and `LEGACY_TOP_UP` with `registeredIn` `SAGA` when only the saga does. The `caller` of the command is not read: a step of wallet-service records `TOP_UP` with the caller `money-service`, the name of the business flow, as the saga does. A recharge that fails at once because the member has no registered bank account records `TOP_UP` with the result `FAILED` and no entry, so it is `LEGACY_TOP_UP` with `registeredIn` `LEDGER_COMMAND` too.
+3. A change of the wallet with another command in the scope `CHANGE`, such as `CREDIT`, `DEBIT_TO_BANK` or `REVERSAL`: `OTHER_CHANGE`.
+4. A change of the wallet without any command, as each change before migration `0027` is: an increase that refunds nothing, is not `VOIDED`, is not the credit of a remittance and whose entry does not take the money from `DIRECT_TOP_UP_CLEARING` is `LEGACY_TOP_UP` with `registeredIn` `WALLET_CHANGE_ONLY` when its journal agrees as in 2 and shows a top-up, an entry under the id that credits the wallet from `BANK` or a line of `RECHARGE_SUSPENSE` in its own entries. A change that `SUCCEEDED` and shows only such lines of `RECHARGE_SUSPENSE` is `UNKNOWN` with `JOURNAL_MISSING`. Without such a journal nothing tells a top-up from a direct credit of that time, and the change is `UNKNOWN` with `KIND_NOT_PROVABLE`. Any other such change is `OTHER_CHANGE`.
+5. A record that disagrees with another is `CONTRADICTORY`, and a record that is needed and missing, or a status, a type of change, an operation or a version of a fingerprint the service does not know, is `UNKNOWN`. Neither is `NONE` nor a top-up of either service, and `problems` names each reason, the disagreements first.
+
+A record of another scope does not change the answer, so `commands` can list `REVERSAL` next to `TOP_UP`. `OTHER_CHANGE` answers `operation` and `changeType` without the member, the amount and the status. `amount` is in KRW, the one currency of the ledger. `inReview` is true while the change is `ROLLBACK_UNCONFIRMED` or `CHARGE_REFUSED_BUT_MOVED` and a review holds it, and `running` while the saga of money-service for it has not ended.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `changeType` | `one of INCREASE, DECREASE` |
+| `commands` | `list of object` |
+| `commands[].operation` | `string` |
+| `commands[].scope` | `string` |
+| `inReview` | `boolean` |
+| `membershipId` | `string` |
+| `openedBy` | `string` |
+| `operation` | `string` |
+| `problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, SCOPE_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
+| `registeredIn` | `one of LEDGER_COMMAND, SAGA, WALLET_CHANGE_ONLY` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `running` | `boolean` |
+| `status` | `string` |
+| `use` | `one of NONE, WALLET_TOP_UP, LEGACY_TOP_UP, OTHER_CHANGE, UNKNOWN, CONTRADICTORY` |
 
 ### GET `/ledger/top-ups`
 

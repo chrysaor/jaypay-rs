@@ -77,6 +77,36 @@ impl Scope {
 }
 
 impl Operation {
+    pub const ALL: &'static [Self] = &[
+        Self::TopUp,
+        Self::Credit,
+        Self::DebitToBank,
+        Self::TransferToBank,
+        Self::Payment,
+        Self::Reversal,
+        Self::Refund,
+        Self::Payout,
+        Self::PayoutConfirmation,
+        Self::TransferConfirmation,
+        Self::PaymentRefund,
+        Self::BankClaimAnswer,
+        Self::BankClaimPaidTwice,
+        Self::BankClaimRecovery,
+        Self::Adjustment,
+        Self::DirectTopUpSettlement,
+        Self::HoldOpen,
+        Self::HoldRelease,
+        Self::HoldCapture,
+        Self::HoldExpire,
+    ];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|operation| operation.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::TopUp => "TOP_UP",
@@ -394,6 +424,15 @@ pub struct Recorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_operation_is_found_by_its_name_and_no_other_name_finds_one() {
+        for operation in Operation::ALL {
+            assert_eq!(Operation::named(operation.name()), Some(*operation));
+        }
+        assert_eq!(Operation::named("CHANGE"), None);
+        assert_eq!(Operation::named("top_up"), None);
+    }
 
     #[test]
     fn every_scope_is_found_by_its_name_and_no_other_name_finds_one() {
