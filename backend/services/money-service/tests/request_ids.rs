@@ -1057,3 +1057,37 @@ async fn a_journal_whose_sums_leave_the_range_of_an_amount_contradicts_the_top_u
         assert!(problems(&body).contains(&"JOURNAL_DIFFERS"), "{body}");
     }
 }
+
+#[tokio::test]
+async fn an_id_without_a_change_is_unknown_only_where_the_list_names_it() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let not_from_the_bank = new_request_id();
+    posted_by_hand(
+        &money,
+        &not_from_the_bank,
+        &[("ADJUSTMENTS", "", 500), ("WALLET", &member, -500)],
+    )
+    .await;
+    let named_by_a_hold = new_request_id();
+    posted_by_hand(
+        &money,
+        &named_by_a_hold,
+        &[("ADJUSTMENTS", "", 500), ("WALLET", &member, -500)],
+    )
+    .await;
+    sql(
+        &money,
+        "INSERT INTO ledger_command (scope, business_id, operation, fingerprint, fingerprint_version, result) \
+         VALUES ('HOLD', $1, 'HOLD', 'hold', 1, 'SUCCEEDED')",
+        &named_by_a_hold,
+    )
+    .await;
+
+    let listed = every_legacy_top_up(&money, 10).await;
+    for request_id in [&not_from_the_bank, &named_by_a_hold] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "OTHER_CHANGE", "{body}");
+        assert!(!listed.contains_key(request_id), "{listed:?}");
+    }
+}

@@ -806,6 +806,15 @@ impl RequestIdRecords {
         !self.lines.is_empty() || !self.suspense.is_empty()
     }
 
+    fn names_a_top_up_from_the_bank(&self) -> bool {
+        let moves = |account: AccountType| {
+            self.lines
+                .iter()
+                .any(|line| line.account_type == account.name())
+        };
+        (moves(AccountType::Wallet) && moves(AccountType::Bank)) || !self.suspense.is_empty()
+    }
+
     fn shown_as_a_top_up_by_the_journal(&self) -> bool {
         self.lines
             .iter()
@@ -988,12 +997,10 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
         of_the_change.is_some_and(|command| command.operation == Operation::TopUp.name());
     let claimed = records.opened_by.is_some() || named_a_top_up || records.saga_running.is_some();
     let Some(change) = &records.change else {
-        return if claimed || of_the_change.is_some() || records.shown_as_a_top_up_by_the_journal() {
+        return if claimed || of_the_change.is_some() || records.names_a_top_up_from_the_bank() {
             (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
-        } else if !records.commands.is_empty() {
+        } else if !records.commands.is_empty() || records.known_to_the_journal() {
             (RequestIdUse::OtherChange, Vec::new())
-        } else if records.known_to_the_journal() {
-            (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
         } else {
             (RequestIdUse::None, Vec::new())
         };
