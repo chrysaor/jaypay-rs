@@ -972,3 +972,88 @@ async fn the_hold_of_another_top_up_is_no_record_of_the_id_its_key_reads_as() {
 
     assert_eq!(used(&money, &key_of_the_hold).await["use"], "NONE");
 }
+
+#[tokio::test]
+async fn a_command_of_another_scope_does_not_explain_away_a_top_up_only_the_journal_shows() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let credited = new_request_id();
+    posted_by_hand(
+        &money,
+        &credited,
+        &[("BANK", "", 500), ("WALLET", &member, -500)],
+    )
+    .await;
+    let held = new_request_id();
+    posted_by_hand(
+        &money,
+        &format!("held:{held}"),
+        &[("BANK", "", 500), ("RECHARGE_SUSPENSE", &held, -500)],
+    )
+    .await;
+    for request_id in [&credited, &held] {
+        sql(
+            &money,
+            "INSERT INTO ledger_command (scope, business_id, operation, fingerprint, fingerprint_version, result) \
+             VALUES ('HOLD', $1, 'HOLD', 'hold', 1, 'SUCCEEDED')",
+            request_id,
+        )
+        .await;
+    }
+
+    let listed = every_legacy_top_up(&money, 10).await;
+    for request_id in [&credited, &held] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "UNKNOWN", "{body}");
+        assert_eq!(problems(&body), ["CHANGE_MISSING"], "{body}");
+        assert!(listed.contains_key(request_id), "{listed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_journal_whose_sums_leave_the_range_of_an_amount_contradicts_the_top_up() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let wrapped = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
+    sql(
+        &money,
+        "UPDATE wallet_change SET amount = 400 WHERE request_id = $1",
+        &wrapped,
+    )
+    .await;
+    posted_by_hand(
+        &money,
+        &wrapped,
+        &[
+            ("BANK", "", i64::MAX),
+            ("BANK", "", i64::MAX),
+            ("BANK", "", 402),
+            ("WALLET", &member, -i64::MAX),
+            ("WALLET", &member, -i64::MAX),
+            ("WALLET", &member, -402),
+        ],
+    )
+    .await;
+    let held = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
+    posted_by_hand(
+        &money,
+        &held,
+        &[("BANK", "", 400), ("WALLET", &member, -400)],
+    )
+    .await;
+    posted_by_hand(
+        &money,
+        &format!("held:{held}"),
+        &[
+            ("BANK", "", i64::MIN),
+            ("RECHARGE_SUSPENSE", &held, i64::MIN),
+        ],
+    )
+    .await;
+
+    for request_id in [&wrapped, &held] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "CONTRADICTORY", "{body}");
+        assert!(problems(&body).contains(&"JOURNAL_DIFFERS"), "{body}");
+    }
+}

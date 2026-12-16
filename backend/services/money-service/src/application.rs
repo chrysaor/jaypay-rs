@@ -988,7 +988,7 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
         of_the_change.is_some_and(|command| command.operation == Operation::TopUp.name());
     let claimed = records.opened_by.is_some() || named_a_top_up || records.saga_running.is_some();
     let Some(change) = &records.change else {
-        return if claimed || of_the_change.is_some() {
+        return if claimed || of_the_change.is_some() || records.shown_as_a_top_up_by_the_journal() {
             (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
         } else if !records.commands.is_empty() {
             (RequestIdUse::OtherChange, Vec::new())
@@ -1096,8 +1096,14 @@ fn journal_checked(
         .lines
         .iter()
         .partition(|line| line.account_type == AccountType::Wallet.name());
-    let credited = -wallet.iter().map(|line| line.amount).sum::<i64>();
-    let debited = counter.iter().map(|line| line.amount).sum::<i64>();
+    let credited = -wallet
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
+    let debited = counter
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
     let as_posted = if wallet.is_empty() {
         counter.is_empty()
     } else {
@@ -1108,10 +1114,12 @@ fn journal_checked(
             && counter
                 .iter()
                 .all(|line| line.account_type == AccountType::Bank.name())
-            && credited == change.amount
-            && debited == change.amount
+            && credited == i128::from(change.amount)
+            && debited == i128::from(change.amount)
     };
-    let held_as_asked = records.held().all(|amount| amount.abs() == change.amount);
+    let held_as_asked = records
+        .held()
+        .all(|amount| i128::from(amount).abs() == i128::from(change.amount));
     if !as_posted || !held_as_asked {
         problems.contradicting.push(RecordProblem::JournalDiffers);
     } else if wallet.is_empty() && status == ChangeStatus::Succeeded && required {
