@@ -677,9 +677,30 @@ tests:
               severity: critical
               service: wallet-service
             exp_annotations:
-              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved and no top-up on the ledger that either service owns, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each
+              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each
       - eval_time: 18m
         alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts: []
+
+  - name: top-ups the look for an owner could not check for half an hour raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_not_checked_for_an_owner{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 3x40 0x5'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 3 top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, and the log of look-for-unowned-top-ups names each
+      - eval_time: 50m
+        alertname: WalletTopUpsNotCheckedForAnOwner
         exp_alerts: []
 
   - name: a comparison of the handover that found a difference raises the alert until a comparison finds none

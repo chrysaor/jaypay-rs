@@ -259,6 +259,14 @@ groups:
         expr: max by (namespace) (jaypay_wallet_top_ups_ledger_refused) > max by (namespace) (jaypay_wallet_top_ups_ledger_refused offset 1h)
         annotations:
           summary: '{{ $value }} top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error'
+      - alert: WalletTopUpsNotCheckedForAnOwner
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_not_checked_for_an_owner) > 0
+        for: 30m
+        annotations:
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, and the log of look-for-unowned-top-ups names each'
       - alert: WalletTopUpReviewActionNotFinished
         labels:
           severity: warning

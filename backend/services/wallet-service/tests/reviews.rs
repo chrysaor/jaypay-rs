@@ -89,6 +89,7 @@ impl Gate {
 #[derive(Default)]
 struct Script {
     charge: Option<(&'static str, Option<i64>)>,
+    charge_of: HashMap<String, Option<(&'static str, Option<i64>)>>,
     refunds: VecDeque<Option<&'static str>>,
     refunds_asked: usize,
     inquiries: usize,
@@ -110,7 +111,12 @@ struct World {
 async fn inquire(State(world): State<World>, Json(sent): Json<Value>) -> Response {
     let mut script = world.script.lock().unwrap();
     script.inquiries += 1;
-    match script.charge {
+    let charge = sent["requestId"]
+        .as_str()
+        .and_then(|asked| asked.strip_prefix("recharge-"))
+        .and_then(|request_id| script.charge_of.get(request_id).copied())
+        .unwrap_or(script.charge);
+    match charge {
         Some((outcome, amount)) => Json(json!({
             "requestId": sent["requestId"],
             "outcome": outcome,
@@ -1150,7 +1156,10 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
     }
     stack.the_bank_moved(AMOUNT + 700);
 
-    assert_eq!(stack.reviews.moved_without_an_owner().await.unwrap(), 2);
+    assert_eq!(
+        stack.reviews.moved_without_an_owner().await.unwrap().found,
+        2
+    );
 
     let (_, found) = stack
         .get(&format!("/wallet/reviews/{credited_by_money_service}"))
@@ -1185,7 +1194,73 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
     }
     assert_eq!(stack.moved(), NOTHING_MOVED);
     stack.script().charge = Some(("NO_TRANSFER", None));
-    assert_eq!(stack.reviews.moved_without_an_owner().await.unwrap(), 0);
+    assert_eq!(
+        stack.reviews.moved_without_an_owner().await.unwrap().found,
+        0
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_top_up_the_ledger_refused_is_looked_at_however_many_came_before_it() {
+    let stack = Stack::start().await;
+    let refused = || Stage::LedgerRefused {
+        step: wallet_service::adapter::ledger::LedgerStep::Hold(
+            wallet_service::adapter::ledger::Held::RefusedCharge,
+        ),
+        error: "TOP_UP_OPENED_ELSEWHERE".to_owned(),
+    };
+    let before = wallet_service::adapter::reviews::UNOWNED_CHECKED_AT_ONCE * 2 + 1;
+    let mut older = Vec::new();
+    for _ in 0..before {
+        older.push(stack.ended_as(refused(), AMOUNT).await);
+    }
+    sqlx::query("UPDATE outlast_saga SET ended_at = now() - interval '1 day' WHERE id = ANY($1)")
+        .bind(&older)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let newest = stack.ended_as(refused(), AMOUNT).await;
+    {
+        let mut script = stack.script();
+        script.charge = Some(("NO_TRANSFER", None));
+        script
+            .charge_of
+            .insert(newest.clone(), Some(("APPLIED", Some(AMOUNT))));
+    }
+
+    let looked = stack.reviews.moved_without_an_owner().await.unwrap();
+
+    assert_eq!(looked.found, 1);
+    assert_eq!(looked.not_checked, 0);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_nobody_answers_about_is_counted_apart_and_the_others_are_still_looked_at() {
+    let stack = Stack::start().await;
+    let refused = || Stage::LedgerRefused {
+        step: wallet_service::adapter::ledger::LedgerStep::Hold(
+            wallet_service::adapter::ledger::Held::RefusedCharge,
+        ),
+        error: "TOP_UP_OPENED_ELSEWHERE".to_owned(),
+    };
+    let unanswered = stack.ended_as(refused(), AMOUNT).await;
+    let pending = stack.ended_as(refused(), AMOUNT).await;
+    let unowned = stack.ended_as(refused(), AMOUNT).await;
+    {
+        let mut script = stack.script();
+        script.charge = Some(("APPLIED", Some(AMOUNT)));
+        script.charge_of.insert(unanswered, None);
+        script
+            .charge_of
+            .insert(pending, Some(("PENDING", Some(AMOUNT))));
+    }
+
+    let looked = stack.reviews.moved_without_an_owner().await.unwrap();
+
+    assert_eq!(looked.found, 1, "{unowned}");
+    assert_eq!(looked.not_checked, 2);
     stack.stop().await;
 }
 

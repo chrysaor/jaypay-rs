@@ -49,6 +49,8 @@ pub const ACTIONS_NOT_FINISHED: &str = "jaypay_wallet_top_up_review_actions_not_
 pub const ACTIONS_NOT_FINISHED_HELP: &str = "Actions on a top-up in review of wallet-service that began, did not end and whose lease is over, which only the same action finishes";
 pub const MOVED_WITHOUT_AN_OWNER: &str = "jaypay_wallet_top_ups_moved_without_an_owner";
 pub const MOVED_WITHOUT_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose charge moved money at the bank, which the ledger does not keep for wallet-service and which money-service did not start with that amount or ended as failed";
+pub const NOT_CHECKED_FOR_AN_OWNER: &str = "jaypay_wallet_top_ups_not_checked_for_an_owner";
+pub const NOT_CHECKED_FOR_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused about which the ledger, banking-service or money-service did not answer in the last look for money moved without an owner";
 
 pub fn subject(request_id: &str) -> String {
     format!("{SUBJECT_PREFIX}{request_id}")
@@ -308,6 +310,7 @@ pub struct ReviewGauges {
     conflicts: Gauge,
     not_finished: Gauge,
     moved_without_an_owner: Gauge,
+    not_checked_for_an_owner: Gauge,
 }
 
 impl ReviewGauges {
@@ -319,6 +322,8 @@ impl ReviewGauges {
             not_finished: metrics.gauge(ACTIONS_NOT_FINISHED, ACTIONS_NOT_FINISHED_HELP),
             moved_without_an_owner: metrics
                 .gauge(MOVED_WITHOUT_AN_OWNER, MOVED_WITHOUT_AN_OWNER_HELP),
+            not_checked_for_an_owner: metrics
+                .gauge(NOT_CHECKED_FOR_AN_OWNER, NOT_CHECKED_FOR_AN_OWNER_HELP),
         }
     }
 
@@ -351,8 +356,9 @@ impl ReviewGauges {
         Ok(())
     }
 
-    pub fn moved_without_an_owner(&self, found: i64) {
-        self.moved_without_an_owner.set(found);
+    pub fn moved_without_an_owner(&self, looked: LookedForOwners) {
+        self.moved_without_an_owner.set(looked.found);
+        self.not_checked_for_an_owner.set(looked.not_checked);
     }
 }
 
@@ -1135,37 +1141,77 @@ impl Reviews {
         })
     }
 
-    pub async fn moved_without_an_owner(&self) -> Result<i64, Refused> {
-        let refused: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM outlast_saga WHERE kind = $1 AND ended_at IS NOT NULL \
-             AND jsonb_typeof(state -> 'stage') = 'object' AND jsonb_exists(state -> 'stage', 'LedgerRefused') \
-             ORDER BY ended_at, id LIMIT $2",
-        )
-        .bind(TopUp::KIND)
-        .bind(UNOWNED_CHECKED_AT_ONCE)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut found = 0;
-        for request_id in refused {
-            if within(self.ledger.top_up(&request_id)).await?.is_some() {
-                continue;
-            }
-            let ChargeEvidence::Moved { amount } =
-                within(self.banking.charge_evidence(&request_id)).await?
-            else {
-                continue;
+    pub async fn moved_without_an_owner(&self) -> Result<LookedForOwners, Refused> {
+        let mut looked = LookedForOwners::default();
+        let mut after: Option<(OffsetDateTime, String)> = None;
+        loop {
+            let refused: Vec<(OffsetDateTime, String)> = sqlx::query_as(
+                "SELECT ended_at, id FROM outlast_saga WHERE kind = $1 AND ended_at IS NOT NULL \
+                 AND jsonb_typeof(state -> 'stage') = 'object' AND jsonb_exists(state -> 'stage', 'LedgerRefused') \
+                 AND ($3::timestamptz IS NULL OR (ended_at, id) > ($3, $4)) \
+                 ORDER BY ended_at, id LIMIT $2",
+            )
+            .bind(TopUp::KIND)
+            .bind(UNOWNED_CHECKED_AT_ONCE)
+            .bind(after.as_ref().map(|(ended_at, _)| *ended_at))
+            .bind(after.as_ref().map(|(_, id)| id.as_str()))
+            .fetch_all(&self.pool)
+            .await?;
+            let Some(last) = refused.last().cloned() else {
+                return Ok(looked);
             };
-            let started = within(self.money.one(&request_id)).await?.top_up;
-            if !kept_by_money_service(started.as_ref(), amount) {
-                found += 1;
-                warn!(
-                    request_id,
-                    amount,
-                    "The bank moved the money of a top-up that the ledger does not keep for wallet-service and that money-service did not start with that amount or ended as failed, so a person looks into it"
-                );
+            for (_, request_id) in refused {
+                match self.owner_of_what_moved(&request_id).await {
+                    Ok(Owned::Kept) => {}
+                    Ok(Owned::ByNobody(amount)) => {
+                        looked.found += 1;
+                        warn!(
+                            request_id,
+                            amount,
+                            "The bank moved the money of a top-up that the ledger does not keep for wallet-service and that money-service did not start with that amount or ended as failed, so a person looks into it"
+                        );
+                    }
+                    Err(failure) => {
+                        looked.not_checked += 1;
+                        warn!(
+                            request_id,
+                            %failure,
+                            "Could not learn whether the bank moved the money of a top-up the ledger refused, so it is looked at again next round"
+                        );
+                    }
+                }
             }
+            after = Some(last);
         }
-        Ok(found)
+    }
+
+    async fn owner_of_what_moved(&self, request_id: &str) -> Result<Owned, String> {
+        if within(self.ledger.top_up(request_id))
+            .await
+            .map_err(|failure| format!("{failure:?}"))?
+            .is_some()
+        {
+            return Ok(Owned::Kept);
+        }
+        let amount = match within(self.banking.charge_evidence(request_id))
+            .await
+            .map_err(|failure| format!("{failure:?}"))?
+        {
+            ChargeEvidence::Moved { amount } => amount,
+            ChargeEvidence::NotMoved => return Ok(Owned::Kept),
+            ChargeEvidence::Unknown => {
+                return Err("the bank has not settled the charge".to_owned());
+            }
+        };
+        let started = within(self.money.one(request_id))
+            .await
+            .map_err(|failure| format!("{failure:?}"))?
+            .top_up;
+        Ok(if kept_by_money_service(started.as_ref(), amount) {
+            Owned::Kept
+        } else {
+            Owned::ByNobody(amount)
+        })
     }
 }
 
@@ -1173,6 +1219,17 @@ fn asked(request: &ApprovalRequest) -> Option<(&str, Resolution)> {
     let request_id = request.subject.strip_prefix(SUBJECT_PREFIX)?;
     let resolution = resolution_named(request.detail["outcome"].as_str()?)?;
     (request.action == RESOLVE).then_some((request_id, resolution))
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LookedForOwners {
+    pub found: i64,
+    pub not_checked: i64,
+}
+
+enum Owned {
+    Kept,
+    ByNobody(i64),
 }
 
 pub struct ReviewCarry {
