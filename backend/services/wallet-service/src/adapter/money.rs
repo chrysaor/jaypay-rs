@@ -2,7 +2,7 @@ use jaypay_common::{
     http_client::{HttpClient, Url},
     instant,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::{NotAnswered, history::Listed};
@@ -28,12 +28,26 @@ struct Page {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
+    drain: Option<Drain>,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Drain {
+    pub running: i64,
+    pub in_review: i64,
+    pub messages: i64,
+    pub deadlines: i64,
+    pub approvals: i64,
+    pub starts_top_ups: bool,
+    pub drained: bool,
 }
 
 pub struct Read {
     pub top_ups: Vec<OldTopUp>,
     pub next: Option<String>,
     pub money_service_starts_top_ups: bool,
+    pub money_service_left: Option<Drain>,
     request_id_taken: bool,
 }
 
@@ -112,6 +126,7 @@ impl MoneyService {
             top_ups,
             next: page.next,
             money_service_starts_top_ups: page.starts_top_ups,
+            money_service_left: page.drain,
             request_id_taken: page.request_id_taken,
         })
     }

@@ -16,11 +16,15 @@ pub struct Round {
     pub running: i64,
     pub waiting_for_a_person: i64,
     pub money_service_starts_top_ups: bool,
+    pub money_service_drained: bool,
 }
 
 impl Round {
     pub fn finished(self) -> bool {
-        self.running == 0 && self.waiting_for_a_person == 0 && !self.money_service_starts_top_ups
+        self.running == 0
+            && self.waiting_for_a_person == 0
+            && !self.money_service_starts_top_ups
+            && self.money_service_drained
     }
 }
 
@@ -124,6 +128,7 @@ impl OldTopUps {
             running: 0,
             waiting_for_a_person: 0,
             money_service_starts_top_ups: false,
+            money_service_drained: true,
         };
         let mut after: Option<String> = None;
         loop {
@@ -136,6 +141,7 @@ impl OldTopUps {
                 round.waiting_for_a_person += i64::from(old.in_review);
             }
             round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
+            round.money_service_drained &= read.money_service_left.is_some_and(|left| left.drained);
             match read.next {
                 Some(next) => after = Some(next),
                 None => return Ok(round),
@@ -186,7 +192,8 @@ impl OldTopUps {
                 running = round.running,
                 waiting_for_a_person = round.waiting_for_a_person,
                 money_service_starts_top_ups = round.money_service_starts_top_ups,
-                "Copied the top-ups money-service started, and it still starts or runs some or one waits for a person, so they are copied again"
+                money_service_drained = round.money_service_drained,
+                "Copied the top-ups money-service started, and it still starts or runs some, one waits for a person or it has a message, a deadline or an approval of one left, so they are copied again"
             );
         }
         Ok(())

@@ -78,6 +78,10 @@ pub fn staff(staff: Arc<Staff>) -> Router {
             "/wallet/reviews/{requestId}/ask-again",
             post(staff_routes::ask_again),
         )
+        .route(
+            "/wallet/handover-comparisons",
+            get(staff_routes::comparisons).post(staff_routes::compare),
+        )
         .with_state(staff)
 }
 

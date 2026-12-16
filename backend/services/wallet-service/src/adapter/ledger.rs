@@ -8,6 +8,26 @@ use super::NotAnswered;
 pub const TOP_UPS_NOT_OPEN: &str = "TOP_UPS_NOT_OPEN";
 pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
+const TOP_UPS: &str = "/ledger/top-ups";
+
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnTheLedger {
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: String,
+    pub credited: i64,
+    pub held: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    top_ups: Vec<OnTheLedger>,
+    next: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     RefusedCharge,
@@ -116,6 +136,52 @@ impl Ledger {
                 status.as_u16()
             ))),
         }
+    }
+
+    async fn page(&self, query: &[(&str, &str)]) -> Result<Page, NotAnswered> {
+        let reply = self
+            .client
+            .get_with_query::<Page>(&self.base, TOP_UPS, &[], query)
+            .await
+            .map_err(|unanswered| {
+                NotAnswered(format!(
+                    "money-service did not answer {TOP_UPS}: {unanswered}"
+                ))
+            })?;
+        reply
+            .body
+            .filter(|_| reply.status.is_success())
+            .ok_or_else(|| {
+                NotAnswered(format!(
+                    "money-service answered {TOP_UPS} with the status {}",
+                    reply.status.as_u16()
+                ))
+            })
+    }
+
+    pub async fn top_ups(&self) -> Result<Vec<OnTheLedger>, NotAnswered> {
+        let mut found = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = match &after {
+                Some(after) => self.page(&[("after", after.as_str())]).await?,
+                None => self.page(&[]).await?,
+            };
+            found.extend(page.top_ups);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
+
+    pub async fn listed(&self, request_id: &str) -> Result<Option<OnTheLedger>, NotAnswered> {
+        Ok(self
+            .page(&[("requestId", request_id)])
+            .await?
+            .top_ups
+            .into_iter()
+            .find(|top_up| top_up.request_id == request_id))
     }
 
     pub async fn credit_held(

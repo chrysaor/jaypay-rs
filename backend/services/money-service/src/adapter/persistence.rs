@@ -24,9 +24,9 @@ use crate::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-        MessageSetAside, OldTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
-        ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches,
+        MessageSetAside, OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review,
+        ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
+        Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -125,6 +125,17 @@ macro_rules! late_deadline {
     () => {
         "failed_at IS NOT NULL OR LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1)"
     };
+}
+
+#[derive(FromRow)]
+struct OpenedTopUpRow {
+    request_id: String,
+    membership_id: i64,
+    change_type: String,
+    amount: i64,
+    status: String,
+    credited: i64,
+    held: i64,
 }
 
 #[derive(FromRow)]
@@ -831,6 +842,48 @@ impl Store for PgMoney {
             approvals,
             starts_top_ups,
         })
+    }
+
+    async fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> Result<Vec<OpenedTopUp>, StoreFailed> {
+        let rows: Vec<OpenedTopUpRow> = sqlx::query_as(
+            "SELECT change.request_id, change.membership_id, change.change_type, change.amount, change.status, \
+             coalesce((SELECT abs(sum(line.amount)) FROM ledger_line line \
+                 WHERE line.entry_key = change.request_id AND line.account_type = 'WALLET'), 0)::bigint AS credited, \
+             coalesce((SELECT abs(sum(line.amount)) FROM ledger_line line \
+                 WHERE line.account_type = 'RECHARGE_SUSPENSE' AND line.account_owner = change.request_id), 0)::bigint AS held \
+             FROM ledger_top_up_opened opened JOIN wallet_change change ON change.request_id = opened.request_id \
+             WHERE opened.opened_by = $1 AND ($2::text IS NULL OR opened.request_id > $2) \
+             AND ($3::text IS NULL OR opened.request_id = $3) \
+             ORDER BY opened.request_id LIMIT $4",
+        )
+        .bind(caller)
+        .bind(after)
+        .bind(only)
+        .bind(shown)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(OpenedTopUp {
+                    change: WalletChange {
+                        request_id: row.request_id,
+                        membership_id: row.membership_id.to_string(),
+                        change_type: ChangeType::named(&row.change_type).ok_or(StoreFailed)?,
+                        amount: row.amount,
+                        status: ChangeStatus::named(&row.status).ok_or(StoreFailed)?,
+                    },
+                    credited: row.credited,
+                    held: row.held,
+                })
+            })
+            .collect()
     }
 
     async fn review_evidence(

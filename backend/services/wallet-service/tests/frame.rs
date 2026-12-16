@@ -33,6 +33,8 @@ async fn the_frame_reports_its_database_and_answers_only_its_routes() {
         copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
         approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
         approval_waits_at_most: std::time::Duration::from_secs(3600),
+        compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
+        confirm_a_difference_after: std::time::Duration::ZERO,
     };
     let app = wallet_service::serving(metrics, database, &settings, FlowEvents::waiting().0, None)
         .unwrap();

@@ -24,6 +24,7 @@ use tokio::time::sleep;
 
 use crate::adapter::{
     banking::BankingService,
+    comparison::{ComparisonGauges, Handover},
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
@@ -46,6 +47,8 @@ pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const COPY_OLD_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
+pub const COMPARE_THE_HANDOVER_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const CONFIRM_A_DIFFERENCE_AFTER: Duration = Duration::from_secs(5);
 pub const LOOK_FOR_UNOWNED_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 
@@ -61,6 +64,8 @@ pub struct Settings {
     pub copy_old_top_ups_every: Duration,
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
+    pub compare_the_handover_every: Duration,
+    pub confirm_a_difference_after: Duration,
 }
 
 impl Settings {
@@ -74,6 +79,8 @@ impl Settings {
             deadline_attempts: DEADLINE_ATTEMPTS,
             top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
             copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
+            compare_the_handover_every: COMPARE_THE_HANDOVER_EVERY,
+            confirm_a_difference_after: CONFIRM_A_DIFFERENCE_AFTER,
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
@@ -192,6 +199,11 @@ pub fn running(
             LOOK_FOR_UNOWNED_TOP_UPS_EVERY,
         )
     });
+    let (handover, compared) = (staff.handover.clone(), ComparisonGauges::new(&metrics));
+    let every = settings.compare_the_handover_every;
+    workers.start("compare-the-handover", RESTART_AFTER, move || {
+        handover.clone().compare_every(every, compared.clone())
+    });
     let approvals = staff.approvals.clone();
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
@@ -210,6 +222,7 @@ pub fn staff(
         Ledger::new(client.clone(), settings.money.clone()),
         BankingService::new(client.clone(), settings.banking.clone()),
     ));
+    let handed_over = pool.clone();
     let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {
         book: ApprovalBook::new(pool),
         carry: Arc::new(ReviewCarry {
@@ -222,7 +235,13 @@ pub fn staff(
         reviews,
         approvals,
         tiers: settings.approval,
-        alone: HttpAloneBook::new(client, settings.money.clone()),
+        alone: HttpAloneBook::new(client.clone(), settings.money.clone()),
+        handover: Handover::new(
+            handed_over,
+            Ledger::new(client.clone(), settings.money.clone()),
+            MoneyService::new(client, settings.money.clone()),
+            settings.confirm_a_difference_after,
+        ),
     })
 }
 

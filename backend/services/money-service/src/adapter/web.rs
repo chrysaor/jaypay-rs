@@ -3058,6 +3058,7 @@ pub struct TopUps {
 
 pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
     Router::new()
+        .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
         .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
         .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
@@ -3173,6 +3174,67 @@ async fn top_up_of(
             .await?
             .ok_or_else(top_up_not_found)?;
         Ok(LedgerTopUp::of(&change, None))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTopUpDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    credited: i64,
+    held: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTopUpsPage {
+    top_ups: Vec<OpenedTopUpDetail>,
+    next: Option<String>,
+}
+
+async fn top_ups_opened_by_the_caller(
+    State(top_ups): State<Arc<TopUps>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /ledger/top-ups")?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(invalid)?;
+        let (after, only) = match &asked {
+            OldTopUpsAsked::After(after) => (after.as_deref(), None),
+            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
+            OldTopUpsAsked::OfMember { .. } => return Err(invalid()),
+        };
+        let shown = usize::try_from(size).unwrap_or(usize::MAX);
+        let mut found = top_ups
+            .money
+            .top_ups_opened_by(caller, after, only, size + 1)
+            .await?;
+        let more = found.len() > shown;
+        found.truncate(shown);
+        let next = more
+            .then(|| found.last().map(|last| last.change.request_id.clone()))
+            .flatten();
+        Ok(OpenedTopUpsPage {
+            top_ups: found
+                .into_iter()
+                .map(|top_up| OpenedTopUpDetail {
+                    request_id: top_up.change.request_id,
+                    membership_id: top_up.change.membership_id,
+                    amount: top_up.change.amount,
+                    status: top_up.change.status.name(),
+                    credited: top_up.credited,
+                    held: top_up.held,
+                })
+                .collect(),
+            next,
+        })
     };
     answered(uri.path(), answer.await)
 }

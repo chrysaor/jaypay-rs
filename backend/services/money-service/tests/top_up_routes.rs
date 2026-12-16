@@ -536,3 +536,100 @@ async fn a_top_up_the_routes_opened_is_not_a_repeat_of_another_flow() {
     }
     assert_eq!(money.balance_of(&member).await, 700);
 }
+
+async fn listed(money: &Money, caller: Option<&str>, query: &str) -> (StatusCode, Value) {
+    let mut request = money
+        .client()
+        .get(format!("{}/ledger/top-ups{query}", money.service));
+    if let Some(caller) = caller {
+        request = request.header("x-jaypay-service", caller);
+    }
+    money.send(request).await
+}
+
+#[tokio::test]
+async fn the_ledger_lists_to_wallet_service_the_top_ups_it_opened_with_what_each_credited_and_holds()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let mut ids = [
+        new_request_id(),
+        new_request_id(),
+        new_request_id(),
+        new_request_id(),
+    ];
+    ids.sort();
+    let [credited, voided, held_one, released] = &ids;
+    for (request_id, steps) in [
+        (credited, &["credit"][..]),
+        (voided, &["void"][..]),
+        (held_one, &["hold"][..]),
+        (released, &["hold", "release"][..]),
+    ] {
+        for name in steps {
+            let body = match *name {
+                "hold" | "release" => held(&member, 3000, "REFUSED_CHARGE"),
+                _ => top_up(&member, 3000),
+            };
+            let (status, answer) = step(&money, request_id, name, &body).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+    }
+    let of_money_service = new_request_id();
+    sqlx::query(
+        "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
+         VALUES ($1, $2::bigint, 'INCREASE', 3000, 'PENDING', now())",
+    )
+    .bind(&of_money_service)
+    .bind(&member)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let (status, page) = listed(&money, Some(CALLER), "").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let shown = |request_id: &str, status: &str, credited: i64, held: i64| {
+        json!({
+            "requestId": request_id, "membershipId": member, "amount": 3000,
+            "status": status, "credited": credited, "held": held,
+        })
+    };
+    assert_eq!(
+        page,
+        json!({
+            "topUps": [
+                shown(credited, "SUCCEEDED", 3000, 0),
+                shown(voided, "FAILED", 0, 0),
+                shown(held_one, "CHARGE_REFUSED_BUT_MOVED", 0, 3000),
+                shown(released, "FAILED", 0, 0),
+            ],
+            "next": null,
+        })
+    );
+
+    let (status, first) = listed(&money, Some(CALLER), "?size=3").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["topUps"].as_array().unwrap().len(), 3);
+    assert_eq!(first["next"], json!(held_one));
+    let (_, rest) = listed(&money, Some(CALLER), &format!("?after={held_one}")).await;
+    assert_eq!(rest["topUps"], json!([shown(released, "FAILED", 0, 0)]));
+    let (_, only) = listed(&money, Some(CALLER), &format!("?requestId={held_one}")).await;
+    assert_eq!(
+        only["topUps"],
+        json!([shown(held_one, "CHARGE_REFUSED_BUT_MOVED", 0, 3000)])
+    );
+    let (_, none) = listed(
+        &money,
+        Some(CALLER),
+        &format!("?requestId={of_money_service}"),
+    )
+    .await;
+    assert_eq!(none["topUps"], json!([]));
+
+    let (status, refused) = listed(&money, Some("payment-service"), "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = listed(&money, None, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = listed(&money, Some(CALLER), "?membershipId=1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+}

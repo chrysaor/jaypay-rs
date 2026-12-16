@@ -28,6 +28,7 @@
     "GET /ledger/merchants": ["payment-service"],
     "POST /ledger/transfers/confirm": ["remittance-service"],
     "POST /ledger/refunds": ["payment-service"],
+    "GET /ledger/top-ups": ["wallet-service"],
     "GET /ledger/top-ups/{requestId}": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/credit": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/void": ["wallet-service"],
@@ -38,6 +39,6 @@
     "POST /ledger/holds/{holdKey}/capture": ["payment-service"],
     "GET /ledger/holds/{holdKey}": ["payment-service"],
     "POST /ledger/bank-claims/answer": ["remittance-service"],
-    "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service"]
+    "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service", "wallet-service"]
   }
 }

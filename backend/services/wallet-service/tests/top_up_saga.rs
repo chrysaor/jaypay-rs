@@ -73,6 +73,8 @@ struct Script {
     old_top_ups_unanswered: bool,
     old_top_ups_asked: usize,
     money_service_starts_top_ups: bool,
+    money_service_has_work_left: i64,
+    money_service_tells_nothing_of_what_is_left: bool,
     request_ids_money_service_used: HashSet<String>,
     hold_the_next_page_of_old_top_ups: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
@@ -187,13 +189,40 @@ async fn old_top_ups(
             found.truncate(OLD_TOP_UPS_IN_A_PAGE);
             id(&found[OLD_TOP_UPS_IN_A_PAGE - 1])
         });
-        Json(json!({
+        let running = script
+            .old_top_ups
+            .iter()
+            .filter(|old| old["running"] == true)
+            .count();
+        let in_review = script
+            .old_top_ups
+            .iter()
+            .filter(|old| match old.get("inReview") {
+                Some(in_review) => in_review == true,
+                None => {
+                    old["running"] == false
+                        && ["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]
+                            .contains(&old["status"].as_str().unwrap_or_default())
+                }
+            })
+            .count();
+        let starts = script.money_service_starts_top_ups;
+        let left = script.money_service_has_work_left;
+        let mut page = json!({
             "topUps": found,
             "next": next,
-            "startsTopUps": script.money_service_starts_top_ups,
+            "startsTopUps": starts,
             "requestIdTaken": taken,
-        }))
-        .into_response()
+            "drain": {
+                "running": running, "inReview": in_review, "messages": left, "deadlines": 0,
+                "approvals": 0, "startsTopUps": starts,
+                "drained": !starts && running == 0 && in_review == 0 && left == 0,
+            },
+        });
+        if script.money_service_tells_nothing_of_what_is_left {
+            page.as_object_mut().unwrap().remove("drain");
+        }
+        Json(page).into_response()
     });
     if let Some((read, sent_on)) = held {
         read.send(()).unwrap();
@@ -395,6 +424,8 @@ impl Stack {
             copy_old_top_ups_every: Duration::from_millis(100),
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
+            compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
+            confirm_a_difference_after: std::time::Duration::ZERO,
         };
         let pool = database.pool().clone();
         let steps =
@@ -2184,7 +2215,8 @@ async fn the_top_ups_money_service_started_are_copied_until_it_runs_none_and_lis
             copied: 6,
             running: 1,
             waiting_for_a_person: 2,
-            money_service_starts_top_ups: false
+            money_service_starts_top_ups: false,
+            money_service_drained: false
         }
     );
     assert!(!stack.old_top_ups().copied().await.unwrap());
@@ -3033,4 +3065,48 @@ async fn the_top_ups_started_before_this_release_are_listed_after_the_migration(
     .unwrap();
     assert_eq!(kept, ("77".to_owned(), AMOUNT, None));
     postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_copy_is_not_finished_while_money_service_has_work_of_a_top_up_left_or_does_not_tell() {
+    let stack = Stack::start().await;
+    stack.world.with(|script| {
+        script.old_top_ups.push(old_top_up(
+            "old-and-settled",
+            &new_member(),
+            "SUCCEEDED",
+            "2026-11-30T10:00:00Z",
+            false,
+        ));
+        script.money_service_has_work_left = 1;
+    });
+
+    let with_work_left = stack.copy_round().await;
+    assert_eq!(
+        with_work_left,
+        Round {
+            copied: 1,
+            running: 0,
+            waiting_for_a_person: 0,
+            money_service_starts_top_ups: false,
+            money_service_drained: false
+        }
+    );
+    assert!(!with_work_left.finished());
+    assert!(!stack.old_top_ups().copied().await.unwrap());
+
+    stack.world.with(|script| {
+        script.money_service_has_work_left = 0;
+        script.money_service_tells_nothing_of_what_is_left = true;
+    });
+    let told_nothing = stack.copy_round().await;
+    assert!(!told_nothing.finished(), "{told_nothing:?}");
+    assert!(!stack.old_top_ups().copied().await.unwrap());
+
+    stack
+        .world
+        .with(|script| script.money_service_tells_nothing_of_what_is_left = false);
+    let drained = stack.copy_round().await;
+    assert!(drained.finished(), "{drained:?}");
+    assert!(stack.old_top_ups().copied().await.unwrap());
 }

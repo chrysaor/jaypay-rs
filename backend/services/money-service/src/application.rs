@@ -17,11 +17,11 @@ use crate::domain::{
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding, KeptRun, LateDeadline,
     LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp, PaidTwice,
-    Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKept,
-    ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage, SumsRun, TopUp,
-    VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp,
+    OpenedTopUp, PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage,
+    SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
@@ -386,6 +386,14 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
 
     fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
+
+    fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> impl Future<Output = Result<Vec<OpenedTopUp>, StoreFailed>> + Send;
 
     fn review_evidence(
         &self,
@@ -1180,6 +1188,18 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         shown: i64,
     ) -> Result<Vec<OldTopUp>, StoreFailed> {
         self.store.old_top_ups(asked, shown).await
+    }
+
+    pub async fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> Result<Vec<OpenedTopUp>, StoreFailed> {
+        self.store
+            .top_ups_opened_by(caller, after, only, shown)
+            .await
     }
 
     pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {

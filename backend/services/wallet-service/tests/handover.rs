@@ -1,0 +1,628 @@
+mod support;
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use jaypay_common::{approval::Tiers, flow::FlowEvents, http_client::Url, metrics::Metrics};
+use outlast::saga::Saga;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use support::{Postgres, serve};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
+use wallet_service::{
+    Settings,
+    adapter::{
+        comparison::{ComparisonGauges, Handover},
+        top_up::{Failure, Review, Stage, TopUp, TopUpOrder, TopUpState, TopUpTiming},
+    },
+};
+
+const AMOUNT: i64 = 5_000;
+const STAFF: &str = "operator-kim";
+const MEMBER: &str = "1";
+const OLD_AT: &str = "2026-11-30T10:00:00Z";
+const AN_HOUR: Duration = Duration::from_secs(60 * 60);
+
+struct Gate {
+    held: Arc<AtomicUsize>,
+    reached: Arc<Semaphore>,
+    open: Arc<Semaphore>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            held: Arc::default(),
+            reached: Arc::new(Semaphore::new(0)),
+            open: Arc::new(Semaphore::new(0)),
+        }
+    }
+}
+
+impl Clone for Gate {
+    fn clone(&self) -> Self {
+        Self {
+            held: self.held.clone(),
+            reached: self.reached.clone(),
+            open: self.open.clone(),
+        }
+    }
+}
+
+impl Gate {
+    fn hold_the_next(&self, calls: usize) {
+        self.held.store(calls, Ordering::SeqCst);
+    }
+
+    async fn pass(&self) {
+        let held = self
+            .held
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if held {
+            self.reached.add_permits(1);
+            self.open.acquire().await.unwrap().forget();
+        }
+    }
+
+    async fn reached(&self) {
+        self.reached.acquire().await.unwrap().forget();
+    }
+
+    fn let_one_through(&self) {
+        self.open.add_permits(1);
+    }
+}
+
+#[derive(Default)]
+struct Script {
+    on_the_ledger: Vec<Value>,
+    on_the_ledger_when_read_again: HashMap<String, Option<Value>>,
+    the_ledger_does_not_answer: bool,
+    old_top_ups: Vec<Value>,
+    left: Option<Value>,
+}
+
+#[derive(Clone, Default)]
+struct World {
+    script: Arc<Mutex<Script>>,
+    ledger: Gate,
+}
+
+fn id_of(top_up: &Value) -> String {
+    top_up["requestId"].as_str().unwrap().to_owned()
+}
+
+fn chosen(all: &[Value], asked: &HashMap<String, String>) -> Vec<Value> {
+    let mut found: Vec<Value> = all
+        .iter()
+        .filter(|one| match (asked.get("requestId"), asked.get("after")) {
+            (Some(only), _) => &id_of(one) == only,
+            (None, Some(after)) => &id_of(one) > after,
+            (None, None) => true,
+        })
+        .cloned()
+        .collect();
+    found.sort_by_key(id_of);
+    found
+}
+
+async fn ledger_top_ups(
+    State(world): State<World>,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Response {
+    world.ledger.pass().await;
+    let script = world.script.lock().unwrap();
+    if script.the_ledger_does_not_answer {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let found = match asked
+        .get("requestId")
+        .and_then(|only| script.on_the_ledger_when_read_again.get(only))
+    {
+        Some(again) => again.iter().cloned().collect(),
+        None => chosen(&script.on_the_ledger, &asked),
+    };
+    Json(json!({"topUps": found, "next": null})).into_response()
+}
+
+async fn old_top_ups(
+    State(world): State<World>,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Response {
+    let script = world.script.lock().unwrap();
+    let mut page = json!({
+        "topUps": chosen(&script.old_top_ups, &asked),
+        "next": null,
+        "startsTopUps": false,
+        "requestIdTaken": false,
+    });
+    if let Some(left) = &script.left {
+        page["drain"] = left.clone();
+    }
+    Json(page).into_response()
+}
+
+fn on_the_ledger(request_id: &str, status: &str, credited: i64, held: i64) -> Value {
+    json!({
+        "requestId": request_id, "membershipId": MEMBER, "amount": AMOUNT,
+        "status": status, "credited": credited, "held": held,
+    })
+}
+
+fn old_top_up(request_id: &str, status: &str) -> Value {
+    json!({
+        "requestId": request_id, "membershipId": MEMBER, "amount": AMOUNT, "status": status,
+        "requestedAt": OLD_AT, "running": false, "inReview": false,
+    })
+}
+
+fn left(messages: i64) -> Value {
+    json!({
+        "running": 0, "inReview": 0, "messages": messages, "deadlines": 0, "approvals": 0,
+        "startsTopUps": false, "drained": messages == 0,
+    })
+}
+
+struct Stack {
+    postgres: Postgres,
+    pool: PgPool,
+    world: World,
+    settings: Settings,
+    route: String,
+    client: reqwest::Client,
+}
+
+impl Stack {
+    async fn start() -> Self {
+        let postgres = Postgres::start().await;
+        let metrics = Metrics::default();
+        let database = postgres.database(&metrics).await;
+        database
+            .migrate(wallet_service::migrations())
+            .await
+            .unwrap();
+        let world = World::default();
+        let money = serve(
+            Router::new()
+                .route("/ledger/top-ups", get(ledger_top_ups))
+                .route("/money/old-top-ups", get(old_top_ups))
+                .with_state(world.clone()),
+        )
+        .await;
+        let settings = Settings {
+            membership: Url::parse("http://127.0.0.1:9").unwrap(),
+            banking: Url::parse("http://127.0.0.1:9").unwrap(),
+            money: Url::parse(&money).unwrap(),
+            request_timeout: Duration::from_secs(5),
+            timing: TopUpTiming::default(),
+            deadline_attempts: 10,
+            top_ups_open: true,
+            copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
+            approval: Tiers::new(100_000, 1_000_000, 10_000_000).unwrap(),
+            approval_waits_at_most: AN_HOUR,
+            compare_the_handover_every: AN_HOUR,
+            confirm_a_difference_after: Duration::ZERO,
+        };
+        let pool = database.pool().clone();
+        let (flow, _waiting) = FlowEvents::waiting();
+        let route = serve(
+            wallet_service::serving(metrics, database, &settings, flow, None)
+                .unwrap()
+                .service,
+        )
+        .await;
+        Self {
+            postgres,
+            pool,
+            world,
+            settings,
+            route,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    fn handover(&self) -> Handover {
+        wallet_service::staff(self.pool.clone(), &self.settings, &Metrics::default())
+            .unwrap()
+            .handover
+    }
+
+    fn script(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.world.script.lock().unwrap()
+    }
+
+    async fn kept_as(&self, stage: Stage, ended: bool) -> String {
+        let request_id = Uuid::new_v4().to_string();
+        let state = serde_json::to_value(TopUpState {
+            order: TopUpOrder::new(&request_id, MEMBER, AMOUNT, "bank", "1234"),
+            stage,
+        })
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO top_up (request_id, membership_id, amount, requested_at) VALUES ($1, $2, $3, now())",
+        )
+        .bind(&request_id)
+        .bind(MEMBER)
+        .bind(AMOUNT)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO outlast_saga (kind, id, state, version, started_at, ended_at) \
+             VALUES ($1, $2, $3, 1, now(), CASE WHEN $4 THEN now() END)",
+        )
+        .bind(TopUp::KIND)
+        .bind(&request_id)
+        .bind(state)
+        .bind(ended)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        request_id
+    }
+
+    async fn copied(&self, request_id: &str, status: &str) {
+        sqlx::query(
+            "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) \
+             VALUES ($1, $2, $3, now(), $4)",
+        )
+        .bind(request_id)
+        .bind(MEMBER)
+        .bind(AMOUNT)
+        .bind(status)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn execute(&self, sql: &'static str) {
+        sqlx::query(sql).execute(&self.pool).await.unwrap();
+    }
+
+    async fn comparison(&self, comparison_id: i64) -> (bool, Option<String>, Option<i64>) {
+        sqlx::query_as(
+            "SELECT ended_at IS NOT NULL, failure, differences FROM handover_comparison WHERE comparison_id = $1",
+        )
+        .bind(comparison_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn differences(&self, comparison_id: i64) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT request_id, kind FROM handover_difference WHERE comparison_id = $1 ORDER BY kind, request_id",
+        )
+        .bind(comparison_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn comparisons(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM handover_comparison")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn shown(&self) -> Value {
+        let answer = self
+            .client
+            .get(format!("{}/wallet/handover-comparisons", self.route))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        answer.json().await.unwrap()
+    }
+
+    async fn stop(self) {
+        self.postgres.container.stop().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_comparison_finds_nothing_while_the_books_agree_and_keeps_each_top_up_that_differs() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    let succeeded = stack.kept_as(Stage::Recharged, true).await;
+    let failed = stack.kept_as(Stage::RolledBack, true).await;
+    let waiting = stack
+        .kept_as(
+            Stage::ReviewNeeded {
+                attempts: 0,
+                reason: Review::ChargeRefusedButMoved,
+            },
+            true,
+        )
+        .await;
+    let running = stack.kept_as(Stage::Charging, false).await;
+    stack.copied("old-and-copied", "SUCCEEDED").await;
+    {
+        let mut script = stack.script();
+        script.on_the_ledger = vec![
+            on_the_ledger(&succeeded, "SUCCEEDED", AMOUNT, 0),
+            on_the_ledger(&failed, "FAILED", 0, 0),
+            on_the_ledger(&waiting, "CHARGE_REFUSED_BUT_MOVED", 0, AMOUNT),
+            on_the_ledger(&running, "PENDING", 0, 0),
+        ];
+        script.old_top_ups = vec![old_top_up("old-and-copied", "SUCCEEDED")];
+        script.left = Some(left(2));
+    }
+
+    let agreed = handover.compare().await.unwrap();
+
+    assert_eq!(agreed.differences, []);
+    assert_eq!(
+        (agreed.compared, agreed.in_flight, agreed.old_top_ups),
+        (3, 1, 1)
+    );
+    assert_eq!((agreed.succeeded, agreed.succeeded_amount), (1, AMOUNT));
+    assert_eq!((agreed.credited, agreed.credited_amount), (1, AMOUNT));
+    assert_eq!(
+        (
+            agreed.waiting_for_a_person,
+            agreed.waiting_for_a_person_amount
+        ),
+        (1, AMOUNT)
+    );
+    assert_eq!((agreed.held, agreed.held_amount), (1, AMOUNT));
+    assert_eq!(
+        agreed
+            .money_service_left
+            .map(|left| (left.messages, left.drained)),
+        Some((2, false))
+    );
+
+    let only_here = stack.kept_as(Stage::Recharged, true).await;
+    let by_both = stack
+        .kept_as(Stage::Failed(Failure::ChargeRefused), true)
+        .await;
+    stack.copied("old-and-changed", "FAILED").await;
+    stack
+        .execute("UPDATE old_top_up_copy SET finished_at = now()")
+        .await;
+    {
+        let mut script = stack.script();
+        script.on_the_ledger[0] = on_the_ledger(&succeeded, "FAILED", 0, 0);
+        script
+            .on_the_ledger
+            .push(on_the_ledger("only-on-the-ledger", "SUCCEEDED", AMOUNT, 0));
+        script
+            .on_the_ledger
+            .push(on_the_ledger(&by_both, "FAILED", 0, 0));
+        script.old_top_ups.extend([
+            old_top_up("old-and-changed", "SUCCEEDED"),
+            old_top_up("old-and-never-copied", "SUCCEEDED"),
+            old_top_up(&by_both, "FAILED"),
+        ]);
+        script.left = Some(left(0));
+    }
+
+    let comparison_id = handover.run(None).await.unwrap();
+
+    let mut expected = vec![
+        (
+            "old-and-changed".to_owned(),
+            "OLD_TOP_UP_DIFFERS".to_owned(),
+        ),
+        (
+            "old-and-never-copied".to_owned(),
+            "OLD_TOP_UP_NOT_COPIED".to_owned(),
+        ),
+        (only_here.clone(), "ONLY_IN_WALLET_SERVICE".to_owned()),
+        (
+            "only-on-the-ledger".to_owned(),
+            "ONLY_ON_THE_LEDGER".to_owned(),
+        ),
+        (by_both.clone(), "RUN_BY_BOTH".to_owned()),
+        (succeeded.clone(), "TOP_UP_DIFFERS".to_owned()),
+    ];
+    expected.sort_by(|one, other| (&one.1, &one.0).cmp(&(&other.1, &other.0)));
+    assert_eq!(stack.differences(comparison_id).await, expected);
+    assert_eq!(stack.comparison(comparison_id).await, (true, None, Some(6)));
+    let shown = stack.shown().await;
+    let newest = &shown["comparisons"][0];
+    assert_eq!(newest["comparisonId"], comparison_id);
+    assert_eq!(newest["differences"], 6);
+    assert_eq!(newest["copyFinished"], true);
+    assert_eq!(newest["moneyServiceDrained"], true);
+    assert_eq!(newest["moneyServiceLeft"], left(0));
+    assert_eq!(newest["found"].as_array().unwrap().len(), 6, "{shown}");
+    assert!(newest.get("beingMoved").is_none(), "{shown}");
+
+    let gauges = Metrics::default();
+    ComparisonGauges::new(&gauges)
+        .read(&stack.pool)
+        .await
+        .unwrap();
+    assert!(
+        gauges
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_wallet_handover_differences 6"),
+        "{}",
+        gauges.encode()
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_difference_gone_when_read_again_is_not_kept_and_a_comparison_that_cannot_read_fails() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    let ended = stack.kept_as(Stage::Recharged, true).await;
+    {
+        let mut script = stack.script();
+        script.on_the_ledger = vec![on_the_ledger(&ended, "PENDING", 0, 0)];
+        script.on_the_ledger_when_read_again.insert(
+            ended.clone(),
+            Some(on_the_ledger(&ended, "SUCCEEDED", AMOUNT, 0)),
+        );
+    }
+
+    let comparison_id = handover.run(None).await.unwrap();
+    assert_eq!(stack.differences(comparison_id).await, []);
+    assert_eq!(stack.comparison(comparison_id).await, (true, None, Some(0)));
+    let shown = stack.shown().await;
+    assert_eq!(shown["comparisons"][0]["moneyServiceDrained"], Value::Null);
+
+    stack.script().the_ledger_does_not_answer = true;
+    let failed = handover.run(None).await.unwrap();
+    let (ended, failure, differences) = stack.comparison(failed).await;
+    assert!(ended);
+    assert!(failure.is_some_and(|failure| failure.contains("/ledger/top-ups")));
+    assert_eq!(differences, None);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_comparison_a_person_asks_for_is_answered_at_once_and_goes_on_apart_from_the_request() {
+    let stack = Stack::start().await;
+    let asking = || {
+        stack
+            .client
+            .post(format!("{}/wallet/handover-comparisons", stack.route))
+    };
+
+    let unnamed = asking().send().await.unwrap();
+    assert_eq!(unnamed.status(), StatusCode::FORBIDDEN);
+    assert_eq!(stack.comparisons().await, 0);
+
+    stack.world.ledger.hold_the_next(1);
+    let answer = asking()
+        .header("x-jaypay-staff", STAFF)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::ACCEPTED);
+    let begun: Value = answer.json().await.unwrap();
+    let comparison_id = begun["comparisonId"].as_i64().unwrap();
+    assert_eq!(begun, json!({"comparisonId": comparison_id}));
+    stack.world.ledger.reached().await;
+    assert_eq!(stack.comparison(comparison_id).await, (false, None, None));
+    let shown = stack.shown().await;
+    assert_eq!(shown["comparisons"][0]["askedBy"], STAFF);
+    assert_eq!(shown["comparisons"][0]["endedAt"], Value::Null);
+
+    stack.world.ledger.let_one_through();
+    let ended = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if stack.comparison(comparison_id).await.0 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the comparison did not end");
+    assert_eq!(stack.comparison(comparison_id).await, (true, None, Some(0)));
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_comparison_that_never_ended_is_closed_by_the_next_one_only_after_ten_minutes() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    let begun_ago = |minutes: i32| {
+        let pool = stack.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO handover_comparison (started_at) VALUES (now() - make_interval(mins => $1)) RETURNING comparison_id",
+            )
+            .bind(minutes)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let (long_ago, just_now) = (begun_ago(11).await, begun_ago(9).await);
+
+    let next = handover.run(None).await.unwrap();
+
+    assert_eq!(stack.comparison(next).await, (true, None, Some(0)));
+    let (ended, failure, differences) = stack.comparison(long_ago).await;
+    assert!(ended);
+    assert_eq!(
+        failure.as_deref(),
+        Some("The comparison did not end within 600 seconds")
+    );
+    assert_eq!(differences, None);
+    assert_eq!(stack.comparison(just_now).await, (false, None, None));
+
+    handover.finish(long_ago).await.unwrap();
+    assert_eq!(stack.comparison(long_ago).await.2, None);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn one_of_two_instances_compares_when_a_comparison_is_due_and_once_more_after_the_copy_finished()
+ {
+    let stack = Stack::start().await;
+    let (one, two) = (stack.handover(), stack.handover());
+
+    stack.world.ledger.hold_the_next(1);
+    let first = tokio::spawn(async move { one.turn(AN_HOUR).await.unwrap() });
+    stack.world.ledger.reached().await;
+    assert_eq!(two.turn(AN_HOUR).await.unwrap(), None);
+    assert_eq!(stack.comparisons().await, 1);
+    stack.world.ledger.let_one_through();
+    assert!(first.await.unwrap().is_some());
+
+    assert_eq!(two.turn(AN_HOUR).await.unwrap(), None);
+    assert_eq!(stack.comparisons().await, 1);
+
+    stack
+        .execute("UPDATE handover_comparison SET started_at = started_at - interval '61 minutes'")
+        .await;
+    assert!(two.turn(AN_HOUR).await.unwrap().is_some());
+    assert_eq!(stack.comparisons().await, 2);
+
+    stack
+        .execute("UPDATE old_top_up_copy SET finished_at = now()")
+        .await;
+    assert!(two.turn(AN_HOUR).await.unwrap().is_some());
+    assert_eq!(stack.comparisons().await, 3);
+    stack
+        .execute(
+            "UPDATE handover_comparison SET started_at = started_at + interval '1 second' \
+             WHERE comparison_id = (SELECT max(comparison_id) FROM handover_comparison)",
+        )
+        .await;
+    stack
+        .execute("UPDATE old_top_up_copy SET comparison_claimed_at = now() - interval '3 hours'")
+        .await;
+    assert_eq!(two.turn(AN_HOUR).await.unwrap(), None);
+    assert_eq!(stack.comparisons().await, 3);
+
+    stack.script().the_ledger_does_not_answer = true;
+    stack
+        .execute("UPDATE old_top_up_copy SET finished_at = now() + interval '1 minute'")
+        .await;
+    let failed = two.turn(AN_HOUR).await.unwrap().unwrap();
+    assert!(stack.comparison(failed).await.1.is_some());
+    stack.script().the_ledger_does_not_answer = false;
+    assert!(
+        two.turn(AN_HOUR).await.unwrap().is_some(),
+        "a comparison that failed is tried again without waiting an hour"
+    );
+    stack.stop().await;
+}

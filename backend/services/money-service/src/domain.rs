@@ -1494,6 +1494,13 @@ pub struct Review {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenedTopUp {
+    pub change: WalletChange,
+    pub credited: i64,
+    pub held: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewEvidence {
     pub change: WalletChange,
     pub review_needed_at: Option<SystemTime>,
