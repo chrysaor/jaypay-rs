@@ -1,3 +1,4 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
@@ -118,7 +119,7 @@ export function Webhooks() {
             {endpoints.data.endpoints.map((endpoint) => (
               <li key={endpoint.endpointId}>
                 <p>
-                  {endpoint.url} <span className="badge">{endpoint.endpointStatus}</span>
+                  {endpoint.url} <StatusBadge>{endpoint.endpointStatus}</StatusBadge>
                 </p>
                 <p className="muted">
                   Added {formatDateTime(endpoint.createdAt)}

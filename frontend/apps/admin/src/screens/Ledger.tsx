@@ -1,3 +1,6 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { readForm } from '@jaypay/ui/form'
@@ -64,54 +67,18 @@ function EvidenceForm({
   onSend: (evidence: Evidence) => void
   onCancel: () => void
 }) {
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   return (
     <form
       className="card stack"
       onSubmit={(event) => {
         event.preventDefault()
-        onSend({ reasonCode, reason: reason.trim(), reference: reference.trim() })
+        onSend({ ...evidence.taken() })
       }}
     >
-      <label>
-        Reason code for {subject}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {subject}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Evidence for {subject}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={subject} codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <div className="toolbar">
-        <button className="primary" disabled={busy || reason.trim() === ''}>
+        <button className="primary" disabled={busy || !evidence.given}>
           {action}
         </button>
         <button type="button" onClick={onCancel}>
@@ -260,9 +227,9 @@ function Holds() {
                       <td>{hold.holdKey} </td>
                       <td>
                         {hold.pastItsTime ? (
-                          <span className="badge badge-warn">Past its time</span>
+                          <StatusBadge tone="warn">Past its time</StatusBadge>
                         ) : (
-                          <span className="badge badge-off">Open</span>
+                          <StatusBadge tone="off">Open</StatusBadge>
                         )}
                       </td>
                       <td>

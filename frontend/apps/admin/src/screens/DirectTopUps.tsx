@@ -1,10 +1,11 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
@@ -26,58 +27,21 @@ const lateAfterSeconds = 3600
 
 function Settle({ item }: { item: OpenDirectTopUp }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
   const act = useMutation({
     mutationFn: settleDirectTopUp,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['direct-top-ups'] })
     },
   })
   const send = (outcome: DirectTopUpSettlement['outcome']) => {
-    act.mutate({ requestId: item.requestId, outcome, reasonCode, reason: reason.trim(), reference: reference.trim() })
+    act.mutate({ requestId: item.requestId, outcome, ...evidence.taken() })
   }
-  const blocked = act.isPending || reason.trim() === '' || reference.trim() === ''
+  const blocked = act.isPending || !evidence.given || !evidence.referenced
   return (
     <div className="stack">
-      <label>
-        Reason code for {item.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {item.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Evidence for {item.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={item.requestId} codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <div className="toolbar">
         <button
           type="button"

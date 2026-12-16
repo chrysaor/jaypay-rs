@@ -1,3 +1,5 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { Card } from '@jaypay/ui/Card'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
@@ -5,7 +7,6 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { aggregateMoneySum, closeWaitingRecharge, findWaitingRecharges, queryMoneySum, type WaitingRecharge } from '../api/money'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
@@ -19,9 +20,7 @@ const waitingReasons: Record<string, string> = {
 
 function CloseWaiting({ recharge }: { recharge: WaitingRecharge }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('OTHER')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('OTHER')
   const close = useMutation({
     mutationFn: closeWaitingRecharge,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['money-sum', 'waiting'] }),
@@ -29,46 +28,12 @@ function CloseWaiting({ recharge }: { recharge: WaitingRecharge }) {
   const subject = `top-up ${recharge.rechargingRequestId}`
   return (
     <div className="stack">
-      <label>
-        Reason code for {subject}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {subject}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Evidence for {subject}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={subject} codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <button
         type="button"
-        disabled={close.isPending || reason.trim() === ''}
+        disabled={close.isPending || !evidence.given}
         onClick={() => {
-          close.mutate({ messageId: recharge.messageId, reasonCode, reason: reason.trim(), reference: reference.trim() })
+          close.mutate({ messageId: recharge.messageId, ...evidence.taken() })
         }}
       >
         Close without counting

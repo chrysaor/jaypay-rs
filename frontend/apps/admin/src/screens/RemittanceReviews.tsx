@@ -1,3 +1,5 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { bankAnswers, bankRefusalOf, refundRefusals, wordsOf } from '@jaypay/ui/words'
@@ -5,7 +7,6 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
-import { useState } from 'react'
 import { Link } from 'react-router'
 import {
   actOnRemittanceReview,
@@ -33,14 +34,11 @@ const closings: Partial<Record<string, string>> = {
 
 function Actions({ review }: { review: RemittanceReview }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const act = useMutation({
     mutationFn: actOnRemittanceReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['remittance-reviews'] })
     },
   })
@@ -48,54 +46,18 @@ function Actions({ review }: { review: RemittanceReview }) {
     act.mutate({
       remittanceId: review.remittanceId,
       action,
-      reasonCode,
-      reason: reason.trim(),
-      reference: reference.trim(),
+      ...evidence.taken(),
     })
   }
-  const blocked = act.isPending || reason.trim() === ''
+  const blocked = act.isPending || !evidence.given
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
   const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
   const refundRefused = review.reviewReason === 'REFUND_REFUSED'
   const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
-  const unproven = blocked || reference.trim() === ''
+  const unproven = blocked || !evidence.referenced
   return (
     <div className="stack">
-      <label>
-        Reason code for {review.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {review.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {review.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={review.requestId} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         {paidTwice ? (
           <button

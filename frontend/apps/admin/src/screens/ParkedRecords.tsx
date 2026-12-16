@@ -1,19 +1,18 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
 import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { endParkedRecord, findParkedRecords, parkedPlaces, type ParkedPlace, type ParkedRecord } from '../api/parked'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 
 function EndParked({ place, record }: { place: ParkedPlace; record: ParkedRecord }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('OTHER')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('OTHER')
   const end = useMutation({
     mutationFn: endParkedRecord,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['parked-records', place] }),
@@ -26,49 +25,13 @@ function EndParked({ place, record }: { place: ParkedPlace; record: ParkedRecord
       topic: record.topic,
       partition: record.partition,
       offset: record.offset,
-      reasonCode,
-      reason: reason.trim(),
-      reference: reference.trim(),
+      ...evidence.taken(),
     })
   }
-  const unready = end.isPending || reason.trim() === ''
+  const unready = end.isPending || !evidence.given
   return (
     <div className="stack">
-      <label>
-        Reason code for {subject}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {subject}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Evidence for {subject}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={subject} codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <button
         type="button"
         disabled={unready}

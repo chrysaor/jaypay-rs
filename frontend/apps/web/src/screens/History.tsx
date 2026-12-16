@@ -1,3 +1,5 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
+import type { Tone } from '@jaypay/ui/tones'
 import type { TopUp } from '@jaypay/api/money'
 import type { MadePayment } from '@jaypay/api/payment'
 import type { Remittance } from '@jaypay/api/remittance'
@@ -15,12 +17,12 @@ import { findRemittances, toMembership } from '../api/remittance'
 import { useMemberNames } from '../names'
 import { useMember } from '../session'
 
-type Outcome = { label: string; tone: 'ok' | 'warn' | 'error'; moved: boolean }
+type Outcome = { label: string; tone: Tone; moved: boolean }
 
 const done: Outcome = { label: 'Done', tone: 'ok', moved: true }
 const inProgress: Outcome = { label: 'In progress', tone: 'warn', moved: true }
-const declined: Outcome = { label: 'Declined', tone: 'error', moved: false }
-const failed: Outcome = { label: 'Failed', tone: 'error', moved: false }
+const declined: Outcome = { label: 'Declined', tone: 'danger', moved: false }
+const failed: Outcome = { label: 'Failed', tone: 'danger', moved: false }
 
 const topUpOutcomes: Record<TopUp['status'], Outcome> = {
   PENDING: inProgress,
@@ -37,8 +39,8 @@ const remittanceOutcomes: Record<Remittance['remittanceStatus'], Outcome> = {
   REFUNDING: inProgress,
   COMPLETED: done,
   FAILED: declined,
-  REFUNDED: { label: 'Returned to your wallet', tone: 'error', moved: false },
-  REFUND_CLOSED: { label: 'Not delivered, settled by support', tone: 'error', moved: true },
+  REFUNDED: { label: 'Returned to your wallet', tone: 'danger', moved: false },
+  REFUND_CLOSED: { label: 'Not delivered, settled by support', tone: 'danger', moved: true },
 }
 
 const paymentOutcomes: Record<MadePayment['paymentStatus'], Outcome> = {
@@ -149,7 +151,7 @@ function EntryRow({ entry }: { entry: Entry }) {
           {signOf(entry)}
           {formatWon(entry.amount)}
         </p>
-        <span className={`badge badge-${entry.outcome.tone}`}>{entry.outcome.label}</span>
+        <StatusBadge tone={entry.outcome.tone}>{entry.outcome.label}</StatusBadge>
       </div>
     </li>
   )

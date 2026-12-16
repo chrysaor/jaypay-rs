@@ -1,3 +1,4 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -84,7 +85,7 @@ export function Members() {
                   <td>{member.name}</td>
                   <td>{member.corp ? 'Corporate' : 'Personal'}</td>
                   <td>
-                    <span className={member.valid ? 'badge badge-ok' : 'badge badge-off'}>{member.valid ? 'Active' : 'Inactive'}</span>
+                    <StatusBadge tone={member.valid ? 'ok' : 'off'}>{member.valid ? 'Active' : 'Inactive'}</StatusBadge>
                   </td>
                 </tr>
               ))}
