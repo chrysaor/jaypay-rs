@@ -830,18 +830,21 @@ impl Store for PgMoney {
              WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
              AND change.request_id NOT LIKE 'remittance-%' \
              AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
-             running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL) \
+             running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
+             suspense AS (SELECT line.account_owner FROM ledger_line line WHERE line.account_type = 'RECHARGE_SUSPENSE' \
+                 GROUP BY line.account_owner HAVING sum(line.amount) <> 0), \
+             last_asked AS (SELECT DISTINCT ON (action.request_id) action.request_id, action.observed FROM review_action action \
+                 WHERE action.action = 'ASK_AGAIN' ORDER BY action.request_id, action.action_id DESC) \
              SELECT (SELECT count(*) FROM running) AS running, \
              (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) AS in_review, \
              (SELECT count(*) FROM own WHERE own.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
                  AND NOT (own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) \
                  AND NOT EXISTS (SELECT 1 FROM running WHERE running.id = own.request_id)) AS unsettled, \
-             (SELECT count(*) FROM own WHERE own.status IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
-                 AND coalesce((SELECT sum(line.amount) FROM ledger_line line \
-                     WHERE line.account_type = 'RECHARGE_SUSPENSE' AND line.account_owner = own.request_id), 0) <> 0) AS held, \
-             (SELECT count(*) FROM own WHERE (SELECT action.observed FROM review_action action \
-                 WHERE action.request_id = own.request_id AND action.action = 'ASK_AGAIN' \
-                 ORDER BY action.action_id DESC LIMIT 1) = $7) AS refunds, \
+             (SELECT count(*) FROM own JOIN suspense ON suspense.account_owner = own.request_id \
+                 WHERE own.status IN ('SUCCEEDED', 'FAILED', 'VOIDED')) AS held, \
+             (SELECT count(*) FROM own JOIN last_asked asked ON asked.request_id = own.request_id \
+                 WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL \
+                 AND asked.observed = $7) AS refunds, \
              (SELECT count(*) FROM outlast_outbox message WHERE message.kind = ANY($2)) AS messages, \
              (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind = $3) AS deadlines, \
              (SELECT count(*) FROM approval_request approval WHERE approval.action = $4 AND approval.status IN ('WAITING', 'APPROVED')) AS approvals, \

@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use jaypay_common::{
     instant,
@@ -484,16 +487,17 @@ impl Handover {
             money_service_left: Drain::of_every_page(&left_on_each_page),
             ..Compared::default()
         };
+        let listed_by_money_service: HashSet<&str> = old_top_ups
+            .iter()
+            .map(|old_top_up| old_top_up.request_id.as_str())
+            .collect();
         let mut suspected = Vec::new();
         for (request_id, kept) in &here {
             match kept {
                 Here::Running => compared.in_flight += 1,
                 Here::LedgerRefused => compared.ledger_refused += 1,
                 Here::Copied { .. } => {
-                    if !old_top_ups
-                        .iter()
-                        .any(|old_top_up| &old_top_up.request_id == request_id)
-                    {
+                    if !listed_by_money_service.contains(request_id.as_str()) {
                         suspected.extend(Self::copied_alone(request_id, Some(kept), copy_finished));
                     }
                 }

@@ -142,9 +142,10 @@ impl OldTopUps {
             running: 0,
             waiting_for_a_person: 0,
             money_service_starts_top_ups: false,
-            money_service_drained: true,
+            money_service_drained: false,
         };
         let mut after: Option<String> = None;
+        let mut left_on_each_page = Vec::new();
         loop {
             let read = self.source.after(member, after.as_deref()).await?;
             self.keep_what_was_read(&read.top_ups, read.money_service_starts_top_ups)
@@ -155,10 +156,14 @@ impl OldTopUps {
                 round.waiting_for_a_person += i64::from(old.in_review);
             }
             round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
-            round.money_service_drained &= read.money_service_left.is_some_and(Drain::is_drained);
+            left_on_each_page.push(read.money_service_left);
             match read.next {
                 Some(next) => after = Some(next),
-                None => return Ok(round),
+                None => {
+                    round.money_service_drained =
+                        Drain::of_every_page(&left_on_each_page).is_some_and(Drain::is_drained);
+                    return Ok(round);
+                }
             }
         }
     }

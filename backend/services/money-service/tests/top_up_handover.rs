@@ -588,14 +588,6 @@ async fn each_kind_of_work_left_of_an_old_top_up_keeps_money_service_from_being_
                       VALUES ('released:legacy-settled', 'RECHARGE_SUSPENSE', 'legacy-settled', 1000), ('released:legacy-settled', 'BANK', '', -1000)",
         },
         Left {
-            what: "a refund the bank was asked for and did not answer",
-            counted_as: "refunds",
-            made_by: "INSERT INTO review_action (request_id, action, outcome, reason, staff, reason_code, observed) \
-                      VALUES ('legacy-settled', 'ASK_AGAIN', 'REQUESTED', 'r', 'a', 'OTHER', 'REQUESTED')",
-            gone_by: "INSERT INTO review_action (request_id, action, outcome, reason, staff, reason_code, observed) \
-                      VALUES ('legacy-settled', 'ASK_AGAIN', 'FINISHED', 'r', 'a', 'OTHER', 'FINISHED')",
-        },
-        Left {
             what: "a message of a kind money-service does not know",
             counted_as: "unknown",
             made_by: "INSERT INTO outlast_outbox (message_id, key, kind, payload) VALUES (gen_random_uuid(), 'k', 'a-kind-of-a-later-release', '{}')",
@@ -630,6 +622,85 @@ async fn each_kind_of_work_left_of_an_old_top_up_keeps_money_service_from_being_
             case.what
         );
     }
+}
+
+#[tokio::test]
+async fn a_refund_the_bank_did_not_answer_is_counted_only_while_its_review_is_open() {
+    let money = Money::start_after_the_handover().await;
+    let member = new_member();
+    change(&money, &member, "legacy-settled", "INCREASE", "SUCCEEDED").await;
+    change(
+        &money,
+        &member,
+        "legacy-held",
+        "INCREASE",
+        "ROLLBACK_UNCONFIRMED",
+    )
+    .await;
+    let asked = |request_id: &str, observed: &str| {
+        format!(
+            "INSERT INTO review_action (request_id, action, outcome, reason, staff, reason_code, observed) \
+             VALUES ('{request_id}', 'ASK_AGAIN', '{observed}', 'r', 'a', 'OTHER', '{observed}')"
+        )
+    };
+    money.execute(&asked("legacy-settled", "REFUSED")).await;
+    money.execute(&asked("legacy-settled", "REQUESTED")).await;
+    money.execute(&asked("legacy-held", "REQUESTED")).await;
+
+    assert_eq!(
+        drain_now(&money).await,
+        drain(json!({"unsettled": 1}), false),
+        "a settled review whose last refund asked was not answered does not keep money-service from being drained"
+    );
+
+    money
+        .execute(
+            "UPDATE wallet_change SET review_needed_at = now() WHERE request_id = 'legacy-held'",
+        )
+        .await;
+    assert_eq!(
+        drain_now(&money).await,
+        drain(json!({"inReview": 1, "refunds": 1}), false),
+        "an open review whose last refund asked was not answered keeps it"
+    );
+
+    money.execute(&asked("legacy-held", "FINISHED")).await;
+    assert_eq!(
+        drain_now(&money).await,
+        drain(json!({"inReview": 1}), false)
+    );
+}
+
+#[tokio::test]
+async fn only_the_first_and_the_last_page_of_every_old_top_up_tell_what_is_left() {
+    let money = Money::start_after_the_handover().await;
+    let member = new_member();
+    for request_id in ["legacy-1", "legacy-2", "legacy-3"] {
+        change(&money, &member, request_id, "INCREASE", "SUCCEEDED").await;
+    }
+    let read = async |query: &str| {
+        let (status, page) = old_top_ups(&money, Some(CALLER), query).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["startsTopUps"], false, "{query}");
+        page
+    };
+
+    let first = read("?size=1").await;
+    assert_eq!(first["next"], "legacy-1");
+    assert_eq!(first["drain"], drain(json!({}), false));
+    let middle = read("?size=1&after=legacy-1").await;
+    assert_eq!(middle["next"], "legacy-2");
+    assert_eq!(middle["drain"], Value::Null);
+    let last = read("?size=1&after=legacy-2").await;
+    assert_eq!(last["next"], Value::Null);
+    assert_eq!(last["drain"], drain(json!({}), false));
+
+    let one = read("?requestId=legacy-2").await;
+    assert_eq!(ids(&one), ["legacy-2"]);
+    assert_eq!(one["requestIdTaken"], true);
+    assert_eq!(one["drain"], Value::Null);
+    let of_member = read(&format!("?membershipId={member}")).await;
+    assert_eq!(of_member["drain"], Value::Null);
 }
 
 #[tokio::test]

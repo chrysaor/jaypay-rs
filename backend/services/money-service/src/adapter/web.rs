@@ -960,7 +960,7 @@ struct OldTopUpsPage {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
-    drain: Drain,
+    drain: Option<Drain>,
 }
 
 #[derive(Serialize)]
@@ -1066,7 +1066,19 @@ async fn old_top_ups(
         let next = more
             .then(|| found.last().map(|last| last.request_id.clone()))
             .flatten();
-        let drain = money.top_up_drain().await?;
+        let ends_a_walk_of_every_top_up = match &asked {
+            OldTopUpsAsked::After(after) => after.is_none() || next.is_none(),
+            OldTopUpsAsked::Only(_) | OldTopUpsAsked::OfMember { .. } => false,
+        };
+        let drain = if ends_a_walk_of_every_top_up {
+            Some(money.top_up_drain().await?)
+        } else {
+            None
+        };
+        let starts_top_ups = match drain {
+            Some(drain) => drain.starts_top_ups,
+            None => money.starts_top_ups().await?,
+        };
         Ok(OldTopUpsPage {
             top_ups: found
                 .into_iter()
@@ -1081,9 +1093,9 @@ async fn old_top_ups(
                 })
                 .collect(),
             next,
-            starts_top_ups: drain.starts_top_ups,
+            starts_top_ups,
             request_id_taken,
-            drain: Drain::from(drain),
+            drain: drain.map(Drain::from),
         })
     };
     answered(uri.path(), answer.await)
