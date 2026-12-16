@@ -393,6 +393,8 @@ impl Stack {
             deadline_attempts: 10,
             top_ups_open: true,
             copy_old_top_ups_every: Duration::from_millis(100),
+            approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
+            approval_waits_at_most: Duration::from_secs(3600),
         };
         let pool = database.pool().clone();
         let steps =

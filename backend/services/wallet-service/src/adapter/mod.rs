@@ -8,6 +8,8 @@ pub mod ledger;
 pub mod membership;
 pub mod money;
 pub mod old_top_ups;
+pub mod reviews;
+pub mod staff_routes;
 pub mod top_up;
 pub mod web;
 

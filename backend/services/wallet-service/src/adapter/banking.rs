@@ -2,6 +2,7 @@ use jaypay_common::{
     bank_ids::RECHARGE_PREFIX,
     http_client::{HttpClient, Method, Unanswered, Url},
 };
+use jaypay_top_up_review::ChargeEvidence;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
@@ -86,6 +87,8 @@ struct Inquired {
     request_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
+    #[serde(default)]
+    money_amount: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -265,10 +268,40 @@ impl BankingService {
             Answer::Body(Inquired {
                 request_id: Some(answered),
                 outcome: Some(outcome),
+                ..
             }) if answered == request_id => Ok(match outcome.as_str() {
                 "APPLIED" => ChargeInquiry::Applied,
                 "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved,
                 _ => ChargeInquiry::NotSettled,
+            }),
+            _ => Err(NotAnswered(format!(
+                "banking-service did not answer the inquiry about the charge {recharge_request_id}"
+            ))),
+        }
+    }
+
+    pub async fn charge_evidence(
+        &self,
+        recharge_request_id: &str,
+    ) -> Result<ChargeEvidence, NotAnswered> {
+        let request_id = format!("{RECHARGE_PREFIX}{recharge_request_id}");
+        let request = InquiryRequest {
+            request_id: &request_id,
+        };
+        match self
+            .ask::<_, Inquired>("/banking/firmbanking/inquire", &request)
+            .await?
+        {
+            Answer::Body(Inquired {
+                request_id: Some(answered),
+                outcome: Some(outcome),
+                money_amount,
+            }) if answered == request_id => Ok(match (outcome.as_str(), money_amount) {
+                ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeEvidence::Moved { amount },
+                ("REFUSED" | "NEVER_RECEIVED" | "VOIDED" | "NO_TRANSFER", _) => {
+                    ChargeEvidence::NotMoved
+                }
+                _ => ChargeEvidence::Unknown,
             }),
             _ => Err(NotAnswered(format!(
                 "banking-service did not answer the inquiry about the charge {recharge_request_id}"

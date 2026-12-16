@@ -29,6 +29,7 @@ use super::{
     flow::Flow,
     history::{self, Known, Listed},
     old_top_ups::{OldTopUps, UsedByMoneyService},
+    staff_routes::{self, Staff},
     top_up::{Begun, Failure, StartError, TopUp, TopUpOrder},
 };
 
@@ -60,6 +61,24 @@ pub fn routes(top_ups: Arc<TopUps>) -> Router {
         )
         .route(TOP_UPS_ROUTE, get(top_ups_of_a_member))
         .with_state(top_ups)
+}
+
+pub fn staff(staff: Arc<Staff>) -> Router {
+    Router::new()
+        .route("/wallet/reviews", get(staff_routes::listed))
+        .route(
+            "/wallet/reviews/{requestId}",
+            get(staff_routes::investigated),
+        )
+        .route(
+            "/wallet/reviews/{requestId}/resolve",
+            post(staff_routes::resolve),
+        )
+        .route(
+            "/wallet/reviews/{requestId}/ask-again",
+            post(staff_routes::ask_again),
+        )
+        .with_state(staff)
 }
 
 pub fn parked<H: Handler>(records: ParkedRecords, handler: Arc<H>) -> Router {

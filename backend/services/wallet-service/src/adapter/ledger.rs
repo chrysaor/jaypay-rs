@@ -69,6 +69,22 @@ struct Carried {
     answer: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerTopUp {
+    pub amount: i64,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+struct TopUpRead {
+    amount: i64,
+    status: String,
+}
+
+const TOP_UP: &str = "/ledger/top-ups/{requestId}";
+const CREDIT: &str = "/ledger/top-ups/{requestId}/credit";
+
+#[derive(Clone)]
 pub struct Ledger {
     client: HttpClient,
     base: Url,
@@ -79,6 +95,40 @@ impl Ledger {
         Self { client, base }
     }
 
+    pub async fn top_up(&self, request_id: &str) -> Result<Option<LedgerTopUp>, NotAnswered> {
+        let reply = self
+            .client
+            .get::<TopUpRead>(&self.base, TOP_UP, &[request_id])
+            .await
+            .map_err(|unanswered| {
+                NotAnswered(format!(
+                    "money-service did not answer {TOP_UP}: {unanswered}"
+                ))
+            })?;
+        match (reply.status, reply.body) {
+            (StatusCode::NOT_FOUND, _) => Ok(None),
+            (status, Some(read)) if status.is_success() => Ok(Some(LedgerTopUp {
+                amount: read.amount,
+                status: read.status,
+            })),
+            (status, _) => Err(NotAnswered(format!(
+                "money-service answered {TOP_UP} with the status {}",
+                status.as_u16()
+            ))),
+        }
+    }
+
+    pub async fn credit_held(
+        &self,
+        held: Held,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<LedgerAnswer, NotAnswered> {
+        self.send(CREDIT, Some(held), request_id, membership_id, amount)
+            .await
+    }
+
     pub async fn carry(
         &self,
         step: LedgerStep,
@@ -86,11 +136,22 @@ impl Ledger {
         membership_id: &str,
         amount: i64,
     ) -> Result<LedgerAnswer, NotAnswered> {
-        let route = step.route();
+        self.send(step.route(), step.held(), request_id, membership_id, amount)
+            .await
+    }
+
+    async fn send(
+        &self,
+        route: &'static str,
+        held: Option<Held>,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<LedgerAnswer, NotAnswered> {
         let sent = StepSent {
             membership_id,
             amount,
-            held: step.held().map(Held::name),
+            held: held.map(Held::name),
         };
         let reply = self
             .client
