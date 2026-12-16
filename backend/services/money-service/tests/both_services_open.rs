@@ -347,17 +347,25 @@ async fn a_review_of_money_service_is_closed_to_wallet_service_and_a_hold_of_wal
         .await;
     assert_eq!(status, StatusCode::OK, "{hold}");
 
-    for (action, body) in [
-        ("resolve", json!({"outcome": "CHARGED"})),
-        ("resolve", json!({"outcome": "REFUNDED"})),
-        ("ask-again", json!({})),
-    ] {
-        let (status, refused) = held_by_wallet_service
+    for error in ["NOT_IN_REVIEW", "TOP_UP_OWNED_ELSEWHERE"] {
+        for (action, body) in [
+            ("resolve", json!({"outcome": "CHARGED"})),
+            ("resolve", json!({"outcome": "REFUNDED"})),
+            ("ask-again", json!({})),
+        ] {
+            let (status, refused) = held_by_wallet_service
+                .money
+                .send(held_by_wallet_service.acting(action, body))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{action} {refused}");
+            assert_eq!(refused["error"], error, "{action}");
+        }
+        held_by_wallet_service
             .money
-            .send(held_by_wallet_service.acting(action, body))
+            .execute(
+                "UPDATE wallet_change SET review_needed_at = now() WHERE review_needed_at IS NULL",
+            )
             .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{action} {refused}");
-        assert_eq!(refused["error"], "TOP_UP_OWNED_ELSEWHERE", "{action}");
     }
 
     assert_eq!(

@@ -183,6 +183,8 @@ macro_rules! to_review {
          NULL::uuid AS deadline_id, request_id AS row_key FROM wallet_change \
          WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
          AND review_needed_at IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
+         WHERE opened.request_id = wallet_change.request_id) \
          UNION ALL \
          SELECT change.request_id, change.membership_id::text, change.amount, \
          'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \

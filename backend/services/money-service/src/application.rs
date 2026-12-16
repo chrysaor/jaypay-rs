@@ -2095,9 +2095,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             if books.opened_by(request_id).await?.as_deref() != Some(caller) {
                 return Ok(WalletStep::OpenedElsewhere);
             }
-            if command.step.settles_a_hold() && books.in_review(request_id).await? {
-                return Ok(WalletStep::InReview);
-            }
         } else if !command.step.may_open_the_top_up() {
             return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
         } else if books.claim(&command.pending()).await?.is_none() {
@@ -2105,12 +2102,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
             return Ok(WalletStep::OpenedElsewhere);
         }
-        let answer = match command.step {
-            TopUpStep::Hold(Held::RefusedCharge) => {
-                need_review(books, command, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED).await?
-            }
-            _ => carry_top_up(books, command).await?,
-        };
+        let answer = carry_top_up(books, command).await?;
         if books.run_by_the_saga(request_id).await? {
             return Ok(WalletStep::OpenedElsewhere);
         }
@@ -2141,7 +2133,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 pub enum WalletStep {
     Answered(TopUpAnswer),
     OpenedElsewhere,
-    InReview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2159,10 +2150,6 @@ impl TopUpStep {
             self,
             Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
-    }
-
-    fn settles_a_hold(self) -> bool {
-        matches!(self, Self::CreditHeld(_) | Self::Release(_))
     }
 }
 

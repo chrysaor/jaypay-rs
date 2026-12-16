@@ -2985,12 +2985,6 @@ async fn carried(
                 "Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged.",
             )));
         }
-        WalletStep::InReview => {
-            return Err(Refused::Conflict(Rejection::new(
-                "TOP_UP_IN_REVIEW",
-                "The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged.",
-            )));
-        }
     };
     match answer {
         TopUpAnswer::Now(change) => Ok(LedgerTopUp::of(&change, Some("NOW"))),
