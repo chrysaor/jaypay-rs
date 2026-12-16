@@ -22,7 +22,7 @@ use crate::domain::{
     Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
     ReviewAction, ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason,
     SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
-    WalletEventMismatches, debit_of_the_remittance,
+    WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -773,7 +773,13 @@ pub struct RequestIdRecords {
     pub commands: Vec<CommandKept>,
     pub saga_running: Option<bool>,
     pub lines: Vec<LineKept>,
-    pub held: Vec<i64>,
+    pub suspense: Vec<SuspenseKept>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuspenseKept {
+    pub entry_key: String,
+    pub amount: i64,
 }
 
 impl RequestIdRecords {
@@ -785,8 +791,26 @@ impl RequestIdRecords {
             commands: Vec::new(),
             saga_running: None,
             lines: Vec::new(),
-            held: Vec::new(),
+            suspense: Vec::new(),
         }
+    }
+
+    fn held(&self) -> impl Iterator<Item = i64> + '_ {
+        self.suspense
+            .iter()
+            .filter(|line| holds_the_recharge_of(&line.entry_key, &self.request_id))
+            .map(|line| line.amount)
+    }
+
+    fn known_to_the_journal(&self) -> bool {
+        !self.lines.is_empty() || !self.suspense.is_empty()
+    }
+
+    fn shown_as_a_top_up_by_the_journal(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.account_type == AccountType::Wallet.name())
+            || self.held().next().is_some()
     }
 
     fn of_the_change(&self) -> Option<&CommandKept> {
@@ -857,6 +881,7 @@ pub enum RecordProblem {
     FingerprintVersionUnknown,
     CommandMissing,
     JournalMissing,
+    KindNotProvable,
 }
 
 impl RecordProblem {
@@ -875,6 +900,7 @@ impl RecordProblem {
             Self::FingerprintVersionUnknown => "FINGERPRINT_VERSION_UNKNOWN",
             Self::CommandMissing => "COMMAND_MISSING",
             Self::JournalMissing => "JOURNAL_MISSING",
+            Self::KindNotProvable => "KIND_NOT_PROVABLE",
         }
     }
 }
@@ -955,10 +981,12 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
     let Some(change) = &records.change else {
         return if claimed || of_the_change.is_some() {
             (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
-        } else if records.commands.is_empty() {
-            (RequestIdUse::None, Vec::new())
-        } else {
+        } else if !records.commands.is_empty() {
             (RequestIdUse::OtherChange, Vec::new())
+        } else if records.known_to_the_journal() {
+            (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
+        } else {
+            (RequestIdUse::None, Vec::new())
         };
     };
     let change_type = ChangeType::named(&change.change_type);
@@ -982,6 +1010,9 @@ fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) 
         }
         if let Some(status) = status {
             journal_checked(records, change, status, false, &mut problems);
+        }
+        if problems.contradicting.is_empty() && !records.shown_as_a_top_up_by_the_journal() {
+            problems.unknown.push(RecordProblem::KindNotProvable);
         }
         return problems.into_use(RequestIdUse::LegacyTopUp(LegacyRecord::WalletChangeOnly));
     }
@@ -1076,10 +1107,7 @@ fn journal_checked(
             && credited == change.amount
             && debited == change.amount
     };
-    let held_as_asked = records
-        .held
-        .iter()
-        .all(|amount| amount.abs() == change.amount);
+    let held_as_asked = records.held().all(|amount| amount.abs() == change.amount);
     if !as_posted || !held_as_asked {
         problems.contradicting.push(RecordProblem::JournalDiffers);
     } else if wallet.is_empty() && status == ChangeStatus::Succeeded && required {

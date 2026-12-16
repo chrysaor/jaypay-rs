@@ -45,8 +45,8 @@ use crate::{
         DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
         MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
         PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
-        TopUpStep, VoidFailed, WalletStep,
+        RequestIdUsed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep,
+        VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -1207,9 +1207,10 @@ async fn legacy_top_ups(
 ) -> Response {
     let answer = async {
         top_up_caller(&headers, "GET /ledger/legacy-top-ups")?;
-        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
-        let Some((OldTopUpsAsked::After(after), size)) = old_top_ups_asked(&pairs) else {
-            return Err(invalid());
+        let Some((after, size)) = legacy_top_ups_asked(&pairs) else {
+            return Err(Refused::Answered(Box::new(
+                INVALID_PAGE.answer(StatusCode::BAD_REQUEST),
+            )));
         };
         let found = money
             .legacy_top_ups(
@@ -1223,10 +1224,61 @@ async fn legacy_top_ups(
                 .into_iter()
                 .map(RequestIdDetail::from)
                 .collect(),
-            next: found.next,
+            next: found.next.as_deref().map(cursor_of),
         })
     };
     answered(uri.path(), answer.await)
+}
+
+fn legacy_top_ups_asked(pairs: &[(String, String)]) -> Option<(Option<String>, i64)> {
+    let (mut after, mut size) = (None, None);
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "after" => &mut after,
+            "size" => &mut size,
+            "requestId" | "membershipId" => return None,
+            _ => continue,
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    let size = match size {
+        None => OLD_TOP_UPS_PAGE,
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
+    };
+    let after = match after {
+        Some(after) => Some(id_of_cursor(after)?),
+        None => None,
+    };
+    Some((after, size))
+}
+
+fn cursor_of(request_id: &str) -> String {
+    request_id
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn id_of_cursor(cursor: &str) -> Option<String> {
+    let digits = cursor.as_bytes();
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits
+            .iter()
+            .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let bytes = digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 #[derive(Serialize)]

@@ -24,7 +24,7 @@ use crate::{
     },
     application::{
         Books, ChangeKept, CommandKept, LineKept, OldTopUpsAsked, RecordsAsked, RequestIdRecords,
-        Store, StoreFailed, TopUpDrain, Work,
+        Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
@@ -930,12 +930,22 @@ impl Store for PgMoney {
                  ORDER BY request_id LIMIT $2) \
                  UNION (SELECT id FROM outlast_saga WHERE kind = $4 AND ($1::text IS NULL OR id > $1) \
                  ORDER BY id LIMIT $2) \
+                 UNION (SELECT DISTINCT account_owner FROM ledger_line WHERE account_type = $5 \
+                 AND ($1::text IS NULL OR account_owner > $1) ORDER BY account_owner LIMIT $2) \
+                 UNION (SELECT DISTINCT wallet.entry_key FROM ledger_line wallet WHERE wallet.account_type = $6 \
+                 AND NOT starts_with(wallet.entry_key, 'opening:') \
+                 AND ($1::text IS NULL OR wallet.entry_key > $1) \
+                 AND EXISTS (SELECT 1 FROM ledger_line bank WHERE bank.entry_key = wallet.entry_key \
+                 AND bank.account_type = $7) ORDER BY wallet.entry_key LIMIT $2) \
                  ) candidate (request_id) ORDER BY request_id LIMIT $2",
             )
             .bind(after)
             .bind(read)
             .bind(Scope::Change.name())
             .bind(Recharge::KIND)
+            .bind(AccountType::RechargeSuspense.name())
+            .bind(AccountType::Wallet.name())
+            .bind(AccountType::Bank.name())
             .fetch_all(&mut *snapshot)
             .await
             .map_err(failed)?,
@@ -1038,8 +1048,8 @@ impl Store for PgMoney {
                 });
             }
         }
-        let held: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT account_owner, amount FROM ledger_line \
+        let suspense: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT account_owner, entry_key, amount FROM ledger_line \
              WHERE account_type = $2 AND account_owner = ANY($1) ORDER BY line_id",
         )
         .bind(&ids)
@@ -1047,9 +1057,11 @@ impl Store for PgMoney {
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
-        for (account_owner, amount) in held {
+        for (account_owner, entry_key, amount) in suspense {
             if let Some(place) = of(&account_owner) {
-                found[place].held.push(amount);
+                found[place]
+                    .suspense
+                    .push(SuspenseKept { entry_key, amount });
             }
         }
         snapshot.commit().await.map_err(failed)?;

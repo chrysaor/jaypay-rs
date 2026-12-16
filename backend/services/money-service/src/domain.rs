@@ -32,6 +32,16 @@ pub fn well_formed_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+pub fn holds_the_recharge_of(entry_key: &str, request_id: &str) -> bool {
+    [
+        entry_key.strip_prefix(HELD_PREFIX),
+        entry_key.strip_prefix(RELEASED_PREFIX),
+        entry_key.strip_suffix(HELD_BEFORE_SUFFIX),
+        entry_key.strip_suffix(RELEASED_BEFORE_SUFFIX),
+    ]
+    .contains(&Some(request_id))
+}
+
 pub fn well_formed_number(value: &str) -> bool {
     (1..=LONGEST_NUMBER).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }

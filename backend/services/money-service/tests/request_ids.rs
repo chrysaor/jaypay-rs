@@ -172,18 +172,48 @@ async fn kept_before_the_ledger(
     in_review: bool,
 ) -> String {
     let request_id = new_request_id();
+    kept_before_the_ledger_as(money, &request_id, member, status, in_review).await;
+    request_id
+}
+
+async fn kept_before_the_ledger_as(
+    money: &Money,
+    request_id: &str,
+    member: &str,
+    status: &str,
+    in_review: bool,
+) {
     sqlx::query(
         "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at, review_needed_at) \
          VALUES ($1, $2::bigint, 'INCREASE', 400, $3, timestamptz '2026-11-20 10:00:00+00', CASE WHEN $4 THEN now() END)",
     )
-    .bind(&request_id)
+    .bind(request_id)
     .bind(member)
     .bind(status)
     .bind(in_review)
     .execute(money.database.pool())
     .await
     .unwrap();
-    request_id
+}
+
+async fn posted_by_hand(money: &Money, entry_key: &str, lines: &[(&str, &str, i64)]) {
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+        .bind(entry_key)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    for (account_type, account_owner, amount) in lines {
+        sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(entry_key)
+        .bind(account_type)
+        .bind(account_owner)
+        .bind(amount)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    }
 }
 
 fn shown(body: &Value) -> (&str, Option<&str>, Option<&str>) {
@@ -425,11 +455,9 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
         .await;
     forget_the_command(&money, &remittance_credit).await;
 
-    for (request_id, registered, amount, review) in [
-        (&without_saga, "WALLET_CHANGE_ONLY", 700, false),
-        (&with_saga, "SAGA", 700, false),
-        (&before_the_journal, "WALLET_CHANGE_ONLY", 400, false),
-        (&in_review, "WALLET_CHANGE_ONLY", 400, true),
+    for (request_id, registered, amount) in [
+        (&without_saga, "WALLET_CHANGE_ONLY", 700),
+        (&with_saga, "SAGA", 700),
     ] {
         let body = used(&money, request_id).await;
         assert_eq!(
@@ -439,8 +467,17 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
         );
         assert_eq!(body["amount"], amount, "{body}");
         assert_eq!(body["membershipId"], member.as_str(), "{body}");
-        assert_eq!(body["inReview"], review, "{body}");
+        assert_eq!(body["inReview"], false, "{body}");
         assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
+    }
+    for (request_id, review) in [(&before_the_journal, false), (&in_review, true)] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "UNKNOWN", "{body}");
+        assert_eq!(body["registeredIn"], Value::Null, "{body}");
+        assert_eq!(body["amount"], 400, "{body}");
+        assert_eq!(body["membershipId"], member.as_str(), "{body}");
+        assert_eq!(body["inReview"], review, "{body}");
+        assert_eq!(problems(&body), ["KIND_NOT_PROVABLE"], "{body}");
     }
     for (request_id, change_type) in [
         (&direct, "INCREASE"),
@@ -658,4 +695,140 @@ async fn only_wallet_service_reads_the_uses_of_request_ids_and_reading_one_write
     }
 
     assert_eq!(rows().await, before);
+}
+
+#[tokio::test]
+async fn a_cursor_the_list_gave_is_taken_back_whatever_id_the_page_ends_on() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let from_java = format!("java top-up/{}:\u{fc}", new_request_id());
+    kept_before_the_ledger_as(&money, &from_java, &member, "FAILED", false).await;
+    let before = kept_before_the_ledger(&money, &member, "FAILED", false).await;
+    let after = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
+
+    let listed = every_legacy_top_up(&money, 1).await;
+    let mut expected = vec![from_java.clone(), before, after];
+    expected.sort();
+    let mut found: Vec<String> = listed.keys().cloned().collect();
+    found.sort();
+    assert_eq!(found, expected);
+    assert_eq!(listed[&from_java]["use"], "UNKNOWN");
+
+    for query in ["?after=zz", "?after=abc", "?after=ff"] {
+        let (status, refused) = legacy_as(&money, Some(CALLER), query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {refused}");
+        assert_eq!(refused["error"], "INVALID_PAGE", "{query}: {refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_change_alone_is_called_a_top_up_only_when_its_journal_shows_one() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let failed_credit = kept_before_the_ledger(&money, &member, "FAILED", false).await;
+    let shown_by_the_journal = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
+    posted_by_hand(
+        &money,
+        &shown_by_the_journal,
+        &[("BANK", "", 400), ("WALLET", &member, -400)],
+    )
+    .await;
+    let shown_by_the_hold = kept_before_the_ledger(&money, &member, "FAILED", false).await;
+    for key in [
+        format!("held:{shown_by_the_hold}"),
+        format!("released:{shown_by_the_hold}"),
+    ] {
+        let sign = if key.starts_with("held:") { 1 } else { -1 };
+        posted_by_hand(
+            &money,
+            &key,
+            &[
+                ("BANK", "", 400 * sign),
+                ("RECHARGE_SUSPENSE", &shown_by_the_hold, -400 * sign),
+            ],
+        )
+        .await;
+    }
+
+    let body = used(&money, &failed_credit).await;
+    assert_eq!(body["use"], "UNKNOWN", "{body}");
+    assert_eq!(problems(&body), ["KIND_NOT_PROVABLE"], "{body}");
+    assert_eq!(body["registeredIn"], Value::Null, "{body}");
+    for request_id in [&shown_by_the_journal, &shown_by_the_hold] {
+        let body = used(&money, request_id).await;
+        assert_eq!(
+            shown(&body),
+            ("LEGACY_TOP_UP", Some("WALLET_CHANGE_ONLY"), Some("TOP_UP")),
+            "{body}"
+        );
+        assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_entries_of_its_own_hold_are_compared_with_what_a_top_up_asked() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let refused = json!({"membershipId": member, "amount": 800, "held": "REFUSED_CHARGE"});
+    let adjusted = new_request_id();
+    wallet_step(&money, &adjusted, "hold", &refused).await;
+    wallet_step(&money, &adjusted, "credit", &refused).await;
+    posted_by_hand(
+        &money,
+        &format!("adjustment:{}", new_request_id()),
+        &[("BANK", "", -123), ("RECHARGE_SUSPENSE", &adjusted, 123)],
+    )
+    .await;
+    let held_otherwise = new_request_id();
+    wallet_step(&money, &held_otherwise, "hold", &refused).await;
+    sql(
+        &money,
+        "UPDATE ledger_line SET amount = amount / 2 WHERE entry_key = 'held:' || $1",
+        &held_otherwise,
+    )
+    .await;
+
+    let body = used(&money, &adjusted).await;
+    assert_eq!(
+        shown(&body),
+        ("WALLET_TOP_UP", None, Some("TOP_UP")),
+        "{body}"
+    );
+    assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
+    let body = used(&money, &held_otherwise).await;
+    assert_eq!(body["use"], "CONTRADICTORY", "{body}");
+    assert_eq!(problems(&body), ["JOURNAL_DIFFERS"], "{body}");
+}
+
+#[tokio::test]
+async fn an_id_only_the_journal_knows_is_unknown_and_listed() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let journal_only = new_request_id();
+    posted_by_hand(
+        &money,
+        &journal_only,
+        &[("BANK", "", 500), ("WALLET", &member, -500)],
+    )
+    .await;
+    let suspense_only = new_request_id();
+    posted_by_hand(
+        &money,
+        &format!("held:{suspense_only}"),
+        &[
+            ("BANK", "", 500),
+            ("RECHARGE_SUSPENSE", &suspense_only, -500),
+        ],
+    )
+    .await;
+
+    for request_id in [&journal_only, &suspense_only] {
+        let body = used(&money, request_id).await;
+        assert_eq!(body["use"], "UNKNOWN", "{body}");
+        assert_eq!(problems(&body), ["CHANGE_MISSING"], "{body}");
+    }
+    let listed = every_legacy_top_up(&money, 1).await;
+    let mut expected = vec![journal_only, suspense_only];
+    expected.sort();
+    assert_eq!(listed.keys().cloned().collect::<Vec<_>>(), expected);
 }
