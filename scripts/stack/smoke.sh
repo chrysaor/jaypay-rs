@@ -712,13 +712,13 @@ wallet_reaches_only_its_database
 log "top up 10000 through the saga"
 saga_trace=$(hex 16)
 saga_top_up='{"requestId":"smoke-saga-'$run'","targetMembershipId":"'$membership_id'","amount":10000}'
-request "saga top-up" POST "$money/money/increase-eda" "$saga_trace" "$saga_top_up"
+request "saga top-up" POST "$wallet/money/increase-eda" "$saga_trace" "$saga_top_up"
 eventually 90 "the saga top-up never reached the wallet" wallet_balance_is "$membership_id" 10000
-request "repeated saga top-up" POST "$money/money/increase-eda" "$(hex 16)" "$saga_top_up"
+request "repeated saga top-up" POST "$wallet/money/increase-eda" "$(hex 16)" "$saga_top_up"
 
 log "top up 5000 more through the saga"
 kafka_trace=$(hex 16)
-request "second saga top-up" POST "$money/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
+request "second saga top-up" POST "$wallet/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
 eventually 90 "the second saga top-up never reached the wallet" wallet_balance_is "$membership_id" 15000
 
 log "top up 2000 through the customer site, the way the wallet page does"
@@ -817,7 +817,7 @@ as_member "$sync_member" request "synchronous bank account registration" POST "$
   '{"membershipId":"'$sync_member'","bankName":"Jay Bank","bankAccountNumber":"2002-'$run'","valid":true}'
 [ -n "$(json_field aggregateIdentifier)" ] || fail "synchronous registration stored no aggregate: $(response)"
 open_wallet "$sync_member"
-request "saga top-up of the synchronously registered account" POST "$money/money/increase-eda" "$(hex 16)" \
+request "saga top-up of the synchronously registered account" POST "$wallet/money/increase-eda" "$(hex 16)" \
   '{"requestId":"smoke-sync-'$run'","targetMembershipId":"'$sync_member'","amount":4000}'
 eventually 90 "the saga top-up of the synchronously registered account never reached the wallet" wallet_balance_is "$sync_member" 4000
 
@@ -847,7 +847,7 @@ else
 fi
 
 recharge_failed() {
-  call POST "$money/money/increase-eda" "$(hex 16)" "$1"
+  call POST "$wallet/money/increase-eda" "$(hex 16)" "$1"
   observed "HTTP $http_status: $(response)"
   [ "$http_status" = 200 ] && [ "$(json_field moneyChangingResultStatus)" = 2 ]
 }
@@ -859,14 +859,14 @@ as_member "$refused_member" request "bank account registration the bank will ref
   '{"membershipId":"'$refused_member'","bankName":"Jay Bank","bankAccountNumber":"5002-'$run'-refused","valid":true}'
 open_wallet "$refused_member"
 refused_top_up='{"requestId":"smoke-refused-'$run'","targetMembershipId":"'$refused_member'","amount":3000}'
-request "saga top-up the bank refuses" POST "$money/money/increase-eda" "$(hex 16)" "$refused_top_up"
+request "saga top-up the bank refuses" POST "$wallet/money/increase-eda" "$(hex 16)" "$refused_top_up"
 eventually 90 "the refused saga top-up never ended as FAILED" recharge_failed "$refused_top_up"
 wallet_balance_is "$refused_member" 0 || fail "a refused saga top-up moved the wallet: $(cat "$work/last")"
 
 log "a saga top-up of a member that membership-service does not know, who has no bank account, ends as FAILED and opens no wallet"
 unknown_member="9$run"
 unknown_top_up='{"requestId":"smoke-unknown-'$run'","targetMembershipId":"'$unknown_member'","amount":6000}'
-request "saga top-up of an unknown member" POST "$money/money/increase-eda" "$(hex 16)" "$unknown_top_up"
+request "saga top-up of an unknown member" POST "$wallet/money/increase-eda" "$(hex 16)" "$unknown_top_up"
 eventually 90 "the saga top-up of the unknown member never ended as FAILED" recharge_failed "$unknown_top_up"
 has_no_wallet "$unknown_member" || fail "a saga top-up of a member without a bank account left a wallet: $(cat "$work/last")"
 
@@ -1599,7 +1599,7 @@ for check in \
   "Kafka:$kafka_trace:money-service,event-flow-service" \
   "payment flow:$payment_trace:payment-service,event-flow-service" \
   "remittance flow:$remittance_trace:remittance-service,event-flow-service" \
-  "Saga:$saga_trace:money-service,banking-service"; do
+  "Saga:$saga_trace:wallet-service,money-service,banking-service"; do
   IFS=: read -r boundary trace required <<<"$check"
   eventually 60 "the $boundary trace does not span $required" trace_spans "$trace" "$required"
   log "$boundary trace $trace spans $required"

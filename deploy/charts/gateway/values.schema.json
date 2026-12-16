@@ -305,6 +305,9 @@
               "service": {
                 "$ref": "#/definitions/name"
               },
+              "moved": {
+                "$ref": "#/definitions/name"
+              },
               "method": {
                 "enum": [
                   "GET",
@@ -408,6 +411,9 @@
             ],
             "properties": {
               "service": {
+                "$ref": "#/definitions/name"
+              },
+              "moved": {
                 "$ref": "#/definitions/name"
               },
               "method": {

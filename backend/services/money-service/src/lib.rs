@@ -174,6 +174,7 @@ pub struct Settings {
     pub approval_waits_at_most: Duration,
     pub holds_open: bool,
     pub top_ups_open: bool,
+    pub starts_top_ups: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -193,6 +194,7 @@ impl Settings {
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
             top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
+            starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -335,7 +337,8 @@ pub fn money(
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
-    ))
+    )
+    .starting_top_ups(settings.starts_top_ups))
 }
 
 pub fn bank_balances(

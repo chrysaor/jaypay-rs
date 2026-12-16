@@ -79,7 +79,7 @@ function routes(list = 'routes'): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const site = /^customerSite:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
   const listed = new RegExp(`^ {2}${list}:\\n((?: {4}- .*\\n)*)`, 'm').exec(site)?.[1] ?? ''
-  return [...listed.matchAll(/^ {4}- \{ service: ([a-z-]+), method: ([A-Z]+), path: (?:"([^"]+)"|([^ ,}]+))[ ,]/gm)].map(
+  return [...listed.matchAll(/^ {4}- \{ service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: (?:"([^"]+)"|([^ ,}]+))[ ,]/gm)].map(
     ([, service = '', method = '', quoted, bare = '']) => ({
       key: `${method} ${quoted ?? bare}`,
       service,

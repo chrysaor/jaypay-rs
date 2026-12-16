@@ -38,7 +38,7 @@ spec:
   rules:
     - matches:
         {{- range $site.routes }}
-        {{- if and (eq .service $group.service) (eq (default false .open) $group.open) }}
+        {{- if and (eq .service $group.service) (eq (default false .open) $group.open) (eq (default "" .moved) $group.moved) }}
         - method: {{ .method }}
           path:
             type: RegularExpression
@@ -52,7 +52,7 @@ spec:
             kind: HTTPRouteFilter
             name: web-api-{{ $group.service }}
       backendRefs:
-        {{- include "gateway.backendRef" (get $site.services $group.service) | nindent 8 }}
+        {{- include "gateway.backendRef" (get $site.services (default $group.service $group.moved)) | nindent 8 }}
 ---
 {{- end }}
 {{- range $name, $service := $merchantRoutes }}

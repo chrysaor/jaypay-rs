@@ -191,7 +191,7 @@ type Route = { key: string; role: string; pattern: RegExp }
 function routes(): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const admin = /^adminConsole:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
-  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
+  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
     ([, role = '', service = '', method = '', path = '']) => ({
       key: `${method} ${path}`,
       role,

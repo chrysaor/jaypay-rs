@@ -181,7 +181,7 @@ promote-prod:
 infra/docker/.env: infra/docker/.env.example
 	python3 scripts/stack/init-env.py
 
-STACK_top-up := gateway membership-service banking-service money-service prometheus
+STACK_top-up := gateway membership-service banking-service money-service wallet-service prometheus
 STACK_NAMES := top-up
 
 up: infra/docker/.env

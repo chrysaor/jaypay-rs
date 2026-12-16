@@ -26,6 +26,8 @@ use crate::adapter::{
     flow::Flow,
     ledger::Ledger,
     membership::MembershipService,
+    money::MoneyService,
+    old_top_ups::OldTopUps,
     top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
     web::{self, TopUps},
 };
@@ -39,6 +41,7 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
+pub const COPY_OLD_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -49,6 +52,7 @@ pub struct Settings {
     pub timing: TopUpTiming,
     pub deadline_attempts: u32,
     pub top_ups_open: bool,
+    pub copy_old_top_ups_every: Duration,
 }
 
 impl Settings {
@@ -61,6 +65,7 @@ impl Settings {
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
             top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
+            copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
         })
     }
 }
@@ -155,7 +160,24 @@ pub fn running(
             async move { deadlines.run(pending()).await }
         },
     );
-    Ok(serving(metrics, database, settings, flow, Some(wake)))
+    let old = old_top_ups(database.pool().clone(), settings, metrics.clone())?;
+    let every = settings.copy_old_top_ups_every;
+    workers.start("copy-old-top-ups", RESTART_AFTER, move || {
+        old.clone().copy_every(every)
+    });
+    serving(metrics, database, settings, flow, Some(wake))
+}
+
+pub fn old_top_ups(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: Metrics,
+) -> Result<OldTopUps, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
+    Ok(OldTopUps::new(
+        pool,
+        MoneyService::new(client, settings.money.clone()),
+    ))
 }
 
 pub fn serving(
@@ -164,7 +186,8 @@ pub fn serving(
     settings: &Settings,
     flow: FlowEvents,
     steps: Option<Wake>,
-) -> App {
+) -> Result<App, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), settings.request_timeout)?;
     let parked = web::parked(
         ParkedRecords::new(database.clone(), GROUP),
         Arc::new(ledger_entries(
@@ -179,12 +202,17 @@ pub fn serving(
         saga: TopUp::new(settings.timing),
         flow: Flow::new(flow),
         steps,
+        banking: BankingService::new(client.clone(), settings.banking.clone()),
+        old: OldTopUps::new(
+            database.pool().clone(),
+            MoneyService::new(client, settings.money.clone()),
+        ),
     };
-    App::with_database(
+    Ok(App::with_database(
         web::routes(Arc::new(top_ups)).merge(parked),
         metrics,
         database,
-    )
+    ))
 }
 
 pub fn top_up_steps(

@@ -19,7 +19,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{HistoryPage, KeyPage, Mark, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
@@ -43,9 +43,9 @@ use crate::{
     application::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
         LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE,
-        MESSAGE_WAITING, MoneyService, OnDemand, PaidTwiceFailed, PayoutFailed, PayoutRequest,
-        ReadRefused, RefundFailed, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpStep,
-        VoidFailed, WalletStep,
+        MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand, PaidTwiceFailed, PayoutFailed,
+        PayoutRequest, ReadRefused, RefundFailed, ReviewFailed, StoreFailed, TopUpAnswer,
+        TopUpCommand, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -85,6 +85,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
+        .route(OLD_TOP_UPS_ROUTE, get(old_top_ups))
         .route("/money/reviews", get(reviews))
         .route("/money/late-work", get(late_work))
         .route("/money/late-work/deadlines", get(late_deadlines))
@@ -258,6 +259,10 @@ impl From<ChangeFailed> for Refused {
             ChangeFailed::RequestIdReused => Self::Conflict(Rejection::new(
                 "REQUEST_ID_REUSED",
                 "This requestId was already used for a different change.",
+            )),
+            ChangeFailed::TopUpsMoved => Self::Conflict(Rejection::new(
+                "TOP_UPS_MOVED",
+                "wallet-service starts the top-ups now. money-service only finishes the ones it started, and nothing changed.",
             )),
             ChangeFailed::NotRefundable(why) => Self::Answered(Box::new(
                 (
@@ -880,6 +885,115 @@ async fn top_ups(
             top_ups: listed.items.into_iter().map(TopUpDetail::from).collect(),
             next_before: listed.next_before,
         }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub const OLD_TOP_UPS_ROUTE: &str = "/money/old-top-ups";
+pub const OLD_TOP_UPS_PAGE: i64 = 500;
+pub const LARGEST_OLD_TOP_UPS_PAGE: i64 = 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldTopUpDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    requested_at: String,
+    running: bool,
+    in_review: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldTopUpsPage {
+    top_ups: Vec<OldTopUpDetail>,
+    next: Option<String>,
+    starts_top_ups: bool,
+    request_id_taken: bool,
+}
+
+fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
+    let (mut after, mut only, mut size, mut member) = (None, None, None, None);
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "after" => &mut after,
+            "requestId" => &mut only,
+            "membershipId" => &mut member,
+            "size" => &mut size,
+            _ => continue,
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    let size = match size {
+        None => OLD_TOP_UPS_PAGE,
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
+    };
+    let named = |id: &str| well_formed_request_id(id).then(|| id.to_owned());
+    let after = match after {
+        Some(after) => Some(named(after)?),
+        None => None,
+    };
+    let asked = match (only, member) {
+        (Some(_), Some(_)) => return None,
+        (Some(_), None) if after.is_some() => return None,
+        (Some(only), None) => OldTopUpsAsked::Only(named(only)?),
+        (None, Some(member)) => OldTopUpsAsked::OfMember {
+            member: member
+                .parse()
+                .ok()
+                .filter(|_| member.bytes().all(|byte| byte.is_ascii_digit()))?,
+            after,
+        },
+        (None, None) => OldTopUpsAsked::After(after),
+    };
+    Some((asked, size))
+}
+
+async fn old_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /money/old-top-ups")?;
+        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(|| {
+            Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)))
+        })?;
+        let request_id_taken = match &asked {
+            OldTopUpsAsked::Only(request_id) => money.request_id_taken(request_id, caller).await?,
+            _ => false,
+        };
+        let mut found = money.old_top_ups(&asked, size + 1).await?;
+        let more = found.len() > usize::try_from(size).unwrap_or(usize::MAX);
+        found.truncate(usize::try_from(size).unwrap_or(usize::MAX));
+        let next = more
+            .then(|| found.last().map(|last| last.request_id.clone()))
+            .flatten();
+        Ok(OldTopUpsPage {
+            top_ups: found
+                .into_iter()
+                .map(|top_up| OldTopUpDetail {
+                    request_id: top_up.request_id,
+                    membership_id: top_up.membership_id,
+                    amount: top_up.amount,
+                    status: top_up.status.name(),
+                    requested_at: instant(top_up.requested_at),
+                    running: top_up.running,
+                    in_review: top_up.in_review,
+                })
+                .collect(),
+            next,
+            starts_top_ups: money.starts_top_ups(),
+            request_id_taken,
+        })
     };
     answered(uri.path(), answer.await)
 }

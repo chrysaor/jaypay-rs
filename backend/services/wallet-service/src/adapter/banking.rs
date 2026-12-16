@@ -2,6 +2,7 @@ use jaypay_common::{
     bank_ids::RECHARGE_PREFIX,
     http_client::{HttpClient, Reply, Unanswered, Url},
 };
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
 
@@ -94,6 +95,21 @@ struct Rollback {
     outcome: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Registered {
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredAccount {
+    pub bank_name: String,
+    pub bank_account_number: String,
+}
+
 enum Answer<T> {
     Body(T),
     Refused,
@@ -102,6 +118,37 @@ enum Answer<T> {
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
+    }
+
+    pub async fn registered_account(
+        &self,
+        membership_id: &str,
+    ) -> Result<Option<RegisteredAccount>, NotAnswered> {
+        let reply = self
+            .client
+            .get::<Registered>(&self.base, "/banking/account/{membershipId}", &[membership_id])
+            .await
+            .map_err(|unanswered| {
+                NotAnswered(format!(
+                    "banking-service did not answer about the registered account of a member: {unanswered}"
+                ))
+            })?;
+        if reply.status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let Some(account) = reply.body else {
+            return Err(NotAnswered(format!(
+                "banking-service answered about the registered account of a member with the status {}",
+                reply.status.as_u16()
+            )));
+        };
+        Ok(account
+            .bank_account_number
+            .filter(|number| !number.trim().is_empty())
+            .map(|bank_account_number| RegisteredAccount {
+                bank_name: account.bank_name.unwrap_or_default(),
+                bank_account_number,
+            }))
     }
 
     pub async fn check_account(
