@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 use super::{NotAnswered, history::Listed};
 
 const ROUTE: &str = "/money/old-top-ups";
+pub const DRAIN_VERSION: i32 = 2;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,13 +35,45 @@ struct Page {
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Drain {
+    #[serde(default)]
+    pub version: Option<i32>,
     pub running: i64,
     pub in_review: i64,
+    #[serde(default)]
+    pub unsettled: i64,
+    #[serde(default)]
+    pub held: i64,
+    #[serde(default)]
+    pub refunds: i64,
     pub messages: i64,
     pub deadlines: i64,
     pub approvals: i64,
+    #[serde(default)]
+    pub set_aside: i64,
+    #[serde(default)]
+    pub notices: i64,
+    #[serde(default)]
+    pub unknown: i64,
     pub starts_top_ups: bool,
     pub drained: bool,
+}
+
+impl Drain {
+    pub fn is_drained(self) -> bool {
+        self.drained && self.version == Some(DRAIN_VERSION)
+    }
+
+    pub fn of_every_page(pages: &[Option<Self>]) -> Option<Self> {
+        let pages = pages.iter().copied().collect::<Option<Vec<Self>>>()?;
+        let first = *pages.first()?;
+        match pages.into_iter().find(|page| !page.is_drained()) {
+            Some(left) => Some(Self {
+                drained: false,
+                ..left
+            }),
+            None => Some(first),
+        }
+    }
 }
 
 pub struct Read {

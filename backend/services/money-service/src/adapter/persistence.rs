@@ -16,8 +16,8 @@ use crate::{
     adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
-        CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
-        WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
+        CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder, STEPS,
+        TIMEOUT, WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
     application::{Books, OldTopUpsAsked, Store, StoreFailed, TopUpDrain, Work},
     domain::{
@@ -172,6 +172,22 @@ struct LateOutboxRow {
     last_error: Option<String>,
     published_at: OffsetDateTime,
     waited: f64,
+}
+
+#[derive(FromRow)]
+struct DrainRow {
+    running: i64,
+    in_review: i64,
+    unsettled: i64,
+    held: i64,
+    refunds: i64,
+    messages: i64,
+    deadlines: i64,
+    approvals: i64,
+    set_aside: i64,
+    notices: i64,
+    unknown: i64,
+    starts_top_ups: bool,
 }
 
 #[derive(FromRow)]
@@ -809,38 +825,56 @@ impl Store for PgMoney {
     }
 
     async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
-        let (running, in_review, messages, deadlines, approvals, starts_top_ups): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            bool,
-        ) = sqlx::query_as(
+        let left: DrainRow = sqlx::query_as(
             "WITH own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
              WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
              AND change.request_id NOT LIKE 'remittance-%' \
-             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)) \
-             SELECT (SELECT count(*) FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
-             (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL), \
-             (SELECT count(*) FROM outlast_outbox message JOIN own ON own.request_id = message.key WHERE message.kind <> $2), \
-             (SELECT count(*) FROM outlast_deadline deadline JOIN own ON own.request_id = deadline.payload #>> '{}'), \
-             (SELECT count(*) FROM approval_request approval WHERE approval.action = $3 AND approval.status IN ('WAITING', 'APPROVED')), \
-             (SELECT closed_at IS NULL FROM top_up_admission)",
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
+             running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL) \
+             SELECT (SELECT count(*) FROM running) AS running, \
+             (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) AS in_review, \
+             (SELECT count(*) FROM own WHERE own.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
+                 AND NOT (own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL) \
+                 AND NOT EXISTS (SELECT 1 FROM running WHERE running.id = own.request_id)) AS unsettled, \
+             (SELECT count(*) FROM own WHERE own.status IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
+                 AND coalesce((SELECT sum(line.amount) FROM ledger_line line \
+                     WHERE line.account_type = 'RECHARGE_SUSPENSE' AND line.account_owner = own.request_id), 0) <> 0) AS held, \
+             (SELECT count(*) FROM own WHERE (SELECT action.observed FROM review_action action \
+                 WHERE action.request_id = own.request_id AND action.action = 'ASK_AGAIN' \
+                 ORDER BY action.action_id DESC LIMIT 1) = $7) AS refunds, \
+             (SELECT count(*) FROM outlast_outbox message WHERE message.kind = ANY($2)) AS messages, \
+             (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind = $3) AS deadlines, \
+             (SELECT count(*) FROM approval_request approval WHERE approval.action = $4 AND approval.status IN ('WAITING', 'APPROVED')) AS approvals, \
+             (SELECT count(*) FROM wallet_recharged_set_aside aside WHERE aside.sent_again_at IS NULL) AS set_aside, \
+             (SELECT count(*) FROM outlast_outbox message WHERE message.kind = $5) AS notices, \
+             (SELECT count(*) FROM outlast_outbox message WHERE message.kind <> ALL($2) AND message.kind NOT IN ($5, $6)) \
+             + (SELECT count(*) FROM outlast_deadline deadline WHERE deadline.kind <> $3) \
+             + (SELECT count(*) FROM outlast_saga saga WHERE saga.kind <> $1 AND saga.ended_at IS NULL) AS unknown, \
+             (SELECT closed_at IS NULL FROM top_up_admission) AS starts_top_ups",
         )
         .bind(Recharge::KIND)
-        .bind(ENTRY_POSTED_KIND)
+        .bind(STEPS.as_slice())
+        .bind(TIMEOUT)
         .bind(crate::adapter::approvals::RESOLVE_REVIEW)
+        .bind(WALLET_RECHARGED)
+        .bind(ENTRY_POSTED_KIND)
+        .bind(RefundObserved::Requested.name())
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)?;
         Ok(TopUpDrain {
-            running,
-            in_review,
-            messages,
-            deadlines,
-            approvals,
-            starts_top_ups,
+            running: left.running,
+            in_review: left.in_review,
+            unsettled: left.unsettled,
+            held: left.held,
+            refunds: left.refunds,
+            messages: left.messages,
+            deadlines: left.deadlines,
+            approvals: left.approvals,
+            set_aside: left.set_aside,
+            notices: left.notices,
+            unknown: left.unknown,
+            starts_top_ups: left.starts_top_ups,
         })
     }
 

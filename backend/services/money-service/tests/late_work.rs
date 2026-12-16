@@ -632,6 +632,64 @@ async fn setting_a_notice_aside_is_recorded_with_who_asked_and_counted_until_it_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_notice_set_aside_keeps_money_service_from_being_drained_until_it_was_sent_again_and_left()
+ {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.two_minutes_pass().await;
+    let message = stack.waiting_message().await;
+    let left = async || {
+        let (status, page) = stack
+            .money
+            .send(
+                stack
+                    .money
+                    .client()
+                    .get(format!("{}/money/old-top-ups?size=1", stack.money.service))
+                    .header("x-jaypay-service", "wallet-service"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        (
+            page["drain"]["setAside"].as_i64().unwrap(),
+            page["drain"]["notices"].as_i64().unwrap(),
+        )
+    };
+    assert_eq!(left().await, (0, 1));
+
+    let (status, body) = stack
+        .act(
+            &format!("/money/late-work/messages/{message}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(left().await, (1, 0));
+
+    let (again, answer) = stack
+        .act(
+            &format!("/money/late-work/set-aside/{message}/send-again"),
+            Some(STAFF),
+        )
+        .await;
+    assert_eq!(again, StatusCode::OK, "{answer}");
+    assert_eq!(left().await, (0, 1));
+    let first_id: Option<String> = sqlx::query_scalar(
+        "SELECT payload ->> 'messageId' FROM outlast_outbox WHERE kind = 'wallet-recharged'",
+    )
+    .fetch_one(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(first_id.as_deref(), Some(message.as_str()));
+
+    stack
+        .money
+        .execute("DELETE FROM outlast_outbox WHERE kind = 'wallet-recharged'")
+        .await;
+    assert_eq!(left().await, (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn setting_aside_and_sending_again_are_refused_when_they_would_lose_or_repeat_something() {
     let stack = Stack::start().await;
     stack.money.members.unanswered(&stack.member);

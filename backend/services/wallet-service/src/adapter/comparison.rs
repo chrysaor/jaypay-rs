@@ -16,7 +16,8 @@ use tracing::{error, info, warn};
 use super::{
     history::Listed,
     ledger::{Ledger, OnTheLedger},
-    money::{Drain, MoneyService, OldTopUp},
+    money::{DRAIN_VERSION, Drain, MoneyService, OldTopUp},
+    old_top_ups::FINISHED_IN_THIS_VERSION,
     top_up::{Stage, TopUp, TopUpState},
 };
 
@@ -37,6 +38,7 @@ pub enum Kind {
     RunByBoth,
     OldTopUpNotCopied,
     OldTopUpDiffers,
+    CopiedNotInMoneyService,
 }
 
 impl Kind {
@@ -48,6 +50,7 @@ impl Kind {
             Self::RunByBoth => "RUN_BY_BOTH",
             Self::OldTopUpNotCopied => "OLD_TOP_UP_NOT_COPIED",
             Self::OldTopUpDiffers => "OLD_TOP_UP_DIFFERS",
+            Self::CopiedNotInMoneyService => "COPIED_NOT_IN_MONEY_SERVICE",
         }
     }
 }
@@ -239,16 +242,17 @@ impl ComparisonGauges {
     }
 
     pub async fn read(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let (differences, age): (i64, i64) = sqlx::query_as(
+        let (differences, age): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce((SELECT differences FROM handover_comparison \
                  WHERE ended_at IS NOT NULL AND failure IS NULL ORDER BY comparison_id DESC LIMIT 1), 0)::bigint, \
-             CASE WHEN copy.finished_at IS NOT NULL AND EXISTS (SELECT 1 FROM handover_comparison \
+             CASE WHEN {FINISHED_IN_THIS_VERSION} AND EXISTS (SELECT 1 FROM handover_comparison \
                  WHERE failure IS NULL AND ended_at IS NOT NULL AND started_at >= copy.finished_at) THEN 0 \
              ELSE coalesce(extract(epoch FROM now() - coalesce( \
                  (SELECT max(ended_at) FROM handover_comparison WHERE failure IS NULL AND ended_at IS NOT NULL), \
                  (SELECT min(started_at) FROM handover_comparison))), 0) END::bigint \
-             FROM old_top_up_copy copy",
-        )
+             FROM old_top_up_copy copy"
+        )))
+        .bind(DRAIN_VERSION)
         .fetch_one(pool)
         .await?;
         self.differences.set(differences);
@@ -354,6 +358,26 @@ impl Handover {
         }
     }
 
+    fn copied_alone(
+        request_id: &str,
+        here: Option<&Here>,
+        copy_finished: bool,
+    ) -> Option<Difference> {
+        match here {
+            Some(Here::Copied {
+                member,
+                amount,
+                status,
+            }) if copy_finished => Some(Difference {
+                request_id: request_id.to_owned(),
+                kind: Kind::CopiedNotInMoneyService,
+                wallet_service: Some(copied(member, *amount, *status)),
+                money_service: None,
+            }),
+            _ => None,
+        }
+    }
+
     fn with_the_old(
         here: Option<&Here>,
         old_top_up: &OldTopUp,
@@ -413,12 +437,17 @@ impl Handover {
                     let ledger = self.ledger.listed(&difference.request_id).await?;
                     Self::with_the_ledger(&difference.request_id, here.as_ref(), ledger.as_ref())
                 }
-                Kind::RunByBoth | Kind::OldTopUpNotCopied | Kind::OldTopUpDiffers => self
-                    .money
-                    .one(&difference.request_id)
-                    .await?
-                    .top_up
-                    .and_then(|old| Self::with_the_old(here.as_ref(), &old, copy_finished)),
+                Kind::RunByBoth
+                | Kind::OldTopUpNotCopied
+                | Kind::OldTopUpDiffers
+                | Kind::CopiedNotInMoneyService => {
+                    match self.money.one(&difference.request_id).await?.top_up {
+                        Some(old) => Self::with_the_old(here.as_ref(), &old, copy_finished),
+                        None => {
+                            Self::copied_alone(&difference.request_id, here.as_ref(), copy_finished)
+                        }
+                    }
+                }
             };
             confirmed.extend(again);
         }
@@ -426,17 +455,19 @@ impl Handover {
     }
 
     pub async fn compare(&self) -> Result<Compared, BoxError> {
-        let copy_finished: bool =
-            sqlx::query_scalar("SELECT finished_at IS NOT NULL FROM old_top_up_copy")
-                .fetch_one(&self.pool)
-                .await?;
+        let copy_finished: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce({FINISHED_IN_THIS_VERSION}, false) FROM old_top_up_copy copy"
+        )))
+        .bind(DRAIN_VERSION)
+        .fetch_one(&self.pool)
+        .await?;
         let on_the_ledger = self.ledger.top_ups().await?;
         let mut old_top_ups = Vec::new();
         let mut after: Option<String> = None;
-        let mut money_service_left = None;
+        let mut left_on_each_page = Vec::new();
         loop {
             let read = self.money.after(None, after.as_deref()).await?;
-            money_service_left = money_service_left.or(read.money_service_left);
+            left_on_each_page.push(read.money_service_left);
             old_top_ups.extend(read.top_ups);
             match read.next {
                 Some(next) => after = Some(next),
@@ -450,7 +481,7 @@ impl Handover {
         let mut compared = Compared {
             copy_finished,
             old_top_ups: old_top_ups.len() as i64,
-            money_service_left,
+            money_service_left: Drain::of_every_page(&left_on_each_page),
             ..Compared::default()
         };
         let mut suspected = Vec::new();
@@ -458,7 +489,14 @@ impl Handover {
             match kept {
                 Here::Running => compared.in_flight += 1,
                 Here::LedgerRefused => compared.ledger_refused += 1,
-                Here::Copied { .. } => {}
+                Here::Copied { .. } => {
+                    if !old_top_ups
+                        .iter()
+                        .any(|old_top_up| &old_top_up.request_id == request_id)
+                    {
+                        suspected.extend(Self::copied_alone(request_id, Some(kept), copy_finished));
+                    }
+                }
                 Here::Ended { amount, status, .. } => {
                     compared.compared += 1;
                     match status {
@@ -699,14 +737,16 @@ impl Handover {
     }
 
     pub async fn claimed(&self, every: Duration) -> Result<bool, sqlx::Error> {
-        let claimed: Option<bool> = sqlx::query_scalar(
+        let claimed: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "UPDATE old_top_up_copy copy SET comparison_claimed_at = now() \
-             WHERE (copy.comparison_claimed_at IS NULL OR copy.comparison_claimed_at <= now() - make_interval(secs => $2)) \
+             WHERE (copy.comparison_claimed_at IS NULL OR copy.comparison_claimed_at <= now() - make_interval(secs => $3)) \
              AND NOT EXISTS (SELECT 1 FROM handover_comparison done \
                  WHERE done.failure IS NULL AND done.ended_at IS NOT NULL \
-                 AND done.started_at >= coalesce(copy.finished_at, now() - make_interval(secs => $1))) \
-             RETURNING true",
-        )
+                 AND done.started_at >= coalesce(CASE WHEN {FINISHED_IN_THIS_VERSION} THEN copy.finished_at END, \
+                     now() - make_interval(secs => $2))) \
+             RETURNING true"
+        )))
+        .bind(DRAIN_VERSION)
         .bind(every.as_secs_f64())
         .bind(every.min(COMPARISON_TAKES_AT_MOST).as_secs_f64())
         .fetch_optional(&self.pool)

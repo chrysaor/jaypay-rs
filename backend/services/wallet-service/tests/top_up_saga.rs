@@ -75,6 +75,7 @@ struct Script {
     money_service_starts_top_ups: bool,
     money_service_has_work_left: i64,
     money_service_tells_nothing_of_what_is_left: bool,
+    money_service_drains_as_the_release_before: bool,
     request_ids_money_service_used: HashSet<String>,
     hold_the_next_page_of_old_top_ups: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
@@ -219,6 +220,9 @@ async fn old_top_ups(
                 "drained": !starts && running == 0 && in_review == 0 && left == 0,
             },
         });
+        if !script.money_service_drains_as_the_release_before {
+            page["drain"]["version"] = json!(2);
+        }
         if script.money_service_tells_nothing_of_what_is_left {
             page.as_object_mut().unwrap().remove("drain");
         }
@@ -3109,4 +3113,81 @@ async fn the_copy_is_not_finished_while_money_service_has_work_of_a_top_up_left_
     let drained = stack.copy_round().await;
     assert!(drained.finished(), "{drained:?}");
     assert!(stack.old_top_ups().copied().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_copy_finished_by_the_drain_of_an_earlier_release_is_finished_again_only_by_a_round_of_this_one()
+ {
+    let stack = Stack::start().await;
+    stack.world.with(|script| {
+        script.old_top_ups.push(old_top_up(
+            "old-and-settled",
+            &new_member(),
+            "SUCCEEDED",
+            "2026-11-30T10:00:00Z",
+            false,
+        ));
+        script.money_service_drains_as_the_release_before = true;
+    });
+
+    let read_as_before = stack.copy_round().await;
+    assert!(!read_as_before.finished(), "{read_as_before:?}");
+    assert!(!stack.old_top_ups().copied().await.unwrap());
+
+    sqlx::query("UPDATE old_top_up_copy SET finished_at = now() - interval '1 day'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(
+        !stack.old_top_ups().copied().await.unwrap(),
+        "a copy finished before the drain had a version is not finished"
+    );
+
+    stack
+        .world
+        .with(|script| script.money_service_drains_as_the_release_before = false);
+    let read_now = stack.copy_round().await;
+    assert!(read_now.finished(), "{read_now:?}");
+    assert!(stack.old_top_ups().copied().await.unwrap());
+    let finished_again_now: bool =
+        sqlx::query_scalar("SELECT finished_at > now() - interval '1 minute' FROM old_top_up_copy")
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    assert!(finished_again_now);
+
+    sqlx::query("UPDATE old_top_up_copy SET finished_at = finished_at + interval '1 second'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(
+        !stack.old_top_ups().copied().await.unwrap(),
+        "a copy an instance of the release before finished again is not finished"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_instance_opens_a_finished_copy_again_when_money_service_has_work_of_an_old_top_up_left_again()
+ {
+    let stack = Stack::start().await;
+    stack.running_instance().await;
+    let copied_within = async |wanted: bool, what: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while stack.old_top_ups().copied().await.unwrap() != wanted {
+            assert!(Instant::now() < until, "{what}");
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    copied_within(true, "the copy did not finish").await;
+
+    stack
+        .world
+        .with(|script| script.money_service_has_work_left = 1);
+    copied_within(false, "the copy did not open again").await;
+
+    stack
+        .world
+        .with(|script| script.money_service_has_work_left = 0);
+    copied_within(true, "the copy did not finish again").await;
+    stack.stop().await;
 }

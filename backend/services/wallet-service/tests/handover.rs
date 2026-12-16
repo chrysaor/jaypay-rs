@@ -97,6 +97,8 @@ struct Script {
     the_ledger_does_not_answer: bool,
     old_top_ups: Vec<Value>,
     left: Option<Value>,
+    old_top_ups_in_a_page: Option<usize>,
+    left_after_the_first_page: Option<Option<Value>>,
 }
 
 #[derive(Clone, Default)]
@@ -147,14 +149,26 @@ async fn old_top_ups(
     Query(asked): Query<HashMap<String, String>>,
 ) -> Response {
     let script = world.script.lock().unwrap();
+    let mut found = chosen(&script.old_top_ups, &asked);
+    let next = match script.old_top_ups_in_a_page {
+        Some(size) if !asked.contains_key("requestId") && found.len() > size => {
+            found.truncate(size);
+            Some(id_of(&found[size - 1]))
+        }
+        _ => None,
+    };
+    let left = match &script.left_after_the_first_page {
+        Some(later) if asked.contains_key("after") => later.clone(),
+        _ => script.left.clone(),
+    };
     let mut page = json!({
-        "topUps": chosen(&script.old_top_ups, &asked),
-        "next": null,
+        "topUps": found,
+        "next": next,
         "startsTopUps": false,
         "requestIdTaken": false,
     });
-    if let Some(left) = &script.left {
-        page["drain"] = left.clone();
+    if let Some(left) = left {
+        page["drain"] = left;
     }
     Json(page).into_response()
 }
@@ -175,8 +189,18 @@ fn old_top_up(request_id: &str, status: &str) -> Value {
 
 fn left(messages: i64) -> Value {
     json!({
-        "running": 0, "inReview": 0, "messages": messages, "deadlines": 0, "approvals": 0,
-        "startsTopUps": false, "drained": messages == 0,
+        "version": 2, "running": 0, "inReview": 0, "unsettled": 0, "held": 0, "refunds": 0,
+        "messages": messages, "deadlines": 0, "approvals": 0, "setAside": 0, "notices": 0,
+        "unknown": 0, "startsTopUps": false, "drained": messages == 0,
+    })
+}
+
+const COPY_FINISHED: &str = "UPDATE old_top_up_copy SET finished_at = now(), drain_version = 2, drain_version_finished_at = now()";
+
+fn old_top_up_of(request_id: &str, member: &str, amount: i64, status: &str) -> Value {
+    json!({
+        "requestId": request_id, "membershipId": member, "amount": amount, "status": status,
+        "requestedAt": OLD_AT, "running": false, "inReview": false,
     })
 }
 
@@ -397,9 +421,7 @@ async fn the_comparison_finds_nothing_while_the_books_agree_and_keeps_each_top_u
         .kept_as(Stage::Failed(Failure::ChargeRefused), true)
         .await;
     stack.copied("old-and-changed", "FAILED").await;
-    stack
-        .execute("UPDATE old_top_up_copy SET finished_at = now()")
-        .await;
+    stack.execute(COPY_FINISHED).await;
     {
         let mut script = stack.script();
         script.on_the_ledger[0] = on_the_ledger(&succeeded, "FAILED", 0, 0);
@@ -596,9 +618,7 @@ async fn one_of_two_instances_compares_when_a_comparison_is_due_and_once_more_af
     assert!(two.turn(AN_HOUR).await.unwrap().is_some());
     assert_eq!(stack.comparisons().await, 2);
 
-    stack
-        .execute("UPDATE old_top_up_copy SET finished_at = now()")
-        .await;
+    stack.execute(COPY_FINISHED).await;
     assert!(two.turn(AN_HOUR).await.unwrap().is_some());
     assert_eq!(stack.comparisons().await, 3);
     stack
@@ -615,7 +635,7 @@ async fn one_of_two_instances_compares_when_a_comparison_is_due_and_once_more_af
 
     stack.script().the_ledger_does_not_answer = true;
     stack
-        .execute("UPDATE old_top_up_copy SET finished_at = now() + interval '1 minute'")
+        .execute("UPDATE old_top_up_copy SET finished_at = now() + interval '1 minute', drain_version_finished_at = now() + interval '1 minute'")
         .await;
     let failed = two.turn(AN_HOUR).await.unwrap().unwrap();
     assert!(stack.comparison(failed).await.1.is_some());
@@ -624,5 +644,176 @@ async fn one_of_two_instances_compares_when_a_comparison_is_due_and_once_more_af
         two.turn(AN_HOUR).await.unwrap().is_some(),
         "a comparison that failed is tried again without waiting an hour"
     );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_comparison_is_drained_only_when_every_page_money_service_sent_says_so_in_this_version() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.copied("old-1", "SUCCEEDED").await;
+    stack.copied("old-2", "SUCCEEDED").await;
+    {
+        let mut script = stack.script();
+        script.old_top_ups = vec![
+            old_top_up("old-1", "SUCCEEDED"),
+            old_top_up("old-2", "SUCCEEDED"),
+        ];
+        script.old_top_ups_in_a_page = Some(1);
+        script.left = Some(left(0));
+    }
+    let drained = |compared: &wallet_service::adapter::comparison::Compared| {
+        compared.money_service_left.map(|left| left.drained)
+    };
+
+    let every_page_drained = handover.compare().await.unwrap();
+    assert_eq!(every_page_drained.old_top_ups, 2);
+    assert_eq!(drained(&every_page_drained), Some(true));
+
+    stack.script().left_after_the_first_page = Some(Some(left(1)));
+    let second_page_not_drained = handover.compare().await.unwrap();
+    assert_eq!(drained(&second_page_not_drained), Some(false));
+    assert_eq!(
+        second_page_not_drained
+            .money_service_left
+            .map(|left| left.messages),
+        Some(1)
+    );
+
+    let mut of_the_release_before = left(0);
+    of_the_release_before
+        .as_object_mut()
+        .unwrap()
+        .remove("version");
+    stack.script().left_after_the_first_page = Some(Some(of_the_release_before));
+    assert_eq!(drained(&handover.compare().await.unwrap()), Some(false));
+
+    let mut of_a_later_release = left(0);
+    of_a_later_release["version"] = json!(3);
+    stack.script().left_after_the_first_page = Some(Some(of_a_later_release));
+    assert_eq!(drained(&handover.compare().await.unwrap()), Some(false));
+
+    stack.script().left_after_the_first_page = Some(None);
+    assert_eq!(drained(&handover.compare().await.unwrap()), None);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_finished_copy_is_compared_both_ways_with_the_old_top_ups_money_service_lists() {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    for (request_id, status) in [
+        ("same", "SUCCEEDED"),
+        ("amount-changed", "SUCCEEDED"),
+        ("member-changed", "SUCCEEDED"),
+        ("status-changed", "FAILED"),
+        ("copied-alone", "SUCCEEDED"),
+    ] {
+        stack.copied(request_id, status).await;
+    }
+    {
+        let mut script = stack.script();
+        script.old_top_ups = vec![
+            old_top_up_of("same", MEMBER, AMOUNT, "SUCCEEDED"),
+            old_top_up_of("amount-changed", MEMBER, AMOUNT + 1, "SUCCEEDED"),
+            old_top_up_of("member-changed", "2", AMOUNT, "SUCCEEDED"),
+            old_top_up_of("status-changed", MEMBER, AMOUNT, "SUCCEEDED"),
+            old_top_up_of("only-in-money-service", MEMBER, AMOUNT, "SUCCEEDED"),
+        ];
+        script.left = Some(left(0));
+    }
+
+    let while_copying = handover.run(None).await.unwrap();
+    assert_eq!(
+        stack.differences(while_copying).await,
+        [
+            ("amount-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+            ("member-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+            ("status-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+        ]
+    );
+
+    stack.execute(COPY_FINISHED).await;
+    let finished = handover.run(None).await.unwrap();
+
+    assert_eq!(
+        stack.differences(finished).await,
+        [
+            (
+                "copied-alone".to_owned(),
+                "COPIED_NOT_IN_MONEY_SERVICE".to_owned()
+            ),
+            ("amount-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+            ("member-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+            ("status-changed".to_owned(), "OLD_TOP_UP_DIFFERS".to_owned()),
+            (
+                "only-in-money-service".to_owned(),
+                "OLD_TOP_UP_NOT_COPIED".to_owned()
+            ),
+        ]
+    );
+    let shown = stack.shown().await;
+    let alone = shown["comparisons"][0]["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|found| found["requestId"] == "copied-alone")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        alone,
+        json!({
+            "requestId": "copied-alone", "kind": "COPIED_NOT_IN_MONEY_SERVICE",
+            "walletService": format!("member {MEMBER}, amount {AMOUNT}, status SUCCEEDED"),
+            "moneyService": null,
+        })
+    );
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn a_copy_finished_by_the_drain_of_an_earlier_release_is_neither_compared_as_finished_nor_counted_as_compared_after_it()
+ {
+    let stack = Stack::start().await;
+    let handover = stack.handover();
+    stack.copied("copied-alone", "SUCCEEDED").await;
+    stack.script().left = Some(left(0));
+    for sql in [
+        "UPDATE old_top_up_copy SET finished_at = now() - interval '2 hours'",
+        "INSERT INTO handover_comparison (started_at, ended_at, differences) VALUES (now() - interval '1 hour', now() - interval '1 hour', 0)",
+    ] {
+        stack.execute(sql).await;
+    }
+    let age = async || {
+        let gauges = Metrics::default();
+        ComparisonGauges::new(&gauges)
+            .read(&stack.pool)
+            .await
+            .unwrap();
+        gauges
+            .encode()
+            .lines()
+            .find_map(|line| line.strip_prefix("jaypay_wallet_handover_comparison_age_seconds "))
+            .unwrap()
+            .parse::<f64>()
+            .unwrap()
+    };
+
+    assert!(age().await >= 3600.0);
+    assert!(!handover.compare().await.unwrap().copy_finished);
+
+    stack
+        .execute(
+            "UPDATE old_top_up_copy SET drain_version = 2, drain_version_finished_at = finished_at",
+        )
+        .await;
+    assert_eq!(age().await, 0.0);
+    assert!(handover.compare().await.unwrap().copy_finished);
+
+    stack
+        .execute("UPDATE old_top_up_copy SET finished_at = now() - interval '90 minutes'")
+        .await;
+    assert!(age().await >= 3600.0);
+    assert!(!handover.compare().await.unwrap().copy_finished);
     stack.stop().await;
 }
