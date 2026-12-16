@@ -2736,6 +2736,151 @@ async fn a_running_instance_copies_the_top_ups_money_service_started_by_itself()
     stack.stop().await;
 }
 
+async fn saga_of_an_instance_of_the_release_before(stack: &Stack, request_id: &str, member: &str) {
+    let state = serde_json::to_value(wallet_service::adapter::top_up::TopUpState {
+        order: order(request_id, member),
+        stage: Stage::Recharged,
+    })
+    .unwrap();
+    sqlx::query("INSERT INTO outlast_saga (kind, id, state, version, ended_at) VALUES ('top-up', $1, $2, 1, now())")
+        .bind(request_id)
+        .bind(&state)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_instance_lists_a_top_up_an_instance_of_the_release_before_started_after_the_migration()
+ {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let route = stack.running_instance().await;
+    saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
+
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = ids_and_statuses(&listed(&route, &member, "").await);
+        if list == [(request_id.clone(), "SUCCEEDED".to_owned())] {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the top-up was not listed: {list:?}"
+        );
+        sleep(Duration::from_millis(50)).await;
+    }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_of_a_top_up_an_instance_of_the_release_before_started_answers_it_and_asks_money_service_nothing()
+ {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
+    stack
+        .world
+        .with(|script| script.old_top_ups_unanswered = true);
+
+    let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
+
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated, change(&request_id, 1));
+    let (status, again) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["status"], "SUCCEEDED", "{again}");
+    assert_eq!(stack.world.with(|script| script.old_top_ups_asked), 0);
+    assert_eq!(
+        ids_and_statuses(&listed_as(&stack.route, &member, "", &[]).await.1),
+        [(request_id.clone(), "SUCCEEDED".to_owned())]
+    );
+    stack.stop().await;
+}
+
+async fn a_list_reads_and_is_held_before_it_keeps(
+    stack: &Stack,
+    member: &str,
+) -> (tokio::task::JoinHandle<Value>, oneshot::Sender<()>) {
+    let (read, page_read) = oneshot::channel();
+    let (send_on, sent_on) = oneshot::channel();
+    stack
+        .world
+        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
+    let (route, member) = (stack.route.clone(), member.to_owned());
+    let list = tokio::spawn(async move { listed(&route, &member, "").await });
+    page_read.await.unwrap();
+    (list, send_on)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_read_a_top_up_as_pending_does_not_put_it_back_after_a_round_copied_it_as_succeeded()
+ {
+    let stack = Stack::start().await;
+    let member = new_member();
+    stack.world.with(|script| {
+        script.old_top_ups.push(old_top_up(
+            "old-1",
+            &member,
+            "PENDING",
+            "2026-12-01T10:00:00Z",
+            true,
+        ));
+    });
+    let (late_list, send_on) = a_list_reads_and_is_held_before_it_keeps(&stack, &member).await;
+
+    stack.world.with(|script| {
+        script.old_top_ups[0]["status"] = json!("SUCCEEDED");
+        script.old_top_ups[0]["running"] = json!(false);
+    });
+    assert!(stack.copy_round().await.finished());
+    send_on.send(()).unwrap();
+    late_list.await.unwrap();
+
+    assert_eq!(
+        ids_and_statuses(&listed(&stack.route, &member, "").await),
+        [("old-1".to_owned(), "SUCCEEDED".to_owned())]
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_read_an_unsettled_top_up_opens_the_copy_again_so_that_the_next_round_copies_how_it_ended()
+ {
+    let stack = Stack::start().await;
+    let member = new_member();
+    stack.world.with(|script| {
+        script.old_top_ups.push(old_top_up(
+            "old-1",
+            &member,
+            "ROLLBACK_UNCONFIRMED",
+            "2026-12-01T10:00:00Z",
+            false,
+        ));
+    });
+    let (late_list, send_on) = a_list_reads_and_is_held_before_it_keeps(&stack, &member).await;
+
+    stack
+        .world
+        .with(|script| script.old_top_ups[0]["status"] = json!("FAILED"));
+    assert!(stack.copy_round().await.finished());
+    assert!(stack.old_top_ups().copied().await.unwrap());
+    send_on.send(()).unwrap();
+    late_list.await.unwrap();
+
+    assert!(
+        !stack.old_top_ups().copied().await.unwrap(),
+        "the list kept a top-up as it was before the round that finished the copy"
+    );
+    assert!(stack.copy_round().await.finished());
+    assert!(stack.old_top_ups().copied().await.unwrap());
+    assert_eq!(
+        ids_and_statuses(&listed(&stack.route, &member, "").await),
+        [("old-1".to_owned(), "FAILED".to_owned())]
+    );
+    stack.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_top_ups_started_before_this_release_are_listed_after_the_migration() {
     let postgres = Postgres::start().await;

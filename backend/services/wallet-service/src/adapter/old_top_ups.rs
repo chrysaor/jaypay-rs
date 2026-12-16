@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
+use super::history;
 use super::money::{MoneyService, OldTopUp};
 
 const AGAIN_AFTER_A_FAILED_ROUND: Duration = Duration::from_secs(15);
@@ -61,7 +62,7 @@ impl OldTopUps {
         .await?;
         if opened.rows_affected() > 0 {
             warn!(
-                "money-service starts top-ups again, so the copy of its top-ups is not finished any more"
+                "money-service starts top-ups again or a top-up it started can still change, so the copy of its top-ups is not finished any more"
             );
         }
         Ok(())
@@ -70,7 +71,8 @@ impl OldTopUps {
     async fn keep(&self, old: &OldTopUp) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (request_id) DO UPDATE SET copied_status = EXCLUDED.copied_status WHERE top_up.copied_status IS NOT NULL",
+             ON CONFLICT (request_id) DO UPDATE SET copied_status = EXCLUDED.copied_status \
+             WHERE top_up.copied_status IS NOT NULL AND top_up.copied_status <> 'SUCCEEDED'",
         )
         .bind(&old.request_id)
         .bind(&old.member)
@@ -87,14 +89,19 @@ impl OldTopUps {
         request_id: &str,
     ) -> Result<UsedByMoneyService, BoxError> {
         let asked = self.source.one(request_id).await?;
-        if asked.money_service_starts_top_ups {
+        if let Some(old) = &asked.top_up {
+            self.keep(old).await?;
+        }
+        if asked.money_service_starts_top_ups
+            || asked
+                .top_up
+                .as_ref()
+                .is_some_and(|old| old.running || old.in_review)
+        {
             self.open_again().await?;
         }
         match asked.top_up {
-            Some(old) => {
-                self.keep(&old).await?;
-                Ok(UsedByMoneyService::ForATopUp)
-            }
+            Some(_) => Ok(UsedByMoneyService::ForATopUp),
             None if asked.used_for_another_change => Ok(UsedByMoneyService::ForAnotherChange),
             None => Ok(UsedByMoneyService::No),
         }
@@ -115,16 +122,18 @@ impl OldTopUps {
         let mut after: Option<String> = None;
         loop {
             let read = self.source.after(member, after.as_deref()).await?;
-            if read.money_service_starts_top_ups && !round.money_service_starts_top_ups {
-                self.open_again().await?;
-                round.money_service_starts_top_ups = true;
-            }
+            let mut can_still_change = read.money_service_starts_top_ups;
             for old in &read.top_ups {
                 self.keep(old).await?;
                 round.copied += 1;
                 round.running += i64::from(old.running);
                 round.waiting_for_a_person += i64::from(old.in_review);
+                can_still_change |= old.running || old.in_review;
             }
+            if can_still_change {
+                self.open_again().await?;
+            }
+            round.money_service_starts_top_ups |= read.money_service_starts_top_ups;
             match read.next {
                 Some(next) => after = Some(next),
                 None => return Ok(round),
@@ -156,6 +165,7 @@ impl OldTopUps {
     }
 
     async fn turn(&self) -> Result<(), BoxError> {
+        history::keep_those_started_without_a_row(&self.pool, None).await?;
         if self.copied().await? {
             if !self.source.starts_top_ups().await? {
                 return Ok(());
