@@ -31,10 +31,10 @@ def http_fetch(url, headers):
 
 
 class Services:
-    def __init__(self, fetch, money, wallet, money_query, staff):
+    def __init__(self, fetch, money, wallet, money_query, named):
         self.fetch = fetch
         self.bases = {"money": money, "wallet": wallet, "money-query": money_query}
-        self.headers = {"X-JayPay-Staff": staff, "Accept": "application/json"}
+        self.headers = {**named, "Accept": "application/json"}
 
     def read(self, service, path, query=None):
         base = self.bases[service]
@@ -257,10 +257,38 @@ def read_json(file_name):
         raise Refused(f"{file_name} cannot be read as JSON: {unreadable}") from unreadable
 
 
+def staff_member(asked):
+    if asked.staff:
+        return {"X-JayPay-Staff": asked.staff}
+    try:
+        with open(asked.signed_in, encoding="utf-8") as kept:
+            access = kept.read().strip()
+    except OSError as unreadable:
+        raise Refused(f"--signed-in {asked.signed_in} cannot be read: {unreadable}") from unreadable
+    if access.startswith(("{", "[")):
+        access = access_of_the_sign_in(asked.signed_in, access)
+    if not access:
+        raise Refused(f"--signed-in {asked.signed_in} is empty")
+    return {"Authorization": f"Bearer {access}"}
+
+
+def access_of_the_sign_in(file_name, text):
+    try:
+        answer = json.loads(text)
+    except ValueError as unreadable:
+        raise Refused(f"--signed-in {file_name} is neither an access nor the answer of a sign in: {unreadable}") from unreadable
+    access = answer.get("access_token") if isinstance(answer, dict) else None
+    if not isinstance(access, str) or not access.strip():
+        raise Refused(f"--signed-in {file_name} is an answer of a sign in without access_token")
+    return access.strip()
+
+
 def main(argv, fetch=http_fetch, out=sys.stdout, err=sys.stderr):
     parser = argparse.ArgumentParser(description="Checks of the retirement of the old top-ups of money-service")
     parser.add_argument("mode", choices=("notices", "before-post", "before-removal"))
-    parser.add_argument("--staff", required=True)
+    named = parser.add_mutually_exclusive_group(required=True)
+    named.add_argument("--staff", help="the staff member, sent to each service directly")
+    named.add_argument("--signed-in", help="a file with the access of a signed-in staff member, sent through the gateway")
     parser.add_argument("--money")
     parser.add_argument("--wallet")
     parser.add_argument("--money-query")
@@ -268,8 +296,8 @@ def main(argv, fetch=http_fetch, out=sys.stdout, err=sys.stderr):
     parser.add_argument("--deployments", help="kubectl get deployments -o json")
     parser.add_argument("--image", action="append", default=[], help="<service>=sha256:<digest>")
     asked = parser.parse_args(argv)
-    services = Services(fetch, asked.money, asked.wallet, asked.money_query, asked.staff)
     try:
+        services = Services(fetch, asked.money, asked.wallet, asked.money_query, staff_member(asked))
         if asked.mode == "notices":
             found = check_notices(services)
         elif asked.mode == "before-post":

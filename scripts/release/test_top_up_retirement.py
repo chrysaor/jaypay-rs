@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import secrets
 import tempfile
 import unittest
 import urllib.parse
@@ -317,6 +318,60 @@ class BeforeRemovalTest(unittest.TestCase):
             code, out, err = run(world, "before-removal")
             self.assertEqual(code, 1, out)
             self.assertTrue(err)
+
+
+class SignedInTest(unittest.TestCase):
+    def signed_in_file(self, text):
+        kept = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        kept.write(text)
+        kept.close()
+        self.addCleanup(os.unlink, kept.name)
+        return kept.name
+
+    def run_signed_in(self, world, file_name):
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["notices", "--signed-in", file_name, "--money", MONEY, "--money-query", MONEY_QUERY]
+        return subject.main(argv, fetch=world.fetch, out=out, err=err), err.getvalue()
+
+    def test_a_signed_in_staff_member_is_sent_as_the_bearer_the_gateway_reads(self):
+        world = World()
+        access = secrets.token_hex(16)
+        code, _ = self.run_signed_in(world, self.signed_in_file(access + "\n"))
+        self.assertEqual(code, 0)
+        self.assertTrue(world.asked)
+        for _, headers in world.asked:
+            self.assertEqual(headers["Authorization"], "Bearer " + access)
+            self.assertNotIn("X-JayPay-Staff", headers)
+
+    def test_the_answer_of_the_sign_in_is_read_for_its_access(self):
+        world = World()
+        access = secrets.token_hex(16)
+        answer = json.dumps({"access_token": access, "refresh_token": secrets.token_hex(16), "expires_in": 300})
+        code, _ = self.run_signed_in(world, self.signed_in_file(answer))
+        self.assertEqual(code, 0)
+        self.assertEqual({headers["Authorization"] for _, headers in world.asked}, {"Bearer " + access})
+
+    def test_an_answer_of_the_sign_in_without_an_access_is_refused(self):
+        for answer in ('{"error": "invalid_grant"}', '{"access_token": ""}', "[1]"):
+            world = World()
+            code, err = self.run_signed_in(world, self.signed_in_file(answer))
+            self.assertEqual(code, 1)
+            self.assertIn("--signed-in", err)
+            self.assertEqual(world.asked, [])
+
+    def test_an_empty_or_missing_file_of_the_signed_in_staff_member_is_refused(self):
+        for file_name in (self.signed_in_file("\n"), os.path.join(tempfile.gettempdir(), secrets.token_hex(8))):
+            world = World()
+            code, err = self.run_signed_in(world, file_name)
+            self.assertEqual(code, 1)
+            self.assertIn("--signed-in", err)
+            self.assertEqual(world.asked, [])
+
+    def test_the_staff_member_is_named_one_way_only(self):
+        both = ["notices", "--staff", "kim", "--signed-in", self.signed_in_file(secrets.token_hex(16))]
+        for argv in (both, ["notices", "--money", MONEY]):
+            with self.assertRaises(SystemExit):
+                subject.main(argv, fetch=World().fetch, out=io.StringIO(), err=io.StringIO())
 
 
 if __name__ == "__main__":

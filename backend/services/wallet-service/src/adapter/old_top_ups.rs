@@ -218,10 +218,10 @@ impl OldTopUps {
     }
 
     async fn turn(&self, every: Duration) -> Result<(), BoxError> {
+        history::keep_those_started_without_a_row(&self.pool, None).await?;
         if self.certified().await? {
             return Ok(());
         }
-        history::keep_those_started_without_a_row(&self.pool, None).await?;
         let was_copied = self.copied().await?;
         if was_copied {
             if self.source.starts_top_ups().await? {

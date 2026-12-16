@@ -1081,6 +1081,41 @@ async fn a_copy_round_after_the_certification_writes_nothing_and_the_copy_stays_
 }
 
 #[tokio::test]
+async fn a_top_up_of_wallet_service_started_without_a_row_still_gets_one_after_the_certification() {
+    let stack = Stack::start().await;
+    stack.retired_with(&["old-1"]).await;
+    stack.handover().run(None).await.unwrap();
+    assert_eq!(stack.certified_as().await.0.as_deref(), Some(RETIRED));
+    let started = stack.kept_as(Stage::Recharged, false).await;
+    sqlx::query("DELETE FROM top_up WHERE request_id = $1")
+        .bind(&started)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let copy = wallet_service::old_top_ups(stack.pool.clone(), &stack.settings, Metrics::default())
+        .unwrap();
+    let turns = tokio::spawn(copy.copy_every(Duration::from_millis(50)));
+
+    let mut kept = 0_i64;
+    for _ in 0..200 {
+        kept = sqlx::query_scalar("SELECT count(*) FROM top_up WHERE request_id = $1")
+            .bind(&started)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+        if kept == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    turns.abort();
+
+    assert_eq!(kept, 1);
+    assert_eq!(stack.certified_as().await.0.as_deref(), Some(RETIRED));
+    stack.stop().await;
+}
+
+#[tokio::test]
 async fn a_copy_that_changed_while_it_was_compared_is_not_certified_by_that_comparison() {
     let stack = Stack::start().await;
     let handover = stack.handover();
