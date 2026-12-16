@@ -19,9 +19,10 @@ use crate::domain::{
     LateMessage, LateWork, LedgerRead, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
     MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, OldTopUp, PaidTwice,
     Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind,
-    RunOutcome, RunReason, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet,
-    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKept,
+    ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage, SumsRun, TopUp,
+    VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -384,6 +385,13 @@ pub trait Store: Send + Sync {
         shown: i64,
     ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
 
+    fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
+
+    fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<ReviewEvidence>, StoreFailed>> + Send;
+
     fn request_id_taken(
         &self,
         request_id: &str,
@@ -656,6 +664,29 @@ pub struct MoneyService<S, M, A, F> {
     members: M,
     accounts: A,
     steps: F,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopUpDrain {
+    pub running: i64,
+    pub in_review: i64,
+    pub messages: i64,
+    pub deadlines: i64,
+    pub approvals: i64,
+    pub starts_top_ups: bool,
+}
+
+impl TopUpDrain {
+    pub fn drained(self) -> bool {
+        !self.starts_top_ups
+            && [
+                self.running,
+                self.in_review,
+                self.messages,
+                self.deadlines,
+                self.approvals,
+            ] == [0; 5]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1151,6 +1182,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         self.store.old_top_ups(asked, shown).await
     }
 
+    pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
+        self.store.top_up_drain().await
+    }
+
     pub async fn request_id_taken(
         &self,
         request_id: &str,
@@ -1588,6 +1623,20 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(change)
     }
 
+    pub async fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<(ReviewEvidence, RefundSafety)>, StoreFailed> {
+        Ok(self
+            .store
+            .review_evidence(request_id)
+            .await?
+            .map(|evidence| {
+                let safety = refund_safety_of(evidence.change.status, &evidence.actions);
+                (evidence, safety)
+            }))
+    }
+
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         self.store.reviews(None, None).await
     }
@@ -1857,6 +1906,23 @@ async fn reviewed<B: Books>(books: &mut B, request_id: &str) -> Result<WalletCha
         Some(change) if books.in_review(request_id).await? => Ok(change),
         _ => Err(ReviewFailed::NotInReview),
     }
+}
+
+pub fn refund_safety_of(status: ChangeStatus, actions: &[ReviewActionKept]) -> RefundSafety {
+    let entered = match status {
+        ChangeStatus::ChargeRefusedButMoved => Entered::ChargeRefusedButMoved,
+        _ => Entered::RefundUnconfirmed,
+    };
+    refund_safety(
+        entered,
+        actions
+            .iter()
+            .filter(|kept| kept.action == "ASK_AGAIN")
+            .map(|kept| match &kept.observed {
+                Some(observed) => RefundObserved::kept(observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&kept.outcome),
+            }),
+    )
 }
 
 async fn refund_safety_in<B: Books>(

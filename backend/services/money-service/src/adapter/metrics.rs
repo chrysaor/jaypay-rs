@@ -8,6 +8,7 @@ use std::{
 use outlast::projection::{Part, status};
 
 use jaypay_common::{metrics::Metrics, outlast_gauges::OutlastGauges};
+use jaypay_top_up_review::{Entered, RefundObserved, RefundSafety, refund_safety};
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
@@ -213,6 +214,7 @@ impl Collector for BankBalanceGauges {
 struct GaveUp {
     rollbacks_unconfirmed: i64,
     needing_review: i64,
+    evidence_conflicts: i64,
     set_aside: i64,
     notices: NoticesBehind,
     holds_past_their_time: i64,
@@ -238,6 +240,30 @@ async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
         behind.parts_stopped += u64::from(status.failed_event.is_some());
     }
     Ok(behind)
+}
+
+fn evidence_conflicts(asked: Vec<(String, String, String, Option<String>)>) -> i64 {
+    let mut of_each: BTreeMap<String, (Entered, Vec<RefundObserved>)> = BTreeMap::new();
+    for (request_id, status, outcome, observed) in asked {
+        let entered = match status.as_str() {
+            "CHARGE_REFUSED_BUT_MOVED" => Entered::ChargeRefusedButMoved,
+            _ => Entered::RefundUnconfirmed,
+        };
+        of_each
+            .entry(request_id)
+            .or_insert_with(|| (entered, Vec::new()))
+            .1
+            .push(match observed {
+                Some(observed) => RefundObserved::kept(&observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&outcome),
+            });
+    }
+    of_each
+        .into_values()
+        .filter(|(entered, observed)| {
+            refund_safety(*entered, observed.iter().copied()) == RefundSafety::Conflict
+        })
+        .count() as i64
 }
 
 #[derive(Clone, Debug)]
@@ -271,6 +297,19 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
+        let asked: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT change.request_id, change.status, action.outcome, action.observed \
+             FROM wallet_change change JOIN review_action action \
+             ON action.request_id = change.request_id AND action.action = 'ASK_AGAIN' \
+             WHERE change.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND change.review_needed_at IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
+             WHERE opened.request_id = change.request_id) \
+             ORDER BY change.request_id, action.action_id",
+        )
+        .fetch_all(pool)
+        .await?;
+        let evidence_conflicts = evidence_conflicts(asked);
         let set_aside = sqlx::query_scalar(
             "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
         )
@@ -293,6 +332,7 @@ impl GaveUpGauges {
             oldest_hold_past_its_time,
             rollbacks_unconfirmed,
             needing_review,
+            evidence_conflicts,
             set_aside,
             notices: notices_behind(pool).await?,
         };
@@ -329,6 +369,12 @@ impl Collector for GaveUpGauges {
             "jaypay_recharges_needing_review",
             "Top-ups whose rollback is still unconfirmed after the bank was asked for the last time, so a person has to settle them",
             found.needing_review as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_refund_evidence_conflicts",
+            "Top-ups in review about whose refund the bank gave answers that cannot both be true, so every route is closed until a person reads the evidence",
+            found.evidence_conflicts as f64,
         )?;
         gauge(
             &mut encoder,

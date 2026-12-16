@@ -107,6 +107,7 @@ pub fn routes(money: Arc<Money>) -> Router {
             "/money/late-work/set-aside/{messageId}/send-again",
             post(send_message_again),
         )
+        .route("/money/reviews/{requestId}", get(review_evidence))
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
@@ -959,6 +960,19 @@ struct OldTopUpsPage {
     next: Option<String>,
     starts_top_ups: bool,
     request_id_taken: bool,
+    drain: Drain,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Drain {
+    running: i64,
+    in_review: i64,
+    messages: i64,
+    deadlines: i64,
+    approvals: i64,
+    starts_top_ups: bool,
+    drained: bool,
 }
 
 fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
@@ -1024,6 +1038,7 @@ async fn old_top_ups(
         let next = more
             .then(|| found.last().map(|last| last.request_id.clone()))
             .flatten();
+        let drain = money.top_up_drain().await?;
         Ok(OldTopUpsPage {
             top_ups: found
                 .into_iter()
@@ -1038,8 +1053,17 @@ async fn old_top_ups(
                 })
                 .collect(),
             next,
-            starts_top_ups: money.starts_top_ups().await?,
+            starts_top_ups: drain.starts_top_ups,
             request_id_taken,
+            drain: Drain {
+                running: drain.running,
+                in_review: drain.in_review,
+                messages: drain.messages,
+                deadlines: drain.deadlines,
+                approvals: drain.approvals,
+                starts_top_ups: drain.starts_top_ups,
+                drained: drain.drained(),
+            },
         })
     };
     answered(uri.path(), answer.await)
@@ -1453,6 +1477,93 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
         },
         sent,
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewEvidenceDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    in_review: bool,
+    review_needed_at: Option<String>,
+    attempts: i32,
+    last_error: Option<String>,
+    owner: String,
+    refund_safety: &'static str,
+    actions: Vec<ReviewActionDetail>,
+    ledger_entries: Vec<LedgerEntryDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewActionDetail {
+    action: String,
+    outcome: String,
+    observed: Option<String>,
+    staff: String,
+    reason_code: Option<String>,
+    reference: Option<String>,
+    reason: String,
+    acted_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerEntryDetail {
+    entry_key: String,
+    recorded_at: String,
+}
+
+async fn review_evidence(
+    State(money): Service,
+    uri: Uri,
+    Path(request_id): Path<String>,
+) -> Response {
+    let answer = async {
+        let (evidence, safety) = money
+            .review_evidence(&request_id)
+            .await?
+            .ok_or_else(top_up_not_found)?;
+        Ok(ReviewEvidenceDetail {
+            in_review: evidence.in_review(),
+            request_id: evidence.change.request_id,
+            membership_id: evidence.change.membership_id,
+            amount: evidence.change.amount,
+            status: evidence.change.status.name(),
+            review_needed_at: evidence.review_needed_at.map(instant),
+            attempts: evidence.attempts,
+            last_error: evidence.last_error,
+            owner: evidence
+                .opened_by
+                .unwrap_or_else(|| "money-service".to_owned()),
+            refund_safety: safety.name(),
+            actions: evidence
+                .actions
+                .into_iter()
+                .map(|kept| ReviewActionDetail {
+                    action: kept.action,
+                    outcome: kept.outcome,
+                    observed: kept.observed,
+                    staff: kept.staff,
+                    reason_code: kept.reason_code,
+                    reference: kept.reference,
+                    reason: kept.reason,
+                    acted_at: instant(kept.acted_at),
+                })
+                .collect(),
+            ledger_entries: evidence
+                .entries
+                .into_iter()
+                .map(|(entry_key, recorded_at)| LedgerEntryDetail {
+                    entry_key,
+                    recorded_at: instant(recorded_at),
+                })
+                .collect(),
+        })
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn ask_again(

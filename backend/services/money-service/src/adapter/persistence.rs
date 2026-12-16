@@ -19,14 +19,14 @@ use crate::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
         WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
-    application::{Books, OldTopUpsAsked, Store, StoreFailed, Work},
+    application::{Books, OldTopUpsAsked, Store, StoreFailed, TopUpDrain, Work},
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, Line, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
         MessageSetAside, OldTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
-        ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletEventMismatches,
+        ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletEventMismatches,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -125,6 +125,18 @@ macro_rules! late_deadline {
     () => {
         "failed_at IS NOT NULL OR LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1)"
     };
+}
+
+#[derive(FromRow)]
+struct ReviewActionRow {
+    action: String,
+    outcome: String,
+    observed: Option<String>,
+    staff: String,
+    reason_code: Option<String>,
+    reference: Option<String>,
+    reason: String,
+    acted_at: OffsetDateTime,
 }
 
 #[derive(FromRow)]
@@ -783,6 +795,111 @@ impl Store for PgMoney {
         .fetch_one(self.database.pool())
         .await
         .map_err(failed)
+    }
+
+    async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
+        let (running, in_review, messages, deadlines, approvals, starts_top_ups): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            bool,
+        ) = sqlx::query_as(
+            "WITH own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
+             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+             AND change.request_id NOT LIKE 'remittance-%' \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)) \
+             SELECT (SELECT count(*) FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
+             (SELECT count(*) FROM own WHERE own.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') AND own.review_needed_at IS NOT NULL), \
+             (SELECT count(*) FROM outlast_outbox message JOIN own ON own.request_id = message.key WHERE message.kind <> $2), \
+             (SELECT count(*) FROM outlast_deadline deadline JOIN own ON own.request_id = deadline.payload #>> '{}'), \
+             (SELECT count(*) FROM approval_request approval WHERE approval.action = $3 AND approval.status IN ('WAITING', 'APPROVED')), \
+             (SELECT closed_at IS NULL FROM top_up_admission)",
+        )
+        .bind(Recharge::KIND)
+        .bind(ENTRY_POSTED_KIND)
+        .bind(crate::adapter::approvals::RESOLVE_REVIEW)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(TopUpDrain {
+            running,
+            in_review,
+            messages,
+            deadlines,
+            approvals,
+            starts_top_ups,
+        })
+    }
+
+    async fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<ReviewEvidence>, StoreFailed> {
+        let mut snapshot = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *snapshot)
+            .await
+            .map_err(failed)?;
+        let Some(change) = snapshot.find(request_id).await? else {
+            return Ok(None);
+        };
+        let (review_needed_at, attempts, last_error, opened_by): (
+            Option<OffsetDateTime>,
+            Option<i32>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT change.review_needed_at, change.review_attempts, change.review_error, \
+             (SELECT opened.opened_by FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id) \
+             FROM wallet_change change WHERE change.request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        let actions: Vec<ReviewActionRow> = sqlx::query_as(
+            "SELECT action, outcome, observed, staff, reason_code, reference, reason, acted_at \
+             FROM review_action WHERE request_id = $1 ORDER BY action_id",
+        )
+        .bind(request_id)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        let entries: Vec<(String, OffsetDateTime)> = sqlx::query_as(
+            "SELECT entry_key, recorded_at FROM ledger_entry WHERE entry_key = $1 \
+             OR right(entry_key, length($1) + 1) = ':' || $1 \
+             OR left(entry_key, length($1) + 1) = $1 || '-' ORDER BY recorded_at, entry_key",
+        )
+        .bind(request_id)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+        Ok(Some(ReviewEvidence {
+            change,
+            review_needed_at: review_needed_at.map(SystemTime::from),
+            attempts: attempts.unwrap_or(0),
+            last_error,
+            opened_by,
+            actions: actions
+                .into_iter()
+                .map(|row| ReviewActionKept {
+                    action: row.action,
+                    outcome: row.outcome,
+                    observed: row.observed,
+                    staff: row.staff,
+                    reason_code: row.reason_code,
+                    reference: row.reference,
+                    reason: row.reason,
+                    acted_at: row.acted_at.into(),
+                })
+                .collect(),
+            entries: entries
+                .into_iter()
+                .map(|(key, at)| (key, at.into()))
+                .collect(),
+        }))
     }
 
     async fn old_top_ups(

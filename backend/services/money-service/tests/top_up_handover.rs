@@ -394,3 +394,82 @@ async fn an_old_top_up_is_in_review_only_while_a_review_of_money_service_can_set
         .collect();
     assert_eq!(marked, [&json!(true), &json!(false), &json!(false)]);
 }
+
+#[tokio::test]
+async fn the_page_tells_from_one_snapshot_what_money_service_has_left_of_its_top_ups() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+
+    let (status, page) = old_top_ups(&money, Some(CALLER), "?size=1").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["drain"],
+        json!({
+            "running": 0, "inReview": 0, "messages": 0, "deadlines": 0, "approvals": 0,
+            "startsTopUps": true, "drained": false
+        })
+    );
+
+    let running = change(&money, &member, "running", "INCREASE", "PENDING").await;
+    saga(&money, &running, false).await;
+    let in_review = change(
+        &money,
+        &member,
+        "in-review",
+        "INCREASE",
+        "ROLLBACK_UNCONFIRMED",
+    )
+    .await;
+    saga(&money, &in_review, true).await;
+    let of_wallet_service = change(
+        &money,
+        &member,
+        "of-wallet",
+        "INCREASE",
+        "CHARGE_REFUSED_BUT_MOVED",
+    )
+    .await;
+    for sql in [
+        "UPDATE wallet_change SET review_needed_at = now() WHERE request_id IN ('in-review', 'of-wallet')",
+        "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ('of-wallet', 'wallet-service')",
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload) VALUES (gen_random_uuid(), 'running', 'charge', '{}'), (gen_random_uuid(), 'of-wallet', 'charge', '{}'), (gen_random_uuid(), 'running', 'ledger-entry-posted', '{}')",
+        "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at) VALUES (gen_random_uuid(), 'recharge', '\"running\"', now(), now()), (gen_random_uuid(), 'recharge', '\"in-review\"', now(), now()), (gen_random_uuid(), 'other', '\"of-wallet\"', now(), now())",
+        "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) VALUES ('RESOLVE_RECHARGE_REVIEW', 'in-review', 1, 'SECOND_PERSON', 'AMOUNT', 'a', 'OTHER', 'r', 'c', '{}', 'WAITING'), ('RESOLVE_RECHARGE_REVIEW', 'old', 1, 'SECOND_PERSON', 'AMOUNT', 'a', 'OTHER', 'r', 'c', '{}', 'CARRIED_OUT'), ('LEDGER_ADJUSTMENT', 'x', 1, 'SECOND_PERSON', 'AMOUNT', 'a', 'OTHER', 'r', 'c', '{}', 'WAITING')",
+    ] {
+        money.execute(sql).await;
+    }
+    assert_eq!(of_wallet_service, "of-wallet");
+
+    let (status, page) = old_top_ups(&money, Some(CALLER), "?size=1").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["drain"],
+        json!({
+            "running": 1, "inReview": 1, "messages": 1, "deadlines": 2, "approvals": 1,
+            "startsTopUps": true, "drained": false
+        })
+    );
+    assert_eq!(page["startsTopUps"], true);
+
+    for sql in [
+        "UPDATE outlast_saga SET ended_at = now()",
+        "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = 'in-review'",
+        "DELETE FROM outlast_outbox WHERE kind = 'charge' AND key = 'running'",
+        "DELETE FROM outlast_deadline WHERE kind = 'recharge'",
+        "UPDATE approval_request SET status = 'CARRIED_OUT' WHERE subject = 'in-review'",
+        "UPDATE top_up_admission SET closed_at = now(), closed_by = 'test'",
+    ] {
+        money.execute(sql).await;
+    }
+
+    let (status, page) = old_top_ups(&money, Some(CALLER), "?size=1").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["drain"],
+        json!({
+            "running": 0, "inReview": 0, "messages": 0, "deadlines": 0, "approvals": 0,
+            "startsTopUps": false, "drained": true
+        })
+    );
+    assert_eq!(page["startsTopUps"], false);
+}

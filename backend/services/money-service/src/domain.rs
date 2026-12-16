@@ -1493,6 +1493,39 @@ pub struct Review {
     pub deadline_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewEvidence {
+    pub change: WalletChange,
+    pub review_needed_at: Option<SystemTime>,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+    pub opened_by: Option<String>,
+    pub actions: Vec<ReviewActionKept>,
+    pub entries: Vec<(String, SystemTime)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewActionKept {
+    pub action: String,
+    pub outcome: String,
+    pub observed: Option<String>,
+    pub staff: String,
+    pub reason_code: Option<String>,
+    pub reference: Option<String>,
+    pub reason: String,
+    pub acted_at: SystemTime,
+}
+
+impl ReviewEvidence {
+    pub fn in_review(&self) -> bool {
+        self.review_needed_at.is_some()
+            && matches!(
+                self.change.status,
+                ChangeStatus::RollbackUnconfirmed | ChangeStatus::ChargeRefusedButMoved
+            )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewState {
     RollbackUnconfirmed,

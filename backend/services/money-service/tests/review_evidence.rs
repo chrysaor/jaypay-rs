@@ -415,7 +415,10 @@ async fn a_top_up_that_another_service_opened_is_neither_resolved_nor_asked_abou
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "TOP_UP_OWNED_ELSEWHERE");
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
-    stack.nothing_moved_on_the_ledger().await;
+    assert_eq!(stack.suspense().await, AMOUNT);
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.status().await, "CHARGE_REFUSED_BUT_MOVED");
+    assert_eq!(stack.reviews().await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -447,4 +450,110 @@ async fn an_approved_resolution_is_decided_again_by_the_evidence_when_it_is_carr
     assert_eq!(stack.money.balance_of(&stack.member).await, 0);
     assert_eq!(stack.suspense().await, above_the_first_tier);
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
+}
+
+async fn conflicts_counted(money: &Money) -> String {
+    let metrics = jaypay_common::metrics::Metrics::default();
+    money_service::adapter::metrics::GaveUpGauges::new(&metrics)
+        .read(money.database.pool())
+        .await
+        .unwrap();
+    metrics
+        .encode()
+        .lines()
+        .find_map(|line| line.strip_prefix("jaypay_recharge_refund_evidence_conflicts "))
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_of_the_bank_that_conflict_are_counted_and_shown_to_a_person_who_only_reads() {
+    let stack = Stack::with_a_refund_nobody_confirmed().await;
+    stack
+        .banking
+        .refunds(&[Refund::Refused, Refund::Finished], Refund::Finished);
+
+    assert_eq!(stack.ask_again().await.1["outcome"], "REFUSED");
+    assert_eq!(conflicts_counted(&stack.money).await, "0.0");
+    let (status, shown) = stack
+        .money
+        .get(&format!("/money/reviews/{}", stack.id))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["refundSafety"], "TERMINAL_NO_REFUND");
+
+    assert_eq!(stack.ask_again().await.1["outcome"], "REFUNDED");
+    assert_eq!(conflicts_counted(&stack.money).await, "1.0");
+    let asked = stack.banking.rollbacks_of(&stack.id);
+
+    let (status, shown) = stack
+        .money
+        .get(&format!("/money/reviews/{}", stack.id))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["requestId"], stack.id);
+    assert_eq!(shown["membershipId"], stack.member);
+    assert_eq!(shown["amount"], AMOUNT);
+    assert_eq!(shown["status"], "ROLLBACK_UNCONFIRMED");
+    assert_eq!(shown["inReview"], true);
+    assert_eq!(shown["refundSafety"], "CONFLICT");
+    assert_eq!(shown["owner"], "money-service");
+    assert!(shown["reviewNeededAt"].is_string(), "{shown}");
+    let kept: Vec<_> = shown["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| {
+            assert_eq!(action["staff"], STAFF, "{action}");
+            assert!(action["actedAt"].is_string(), "{action}");
+            (
+                action["action"].as_str().unwrap(),
+                action["outcome"].as_str().unwrap(),
+                action["observed"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            ("ASK_AGAIN", "REQUESTED", "REQUESTED"),
+            ("ASK_AGAIN", "REFUSED", "REFUSED"),
+            ("ASK_AGAIN", "REQUESTED", "REQUESTED"),
+            ("ASK_AGAIN", "REFUNDED", "FINISHED"),
+        ]
+    );
+    let entries = shown["ledgerEntries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{shown}");
+    assert!(
+        entries.iter().all(|entry| entry["entryKey"]
+            .as_str()
+            .unwrap()
+            .contains(stack.id.as_str())
+            && entry["recordedAt"].is_string()),
+        "{shown}"
+    );
+
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), asked);
+    assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
+    stack.nothing_moved_on_the_ledger().await;
+    for method in [
+        reqwest::Method::POST,
+        reqwest::Method::PUT,
+        reqwest::Method::DELETE,
+    ] {
+        let answer = stack
+            .money
+            .client()
+            .request(
+                method,
+                format!("{}/money/reviews/{}", stack.money.service, stack.id),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let (status, unknown) = stack.money.get("/money/reviews/nobody-asked-this").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+    assert_eq!(unknown["error"], "TOP_UP_NOT_FOUND");
 }
