@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   approvalWhys,
+  evidenceReasonCodes,
+  merchantUnpaidReasons,
+  payoutStopCauses,
+  unpaidReasons,
   bankAnswers,
   bankRefusalOf,
   bankRefusals,
@@ -12,7 +16,7 @@ import {
   transferStatuses,
   wordsOf,
   type Words,
-} from '@jaypay/ui/words'
+} from './words'
 import { describe, expect, test } from 'vitest'
 
 const contract = readFileSync(resolve(import.meta.dirname, '../../../../docs/api-contract.md'), 'utf8')
@@ -32,6 +36,9 @@ const fields: [string, Words][] = [
   ['refunds[].requesterKind', requesterKinds],
   ['ourStatus', transferStatuses],
   ['approvals[].why', approvalWhys],
+  ['reasonCode', evidenceReasonCodes],
+  ['payments[].unpaidReason', unpaidReasons],
+  ['stops[].cause', payoutStopCauses],
 ]
 
 describe('the words of the codes the API answers', () => {
@@ -39,6 +46,17 @@ describe('the words of the codes the API answers', () => {
     const values = valuesOf(field)
     expect(values.size).toBeGreaterThan(0)
     expect(Object.keys(words).sort()).toEqual([...values].sort())
+  })
+
+  test('a merchant reads words for every reason a payment or a payout of it waits, and for no other', () => {
+    const values = new Set([...valuesOf('payments[].unpaidReason'), ...valuesOf('payouts[].notPaidReason')])
+    expect(Object.keys(merchantUnpaidReasons).sort()).toEqual([...values].sort())
+  })
+
+  test('the words a merchant reads name neither the ledger nor a defect inside JayPay', () => {
+    for (const words of Object.values(merchantUnpaidReasons)) {
+      expect(words).not.toMatch(/ledger|defect|entry|debit|post/i)
+    }
   })
 
   test('a code a later version adds shows as itself, and no code shows as nothing', () => {

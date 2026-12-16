@@ -8,7 +8,7 @@ import { Link, useParams } from 'react-router'
 import { findRefundsOfPayment, type Received } from '../api/merchant'
 import { findPayment } from './paymentPath'
 import { orderText } from './order'
-import { reasonText } from './reasons'
+import { merchantUnpaidReasons, wordsOf } from '@jaypay/ui/words'
 import { refundStatusText } from './refundStatus'
 import { useMerchant } from './useMerchant'
 
@@ -92,7 +92,7 @@ export function PaymentDetail() {
             <dt>Status</dt>
             <dd>{payment.paymentStatus}</dd>
             <dt>Why not paid out</dt>
-            <dd>{payment.unpaidReason ? reasonText(payment.unpaidReason) : '-'}</dd>
+            <dd>{payment.unpaidReason ? wordsOf(merchantUnpaidReasons, payment.unpaidReason) : '-'}</dd>
           </dl>
         ) : null}
         <p>

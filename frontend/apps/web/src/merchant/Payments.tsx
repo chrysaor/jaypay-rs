@@ -12,7 +12,7 @@ import { paymentPath } from './paymentPath'
 import { orderText } from './order'
 import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
-import { reasonText } from './reasons'
+import { merchantUnpaidReasons, wordsOf } from '@jaypay/ui/words'
 
 function Pages({ next, pages, onPage }: { next: number | null | undefined; pages: (number | null)[]; onPage: (pages: (number | null)[]) => void }) {
   return (
@@ -126,7 +126,7 @@ export function Payments() {
                   <td>{formatWon(payment.fee)}</td>
                   <td>{formatWon(payment.refundedAmount)}</td>
                   <td>{payment.paymentStatus}</td>
-                  <td>{payment.unpaidReason ? reasonText(payment.unpaidReason) : '-'}</td>
+                  <td>{payment.unpaidReason ? wordsOf(merchantUnpaidReasons, payment.unpaidReason) : '-'}</td>
                   <td>
                     <Link to={paymentPath(payment)} aria-label={`Open payment ${payment.publicId ?? String(payment.paymentId)}`}>
                       Open
@@ -168,7 +168,7 @@ export function Payments() {
                   </td>
                   <td>{payout.payoutStatus}</td>
                   <td>
-                    {payout.notPaidReason ? reasonText(payout.notPaidReason) : '-'}
+                    {payout.notPaidReason ? wordsOf(merchantUnpaidReasons, payout.notPaidReason) : '-'}
                     {payout.refusalCode ? ` (bank code ${payout.refusalCode})` : ''}
                   </td>
                   <td>

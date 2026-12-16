@@ -106,3 +106,65 @@ export const ledgerDomains: Words = {
   BANK: 'Answers of the bank',
   OTHER: 'Other',
 }
+
+export const evidenceReasonCodes = {
+  SYSTEM_FAULT: 'System fault',
+  CONFIRMED_WITH_THE_OTHER_SIDE: 'Confirmed with the other side',
+  CUSTOMER_REQUEST: 'Customer request',
+  OTHER: 'Other',
+} as const
+
+export type EvidenceReasonCode = keyof typeof evidenceReasonCodes
+
+export const unpaidReasons: Words = {
+  MERCHANT_SWITCHED_OFF: 'The merchant is switched off',
+  NO_BANK_ACCOUNT: 'The merchant has no registered bank account',
+  BANK_ACCOUNT_NOT_VALID: 'The bank account of the merchant is not valid',
+  LEDGER_REFUSED: 'The ledger refused to record the payout',
+  PAYMENT_DEBIT_NOT_IN_LEDGER: 'The ledger holds no debit of the payment',
+  PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the debit of the payment for another merchant',
+  PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'The ledger holds the debit of the payment with another amount',
+  PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds the debit of the payment with another fee',
+  ENTRY_NOT_POSTABLE: 'The ledger cannot post the entry of the payout until its defect is fixed',
+  PAYOUT_UNCONFIRMED: 'The bank has not answered the payout',
+  PAYOUT_PROCESSING: 'The bank still processes the payout',
+  PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
+  PAYOUT_NOT_SENT: 'The bank never received the payout, and the next run sends a new attempt',
+  PAYOUT_REFUSED: 'The bank refused the payout',
+  PAYOUT_CLOSED_BUT_PAID: 'The bank paid a payout a person had closed as not paid without the bank',
+  PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
+  NOT_TRIED: 'No settlement run has tried it',
+  MERCHANT_PAYOUTS_STOPPED: 'A settlement manager stopped the payouts of the merchant',
+  MERCHANT_NOT_RECONCILED: 'The payments of the merchant do not reconcile with the ledger',
+  REFUND_IN_PROGRESS: 'A refund of the payment is open, or the payment is refunded in full',
+  MERCHANT_BALANCE_NEGATIVE: 'The merchant owes more for refunds than it is owed',
+}
+
+export const merchantUnpaidReasons: Words = {
+  MERCHANT_SWITCHED_OFF: 'Your merchant is switched off',
+  MERCHANT_PAYOUTS_STOPPED: 'Your payouts are stopped while our team checks them',
+  MERCHANT_NOT_RECONCILED: 'Your payments are still being checked',
+  NO_BANK_ACCOUNT: 'No bank account is registered',
+  BANK_ACCOUNT_NOT_VALID: 'Your bank account is not valid',
+  LEDGER_REFUSED: 'Our team checks the payout before it is paid',
+  PAYMENT_DEBIT_NOT_IN_LEDGER: 'Our team checks the payment before it is paid out',
+  PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'Our team checks the payment before it is paid out',
+  PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'Our team checks the payment before it is paid out',
+  PAYMENT_DEBIT_OF_ANOTHER_FEE: 'Our team checks the payment before it is paid out',
+  ENTRY_NOT_POSTABLE: 'Our team checks the payout and pays it again',
+  PAYOUT_UNCONFIRMED: 'The bank has not confirmed the payout',
+  PAYOUT_PROCESSING: 'The bank is processing the payout',
+  PAYOUT_NEEDS_REVIEW: 'Our team reviews the payout',
+  PAYOUT_NOT_SENT: 'The payout was not sent and is sent again',
+  PAYOUT_REFUSED: 'The bank refused the payout',
+  PAYOUT_NOT_SETTLED: 'The money moved and is not settled yet',
+  PAYOUT_CLOSED_BUT_PAID: 'The bank paid after the payout was closed',
+  NOT_TRIED: 'No settlement run has reached it yet',
+  REFUND_IN_PROGRESS: 'A refund is in progress',
+  MERCHANT_BALANCE_NEGATIVE: 'Your refunds after payouts owe more than your next payouts',
+}
+
+export const payoutStopCauses: Words = {
+  LEDGER_DOES_NOT_RECONCILE: 'The ledger does not reconcile',
+  STAFF: 'Stopped by a person',
+}
