@@ -386,6 +386,30 @@ describe('the ledger', () => {
     expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
   })
 
+  test('an adjustment whose answer was lost is not sent again until the operator checked and starts a new one', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      'POST /api/money/ledger/adjustments': { status: 504, body: 'Gateway Timeout' },
+    })
+    const user = renderApp('/ledger?view=adjustment')
+
+    await user.type(await screen.findByLabelText('Incident'), 'INC-34')
+    await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Bank')
+    await user.type(screen.getByLabelText('Amount of line 1'), '3000')
+    await user.type(screen.getByLabelText('Amount of line 2'), '-3000')
+    await user.type(screen.getByLabelText('Reason for the adjustment'), 'r')
+    await user.type(screen.getByLabelText('Evidence for the adjustment'), 'INC-34')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(
+      await screen.findByText(
+        'It is not known whether the adjustment of INC-34 was recorded. Look for it under Approvals and in the ledger before you record it again.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+    expect(requests.filter((request) => request.url.endsWith('/ledger/adjustments'))).toHaveLength(1)
+  })
+
   test('a viewer reads what an adjustment is and cannot record one', async () => {
     fakeRoutes({ ...signedInAs('VIEWER') })
     renderApp('/ledger?view=adjustment')

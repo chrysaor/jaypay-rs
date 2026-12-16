@@ -714,7 +714,8 @@ function AdjustmentForm() {
   const unreadable = lines.flatMap((line, index) =>
     line.amount.trim() !== '' && amounts[index] === null ? [index + 1] : [],
   )
-  const sent = record.data !== undefined || record.error instanceof OutcomeUnknown
+  const lost = record.error instanceof OutcomeUnknown
+  const sent = record.data !== undefined || lost
   const ready = !sent && incident.trim() !== '' && linesReady && sum === 0n && evidence.given && evidence.referenced
   const startAgain = () => {
     record.reset()
@@ -852,7 +853,14 @@ function AdjustmentForm() {
             : `Adjustment ${String(record.data.adjustmentId)} is recorded as the entry ${record.data.entryKey}.`}
         </Done>
       ) : null}
-      <ErrorNotice error={record.error} />
+      {lost ? (
+        <p className="notice notice-error" role="alert">
+          It is not known whether the adjustment of {record.variables?.incident} was recorded. Look for it under Approvals
+          and in the ledger before you record it again.
+        </p>
+      ) : (
+        <ErrorNotice error={record.error} />
+      )}
       {sent ? (
         <div className="toolbar">
           <button type="button" onClick={startAgain}>
