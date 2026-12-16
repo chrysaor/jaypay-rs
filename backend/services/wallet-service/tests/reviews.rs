@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -93,6 +93,7 @@ struct Script {
     refunds_asked: usize,
     inquiries: usize,
     ledger: HashMap<String, (String, i64)>,
+    money_service: HashMap<String, (&'static str, i64)>,
     credits: usize,
     releases: usize,
     lose_the_next_answer_of_the_ledger: bool,
@@ -135,6 +136,40 @@ async fn rollback(State(world): State<World>, Json(sent): Json<Value>) -> Respon
         .into_response(),
         None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+async fn old_top_ups(
+    State(world): State<World>,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let request_id = asked.get("requestId").cloned().unwrap_or_default();
+    let started = world
+        .script
+        .lock()
+        .unwrap()
+        .money_service
+        .get(&request_id)
+        .copied();
+    let top_ups: Vec<Value> = started
+        .iter()
+        .map(|(status, amount)| {
+            json!({
+                "requestId": request_id,
+                "membershipId": "1",
+                "amount": amount,
+                "status": status,
+                "requestedAt": "2026-12-01T00:00:00Z",
+                "running": false,
+                "inReview": false,
+            })
+        })
+        .collect();
+    Json(json!({
+        "topUps": top_ups,
+        "next": null,
+        "startsTopUps": false,
+        "requestIdTaken": started.is_some(),
+    }))
 }
 
 async fn ledger_top_up(State(world): State<World>, Path(request_id): Path<String>) -> Response {
@@ -239,6 +274,7 @@ impl Stack {
                 .route("/ledger/top-ups/{requestId}", get(ledger_top_up))
                 .route("/ledger/top-ups/{requestId}/{step}", post(ledger_step))
                 .route("/ledger/staff-alone-actions", post(alone))
+                .route("/money/old-top-ups", get(old_top_ups))
                 .with_state(world.clone()),
         )
         .await;
@@ -1096,9 +1132,38 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
         .await;
     let owned = stack.ended_as(refused("TOP_UP_STEP_REFUSED"), AMOUNT).await;
     stack.on_the_ledger(&owned, "PENDING", AMOUNT);
+    let credited_by_money_service = stack
+        .ended_as(refused("TOP_UP_OPENED_ELSEWHERE"), AMOUNT + 700)
+        .await;
+    let started_with_another_amount = stack
+        .ended_as(refused("TOP_UP_OPENED_ELSEWHERE"), AMOUNT + 700)
+        .await;
+    {
+        let mut script = stack.script();
+        script.money_service.insert(
+            credited_by_money_service.clone(),
+            ("SUCCEEDED", AMOUNT + 700),
+        );
+        script
+            .money_service
+            .insert(started_with_another_amount.clone(), ("FAILED", AMOUNT));
+    }
     stack.the_bank_moved(AMOUNT + 700);
 
-    assert_eq!(stack.reviews.moved_without_an_owner().await.unwrap(), 1);
+    assert_eq!(stack.reviews.moved_without_an_owner().await.unwrap(), 2);
+
+    let (_, found) = stack
+        .get(&format!("/wallet/reviews/{credited_by_money_service}"))
+        .await;
+    assert_eq!(found["movedWithoutAnOwner"], false, "{found}");
+    assert_eq!(found["moneyService"]["status"], "SUCCEEDED");
+    assert_eq!(found["moneyService"]["amount"], AMOUNT + 700);
+    let (_, found) = stack
+        .get(&format!("/wallet/reviews/{started_with_another_amount}"))
+        .await;
+    assert_eq!(found["movedWithoutAnOwner"], true, "{found}");
+    assert_eq!(found["moneyService"]["status"], "FAILED");
+    assert_eq!(found["moneyService"]["amount"], AMOUNT);
 
     let (status, found) = stack.get(&format!("/wallet/reviews/{unowned}")).await;
     assert_eq!(status, StatusCode::OK, "{found}");
@@ -1106,6 +1171,7 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
     assert_eq!(found["amount"], AMOUNT);
     assert_eq!(found["movedWithoutAnOwner"], true);
     assert_eq!(found["ledger"]["ownedByWalletService"], false);
+    assert_eq!(found["moneyService"]["started"], false);
     assert_eq!(found["bank"]["charge"], "MOVED");
     assert_eq!(found["bank"]["amount"], AMOUNT + 700);
     let (_, found) = stack.get(&format!("/wallet/reviews/{owned}")).await;

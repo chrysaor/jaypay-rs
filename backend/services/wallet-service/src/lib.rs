@@ -221,6 +221,7 @@ pub fn staff(
         pool.clone(),
         Ledger::new(client.clone(), settings.money.clone()),
         BankingService::new(client.clone(), settings.banking.clone()),
+        MoneyService::new(client.clone(), settings.money.clone()),
     ));
     let handed_over = pool.clone();
     let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {

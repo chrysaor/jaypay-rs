@@ -22,7 +22,9 @@ use uuid::Uuid;
 use super::{
     NotAnswered,
     banking::{BankingService, RefundAnswer},
+    history::Listed,
     ledger::{Held, Ledger, LedgerAnswer, LedgerStep, LedgerTopUp},
+    money::{MoneyService, OldTopUp},
     top_up::{Review, Stage, TopUp, TopUpOrder, TopUpState},
 };
 
@@ -46,7 +48,7 @@ pub const REFUND_CONFLICTS_HELP: &str = "Top-ups of wallet-service about whose r
 pub const ACTIONS_NOT_FINISHED: &str = "jaypay_wallet_top_up_review_actions_not_finished";
 pub const ACTIONS_NOT_FINISHED_HELP: &str = "Actions on a top-up in review of wallet-service that began, did not end and whose lease is over, which only the same action finishes";
 pub const MOVED_WITHOUT_AN_OWNER: &str = "jaypay_wallet_top_ups_moved_without_an_owner";
-pub const MOVED_WITHOUT_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose charge moved money at the bank and which the ledger does not keep for wallet-service";
+pub const MOVED_WITHOUT_AN_OWNER_HELP: &str = "Top-ups of wallet-service the ledger refused whose charge moved money at the bank, which the ledger does not keep for wallet-service and which money-service did not start with that amount or ended as failed";
 
 pub fn subject(request_id: &str) -> String {
     format!("{SUBJECT_PREFIX}{request_id}")
@@ -236,10 +238,19 @@ pub struct AtTheBank {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AtMoneyService {
+    started: bool,
+    status: Option<&'static str>,
+    amount: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Investigated {
     #[serde(flatten)]
     review: InReview,
     ledger: Option<OnTheLedgerNow>,
+    money_service: Option<AtMoneyService>,
     bank: Option<AtTheBank>,
     moved_without_an_owner: Option<bool>,
 }
@@ -349,14 +360,20 @@ pub struct Reviews {
     pool: PgPool,
     ledger: Ledger,
     banking: BankingService,
+    money: MoneyService,
+}
+
+fn kept_by_money_service(started: Option<&OldTopUp>, moved: i64) -> bool {
+    started.is_some_and(|top_up| top_up.amount == moved && top_up.status != Listed::Failed)
 }
 
 impl Reviews {
-    pub fn new(pool: PgPool, ledger: Ledger, banking: BankingService) -> Self {
+    pub fn new(pool: PgPool, ledger: Ledger, banking: BankingService, money: MoneyService) -> Self {
         Self {
             pool,
             ledger,
             banking,
+            money,
         }
     }
 
@@ -1087,15 +1104,32 @@ impl Reviews {
                 None
             }
         };
-        let moved_without_an_owner = match (&ledger, &bank) {
-            (Some(ledger), Some(bank)) => {
-                Some(!ledger.owned_by_wallet_service && bank.charge == "MOVED")
+        let started = match within(self.money.one(request_id)).await {
+            Ok(asked) => Some(asked.top_up),
+            Err(failure) => {
+                warn!(request_id, %failure, "money-service did not answer about a top-up a person looks into");
+                None
             }
+        };
+        let moved_without_an_owner = match (&ledger, &bank, &started) {
+            (Some(ledger), Some(bank), Some(started)) => Some(match bank.amount {
+                Some(moved) if bank.charge == "MOVED" => {
+                    !ledger.owned_by_wallet_service
+                        && !kept_by_money_service(started.as_ref(), moved)
+                }
+                _ => false,
+            }),
             _ => None,
         };
+        let money_service = started.map(|started| AtMoneyService {
+            started: started.is_some(),
+            status: started.as_ref().map(|top_up| top_up.status.name()),
+            amount: started.as_ref().map(|top_up| top_up.amount),
+        });
         Ok(Investigated {
             review,
             ledger,
+            money_service,
             bank,
             moved_without_an_owner,
         })
@@ -1116,14 +1150,18 @@ impl Reviews {
             if within(self.ledger.top_up(&request_id)).await?.is_some() {
                 continue;
             }
-            if let ChargeEvidence::Moved { amount } =
+            let ChargeEvidence::Moved { amount } =
                 within(self.banking.charge_evidence(&request_id)).await?
-            {
+            else {
+                continue;
+            };
+            let started = within(self.money.one(&request_id)).await?.top_up;
+            if !kept_by_money_service(started.as_ref(), amount) {
                 found += 1;
                 warn!(
                     request_id,
                     amount,
-                    "The bank moved the money of a top-up the ledger refused and does not keep for wallet-service, so a person looks into it"
+                    "The bank moved the money of a top-up that the ledger does not keep for wallet-service and that money-service did not start with that amount or ended as failed, so a person looks into it"
                 );
             }
         }
