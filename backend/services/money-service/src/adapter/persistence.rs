@@ -921,9 +921,9 @@ impl Store for PgMoney {
         .await
         .map_err(failed)?;
         let entries: Vec<(String, OffsetDateTime)> = sqlx::query_as(
-            "SELECT entry_key, recorded_at FROM ledger_entry WHERE entry_key = $1 \
-             OR right(entry_key, length($1) + 1) = ':' || $1 \
-             OR left(entry_key, length($1) + 1) = $1 || '-' ORDER BY recorded_at, entry_key",
+            "SELECT entry_key, recorded_at FROM ledger_entry WHERE entry_key IN \
+             ($1, 'held:' || $1, 'released:' || $1, $1 || '-held', $1 || '-released') \
+             ORDER BY recorded_at, entry_key",
         )
         .bind(request_id)
         .fetch_all(&mut *snapshot)

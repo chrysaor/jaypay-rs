@@ -485,6 +485,17 @@ async fn answers_of_the_bank_that_conflict_are_counted_and_shown_to_a_person_who
     assert_eq!(stack.ask_again().await.1["outcome"], "REFUNDED");
     assert_eq!(conflicts_counted(&stack.money).await, "1.0");
     let asked = stack.banking.rollbacks_of(&stack.id);
+    for other in [
+        format!("{}-retry", stack.id),
+        format!("payout:{}", stack.id),
+        format!("{}-held-again", stack.id),
+    ] {
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(&other)
+            .execute(stack.money.database.pool())
+            .await
+            .unwrap();
+    }
 
     let (status, shown) = stack
         .money
@@ -525,11 +536,19 @@ async fn answers_of_the_bank_that_conflict_are_counted_and_shown_to_a_person_who
     let entries = shown["ledgerEntries"].as_array().unwrap();
     assert!(!entries.is_empty(), "{shown}");
     assert!(
-        entries.iter().all(|entry| entry["entryKey"]
-            .as_str()
-            .unwrap()
-            .contains(stack.id.as_str())
-            && entry["recordedAt"].is_string()),
+        entries.iter().all(|entry| {
+            let key = entry["entryKey"].as_str().unwrap();
+            [
+                stack.id.clone(),
+                format!("held:{}", stack.id),
+                format!("released:{}", stack.id),
+                format!("{}-held", stack.id),
+                format!("{}-released", stack.id),
+            ]
+            .iter()
+            .any(|own| own == key)
+                && entry["recordedAt"].is_string()
+        }),
         "{shown}"
     );
 
