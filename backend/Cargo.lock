@@ -44,7 +44,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -2296,9 +2295,9 @@ dependencies = [
 
 [[package]]
 name = "outlast"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a339e806296cb5cd721f877d6af563990088c75f74a0aef1bf749e4b0422cec3"
+checksum = "966fe7a3d9b1c3fb1e1a5ce84a3dcb0728e9b190745b162a81653ce89a822e3c"
 dependencies = [
  "fail-parallel",
  "futures-util",
@@ -3663,7 +3662,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
