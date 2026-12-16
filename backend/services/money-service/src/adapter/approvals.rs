@@ -95,7 +95,7 @@ impl Adjustment {
         }
         let entry = Entry::adjustment("adjustment:check", ledger_lines(&lines)?)?;
         Some(Self {
-            amount: entry.debits(),
+            amount: entry.debits()?,
             lines,
             incident,
         })

@@ -779,7 +779,18 @@ impl Entry {
         if sum != Some(0) {
             return Err(NotPostable::NotBalanced);
         }
+        if self.debits().is_none() {
+            return Err(NotPostable::ALineOutOfRange);
+        }
         Ok(())
+    }
+
+    pub fn debits(&self) -> Option<i64> {
+        self.lines
+            .iter()
+            .map(|line| line.amount)
+            .filter(|amount| *amount > 0)
+            .try_fold(0_i64, i64::checked_add)
     }
 
     pub fn taken_from_the_balance_rows(&self) -> Vec<(Account, i64)> {
@@ -1177,14 +1188,6 @@ impl Entry {
 
     pub fn adjustment(key: &str, lines: Vec<Line>) -> Option<Self> {
         Self::found(key, lines)
-    }
-
-    pub fn debits(&self) -> i64 {
-        self.lines
-            .iter()
-            .map(|line| line.amount)
-            .filter(|amount| *amount > 0)
-            .sum()
     }
 
     pub fn reversed_as(&self, request_id: &str) -> Self {
@@ -3313,6 +3316,19 @@ mod tests {
             )
             .postable(),
             Err(NotPostable::NotBalanced)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::bank(), i64::MAX),
+                    line(Account::of(AccountType::Adjustments, ""), -i64::MAX),
+                    line(Account::bank(), i64::MAX),
+                    line(Account::of(AccountType::Adjustments, ""), -i64::MAX)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::ALineOutOfRange)
         );
     }
 
