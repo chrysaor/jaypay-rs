@@ -178,6 +178,7 @@ fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
 
 const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
 const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
+const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 
 const GATING_FOUND: &str = "MISMATCH";
 
@@ -295,7 +296,12 @@ impl MoneyService {
             return LedgerAnswer::Refused(SettlementHold::EntryNotPostable);
         }
         let error = answer.and_then(|answer| answer.error);
-        if status == StatusCode::CONFLICT && error.as_deref() == Some(MERCHANT_MONEY_HELD) {
+        if status == StatusCode::CONFLICT
+            && matches!(
+                error.as_deref(),
+                Some(MERCHANT_MONEY_HELD | PAYOUTS_BLOCKED)
+            )
+        {
             return LedgerAnswer::NotAnswered;
         }
         if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {

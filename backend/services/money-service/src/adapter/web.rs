@@ -40,6 +40,7 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
+        payout_control::{self, Commanded, Control, Lift, OpenBlock, Receipt, Stop},
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
     },
@@ -483,6 +484,11 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
+            PayoutFailed::PayoutsBlocked => Self::Conflict(Rejection::new(
+                PAYOUTS_BLOCKED,
+                "A block of the payouts of this merchant or of every payout is open, so the payout was not recorded. Send the same request again after the block is lifted.",
+            )),
+            PayoutFailed::ControlNotRead => Self::Unavailable(payout_control_not_read()),
             PayoutFailed::NotPosted(defect) => Self::Defect(defect),
             PayoutFailed::StoreFailed => Self::Failed,
         }
@@ -2085,6 +2091,321 @@ pub fn hold_routes(holds: Arc<Holds>) -> Router {
         .route("/ledger/holds/{holdKey}/release", post(release_hold))
         .route("/ledger/holds/{holdKey}/capture", post(capture_hold))
         .with_state(holds)
+}
+
+pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
+const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
+const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
+const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
+
+const PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that pays merchants out reads the payout control and stops or lifts payouts.",
+};
+
+fn payout_control_not_read() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_NOT_READ",
+        "The control row of the payouts was not read, so no payout was recorded. Send the same request again.",
+    )
+}
+
+pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/ledger/payout-control", get(payout_control_read))
+        .route("/ledger/payout-blocks", post(stop_payouts))
+        .route(
+            "/ledger/payout-blocks/{blockId}/lift",
+            post(lift_payout_block),
+        )
+        .with_state(pool)
+}
+
+fn payout_control_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(())
+    } else {
+        Err(Refused::Answered(Box::new(
+            PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutCommandSent {
+    #[serde(default)]
+    command_key: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    revision: Sent<i64>,
+    #[serde(default)]
+    incarnation: Sent<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+struct PayoutCommand {
+    key: String,
+    by: StaffReason,
+    sent: PayoutCommandSent,
+}
+
+fn payout_command(headers: &HeaderMap, body: &Bytes) -> Result<PayoutCommand, Refused> {
+    let mut sent: PayoutCommandSent = body::read(headers, body)?;
+    let key = std::mem::take(&mut sent.command_key)
+        .read()
+        .ok()
+        .flatten()
+        .filter(|key| well_formed_request_id(key))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send a commandKey of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+    let staff = std::mem::take(&mut sent.staff)
+        .read()
+        .ok()
+        .flatten()
+        .map(|staff| staff.trim().to_owned())
+        .filter(|staff| {
+            !staff.is_empty() && staff.chars().count() <= jaypay_common::staff::LONGEST_STAFF
+        });
+    let by =
+        reason_of(std::mem::take(&mut sent.reason), staff.as_deref()).map_err(Refused::Answered)?;
+    Ok(PayoutCommand { key, by, sent })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutCommandDetail {
+    block_id: i64,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+}
+
+fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Refused> {
+    let receipt = match commanded {
+        Commanded::Answered(receipt) => receipt,
+        Commanded::OtherContent => {
+            return Err(Refused::Conflict(Rejection::new(
+                "COMMAND_KEY_REUSED",
+                "This commandKey was used for a command with another content. Nothing changed.",
+            )));
+        }
+        Commanded::NotCommitted => {
+            return Err(Refused::Unavailable(Rejection::new(
+                "PAYOUT_COMMAND_NOT_COMMITTED",
+                "The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey.",
+            )));
+        }
+        Commanded::NoControl => return Err(Refused::Unavailable(payout_control_not_read())),
+    };
+    let Receipt {
+        block_id,
+        outcome,
+        incarnation,
+        revision,
+        scope,
+        merchant_id,
+        cause,
+        ..
+    } = receipt;
+    match (outcome.as_str(), block_id) {
+        (
+            payout_control::OPENED | payout_control::OBSERVED | payout_control::LIFTED,
+            Some(block_id),
+        ) => Ok(PayoutCommandDetail {
+            block_id,
+            outcome,
+            scope,
+            merchant_id,
+            cause,
+            incarnation: incarnation.to_string(),
+            revision,
+        }),
+        (payout_control::STALE_EVIDENCE, _) => Err(Refused::Conflict(Rejection::new(
+            "STALE_EVIDENCE",
+            "The payout control changed since it was read for this lift, so nothing was lifted. Read it again and send a new command.",
+        ))),
+        (payout_control::BLOCK_NOT_OPEN, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OPEN",
+            "The block was lifted before. Nothing changed.",
+        ))),
+        (payout_control::BLOCK_NOT_OF_STAFF, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OF_STAFF",
+            "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed.",
+        ))),
+        (payout_control::BLOCK_NOT_FOUND, _) => Err(Refused::NotFound(Rejection::new(
+            "PAYOUT_BLOCK_NOT_FOUND",
+            "No block of the payouts has this blockId.",
+        ))),
+        _ => Err(Refused::Failed),
+    }
+}
+
+async fn stop_payouts(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_STOP_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        let merchant_id = match sent.merchant_id.read()? {
+            Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
+            None => None,
+        };
+        let stopped = async {
+            let mut transaction = pool.begin().await?;
+            let stopped = payout_control::stop(
+                &mut transaction,
+                &Stop {
+                    key: &key,
+                    merchant_id: merchant_id.as_deref(),
+                    by: &by,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(stopped)
+        };
+        payout_command_answer(stopped.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn lift_payout_block(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(block_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_LIFT_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        let block_id = block_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0 && well_formed_number(&block_id))
+            .ok_or_else(|| {
+                Rejection::new(
+                    "INVALID_BLOCK_ID",
+                    "Send the blockId as the number of the block.",
+                )
+            })?;
+        let incarnation = sent
+            .incarnation
+            .read()?
+            .and_then(|incarnation| Uuid::parse_str(&incarnation).ok());
+        let seen = match (sent.revision.read()?, incarnation) {
+            (Some(revision), Some(incarnation)) => Control {
+                incarnation,
+                revision,
+            },
+            _ => {
+                return Err(Refused::from(Rejection::new(
+                    "INVALID_CONTROL_SEEN",
+                    "Send the revision and the incarnation of the payout control as they were read for this lift.",
+                )));
+            }
+        };
+        let lifted = async {
+            let mut transaction = pool.begin().await?;
+            let lifted = payout_control::lift(
+                &mut transaction,
+                &Lift {
+                    key: &key,
+                    block_id,
+                    seen,
+                    by: &by,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(lifted)
+        };
+        payout_command_answer(lifted.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutBlockDetail {
+    block_id: i64,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+    opened_at: String,
+    opened_revision: i64,
+    last_observed_revision: i64,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutControlDetail {
+    incarnation: String,
+    revision: i64,
+    blocks: Vec<PayoutBlockDetail>,
+}
+
+async fn payout_control_read(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_CONTROL_ROUTE)?;
+        let read = async {
+            let mut transaction = pool.begin().await?;
+            payout_control::read(&mut transaction).await
+        };
+        let (control, blocks) = read
+            .await
+            .map_err(store_failed)?
+            .ok_or_else(|| Refused::Unavailable(payout_control_not_read()))?;
+        Ok(PayoutControlDetail {
+            incarnation: control.incarnation.to_string(),
+            revision: control.revision,
+            blocks: blocks
+                .into_iter()
+                .map(|block: OpenBlock| PayoutBlockDetail {
+                    block_id: block.block_id,
+                    scope: block.scope,
+                    merchant_id: block.merchant_id,
+                    cause: block.cause,
+                    opened_at: text(block.opened_at),
+                    opened_revision: block.opened_revision,
+                    last_observed_revision: block.last_observed_revision,
+                    staff: block.staff,
+                    reason_code: block.reason_code,
+                    reason: block.reason,
+                    reference: block.reference,
+                })
+                .collect(),
+        })
+    };
+    answered(uri.path(), answer.await)
 }
 
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {

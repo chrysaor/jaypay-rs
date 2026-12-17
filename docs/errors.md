@@ -40,6 +40,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CHARGE_OF_ANOTHER_AMOUNT` | 409 | money-service, wallet-service | The bank moved another amount than this top-up asks for, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
 | `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
+| `COMMAND_KEY_REUSED` | 409 | money-service | This commandKey was used for a command with another content. Nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `COMMANDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that sends commands to the ledger asks for their results. | Do not send it again as the same caller. |
 | `COMMAND_OF_ANOTHER_CALLER` | 403 | money-service | Another caller sent this command. A service asks only for the results of its own commands. | Do not send it again as the same caller. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -80,7 +81,10 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_APPROVAL_STATUS` | 400 | every service, payment-service | Send the status WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED or OVERTAKEN, or none for the open requests. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ACCOUNT` | 400 | banking-service, remittance-service, wallet-service | Send the bank name and account number of the … account. | Change the request. The same request gets the same answer. |
 | `INVALID_BANK_ANSWER` | 400 | money-service | Send bankPaid true when the bank paid the transfer, false when it did not. | Change the request. The same request gets the same answer. |
+| `INVALID_BLOCK_ID` | 400 | money-service | Send the blockId as the number of the block. | Change the request. The same request gets the same answer. |
 | `INVALID_COMMAND_IDENTITY` | 400 | money-service | Send the scope of a command of the ledger, such as CHANGE, PAYOUT or PAYMENT_REFUND, and its business id of 1 to … letters, digits, '-', '_' or ':'. | Change the request. The same request gets the same answer. |
+| `INVALID_COMMAND_KEY` | 400 | money-service | Send a commandKey of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
+| `INVALID_CONTROL_SEEN` | 400 | money-service | Send the revision and the incarnation of the payout control as they were read for this lift. | Change the request. The same request gets the same answer. |
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
 | `INVALID_DOMAIN` | 400 | payment-service | domain is one of TOP_UP, PAYMENT, REFUND, PAYOUT, REMITTANCE, WITHDRAWAL, ADJUSTMENT, BANK and OTHER, and only the report by domain takes it. | Change the request. The same request gets the same answer. |
@@ -177,7 +181,14 @@ Send a request that moves money again under the same request id. A repeat then m
 | `PAYMENT_NOT_PAID` | 409 | payment-service | Only a paid payment can be settled. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_REFUNDED_OTHERWISE` | 409 | money-service | The debit of this payment was given back whole through /money/refund, so the refund was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_STATUS_UNKNOWN` | 400 | payment-service | Send the status REQUESTED, PAID, FAILED or SETTLED. | Change the request. The same request gets the same answer. |
+| `PAYOUT_BLOCK_NOT_FOUND` | 404 | money-service | No block of the payouts has this blockId. | Check the id. |
+| `PAYOUT_BLOCK_NOT_OF_STAFF` | 409 | money-service | Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `PAYOUT_BLOCK_NOT_OPEN` | 409 | money-service | The block was lifted before. Nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `PAYOUT_COMMAND_NOT_COMMITTED` | 503 | money-service | The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey. | Send the same request again. |
+| `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only the service that pays merchants out reads the payout control and stops or lifts payouts. | Do not send it again as the same caller. |
+| `PAYOUT_CONTROL_NOT_READ` | 503 | money-service | The control row of the payouts was not read, so no payout was recorded. Send the same request again. | Send the same request again. |
 | `PAYOUTS_ALREADY_STOPPED` | 409 | payment-service | A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason. | Read the record again before another attempt. Nothing changed. |
+| `PAYOUTS_BLOCKED` | 409 | money-service | A block of the payouts of this merchant or of every payout is open, so the payout was not recorded. Send the same request again after the block is lifted. | Read `GET /ledger/payout-control` for the open blocks. Send the same request again after they are lifted. |
 | `PAYOUTS_NOT_STOPPED` | 409 | payment-service | Settlement pays out, so there is no stop to lift. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUTS_STOPPED` | 409 | payment-service | Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUT_NOT_CONFIRMED` | 409 | money-service | The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet. | Read the record again before another attempt. Nothing changed. |
@@ -244,6 +255,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `SITE_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway marks a request of the customer site and names its member. | Do not send it again as the same caller. |
 | `STAFF_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway names a staff member, their roles and their groups. | Do not send it again as the same caller. |
 | `STAFF_NOT_NAMED` | 403 | every service, payment-service | Act through the admin console or the settlement site, which name the staff member who acts. | Do not send it again as the same caller. |
+| `STALE_EVIDENCE` | 409 | money-service | The payout control changed since it was read for this lift, so nothing was lifted. Read it again and send a new command. | Read `GET /ledger/payout-control` again and send a new command under a new key. |
 | `STATEMENT_NOT_FOUND` | 404 | banking-service | No statement of the bank is kept for this day. | Check the id. |
 | `STATEMENT_PERIOD_REQUIRED` | 400 | payment-service | Send from and to, at most … days apart. | Change the request. The same request gets the same answer. |
 | `STATEMENT_PERIOD_TOO_LONG` | 400 | payment-service | Send from and to at most … days apart. | Change the request. The same request gets the same answer. |

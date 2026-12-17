@@ -10,6 +10,7 @@ pub mod holds;
 pub mod membership;
 pub mod metrics;
 pub mod notices;
+pub mod payout_control;
 pub mod persistence;
 pub mod recharge;
 pub mod reconciliation;

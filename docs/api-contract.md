@@ -78,6 +78,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
+| money-service | GET | `/ledger/payout-control` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/legacy-top-ups` |
@@ -108,6 +109,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/holds` |
 | money-service | POST | `/ledger/holds/{holdKey}/capture` |
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
+| money-service | POST | `/ledger/payout-blocks` |
+| money-service | POST | `/ledger/payout-blocks/{blockId}/lift` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
@@ -1556,6 +1559,29 @@ Response body: `object`
 | `holds[].pastItsTime` | boolean | yes |
 | `more` | boolean | yes |
 
+### GET `/ledger/payout-control`
+
+`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. A new entry of `POST /ledger/payouts` is refused while a block of every payout or of its merchant is open. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `blocks` | list of object | yes |
+| `blocks[].blockId` | integer | yes |
+| `blocks[].scope` | GLOBAL, MERCHANT | yes |
+| `blocks[].merchantId` | string | no |
+| `blocks[].cause` | STAFF, LEDGER, EVIDENCE_GAP | yes |
+| `blocks[].openedAt` | instant | yes |
+| `blocks[].openedRevision` | integer | yes |
+| `blocks[].lastObservedRevision` | integer | yes |
+| `blocks[].staff` | string | no |
+| `blocks[].reasonCode` | string | no |
+| `blocks[].reason` | string | no |
+| `blocks[].reference` | string | no |
+
 ### GET `/ledger/open-items`
 
 `GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by `openedAt`, then by `currency` and then by `accountOwner`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the key of the last item. It answers `{"openItems":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the account that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of at most 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it.
@@ -2505,11 +2531,66 @@ Response body: `object`
 | `endedReason` | string | no |
 | `entryKey` | string | no |
 
+### POST `/ledger/payout-blocks`
+
+`POST /ledger/payout-blocks` stops the payouts for a staff member: every payout, or the payouts of the merchant in `merchantId`. Only payment-service calls it, the gateway does not route it, and the refusals of the caller are those of [`GET /ledger/payout-control`](#get-ledgerpayout-control). It takes `{"commandKey":"<key>","merchantId":"<member number>","staff":"<staff member>","reasonCode":"<code>","reason":"<reason>","reference":"<reference>"}`. `staff` is read from the body, because only a gateway may send `X-JayPay-Staff`, and a body without one answers 403 `STAFF_NOT_NAMED`. The cause of the block is always `STAFF`, whatever the body sends. `commandKey`, 1 to 64 letters, digits, `-` or `_`, is the identity of the command: the same key with the same content answers what the first answered and changes nothing, and another content under the key answers 409 `COMMAND_KEY_REUSED`. A key that is not well formed answers 400 `INVALID_COMMAND_KEY`. The stop locks the control row, raises its revision and answers `outcome` `OPENED` with the new block, or `OBSERVED` with the block that was open for that scope, on which the command is kept as one more event. The stop is in force once this answers 200: a new entry of `POST /ledger/payouts` in flight ends first, and one that waited reads the stop. 503 `PAYOUT_COMMAND_NOT_COMMITTED` says that the control row was not given within 5 seconds and nothing changed, so the same command is sent again, and 503 `PAYOUT_CONTROL_NOT_READ` that the row is missing.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED, LIFTED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+
+### POST `/ledger/payout-blocks/{blockId}/lift`
+
+`POST /ledger/payout-blocks/{blockId}/lift` lifts one block that staff opened. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, and with the `revision` and `incarnation` of the control as the staff member read them. It closes the block of the path and no other, raises the revision and answers `outcome` `LIFTED`. It answers 409 `STALE_EVIDENCE` when the control is at another revision or incarnation than the one sent, 409 `PAYOUT_BLOCK_NOT_OPEN` for a block lifted before, 409 `PAYOUT_BLOCK_NOT_OF_STAFF` for a block of the cause `LEDGER` or `EVIDENCE_GAP`, which no staff member lifts, 404 `PAYOUT_BLOCK_NOT_FOUND`, 400 `INVALID_BLOCK_ID` and 400 `INVALID_CONTROL_SEEN` when `revision` or `incarnation` is missing or unreadable. A refusal is kept under the `commandKey` like a lift: the same command sent again answers the same refusal and never lifts a block opened since, so a lift that was refused is sent again under a new key after the control was read again. 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `revision` | `int64` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED, LIFTED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+
 ### POST `/ledger/payouts`
 
 `POST /ledger/payouts` records a payout in the ledger. Only payment-service calls it.
 
-`POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>,"fee":<fee>}` and records the payout once. `fee` may be left out or null, and is then not compared. The fee is not part of what makes the same payout, because a refund before the payout lowers what payment-service keeps of it: a repeat with another fee answers as the first payout did, and the fee the payout was checked against is kept as `checked`, see [`GET /ledger/commands/{scope}/{businessId}`](#get-ledgercommandsscopebusinessid). A fee that is not a whole number from 0 to 10000000 answers 400 `INVALID_FEE`. The payout is recorded only when the entry under `debitRequestId` is the debit of a payment, which debits a wallet and credits the payables of a merchant or the fee revenue, that credits the payables of this merchant by `amount` and the fee revenue by `fee`, so a payout never takes the payables below zero and never pays a payment the ledger does not hold. Otherwise it answers 409 and writes nothing: `PAYMENT_DEBIT_NOT_IN_LEDGER` when the ledger holds no such debit, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` when the debit credited only the payables of another merchant, `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` when it credited the payables of this merchant by another amount, and `PAYMENT_DEBIT_OF_ANOTHER_FEE` when it credited the fee revenue by another fee. Each refusal is logged at `INFO` with the payment, the debit and the merchant. A payout that is already recorded is answered before the debit is read, so one recorded with an opening entry before 0.15.0 is still repeated and confirmed. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`. An optional `offset`, a whole number from 0 to `amount`, keeps that much of the payout back for what the merchant owes for refunds after its payouts: the payables go down by `amount`, `MERCHANT_RECEIVABLES:<merchantId>` by `offset` and the bank transfer clearing takes only `amount - offset`, the amount sent, a line of 0 left out. Another offset answers 400 `INVALID_OFFSET`, and an offset over what the merchant owes answers 409 `OFFSET_OVER_THE_RECEIVABLE`, checked under a lock of the receivable of the merchant. A payout that would leave the merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and the same payout is recorded once the hold is released or expires. A payout that sends 0 is confirmed without a line, see decision [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
+`POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>,"fee":<fee>}` and records the payout once. `fee` may be left out or null, and is then not compared. The fee is not part of what makes the same payout, because a refund before the payout lowers what payment-service keeps of it: a repeat with another fee answers as the first payout did, and the fee the payout was checked against is kept as `checked`, see [`GET /ledger/commands/{scope}/{businessId}`](#get-ledgercommandsscopebusinessid). A fee that is not a whole number from 0 to 10000000 answers 400 `INVALID_FEE`. The payout is recorded only when the entry under `debitRequestId` is the debit of a payment, which debits a wallet and credits the payables of a merchant or the fee revenue, that credits the payables of this merchant by `amount` and the fee revenue by `fee`, so a payout never takes the payables below zero and never pays a payment the ledger does not hold. Otherwise it answers 409 and writes nothing: `PAYMENT_DEBIT_NOT_IN_LEDGER` when the ledger holds no such debit, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` when the debit credited only the payables of another merchant, `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` when it credited the payables of this merchant by another amount, and `PAYMENT_DEBIT_OF_ANOTHER_FEE` when it credited the fee revenue by another fee. Each refusal is logged at `INFO` with the payment, the debit and the merchant. A payout that is already recorded is answered before the debit is read, so one recorded with an opening entry before 0.15.0 is still repeated and confirmed. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`. An optional `offset`, a whole number from 0 to `amount`, keeps that much of the payout back for what the merchant owes for refunds after its payouts: the payables go down by `amount`, `MERCHANT_RECEIVABLES:<merchantId>` by `offset` and the bank transfer clearing takes only `amount - offset`, the amount sent, a line of 0 left out. Another offset answers 400 `INVALID_OFFSET`, and an offset over what the merchant owes answers 409 `OFFSET_OVER_THE_RECEIVABLE`, checked under a lock of the receivable of the merchant. A payout that would leave the merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and the same payout is recorded once the hold is released or expires. A payout that sends 0 is confirmed without a line, see decision [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md). A payout that is not recorded yet reads the control row of the payouts before it locks the debit: it answers 409 `PAYOUTS_BLOCKED` and records nothing while a block of every payout or of its merchant is open, see [`GET /ledger/payout-control`](#get-ledgerpayout-control), and 503 `PAYOUT_CONTROL_NOT_READ` when the row is missing or is not given within 2 seconds, after which the same request is sent again. A payout that is recorded is answered as before under a block, because the answer is a fact of the ledger and permits no transfer, see decision 0174.
 
 Request body: `object`
 

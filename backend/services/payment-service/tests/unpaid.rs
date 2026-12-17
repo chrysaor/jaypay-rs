@@ -329,6 +329,33 @@ async fn a_payout_the_ledger_refuses_for_held_money_is_tried_again_and_paid_once
 }
 
 #[tokio::test]
+async fn a_payout_the_ledger_refuses_while_payouts_are_blocked_is_tried_again_and_paid_once_the_block_is_gone()
+ {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    service.jaypay.with(|ledger| {
+        ledger.accounts.insert(
+            merchant.clone(),
+            (ACCOUNT.0.to_owned(), ACCOUNT.1.to_owned()),
+        );
+        ledger
+            .ledger_refusing_with
+            .insert(merchant.clone(), "PAYOUTS_BLOCKED".to_owned());
+    });
+    let payment = service.paid(&merchant, 1000).await;
+
+    service.settle().await;
+    assert_eq!(reasons(&service).await, [(payment, "NOT_TRIED".to_owned())]);
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_refusing_with.clear());
+    service.settle().await;
+
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    assert_eq!(reasons(&service).await, []);
+}
+
+#[tokio::test]
 async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_oldest() {
     let service = Payment::start().await;
     let before = service.metrics().await;
