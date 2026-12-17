@@ -4256,3 +4256,10 @@ mod legacy_notices {
         assert!(!well_formed_digest(&"0g".repeat(32)));
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutGate {
+    Open,
+    Blocked,
+    NotRead,
+}

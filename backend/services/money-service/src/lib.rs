@@ -504,6 +504,7 @@ pub fn router(
             pool: money.store().pool().clone(),
             open: settings.holds_open,
         })))
+        .merge(web::payout_control_routes(money.store().pool().clone()))
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),

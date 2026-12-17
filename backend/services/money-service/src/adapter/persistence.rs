@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
+    adapter::payout_control,
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder, STEPS,
         TIMEOUT, WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
@@ -32,9 +33,9 @@ use crate::{
         DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
         LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger, MerchantLedgerPage,
         MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside,
-        OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
-        ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
+        OldTopUp, OpenedTopUp, PaymentRefund, PayoutGate, Posting, RegisteredAccount, Review,
+        ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
+        Wallet, WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -2411,6 +2412,16 @@ impl Books for PgConnection {
         debit_request_id: &str,
     ) -> Result<Vec<Entry>, StoreFailed> {
         refund_entries(self, debit_request_id, true).await
+    }
+
+    async fn payout_gate_until_the_commit(
+        &mut self,
+        merchant_id: &str,
+    ) -> Result<PayoutGate, StoreFailed> {
+        match payout_control::gate_until_the_commit(self, merchant_id).await {
+            Ok(gate) => Ok(gate),
+            Err(failure) => Err(failed(failure)),
+        }
     }
 
     async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {

@@ -19,11 +19,11 @@ use crate::domain::{
     KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
     MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
     MessageSetAside, NotPosted, NotRefundable, OldTopUp, OpenedTopUp, PaidTwice, Payee,
-    PaymentRefund, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
-    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, Scoped,
-    SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
-    WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
+    PaymentRefund, PayoutGate, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure,
+    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
+    ReviewAction, ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason,
+    Scoped, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange,
+    WalletEvent, WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -140,6 +140,8 @@ pub enum PayoutFailed {
     OffsetOverTheReceivable,
     MoneyHeld,
     NotRecorded,
+    PayoutsBlocked,
+    ControlNotRead,
     StoreFailed,
     NotPosted(NotPosted),
 }
@@ -679,6 +681,11 @@ pub trait Books: Send {
         &mut self,
         debit_request_id: &str,
     ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn payout_gate_until_the_commit(
+        &mut self,
+        merchant_id: &str,
+    ) -> impl Future<Output = Result<PayoutGate, StoreFailed>> + Send;
 
     fn receivable_of(
         &mut self,
@@ -1979,23 +1986,42 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             asked.offset,
             asked.fee,
         );
-        let mut work = self.store.begin().await?;
-        let books = work.books();
-        books.find_for_update(&asked.debit_request_id).await?;
         let payout = Entry::payout(
             &asked.payment_id,
             &asked.merchant_id,
             asked.amount,
             asked.offset,
         );
+        let mut work = self.store.begin().await?;
+        let books = work.books();
         if let Some(recorded) = books.find_entry(payout.key()).await? {
-            let otherwise = recorded_otherwise(
-                books
-                    .command(command.operation().scope(), command.business_id())
-                    .await?,
-                &command,
+            return self.recorded_payout(recorded_as(books, &recorded, &payout, &command).await?);
+        }
+        let gate = books
+            .payout_gate_until_the_commit(&asked.merchant_id)
+            .await?;
+        if gate == PayoutGate::NotRead {
+            warn!(
+                payment_id = asked.payment_id,
+                merchant_id = asked.merchant_id,
+                "The payout of payment {} is refused, because the control row of the payouts was not read",
+                asked.payment_id
             );
-            return self.recorded_payout(recorded == payout && !otherwise);
+            return Err(PayoutFailed::ControlNotRead);
+        }
+        books.find_for_update(&asked.debit_request_id).await?;
+        if let Some(recorded) = books.find_entry(payout.key()).await? {
+            return self.recorded_payout(recorded_as(books, &recorded, &payout, &command).await?);
+        }
+        if gate == PayoutGate::Blocked {
+            info!(
+                payment_id = asked.payment_id,
+                merchant_id = asked.merchant_id,
+                "The payout of payment {} is refused, because a block of the payouts of merchant {} or of every payout is open",
+                asked.payment_id,
+                asked.merchant_id
+            );
+            return Err(PayoutFailed::PayoutsBlocked);
         }
         let refunds = books
             .refunds_before_payout_of(&asked.debit_request_id)
@@ -2043,7 +2069,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         if !books.record(posting(&payout)?).await? {
             match books.find_entry(payout.key()).await? {
-                Some(recorded) => self.recorded_payout(recorded == payout)?,
+                Some(recorded) => {
+                    self.recorded_payout(recorded_as(books, &recorded, &payout, &command).await?)?
+                }
                 None => return Err(PayoutFailed::StoreFailed),
             }
         } else {
@@ -2651,6 +2679,21 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 
 const RECORDED: &str = "RECORDED";
 const CONFIRMED: &str = "CONFIRMED";
+
+async fn recorded_as<B: Books>(
+    books: &mut B,
+    recorded: &Entry,
+    asked: &Entry,
+    command: &Command,
+) -> Result<bool, StoreFailed> {
+    let otherwise = recorded_otherwise(
+        books
+            .command(command.operation().scope(), command.business_id())
+            .await?,
+        command,
+    );
+    Ok(recorded == asked && !otherwise)
+}
 
 fn recorded_otherwise(recorded: Option<Recorded>, command: &Command) -> bool {
     recorded.is_some_and(|recorded| command.is(&recorded) == Some(false))
