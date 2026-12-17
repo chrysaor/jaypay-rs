@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-17
+
 ### Added
 
 - Staff record an adjustment of the ledger in the admin console, under Adjustment in the Ledger: the incident, 2 to 20 lines that must add up to 0, and the reason and the evidence, and the console says when the adjustment waits for a second person. ([#583](https://github.com/chrysaor/jaypay-rs/issues/583))

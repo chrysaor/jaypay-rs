@@ -12,7 +12,7 @@
       "rule": "10027",
       "name": "Information Disclosure - Suspicious Comments",
       "risk": "Informational",
-      "sites": ["admin", "settlement", "shop"],
+      "sites": ["web", "admin", "settlement", "shop"],
       "reason": "The match is the word FROM in an error message of react-router inside the minified bundle, next to a link to github.com/ungap/url-search-params. It is code of a library, not a comment of ours, and names nothing of JayPay."
     },
     {
