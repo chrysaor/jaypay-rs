@@ -31,7 +31,7 @@ use jaypay_common::{
     metrics::Metrics,
     server::App,
 };
-use money_service::application::ReconciliationTiming;
+use money_service::application::{AskedReads, ReconciliationTiming};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::{
@@ -70,6 +70,11 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
     scheduled_budget: Duration::from_secs(5),
     on_demand_budget: Duration::from_secs(5),
     abandoned_after: Duration::from_secs(1),
+    asked: ASKED_AT_ONCE,
+};
+pub const ASKED_AT_ONCE: AskedReads = AskedReads {
+    spacing: Duration::ZERO,
+    ..money_service::ASKED_RECONCILIATIONS
 };
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {

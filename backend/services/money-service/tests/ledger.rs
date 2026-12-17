@@ -1120,7 +1120,9 @@ async fn the_reconciliation_answers_its_fields_in_one_order() {
     assert!(run_id.parse::<i64>().unwrap() > 0, "{response}");
     assert!(
         read.starts_with(r#""result":"NOT_APPLICABLE","readAt":""#)
-            && read.ends_with(r#"Z","findings":[]}"#),
+            && read.ends_with(
+                r#"Z","findings":[],"contract":2,"freshness":"SHARED","scope":"CLEAN","merchantOverflow":false,"merchantDifferenceCount":0,"merchantsDiffering":[],"merchantDifferences":[]}"#
+            ),
         "{response}"
     );
 }

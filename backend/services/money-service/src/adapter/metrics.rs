@@ -27,7 +27,7 @@ use crate::{
         notices::{NOTICES, WORKERS_OF_THE_NOTICES},
         persistence::legacy_top_up_work,
     },
-    application::TopUpDrain,
+    application::{Freshness, ReadRefused, TopUpDrain},
     domain::{Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState},
 };
 
@@ -463,6 +463,7 @@ struct Runs {
     fenced: u64,
     state: Option<RunsState>,
     found: Vec<(&'static str, String, i64)>,
+    asked: BTreeMap<(&'static str, &'static str), u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -527,6 +528,20 @@ impl ReconciliationMetrics {
         self.runs().fenced += 1;
     }
 
+    pub fn asked(&self, freshness: Freshness, refused: Option<ReadRefused>) {
+        let answer = match refused {
+            None => "served",
+            Some(ReadRefused::Overloaded(_)) => "busy",
+            Some(ReadRefused::TimedOut) => "timed_out",
+            Some(ReadRefused::Busy | ReadRefused::Failed) => "failed",
+        };
+        *self
+            .runs()
+            .asked
+            .entry((freshness.name(), answer))
+            .or_default() += 1;
+    }
+
     pub fn counted(&self, state: RunsState) {
         self.runs().state = Some(state);
     }
@@ -560,6 +575,16 @@ impl Collector for ReconciliationMetrics {
                 ("outcome", *outcome),
                 ("result", *result),
             ])?)?;
+        }
+        let mut asked = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_asked",
+            "Reconciliations of the ledger asked of this instance, by the freshness asked for and how they were answered",
+            None,
+            MetricType::Counter,
+        )?;
+        for ((freshness, answer), count) in &runs.asked {
+            ConstCounter::new(*count)
+                .encode(asked.encode_family(&[("freshness", *freshness), ("answer", *answer)])?)?;
         }
         ConstCounter::new(runs.fenced).encode(encoder.encode_descriptor(
             "jaypay_ledger_reconciliation_fenced",

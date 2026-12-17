@@ -89,6 +89,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "ledger_hold",
             "ledger_line",
             "ledger_reconciliation_finding",
+            "ledger_reconciliation_merchant_difference",
             "ledger_reconciliation_run",
             "ledger_reconciliation_total",
             "ledger_top_up_opened",

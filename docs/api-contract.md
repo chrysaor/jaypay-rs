@@ -1588,6 +1588,16 @@ Response body: `object`
 
 `GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. Every comparison but `difference` and the bank claims is made for each currency by itself, while `bank`, `wallets`, `walletBalances` and the other balances above add every currency together, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md), and a count never depends on how many rows are listed. `unbalancedEntries` counts the entries whose lines of one currency do not add up to 0, once for each such currency, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger in the currency of the wallet, or that have lines in another currency, and `mismatchedWallets` lists the first 50 of each currency by member id with `membershipId`, `currency`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, in the same currency, and `mismatchedReserved` lists the first 50 of each currency by member id with `membershipId`, `currency`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines or whose `reserved` differs from what their open holds still set aside, each by account type, owner and currency, and the accounts of any other type but the wallet that have an open hold, which reserve nothing, and `mismatchedAccountBalances` lists the first 50 of each currency by account type and owner with `accountType`, `accountOwner`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. Each answer is a reconciliation run that money-service keeps, see [flow-states.md](flow-states.md#reconciliation-of-the-ledger): `runId` names it, `readAt` is when the statement that took the snapshot of its read began, never later than that snapshot, and `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE`. `MISMATCH` means the read has a finding that gates: `difference`, `unbalancedEntries` or `mismatchedWalletCount` is not 0, the lines of a currency do not add up to 0, an entry has no line, or a line names an account type money-service does not know. A caller that moves money checks `result` and, for an answer from an earlier release without it, the three numbers. `NOT_APPLICABLE` means that the ledger holds no line and nothing that gates was found. `findings` lists what the read found as its run keeps it, with the fields of a finding of [`GET /ledger/reconciliation/runs`](#get-ledgerreconciliationruns), and is empty when nothing was found. Requests that arrive while one instance reads share its read and its run, and a request never gets the answer of a read that ended before it arrived, though it may get one that began up to 8 seconds before, so a caller that needs a read after a moment compares `readAt` with it. A read that does not end within 8 seconds answers 503 `LEDGER_RECONCILIATION_TIMED_OUT`, a read that finds every connection of the reconciliation in use 503 `LEDGER_RECONCILIATION_BUSY`, and a read that fails otherwise 500. An answer that is not 200 carries no numbers, so a caller never takes the zeros of a read that did not end for a ledger that reconciles. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
+`contract` is 2 from 0.21.0, [#686](https://github.com/chrysaor/jaypay-rs/issues/686), and says that the answer carries `freshness` and the scope of its run. `scope` says what a difference of the run stops, decision [0171](decisions/0171-a-reconciliation-of-the-ledger-names-the-scope-of-what-differs.md): `CLEAN` for `PASS` and `NOT_APPLICABLE`; `MERCHANT_ONLY` when every finding that gates is an `ACCOUNT_BALANCE_DIFFERS` of the payables of merchants and the run named each of them; and `GLOBAL` for every other `MISMATCH`, which includes any other finding that gates, a balance row of another account type or an owner that is not a merchant number, evidence whose counts do not add up, and more than 100 rows of merchants, where `merchantOverflow` is true. `merchantDifferenceCount` counts the rows of merchants that differ, by merchant and currency, and `merchantDifferences` lists them, at most 100, by currency and then merchant, with `merchantId`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`, the same numbers as `mismatchedAccountBalances`. `merchantsDiffering` names each merchant of those rows once. A run of `algorithmVersion` 2, read by an earlier release, has none of these fields. The run keeps its scope and its rows of merchants in the transaction that completes it, and a check of the database refuses a completed run of algorithm 3 without a scope, and a scope that disagrees with its `result`.
+
+`freshness` is `SHARED` for a request without the query parameter, which shares a read that is running as before, and `STRICT` for `?freshness=strict`, which waits for a read that starts after it arrived and shares only one that has not yet started, so its answer never comes from a snapshot taken before the request. A caller can send the header `x-jaypay-deadline-ms`, the milliseconds it waits for the answer, and money-service waits at most 15 seconds and that, less a second for the answer to travel. Reads asked for start at least 5 seconds apart, except for a request that sends neither `freshness` nor the header, as payment-service of 0.20.0 does, which shares the read that is running or starts one at once, as before. Any request while 64 callers wait, a request that would share a read that cannot end before its deadline, and a strict read whose spacing leaves no time for a read before its deadline answer 429 `RECONCILIATION_BUSY` with `Retry-After`, the whole seconds until it can be asked again, at least 1, at once instead of after waiting. A strict read that waits for a running read to end, and whose own read then does not start in time to end before its deadline, answers the same 429 when its deadline passes, and 503 `LEDGER_RECONCILIATION_TIMED_OUT` stays for a read that started in time and did not end. A query other than nothing or exactly `freshness=strict`, or a deadline that is not one whole number of at least 10000, the 8 seconds of a read, a second to start it and the second for the answer, answers 400 `INVALID_RECONCILIATION_REQUEST`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `freshness` | `one of strict` | no |
+
 Request body: none
 
 Response body: `object`
@@ -1602,6 +1612,7 @@ Response body: `object`
 | `bankTransferClearing.balance` | `int64` |
 | `bankTransferClearing.items` | `int64` |
 | `bankTransferClearing.oldestItemAgeSeconds` | `int64` |
+| `contract` | `int32` |
 | `difference` | `int64` |
 | `directTopUpClearing` | `object` |
 | `directTopUpClearing.balance` | `int64` |
@@ -1615,8 +1626,19 @@ Response body: `object`
 | `findings[].gating` | `boolean` |
 | `findings[].invariant` | `one of DIFFERENCE_NOT_ZERO, UNBALANCED_ENTRY, WALLET_DIFFERS, ACCOUNT_BALANCE_DIFFERS, RESERVED_DIFFERS, BANK_CLAIMS_DIFFER, JOURNAL_NOT_ZERO, EMPTY_ENTRY, UNKNOWN_ACCOUNT_TYPE` |
 | `findings[].sample` | `list of string` |
+| `freshness` | `one of SHARED, STRICT` |
+| `merchantDifferenceCount` | `int64` |
+| `merchantDifferences` | `list of object` |
+| `merchantDifferences[].booked` | `int64` |
+| `merchantDifferences[].currency` | `string` |
+| `merchantDifferences[].ledgerBalance` | `int64` |
+| `merchantDifferences[].merchantId` | `string` |
+| `merchantDifferences[].openHolds` | `int64` |
+| `merchantDifferences[].reserved` | `int64` |
+| `merchantOverflow` | `boolean` |
 | `merchantPayables` | `int64` |
 | `merchantReceivables` | `int64` |
+| `merchantsDiffering` | `list of string` |
 | `mismatchedAccountBalanceCount` | `int64` |
 | `mismatchedAccountBalances` | `list of object` |
 | `mismatchedAccountBalances[].accountOwner` | `string` |
@@ -1647,13 +1669,14 @@ Response body: `object`
 | `readAt` | `instant` |
 | `result` | `one of PASS, MISMATCH, NOT_APPLICABLE` |
 | `runId` | `int64` |
+| `scope` | `one of CLEAN, MERCHANT_ONLY, GLOBAL` |
 | `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
 ### GET `/ledger/reconciliation/runs`
 
-`GET /ledger/reconciliation/runs` lists the reconciliation runs of the ledger, newest first, scheduled and asked for, with the findings of each, and `GET /ledger/reconciliation/runs/{runId}` one of them, or 404 `RECONCILIATION_RUN_NOT_FOUND`. A run is `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and its `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE` when it completed, `INCOMPLETE` when it ended otherwise, and null while it runs. `slot` is the minute a scheduled run was claimed for, null for a run that was asked for. `snapshotXmin` is the oldest transaction id the read could not see, `failure` why a run did not complete. A finding names an invariant the read found broken in one currency, with `gating` true when it decides `MISMATCH`, `counted`, `amount` for a sum of money, and `sample`, up to 50 entry keys, member ids, accounts or account types, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). `JOURNAL_NOT_ZERO` is a currency whose lines do not add up to 0, with their sum in `amount`. `UNBALANCED_ENTRY` counts the entries whose lines of the currency do not add up to 0, `EMPTY_ENTRY` the entries without a line, and `UNKNOWN_ACCOUNT_TYPE` the lines of the currency on an account type money-service does not know, with the types in `sample`. `WALLET_DIFFERS`, `RESERVED_DIFFERS` and `ACCOUNT_BALANCE_DIFFERS` count for the currency what `mismatchedWalletCount`, `mismatchedReservedCount` and `mismatchedAccountBalanceCount` of `GET /ledger/reconciliation` count. `DIFFERENCE_NOT_ZERO`, the cross-check `difference` of the journal with the `wallet` table, and `BANK_CLAIMS_DIFFER` are sums over every currency, and `currency` is null for them and for `EMPTY_ENTRY`. Every invariant gates but `RESERVED_DIFFERS` and `BANK_CLAIMS_DIFFER`. `algorithmVersion` is 2 for a run that checks each currency, and a run with 1 was read before and has no currency in its findings.
+`GET /ledger/reconciliation/runs` lists the reconciliation runs of the ledger, newest first, scheduled and asked for, with the findings of each, and `GET /ledger/reconciliation/runs/{runId}` one of them, or 404 `RECONCILIATION_RUN_NOT_FOUND`. A run is `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and its `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE` when it completed, `INCOMPLETE` when it ended otherwise, and null while it runs. `slot` is the minute a scheduled run was claimed for, null for a run that was asked for. `snapshotXmin` is the oldest transaction id the read could not see, `failure` why a run did not complete. A finding names an invariant the read found broken in one currency, with `gating` true when it decides `MISMATCH`, `counted`, `amount` for a sum of money, and `sample`, up to 50 entry keys, member ids, accounts or account types, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). `JOURNAL_NOT_ZERO` is a currency whose lines do not add up to 0, with their sum in `amount`. `UNBALANCED_ENTRY` counts the entries whose lines of the currency do not add up to 0, `EMPTY_ENTRY` the entries without a line, and `UNKNOWN_ACCOUNT_TYPE` the lines of the currency on an account type money-service does not know, with the types in `sample`. `WALLET_DIFFERS`, `RESERVED_DIFFERS` and `ACCOUNT_BALANCE_DIFFERS` count for the currency what `mismatchedWalletCount`, `mismatchedReservedCount` and `mismatchedAccountBalanceCount` of `GET /ledger/reconciliation` count. `DIFFERENCE_NOT_ZERO`, the cross-check `difference` of the journal with the `wallet` table, and `BANK_CLAIMS_DIFFER` are sums over every currency, and `currency` is null for them and for `EMPTY_ENTRY`. Every invariant gates but `RESERVED_DIFFERS` and `BANK_CLAIMS_DIFFER`. `algorithmVersion` is 3 for a run that names its scope, as [`GET /ledger/reconciliation`](#get-ledgerreconciliation) says, 2 for a run that checks each currency without a scope, and a run with 1 was read before and has no currency in its findings.
 
 Query parameters:
 
@@ -1682,11 +1705,22 @@ Response body: `object`
 | `runs[].findings[].sample` | `list of string` |
 | `runs[].instance` | `string` |
 | `runs[].linesCounted` | `int64` |
+| `runs[].merchantDifferenceCount` | `int64` |
+| `runs[].merchantDifferences` | `list of object` |
+| `runs[].merchantDifferences[].booked` | `int64` |
+| `runs[].merchantDifferences[].currency` | `string` |
+| `runs[].merchantDifferences[].ledgerBalance` | `int64` |
+| `runs[].merchantDifferences[].merchantId` | `string` |
+| `runs[].merchantDifferences[].openHolds` | `int64` |
+| `runs[].merchantDifferences[].reserved` | `int64` |
+| `runs[].merchantOverflow` | `boolean` |
+| `runs[].merchantsDiffering` | `list of string` |
 | `runs[].outcome` | `one of RUNNING, COMPLETED, FAILED, TIMED_OUT, ABANDONED` |
 | `runs[].readAt` | `instant` |
 | `runs[].reason` | `one of SCHEDULED, ON_DEMAND` |
 | `runs[].result` | `one of PASS, MISMATCH, INCOMPLETE, NOT_APPLICABLE` |
 | `runs[].runId` | `int64` |
+| `runs[].scope` | `one of CLEAN, MERCHANT_ONLY, GLOBAL` |
 | `runs[].slot` | `instant` |
 | `runs[].snapshotXmin` | `int64` |
 | `runs[].startedAt` | `instant` |

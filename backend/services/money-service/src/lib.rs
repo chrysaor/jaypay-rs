@@ -115,7 +115,7 @@ use crate::{
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         web,
     },
-    application::{BankBalances, MoneyService, ReconciliationTiming},
+    application::{AskedReads, BankBalances, MoneyService, ReconciliationTiming},
     domain::{VerificationTiming, VerifyWhen},
 };
 
@@ -130,6 +130,13 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
     scheduled_budget: SCHEDULED_RECONCILIATION_BUDGET,
     on_demand_budget: ON_DEMAND_RECONCILIATION_BUDGET,
     abandoned_after: RECONCILIATION_ABANDONED_AFTER,
+    asked: ASKED_RECONCILIATIONS,
+};
+pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
+    spacing: Duration::from_secs(5),
+    callers: 64,
+    caller_deadline: Duration::from_secs(15),
+    headroom: Duration::from_secs(1),
 };
 pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
