@@ -29,7 +29,7 @@ Finish(i) ==
  /\ phase' = [phase EXCEPT ![i] = IF @ = "pass" THEN "cleanDone" ELSE "badDone"]
  /\ badRuns' = IF phase[i] = "dirty" THEN badRuns \cup {i} ELSE badRuns
  /\ high' = IF phase[i] = "dirty" /\ i > high THEN i ELSE high
- /\ epoch' = IF phase[i] = "dirty" /\ Rule # "Once" THEN epoch+1 ELSE epoch
+ /\ epoch' = IF phase[i] = "dirty" /\ (Rule # "Once" \/ badRuns = {}) THEN epoch+1 ELSE epoch
  /\ UNCHANGED <<seq,ledger,seen,genAt,proof,lifted,stale>>
 CanLift(i) ==
  CASE Rule = "Id" -> i > high
