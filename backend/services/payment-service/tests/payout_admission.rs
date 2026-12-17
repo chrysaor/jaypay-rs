@@ -1,12 +1,14 @@
 mod support;
 
+use std::time::{Duration, Instant};
+
 use payment_service::failpoints::{
     ACTION_AFTER_NOTE, ACTION_BEFORE_NOTE, ASK_BEFORE_NOTE, SETTLEMENT_BEFORE_ACCOUNT,
     SETTLEMENT_BEFORE_RECORD,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, error};
+use support::{Payment, error, test_policy};
 
 const ACCOUNT: (&str, &str) = ("jay-bank", "100-1");
 const STAFF: &str = "operator-1";
@@ -224,4 +226,103 @@ async fn a_stop_written_after_the_ledger_was_read_keeps_a_person_from_settling_a
         assert!(service.jaypay.asked_ids().is_empty(), "{point}");
         assert_eq!(service.status_of(payment).await, "PAID", "{point}");
     }
+}
+
+const FENCE: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('payout-stop-of-every-merchant', 0))";
+const LEDGER_OFF: &str = r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0,"result":"MISMATCH","runId":20}"#;
+
+async fn the_fence_is_held_for(service: &Payment, held: Duration) -> tokio::task::JoinHandle<()> {
+    let mut holder = service.database.pool().begin().await.unwrap();
+    sqlx::query(FENCE).execute(&mut *holder).await.unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(held).await;
+        holder.rollback().await.unwrap();
+    })
+}
+
+async fn lock_wait_of_the_pool(service: &Payment) -> Duration {
+    let shown: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(shown, "1s");
+    Duration::from_secs(1)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_and_a_payout_wait_for_the_fence_longer_than_the_lock_wait_of_the_pool() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let payment = service.paid(&merchant, 9700).await;
+    let longer = lock_wait_of_the_pool(&service).await + Duration::from_millis(500);
+    assert!(longer < test_policy().payout_fence_wait);
+
+    let held = the_fence_is_held_for(&service, longer).await;
+    let asked = Instant::now();
+    service.settle().await;
+    let waited = asked.elapsed();
+    held.await.unwrap();
+
+    assert!(waited >= longer, "{waited:?}");
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    let after_the_fence: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(after_the_fence, "1s");
+
+    let other = service.paid(&merchant, 4825).await;
+    service.jaypay.reconciliation_answers(200, LEDGER_OFF);
+    let held = the_fence_is_held_for(&service, longer).await;
+    let asked = Instant::now();
+    service.settle().await;
+    let waited = asked.elapsed();
+    held.await.unwrap();
+
+    assert!(waited >= longer, "{waited:?}");
+    assert_eq!(service.payout_stop().await["stopped"], true);
+    assert_eq!(service.payout_stop().await["runId"], 20);
+    assert_eq!(service.status_of(other).await, "PAID");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_cannot_store_its_stop_tries_again_and_pays_nothing_out_when_it_never_can() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let payment = service.paid(&merchant, 9700).await;
+    service.jaypay.reconciliation_answers(200, LEDGER_OFF);
+    let wait = test_policy().payout_fence_wait;
+
+    let held = the_fence_is_held_for(&service, wait + Duration::from_millis(700)).await;
+    service.settle().await;
+    held.await.unwrap();
+
+    assert_eq!(service.payout_stop().await["stopped"], true);
+    assert!(service.jaypay.recorded().is_empty());
+    let (lifted, answer) = {
+        service
+            .jaypay
+            .strict_reconciliation_answers(200, &support::jaypay::reconciled(21, "STRICT"));
+        service
+            .lift(
+                Some(MANAGER),
+                r#"{"reasonCode":"OTHER","reason":"looked at"}"#,
+            )
+            .await
+    };
+    assert_eq!(lifted, StatusCode::OK, "{answer}");
+
+    let held = the_fence_is_held_for(&service, wait * 3 + Duration::from_secs(1)).await;
+    let run = service.payments.settle_paid_payments().await;
+    held.await.unwrap();
+
+    assert!(run.is_err());
+    assert_eq!(service.payout_stop().await["stopped"], false);
+    assert!(service.jaypay.recorded().is_empty());
+    assert!(service.jaypay.asked_ids().is_empty());
+    assert_eq!(service.status_of(payment).await, "PAID");
+
+    service.settle().await;
+    assert_eq!(service.payout_stop().await["stopped"], true);
 }

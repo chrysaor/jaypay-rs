@@ -51,10 +51,16 @@ const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
 const VOIDED: i64 = 4;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrictRead {
+    pub deadline: Duration,
+    pub timeout: Duration,
+}
+
 pub struct MoneyService {
     client: HttpClient,
     base: Url,
-    strict_read_within: Duration,
+    strict_read: StrictRead,
     unread: LedgerGateUnread,
 }
 
@@ -388,13 +394,13 @@ impl MoneyService {
     pub fn new(
         client: HttpClient,
         base: Url,
-        strict_read_within: Duration,
+        strict_read: StrictRead,
         unread: LedgerGateUnread,
     ) -> Self {
         Self {
             client,
             base,
-            strict_read_within,
+            strict_read,
             unread,
         }
     }
@@ -676,7 +682,7 @@ impl Wallet for MoneyService {
     }
 
     async fn reconcile(&self, freshness: Freshness) -> LedgerRead {
-        let within = self.strict_read_within;
+        let strict = self.strict_read;
         let answered = self
             .client
             .exchange(
@@ -688,8 +694,8 @@ impl Wallet for MoneyService {
                     Freshness::Shared => builder,
                     Freshness::Strict => builder
                         .query(&STRICT)
-                        .header(DEADLINE_HEADER, within.as_millis().to_string())
-                        .timeout(within),
+                        .header(DEADLINE_HEADER, strict.deadline.as_millis().to_string())
+                        .timeout(strict.timeout),
                 },
             )
             .await;

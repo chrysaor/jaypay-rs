@@ -770,6 +770,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
         UnpaidGauges::new(&metrics),
         MerchantReconciliationGauges::new(&metrics),
+        payment_service::PAYOUT_FENCE_WAIT,
     );
     let a_day = Duration::from_secs(86_400);
 

@@ -22,7 +22,7 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
+    AMOUNT_MAX, LiftPolicy, Neighbours, PaymentApprovals, Payments, Policy,
     adapter::{encryption::Aes, persistence::migrations, reports::ReadModel},
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
@@ -64,7 +64,12 @@ pub fn test_policy() -> Policy {
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
-        strict_ledger_read_within: Duration::from_secs(3),
+        lift: LiftPolicy {
+            read_deadline: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(3),
+            proof_holds_for: Duration::from_secs(5),
+        },
+        payout_fence_wait: Duration::from_secs(2),
     }
 }
 

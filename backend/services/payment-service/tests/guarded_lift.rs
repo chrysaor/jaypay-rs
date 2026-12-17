@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use payment_service::{Policy, failpoints::LIFT_AFTER_PROOF};
+use payment_service::{LiftPolicy, Policy, failpoints::LIFT_AFTER_PROOF};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{
@@ -52,11 +52,24 @@ async fn unread(service: &Payment, reason: &str) -> bool {
 }
 
 #[test]
-fn a_strict_read_of_the_ledger_is_asked_within_fifteen_seconds() {
+fn a_strict_read_is_asked_with_twelve_seconds_waited_for_thirteen_and_its_proof_holds_for_fifteen()
+{
+    let lift = Policy::default().lift;
+
     assert_eq!(
-        Policy::default().strict_ledger_read_within,
-        Duration::from_secs(15)
+        lift,
+        LiftPolicy {
+            read_deadline: Duration::from_secs(12),
+            read_timeout: Duration::from_secs(13),
+            proof_holds_for: Duration::from_secs(15),
+        }
     );
+    assert!(lift.read_deadline >= Duration::from_secs(10));
+    assert!(lift.read_timeout >= lift.read_deadline + Duration::from_secs(1));
+    assert!(lift.proof_holds_for >= lift.read_timeout + Duration::from_secs(2));
+    let of_tests = test_policy().lift;
+    assert!(of_tests.read_deadline < of_tests.read_timeout);
+    assert!(of_tests.read_timeout < of_tests.proof_holds_for);
 }
 
 #[tokio::test]
@@ -82,10 +95,7 @@ async fn a_strict_clean_read_lifts_a_ledger_stop_and_the_stop_keeps_its_run_and_
     assert_eq!(
         service.jaypay.strict_reads(),
         [Some(
-            test_policy()
-                .strict_ledger_read_within
-                .as_millis()
-                .to_string()
+            test_policy().lift.read_deadline.as_millis().to_string()
         )]
     );
     let id = stop["stopId"].as_i64().unwrap();
@@ -199,7 +209,7 @@ async fn no_answer_but_a_strict_clean_one_lifts_a_ledger_stop() {
 async fn a_strict_read_that_answers_after_its_deadline_lifts_nothing() {
     let (service, _) = stopped_by_the_ledger(LEDGER_OFF).await;
     let in_force = stops(&service).await;
-    let late = test_policy().strict_ledger_read_within + Duration::from_secs(1);
+    let late = test_policy().lift.read_timeout + Duration::from_secs(1);
     service
         .jaypay
         .with(|ledger| ledger.reconciliation_delay = late);
@@ -275,6 +285,9 @@ async fn a_stop_by_staff_is_lifted_without_a_read_of_the_ledger() {
 async fn a_lift_whose_stop_was_lifted_and_replaced_while_it_waited_for_its_proof_lifts_nothing() {
     let (service, _) = stopped_by_the_ledger(&differing(31, "SHARED", "GLOBAL", &[])).await;
     let first = service.payout_stop().await["stopId"].as_i64().unwrap();
+    service
+        .jaypay
+        .strict_reconciliation_answers(200, &reconciled(77, "STRICT"));
     let pool = service.database.pool().clone();
     let runtime = tokio::runtime::Handle::current();
     let failpoints = service.payments.failpoints();
@@ -319,4 +332,73 @@ async fn a_lift_whose_stop_was_lifted_and_replaced_while_it_waited_for_its_proof
         service.payouts_stopped_gauge().await,
         "jaypay_settlement_payouts_stopped 1"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_whose_proof_is_older_than_its_time_when_it_is_written_lifts_nothing() {
+    let (service, _) = stopped_by_the_ledger(&differing(31, "SHARED", "GLOBAL", &[])).await;
+    let in_force = stops(&service).await;
+    service
+        .jaypay
+        .strict_reconciliation_answers(200, &reconciled(77, "STRICT"));
+    let failpoints = service.payments.failpoints();
+    let too_long = test_policy().lift.proof_holds_for + Duration::from_millis(200);
+    fail_parallel::cfg(
+        failpoints.clone(),
+        LIFT_AFTER_PROOF,
+        &format!("sleep({})", too_long.as_millis()),
+    )
+    .unwrap();
+
+    let (refused, answer) = service.lift(Some(MANAGER), LIFT).await;
+    fail_parallel::remove(failpoints, LIFT_AFTER_PROOF);
+
+    assert_eq!(refused, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(error(&answer), "LEDGER_NOT_READ");
+    assert_eq!(stops(&service).await, in_force);
+    assert_eq!(service.jaypay.strict_reads().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_whose_read_started_before_a_mismatch_another_run_noted_on_the_stop_lifts_nothing() {
+    let (service, _) = stopped_by_the_ledger(&differing(31, "SHARED", "GLOBAL", &[])).await;
+    service
+        .jaypay
+        .strict_reconciliation_answers(200, &reconciled(77, "STRICT"));
+    let pool = service.database.pool().clone();
+    let runtime = tokio::runtime::Handle::current();
+    let failpoints = service.payments.failpoints();
+    fail_parallel::cfg_callback(failpoints.clone(), LIFT_AFTER_PROOF, move || {
+        tokio::task::block_in_place(|| {
+            runtime.block_on(async {
+                sqlx::query("UPDATE payout_stop SET latest_run_id = 78 WHERE lifted_at IS NULL")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+        });
+    })
+    .unwrap();
+
+    let (refused, answer) = service.lift(Some(MANAGER), LIFT).await;
+    fail_parallel::remove(failpoints, LIFT_AFTER_PROOF);
+
+    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(error(&answer), "LEDGER_NOT_RECONCILED");
+    assert_eq!(answer["runId"], 78);
+    assert_eq!(service.payout_stop().await["stopped"], true);
+
+    service
+        .jaypay
+        .strict_reconciliation_answers(200, &reconciled(78, "STRICT"));
+    let (same_run, answer) = service.lift(Some(MANAGER), LIFT).await;
+    service
+        .jaypay
+        .strict_reconciliation_answers(200, &reconciled(79, "STRICT"));
+    let (status, lifted) = service.lift(Some(MANAGER), LIFT).await;
+
+    assert_eq!(same_run, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(error(&answer), "LEDGER_NOT_READ");
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["liftRunId"], 79);
 }

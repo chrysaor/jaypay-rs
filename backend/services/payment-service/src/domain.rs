@@ -2043,9 +2043,14 @@ pub struct PayoutStop {
     pub merchant: Option<MembershipId>,
     pub stopped_by: Option<StoppedBy>,
     pub run_id: Option<i64>,
+    pub latest_run_id: Option<i64>,
 }
 
 impl PayoutStop {
+    pub fn newest_mismatch_run(&self) -> Option<i64> {
+        self.run_id.max(self.latest_run_id)
+    }
+
     pub fn active(&self) -> bool {
         self.lift.is_none()
     }
@@ -2174,7 +2179,11 @@ impl LiftProof {
         holds_for: Duration,
     ) -> Result<Self, LiftWithoutProof> {
         match read {
-            LedgerRead::Clean(CleanRead::Strict { run_id }) if stop.run_id != Some(*run_id) => {
+            LedgerRead::Clean(CleanRead::Strict { run_id })
+                if stop
+                    .newest_mismatch_run()
+                    .is_none_or(|mismatch| mismatch < *run_id) =>
+            {
                 Ok(Self {
                     run_id: *run_id,
                     asked_at,
@@ -3153,6 +3162,7 @@ mod tests {
             merchant: None,
             stopped_by: None,
             run_id,
+            latest_run_id: None,
         }
     }
 
@@ -3205,7 +3215,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_strict_clean_read_of_another_run_than_the_stop_is_proof_for_a_lift() {
+    fn only_a_strict_clean_read_of_a_run_after_every_mismatch_of_the_stop_is_proof_for_a_lift() {
         let asked_at = Instant::now();
         let holds_for = Duration::from_secs(15);
         let proof = |stop: &PayoutStop, read: LedgerRead| {
@@ -3216,7 +3226,25 @@ mod tests {
         assert_eq!(proof(&ledger_stop(Some(11)), strict.clone()), Ok(12));
         assert_eq!(proof(&ledger_stop(None), strict.clone()), Ok(12));
         assert_eq!(
-            proof(&ledger_stop(Some(12)), strict),
+            proof(&ledger_stop(Some(12)), strict.clone()),
+            Err(LiftWithoutProof::NotRead)
+        );
+        assert_eq!(
+            proof(&ledger_stop(Some(13)), strict.clone()),
+            Err(LiftWithoutProof::NotRead)
+        );
+        let seen_again = |latest_run_id| PayoutStop {
+            latest_run_id: Some(latest_run_id),
+            ..ledger_stop(Some(5))
+        };
+        assert_eq!(seen_again(11).newest_mismatch_run(), Some(11));
+        assert_eq!(proof(&seen_again(11), strict.clone()), Ok(12));
+        assert_eq!(
+            proof(&seen_again(12), strict.clone()),
+            Err(LiftWithoutProof::NotRead)
+        );
+        assert_eq!(
+            proof(&seen_again(40), strict),
             Err(LiftWithoutProof::NotRead)
         );
         assert_eq!(

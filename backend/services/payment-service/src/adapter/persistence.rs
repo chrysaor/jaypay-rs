@@ -257,7 +257,7 @@ macro_rules! select_refunds_where {
 macro_rules! stop_columns {
     () => {
         "stop_id, reason, stopped_at, lifted_by, lift_reason, lifted_at, cause, merchant_id::text AS merchant_id, \
-         stopped_by, reason_code, reference, lift_reason_code, lift_reference, run_id, lift_run_id"
+         stopped_by, reason_code, reference, lift_reason_code, lift_reference, run_id, lift_run_id, latest_run_id"
     };
 }
 
@@ -344,6 +344,7 @@ pub struct PgStore {
     payouts_stopped: Gauge,
     unpaid: UnpaidGauges,
     reconciliation: MerchantReconciliationGauges,
+    payout_fence_wait: Duration,
 }
 
 impl PgStore {
@@ -352,13 +353,48 @@ impl PgStore {
         payouts_stopped: Gauge,
         unpaid: UnpaidGauges,
         reconciliation: MerchantReconciliationGauges,
+        payout_fence_wait: Duration,
     ) -> Self {
         Self {
             database,
             payouts_stopped,
             unpaid,
             reconciliation,
+            payout_fence_wait,
         }
+    }
+
+    async fn every_payout_stopped(
+        &self,
+        transaction: &mut sqlx::PgConnection,
+        fence: PayoutFence,
+    ) -> Result<bool, StoreFailed> {
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(format!("{}ms", self.payout_fence_wait.as_millis()))
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        sqlx::query(match fence {
+            PayoutFence::Shared => {
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended('payout-stop-of-every-merchant', 0))"
+            }
+            PayoutFence::Exclusive => {
+                "SELECT pg_advisory_xact_lock(hashtextextended('payout-stop-of-every-merchant', 0))"
+            }
+        })
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM payout_stop WHERE merchant_id IS NULL AND lifted_at IS NULL)",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)
     }
 
     async fn unpaid_rows(
@@ -533,29 +569,6 @@ impl PgStore {
 enum PayoutFence {
     Shared,
     Exclusive,
-}
-
-async fn every_payout_stopped(
-    transaction: &mut sqlx::PgConnection,
-    fence: PayoutFence,
-) -> Result<bool, StoreFailed> {
-    sqlx::query(match fence {
-        PayoutFence::Shared => {
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended('payout-stop-of-every-merchant', 0))"
-        }
-        PayoutFence::Exclusive => {
-            "SELECT pg_advisory_xact_lock(hashtextextended('payout-stop-of-every-merchant', 0))"
-        }
-    })
-    .execute(&mut *transaction)
-    .await
-    .map_err(failed)?;
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM payout_stop WHERE merchant_id IS NULL AND lifted_at IS NULL)",
-    )
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(failed)
 }
 
 type SqlQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
@@ -1065,6 +1078,7 @@ fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
         merchant,
         stopped_by,
         run_id: row.try_get("run_id").map_err(failed)?,
+        latest_run_id: row.try_get("latest_run_id").map_err(failed)?,
     })
 }
 
@@ -2330,9 +2344,6 @@ impl Payouts for PgStore {
         reason: &Reason,
     ) -> Result<Admission<(PayoutAttempt, Payment)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if every_payout_stopped(&mut transaction, PayoutFence::Shared).await? {
-            return Ok(Admission::PayoutsStopped);
-        }
         let Some(waiting) = sqlx::query(concat!(
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
              payout.bank_account_number, payout.payout_status \
@@ -2359,6 +2370,12 @@ impl Payouts for PgStore {
         else {
             return Ok(Admission::NotAdmitted);
         };
+        if self
+            .every_payout_stopped(&mut transaction, PayoutFence::Shared)
+            .await?
+        {
+            return Ok(Admission::PayoutsStopped);
+        }
         insert_action(
             &mut transaction,
             payment_id,
@@ -2379,9 +2396,6 @@ impl Payouts for PgStore {
         reason: &Reason,
     ) -> Result<Admission<(i64, PayoutAttempt, Payment)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if every_payout_stopped(&mut transaction, PayoutFence::Shared).await? {
-            return Ok(Admission::PayoutsStopped);
-        }
         let Some(refused) = sqlx::query(concat!(
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
              payout.bank_account_number, payout.payout_status, payout.merchant_id, payout.amount \
@@ -2409,6 +2423,12 @@ impl Payouts for PgStore {
             attempt: previous.attempt + 1,
             ..previous
         };
+        if self
+            .every_payout_stopped(&mut transaction, PayoutFence::Shared)
+            .await?
+        {
+            return Ok(Admission::PayoutsStopped);
+        }
         let Some(new_payout) = sqlx::query_scalar::<_, i64>(
             "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, public_id) \
              VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now(), $6) \
@@ -2657,9 +2677,6 @@ impl Payouts for PgStore {
             .map(SettlementHold::as_str)
             .collect();
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if every_payout_stopped(&mut transaction, PayoutFence::Shared).await? {
-            return Ok(Admission::PayoutsStopped);
-        }
         let Some(held) = sqlx::query_scalar::<_, String>(concat!(
             "SELECT settlement_hold FROM payment \
              WHERE payment_id = $1 AND payment_status = 'PAID' AND settlement_hold = ANY($2) \
@@ -2678,6 +2695,12 @@ impl Payouts for PgStore {
         else {
             return Ok(Admission::NotAdmitted);
         };
+        if self
+            .every_payout_stopped(&mut transaction, PayoutFence::Shared)
+            .await?
+        {
+            return Ok(Admission::PayoutsStopped);
+        }
         insert_action(
             &mut transaction,
             payment_id,
@@ -3769,9 +3792,6 @@ impl Refunds for PgStore {
 
     async fn start_payout(&self, payment_id: i64) -> Result<Admission<Payment>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if every_payout_stopped(&mut transaction, PayoutFence::Shared).await? {
-            return Ok(Admission::PayoutsStopped);
-        }
         let Some(row) = sqlx::query(concat!(
             select_where!("payment_id = $1 AND payment_status = 'PAID'"),
             " FOR UPDATE"
@@ -3785,6 +3805,12 @@ impl Refunds for PgStore {
         };
         let mut paid = payment(&row)?;
         if paid.payout.is_some() {
+            if self
+                .every_payout_stopped(&mut transaction, PayoutFence::Shared)
+                .await?
+            {
+                return Ok(Admission::PayoutsStopped);
+            }
             transaction.commit().await.map_err(failed)?;
             return Ok(Admission::Admitted(paid));
         }
@@ -3833,6 +3859,13 @@ impl Refunds for PgStore {
         if negative {
             transaction.commit().await.map_err(failed)?;
             return Ok(Admission::NotAdmitted);
+        }
+        if self
+            .every_payout_stopped(&mut transaction, PayoutFence::Shared)
+            .await?
+        {
+            transaction.commit().await.map_err(failed)?;
+            return Ok(Admission::PayoutsStopped);
         }
         let started = StartedPayout::of(paid.payout_due(), receivable);
         sqlx::query(
@@ -3921,7 +3954,20 @@ impl PayoutStops for PgStore {
 
     async fn stop(&self, reason: &str, run_id: Option<i64>) -> Result<(), StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if !every_payout_stopped(&mut transaction, PayoutFence::Exclusive).await? {
+        if self
+            .every_payout_stopped(&mut transaction, PayoutFence::Exclusive)
+            .await?
+        {
+            sqlx::query(
+                "UPDATE payout_stop SET latest_run_id = $1 \
+                 WHERE merchant_id IS NULL AND lifted_at IS NULL AND cause = 'LEDGER_DOES_NOT_RECONCILE' \
+                   AND coalesce(latest_run_id, run_id, 0) < $1",
+            )
+            .bind(run_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        } else {
             sqlx::query(
                 "INSERT INTO payout_stop (reason, stopped_at, run_id) VALUES ($1, now(), $2) \
                  ON CONFLICT DO NOTHING",
@@ -3944,7 +3990,8 @@ impl PayoutStops for PgStore {
     ) -> Result<Option<PayoutStop>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         if merchant.is_none() {
-            every_payout_stopped(&mut transaction, PayoutFence::Exclusive).await?;
+            self.every_payout_stopped(&mut transaction, PayoutFence::Exclusive)
+                .await?;
         }
         let stopped = sqlx::query(concat!(
             "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
@@ -3977,7 +4024,8 @@ impl PayoutStops for PgStore {
     ) -> Result<Lifted, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         if stop.merchant.is_none() {
-            every_payout_stopped(&mut transaction, PayoutFence::Exclusive).await?;
+            self.every_payout_stopped(&mut transaction, PayoutFence::Exclusive)
+                .await?;
         }
         if proof.is_some_and(|proof| !proof.holds(Instant::now())) {
             return Ok(Lifted::ProofExpired);
@@ -3987,6 +4035,7 @@ impl PayoutStops for PgStore {
              lift_reason_code = $3, lift_reference = $4, lift_run_id = $5 \
              WHERE stop_id = $6 AND cause = $7 AND merchant_id IS NOT DISTINCT FROM $8::bigint \
                AND lifted_at IS NULL \
+               AND ($5::bigint IS NULL OR $5 > greatest(coalesce(run_id, 0), coalesce(latest_run_id, 0))) \
              RETURNING ",
             stop_columns!()
         ))
@@ -4004,10 +4053,21 @@ impl PayoutStops for PgStore {
         .as_ref()
         .map(payout_stop)
         .transpose()?;
-        transaction.commit().await.map_err(failed)?;
         let Some(lifted) = lifted else {
-            return Ok(Lifted::NotInForce);
+            let outrun: Option<i64> = sqlx::query_scalar(
+                "SELECT greatest(coalesce(run_id, 0), coalesce(latest_run_id, 0)) FROM payout_stop \
+                 WHERE stop_id = $1 AND lifted_at IS NULL",
+            )
+            .bind(stop.id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?;
+            return Ok(match (outrun, proof) {
+                (Some(run_id), Some(proof)) if run_id >= proof.run_id => Lifted::Outrun { run_id },
+                _ => Lifted::NotInForce,
+            });
         };
+        transaction.commit().await.map_err(failed)?;
         if lifted.merchant.is_none() {
             self.payouts_stopped.set(0);
         }

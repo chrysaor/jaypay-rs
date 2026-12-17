@@ -1,11 +1,25 @@
 ALTER TABLE payout_stop ADD COLUMN run_id bigint;
 ALTER TABLE payout_stop ADD COLUMN lift_run_id bigint;
+ALTER TABLE payout_stop ADD COLUMN latest_run_id bigint;
 
 ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_run_id_positive
     CHECK (run_id IS NULL OR run_id > 0);
 
 ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_lift_run_id_positive
     CHECK (lift_run_id IS NULL OR lift_run_id > 0);
+
+ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_latest_run_id_after_run_id
+    CHECK (latest_run_id IS NULL OR (latest_run_id > 0 AND (run_id IS NULL OR latest_run_id > run_id)));
+
+ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_latest_run_id_of_the_ledger
+    CHECK (latest_run_id IS NULL OR cause = 'LEDGER_DOES_NOT_RECONCILE');
+
+ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_lift_run_id_after_every_mismatch
+    CHECK (
+        lift_run_id IS NULL
+        OR ((run_id IS NULL OR lift_run_id > run_id)
+            AND (latest_run_id IS NULL OR lift_run_id > latest_run_id))
+    );
 
 ALTER TABLE payout_stop ADD CONSTRAINT payout_stop_in_force_has_no_lift_run
     CHECK (lifted_at IS NOT NULL OR lift_run_id IS NULL);
@@ -32,7 +46,9 @@ BEGIN
         OR NEW.reason_code IS DISTINCT FROM OLD.reason_code
         OR NEW.reference IS DISTINCT FROM OLD.reference
         OR NEW.run_id IS DISTINCT FROM OLD.run_id
-        OR (NEW.lift_run_id IS DISTINCT FROM OLD.lift_run_id AND NEW.lifted_at IS NULL) THEN
+        OR (NEW.lift_run_id IS DISTINCT FROM OLD.lift_run_id AND NEW.lifted_at IS NULL)
+        OR (NEW.latest_run_id IS DISTINCT FROM OLD.latest_run_id
+            AND (NEW.latest_run_id IS NULL OR NEW.latest_run_id <= coalesce(OLD.latest_run_id, 0))) THEN
         RAISE EXCEPTION 'A row of payout_stop only gets its lift, once';
     END IF;
     RETURN NEW;

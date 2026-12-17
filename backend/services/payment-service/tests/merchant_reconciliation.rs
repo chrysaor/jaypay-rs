@@ -636,6 +636,7 @@ async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_ru
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        payment_service::PAYOUT_FENCE_WAIT,
     );
     let older = store.payment_books(3).await.unwrap();
     merchants

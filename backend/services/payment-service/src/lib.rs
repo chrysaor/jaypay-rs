@@ -217,7 +217,7 @@ use crate::{
             LedgerGateUnread, MerchantReconciliationGauges, PublicIdGauges, SettlementRuns,
             UnpaidGauges,
         },
-        money::MoneyService,
+        money::{MoneyService, StrictRead},
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
         },
@@ -250,7 +250,10 @@ pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
 pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
-pub const STRICT_LEDGER_READ_WITHIN: Duration = Duration::from_secs(15);
+pub const STRICT_LEDGER_READ_DEADLINE: Duration = Duration::from_secs(12);
+pub const STRICT_LEDGER_READ_TIMEOUT: Duration = Duration::from_secs(13);
+pub const LIFT_PROOF_HOLDS_FOR: Duration = Duration::from_secs(15);
+pub const PAYOUT_FENCE_WAIT: Duration = Duration::from_secs(8);
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
@@ -341,7 +344,25 @@ pub struct Policy {
     pub request_timeout: Duration,
     pub webhook: WebhookPolicy,
     pub merchant_reconcile_every: ReconcileEvery,
-    pub strict_ledger_read_within: Duration,
+    pub lift: LiftPolicy,
+    pub payout_fence_wait: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiftPolicy {
+    pub read_deadline: Duration,
+    pub read_timeout: Duration,
+    pub proof_holds_for: Duration,
+}
+
+impl Default for LiftPolicy {
+    fn default() -> Self {
+        Self {
+            read_deadline: STRICT_LEDGER_READ_DEADLINE,
+            read_timeout: STRICT_LEDGER_READ_TIMEOUT,
+            proof_holds_for: LIFT_PROOF_HOLDS_FOR,
+        }
+    }
 }
 
 impl Default for Policy {
@@ -356,7 +377,8 @@ impl Default for Policy {
             webhook: WebhookPolicy::default(),
             merchant_reconcile_every: ReconcileEvery::of_seconds(MERCHANT_RECONCILE_EVERY_SECONDS)
                 .expect("an hour is a schedule of the reconciliation of each merchant"),
-            strict_ledger_read_within: STRICT_LEDGER_READ_WITHIN,
+            lift: LiftPolicy::default(),
+            payout_fence_wait: PAYOUT_FENCE_WAIT,
         }
     }
 }
@@ -570,12 +592,21 @@ pub fn payments(
     let ledger_gate_unread = LedgerGateUnread::new(&metrics);
     let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(database, payouts_stopped, unpaid, reconciliation),
+        PgStore::new(
+            database,
+            payouts_stopped,
+            unpaid,
+            reconciliation,
+            policy.payout_fence_wait,
+        ),
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(
             client.clone(),
             neighbours.money,
-            policy.strict_ledger_read_within,
+            StrictRead {
+                deadline: policy.lift.read_deadline,
+                timeout: policy.lift.read_timeout,
+            },
             ledger_gate_unread,
         ),
         BankingService::new(client, neighbours.banking),
@@ -586,7 +617,7 @@ pub fn payments(
             fee_rate: policy.fee_rate,
             sweep: policy.sweep,
             reconcile_every: policy.merchant_reconcile_every,
-            lift_proof_holds_for: policy.strict_ledger_read_within,
+            lift_proof_holds_for: policy.lift.proof_holds_for,
         },
     )
     .with_webhook_policy(policy.webhook)

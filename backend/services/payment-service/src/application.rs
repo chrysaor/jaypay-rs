@@ -36,6 +36,7 @@ use crate::domain::{
 pub const HISTORY_SIZE: i64 = 50;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
+const STOP_IS_STORED_IN_TRIES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -264,6 +265,7 @@ pub enum Lifted {
     Lifted(Box<PayoutStop>),
     NotInForce,
     ProofExpired,
+    Outrun { run_id: i64 },
 }
 
 impl From<StoreFailed> for LiftRefused {
@@ -1868,7 +1870,18 @@ where
             "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
         );
         failpoint!(self, SETTLEMENT_BEFORE_STOP);
-        self.store.stop(&reason, found.run_id).await?;
+        let mut stored = self.store.stop(&reason, found.run_id).await;
+        for _ in 1..STOP_IS_STORED_IN_TRIES {
+            if stored.is_ok() {
+                break;
+            }
+            warn!(
+                run_id = found.run_id,
+                "The payout stop was not stored, so it is stored again before anything is paid out"
+            );
+            stored = self.store.stop(&reason, found.run_id).await;
+        }
+        stored?;
         failpoint!(self, SETTLEMENT_AFTER_STOP);
         Ok(Some(false))
     }
@@ -3259,6 +3272,18 @@ where
                     stop.id
                 );
                 return Err(LiftRefused::NotStopped);
+            }
+            Lifted::Outrun { run_id } => {
+                warn!(
+                    stop_id = stop.id,
+                    run_id,
+                    "The payout stop {} stays in force, because the run {} found the ledger off after the read for its lift started",
+                    stop.id,
+                    run_id
+                );
+                return Err(LiftRefused::LedgerNotReconciled {
+                    run_id: Some(run_id),
+                });
             }
             Lifted::ProofExpired => {
                 warn!(

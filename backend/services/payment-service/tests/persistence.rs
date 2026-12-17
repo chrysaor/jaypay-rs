@@ -11,7 +11,8 @@ use payment_service::{
     application::{Lifted, Payments, PayoutStops, Payouts, StoreFailed},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, LiftProof, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutStatus, Price, Reason, ReasonCode, RequestId,
+        PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, Price, Reason, ReasonCode,
+        RequestId,
     },
 };
 use sqlx::Error;
@@ -30,6 +31,7 @@ async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
             gauge.clone(),
             UnpaidGauges::default(),
             MerchantReconciliationGauges::default(),
+            payment_service::PAYOUT_FENCE_WAIT,
         ),
         gauge,
     )
@@ -493,11 +495,51 @@ async fn keeps_one_stop_in_force_and_lifts_only_the_stop_it_is_given_once_with_i
     let first = store.in_force(None).await.unwrap().unwrap();
     assert_eq!(store.latest().await.unwrap(), Some(first.clone()));
     assert!(first.active());
-    assert_eq!((first.reason.as_str(), first.run_id), ("first", Some(11)));
+    assert_eq!(
+        (first.reason.as_str(), first.run_id, first.latest_run_id),
+        ("first", Some(11), Some(12))
+    );
+    store
+        .stop("an older run that answered late", Some(10))
+        .await
+        .unwrap();
+    store.stop("no run named", None).await.unwrap();
+    assert_eq!(store.in_force(None).await.unwrap(), Some(first.clone()));
+    for outrun in [11, 12] {
+        assert_eq!(
+            store
+                .lift(
+                    &first,
+                    &lifted_by_jay("too old"),
+                    Some(&proof_of_run(outrun))
+                )
+                .await,
+            Ok(Lifted::Outrun { run_id: 12 })
+        );
+    }
+    let read_before = PayoutStop {
+        latest_run_id: None,
+        ..first.clone()
+    };
+    store
+        .stop("seen again while the lift read", Some(40))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .lift(
+                &read_before,
+                &lifted_by_jay("too old"),
+                Some(&proof_of_run(39))
+            )
+            .await,
+        Ok(Lifted::Outrun { run_id: 40 })
+    );
+    assert_eq!(gauge.get(), 1);
 
     let too_old = LiftProof {
         holds_for: Duration::ZERO,
-        ..proof_of_run(13)
+        ..proof_of_run(41)
     };
     assert_eq!(
         store
@@ -509,11 +551,12 @@ async fn keeps_one_stop_in_force_and_lifts_only_the_stop_it_is_given_once_with_i
         store.lift(&first, &lifted_by_jay("no proof"), None).await,
         Err(StoreFailed)
     );
-    assert_eq!(store.in_force(None).await.unwrap(), Some(first.clone()));
+    let still = store.in_force(None).await.unwrap().unwrap();
+    assert_eq!((still.id, still.latest_run_id), (first.id, Some(40)));
     assert_eq!(gauge.get(), 1);
 
     let Lifted::Lifted(lifted) = store
-        .lift(&first, &lifted_by_jay("corrected"), Some(&proof_of_run(13)))
+        .lift(&first, &lifted_by_jay("corrected"), Some(&proof_of_run(41)))
         .await
         .unwrap()
     else {
@@ -525,11 +568,11 @@ async fn keeps_one_stop_in_force_and_lifts_only_the_stop_it_is_given_once_with_i
     let lift = lifted.lift.as_ref().unwrap();
     assert_eq!(
         (lift.lifted_by.as_str(), lift.reason.as_str(), lift.run_id),
-        ("jay", "corrected", Some(13))
+        ("jay", "corrected", Some(41))
     );
     assert_eq!(
         store
-            .lift(&first, &lifted_by_jay("again"), Some(&proof_of_run(14)))
+            .lift(&first, &lifted_by_jay("again"), Some(&proof_of_run(42)))
             .await,
         Ok(Lifted::NotInForce)
     );
@@ -543,7 +586,7 @@ async fn keeps_one_stop_in_force_and_lifts_only_the_stop_it_is_given_once_with_i
             .lift(
                 &first,
                 &lifted_by_jay("the stop before"),
-                Some(&proof_of_run(15))
+                Some(&proof_of_run(43))
             )
             .await,
         Ok(Lifted::NotInForce)
@@ -652,7 +695,8 @@ async fn the_schema_lifts_a_ledger_stop_only_with_the_run_of_its_lift_and_keeps_
             Err(Error::Database(failure)) => assert!(
                 [
                     "payout_stop_ledger_lift_requires_evidence",
-                    "payout_stop_lift_run_id_positive"
+                    "payout_stop_lift_run_id_positive",
+                    "payout_stop_lift_run_id_after_every_mismatch"
                 ]
                 .contains(&failure.constraint().unwrap_or_default()),
                 "{failure}"
@@ -663,6 +707,35 @@ async fn the_schema_lifts_a_ledger_stop_only_with_the_run_of_its_lift_and_keeps_
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = 12").await);
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = NULL").await);
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = 13").await);
+    violates(
+        sql(&database, "UPDATE payout_stop SET latest_run_id = 11").await,
+        "payout_stop_latest_run_id_after_run_id",
+    );
+    sql(&database, "UPDATE payout_stop SET latest_run_id = 12")
+        .await
+        .unwrap();
+    for not_newer in ["5", "NULL"] {
+        kept_by_the_trigger(
+            sql(
+                &database,
+                &format!("UPDATE payout_stop SET latest_run_id = {not_newer}"),
+            )
+            .await,
+        );
+    }
+    violates(
+        sql(&database, &format!("{PLAIN_LIFT}, lift_run_id = 12")).await,
+        "payout_stop_lift_run_id_after_every_mismatch",
+    );
+    violates(
+        sql(
+            &database,
+            "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, latest_run_id) \
+             VALUES ('r', now(), 'STAFF', 7, 'jay', 'OTHER', 5)",
+        )
+        .await,
+        "payout_stop_latest_run_id_of_the_ledger",
+    );
     assert_eq!(
         scalar::<i64>(
             &database,
@@ -677,6 +750,7 @@ async fn the_schema_lifts_a_ledger_stop_only_with_the_run_of_its_lift_and_keeps_
         .unwrap();
 
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = 14").await);
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET latest_run_id = 30").await);
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = NULL").await);
     kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = 12").await);
     let kept: (Option<i64>, Option<i64>) =
