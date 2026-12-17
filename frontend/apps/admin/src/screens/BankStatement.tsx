@@ -1,6 +1,9 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { transferStatuses, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useQuery } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { actOnDifference, findDifferenceChanges, findStatementDifferences, findStatementRuns, type StatementDifference, type StatementRun } from '../api/bankStatement'
 import { useAccess } from '../permissions'
@@ -32,7 +35,7 @@ function amount(value: number | null) {
 
 function ours(difference: StatementDifference) {
   if (difference.ourStatus === null) return 'No transfer'
-  return `${amount(difference.ourAmount)}, ${difference.ourStatus}`
+  return `${amount(difference.ourAmount)}, ${wordsOf(transferStatuses, difference.ourStatus)}`
 }
 
 function foundIn(difference: StatementDifference) {
@@ -58,8 +61,18 @@ export function BankStatement() {
   const [done, setDone] = useState('')
   const [shown, setShown] = useState<number | null>(null)
   const [revisionsOf, setRevisionsOf] = useState<string | null>(null)
-  const differences = useQuery({ queryKey: ['bank-statement', 'differences'], queryFn: findStatementDifferences })
-  const runs = useQuery({ queryKey: ['bank-statement', 'runs'], queryFn: findStatementRuns })
+  const differencesTrail = useTrail('differencesTrail')
+  const differences = useQuery({
+    queryKey: [...['bank-statement', 'differences'], differencesTrail.before],
+    queryFn: () => findStatementDifferences(differencesTrail.before),
+    placeholderData: keepPreviousData,
+  })
+  const daysTrail = useTrail('daysTrail')
+  const runs = useQuery({
+    queryKey: [...['bank-statement', 'runs'], daysTrail.before],
+    queryFn: () => findStatementRuns(daysTrail.before),
+    placeholderData: keepPreviousData,
+  })
   const open = differences.data?.differences ?? []
   const days = runs.data?.runs ?? []
   return (
@@ -80,7 +93,7 @@ export function BankStatement() {
       )}
       <h2>Unresolved differences</h2>
       <ErrorNotice error={differences.error} />
-      {differences.data && open.length === 0 ? <p className="empty">The statements and the transfers agree.</p> : null}
+      {differences.data && open.length === 0 ? <p className="empty">{differencesTrail.before === null ? 'The statements and the transfers agree.' : 'No unresolved difference is left on this page. Newer pages may still hold some.'}</p> : null}
       {open.length > 0 ? (
         <table>
           <thead>
@@ -141,6 +154,7 @@ export function BankStatement() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={differencesTrail} nextBefore={differences.data?.nextBefore} busy={differences.isFetching} label="Pages of the unresolved differences" />
       <h2>Days</h2>
       <ErrorNotice error={runs.error} />
       {runs.data && days.length === 0 ? <p className="empty">No day has been reconciled yet.</p> : null}
@@ -186,6 +200,7 @@ export function BankStatement() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={daysTrail} nextBefore={runs.data?.nextBefore} busy={runs.isFetching} label="Pages of the days" />
       {revisionsOf === null ? null : (
         <>
           <h2>Revisions of {revisionsOf}</h2>

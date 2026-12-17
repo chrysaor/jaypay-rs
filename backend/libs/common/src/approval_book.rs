@@ -32,6 +32,7 @@ use crate::{
     error::{Refusal, default_error},
     http_client::HttpClient,
     metrics::Metrics,
+    paging::{self, Page},
     staff::{StaffReason, staff_reason},
 };
 
@@ -311,6 +312,43 @@ async fn decide(
     Ok(())
 }
 
+pub async fn open_in(
+    connection: &mut sqlx::PgConnection,
+    new: &NewApproval,
+) -> Result<Opened, sqlx::Error> {
+    let row = sqlx::query(concat!(
+        "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'WAITING') \
+         ON CONFLICT (subject) WHERE status IN ('WAITING', 'APPROVED') DO NOTHING RETURNING ",
+        columns!()
+    ))
+    .bind(new.action)
+    .bind(&new.subject)
+    .bind(new.amount)
+    .bind(new.needed.as_str())
+    .bind(new.why.as_str())
+    .bind(&new.reason.staff)
+    .bind(new.reason.code)
+    .bind(&new.reason.note)
+    .bind(new.reason.reference.as_deref().unwrap_or_default())
+    .bind(&new.detail)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        let open: i64 = sqlx::query_scalar(
+            "SELECT approval_id FROM approval_request WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
+        )
+        .bind(&new.subject)
+        .fetch_one(&mut *connection)
+        .await?;
+        return Ok(Opened::AlreadyOpen(open));
+    };
+    let mut request = request_of(&row)?;
+    decide(&mut *connection, request.id, "REQUESTED", Some(&new.reason)).await?;
+    decisions_of(&mut *connection, &mut request).await?;
+    Ok(Opened::Waiting(Box::new(request)))
+}
+
 pub async fn carried_out_in(
     connection: &mut sqlx::PgConnection,
     approval_id: i64,
@@ -355,49 +393,21 @@ impl ApprovalBook {
 
     pub async fn open(&self, new: &NewApproval) -> Result<Opened, sqlx::Error> {
         let mut transaction = self.begin().await?;
-        let row = sqlx::query(concat!(
-            "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'WAITING') \
-             ON CONFLICT (subject) WHERE status IN ('WAITING', 'APPROVED') DO NOTHING RETURNING ",
-            columns!()
-        ))
-        .bind(new.action)
-        .bind(&new.subject)
-        .bind(new.amount)
-        .bind(new.needed.as_str())
-        .bind(new.why.as_str())
-        .bind(&new.reason.staff)
-        .bind(new.reason.code)
-        .bind(&new.reason.note)
-        .bind(new.reason.reference.as_deref().unwrap_or_default())
-        .bind(&new.detail)
-        .fetch_optional(&mut *transaction)
-        .await?;
-        let Some(row) = row else {
-            let open: i64 = sqlx::query_scalar(
-                "SELECT approval_id FROM approval_request WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
-            )
-            .bind(&new.subject)
-            .fetch_one(&mut *transaction)
-            .await?;
-            transaction.commit().await?;
-            return Ok(Opened::AlreadyOpen(open));
-        };
-        let mut request = request_of(&row)?;
-        decide(&mut transaction, request.id, "REQUESTED", Some(&new.reason)).await?;
-        decisions_of(&mut transaction, &mut request).await?;
+        let opened = open_in(&mut transaction, new).await?;
         transaction.commit().await?;
-        info!(
-            approval_id = request.id,
-            action = request.action,
-            subject = request.subject,
-            amount = request.amount,
-            needed = request.needed.as_str(),
-            why = request.why.as_str(),
-            staff = request.requested_by,
-            "An action of staff on money waits for approval"
-        );
-        Ok(Opened::Waiting(Box::new(request)))
+        if let Opened::Waiting(request) = &opened {
+            info!(
+                approval_id = request.id,
+                action = request.action,
+                subject = request.subject,
+                amount = request.amount,
+                needed = request.needed.as_str(),
+                why = request.why.as_str(),
+                staff = request.requested_by,
+                "An action of staff on money waits for approval"
+            );
+        }
+        Ok(opened)
     }
 
     pub async fn open_on(&self, subject: &str) -> Result<Option<i64>, sqlx::Error> {
@@ -440,13 +450,24 @@ impl ApprovalBook {
         statuses: &[ApprovalStatus],
         limit: i64,
     ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
+        self.listed_before(statuses, None, limit).await
+    }
+
+    pub async fn listed_before(
+        &self,
+        statuses: &[ApprovalStatus],
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
         let mut connection = self.connection().await?;
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM approval_request WHERE status = ANY($1) ORDER BY approval_id DESC LIMIT $2"
+            " FROM approval_request WHERE status = ANY($1) AND ($2::bigint IS NULL OR approval_id < $2) \
+             ORDER BY approval_id DESC LIMIT $3"
         ))
         .bind(names_of(statuses))
+        .bind(before)
         .bind(limit)
         .fetch_all(&mut *connection)
         .await?;
@@ -853,11 +874,6 @@ fn refused(refused: DecisionRefused, path: &str) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-struct Listed {
-    status: Option<String>,
-}
-
 fn decided_by(headers: &HeaderMap, body: &Bytes) -> Result<StaffReason, Box<Response>> {
     let sent = body::read(headers, body).map_err(|refused| Box::new(refused.answer("")))?;
     staff_reason(sent, headers)
@@ -888,11 +904,33 @@ pub fn routes<C: CarryOut>(prefix: &str, approvals: Arc<Approvals<C>>) -> Router
         .with_state(approvals)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalPage {
+    approvals: Vec<ApprovalView>,
+    next_before: Option<i64>,
+}
+
 async fn list<C: CarryOut>(
     State(approvals): State<Arc<Approvals<C>>>,
-    Query(asked): Query<Listed>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let statuses = match asked.status.as_deref() {
+    let page = if paging::sends_no_page(&pairs) {
+        None
+    } else {
+        match Page::asked(&pairs) {
+            Ok(_) if pairs.iter().any(|(key, _)| key == "after") => {
+                return paging::INVALID_PAGE.answer(StatusCode::BAD_REQUEST);
+            }
+            Ok(page) => Some(page),
+            Err(refused) => return *refused,
+        }
+    };
+    let status = pairs
+        .iter()
+        .find(|(key, _)| key == "status")
+        .map(|(_, value)| value.as_str());
+    let statuses = match status {
         None => vec![ApprovalStatus::Waiting, ApprovalStatus::Approved],
         Some(name) => match ApprovalStatus::parse(name) {
             Some(status) => vec![status],
@@ -905,14 +943,31 @@ async fn list<C: CarryOut>(
             }
         },
     };
-    match approvals.book.listed(&statuses).await {
-        Ok(requests) => {
-            if let Ok(counts) = approvals.book.counts().await {
-                approvals.gauges.report(counts);
-            }
-            Json(requests.iter().map(ApprovalView::from).collect::<Vec<_>>()).into_response()
+    let found = match page {
+        None => approvals.book.listed(&statuses).await,
+        Some(page) => {
+            approvals
+                .book
+                .listed_before(&statuses, page.before, page.one_more())
+                .await
         }
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
+    };
+    let Ok(requests) = found else {
+        return default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals");
+    };
+    if let Ok(counts) = approvals.book.counts().await {
+        approvals.gauges.report(counts);
+    }
+    match page {
+        None => Json(requests.iter().map(ApprovalView::from).collect::<Vec<_>>()).into_response(),
+        Some(page) => {
+            let listed = page.cut(requests, |request| request.id);
+            Json(ApprovalPage {
+                approvals: listed.items.iter().map(ApprovalView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
     }
 }
 

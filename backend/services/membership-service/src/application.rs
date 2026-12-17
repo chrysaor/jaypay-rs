@@ -97,6 +97,18 @@ pub trait Members {
 
     fn merchants(&self) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
 
+    fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
+
+    fn merchants_with(
+        &self,
+        ids: &[MembershipId],
+    ) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
+
     fn named_like(
         &self,
         name: &str,
@@ -131,6 +143,14 @@ pub trait Members {
     fn pending_accounts(
         &self,
     ) -> impl Future<Output = Result<Vec<PendingAccount>, StoreFailed>> + Send;
+
+    fn pending_accounts_after(
+        &self,
+        after: Option<(OffsetDateTime, MembershipId)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PendingAccount>, StoreFailed>> + Send;
+
+    fn pending_account_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn due_pending_accounts(
         &self,
@@ -389,6 +409,15 @@ where
         self.members.pending_accounts().await
     }
 
+    pub async fn pending_accounts_after(
+        &self,
+        after: Option<(OffsetDateTime, MembershipId)>,
+        limit: i64,
+    ) -> Result<(Vec<PendingAccount>, i64), StoreFailed> {
+        let found = self.members.pending_accounts_after(after, limit).await?;
+        Ok((found, self.members.pending_account_count().await?))
+    }
+
     pub async fn check_pending_accounts(
         &self,
         after: Duration,
@@ -527,6 +556,29 @@ where
 
     pub async fn merchants(&self) -> Result<Vec<Membership>, StoreFailed> {
         self.members.merchants().await
+    }
+
+    pub async fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        let name = name.map(|name| name.trim().to_lowercase());
+        self.members
+            .merchants_named(
+                name.as_deref().filter(|name| !name.is_empty()),
+                before,
+                limit,
+            )
+            .await
+    }
+
+    pub async fn merchants_with(
+        &self,
+        ids: &[MembershipId],
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        self.members.merchants_with(ids).await
     }
 
     pub async fn at_address(&self, address: &str) -> Result<Vec<Membership>, Failed> {

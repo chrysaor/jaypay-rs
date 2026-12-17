@@ -21,8 +21,13 @@ const parkedRecordSchema = z.object({
 
 export type ParkedRecord = z.infer<typeof parkedRecordSchema>
 
-export function findParkedRecords(place: ParkedPlace) {
-  return call(place, parkedPlaces[place].path, z.object({ count: z.number(), records: z.array(parkedRecordSchema) }))
+export function findParkedRecords(place: ParkedPlace, after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call(
+    place,
+    `${parkedPlaces[place].path}?size=50${from}`,
+    z.object({ records: z.array(parkedRecordSchema), nextAfter: z.string().nullable(), total: z.number() }),
+  )
 }
 
 export type ParkedRecordEnding = {

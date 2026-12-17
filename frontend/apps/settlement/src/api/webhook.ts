@@ -24,10 +24,11 @@ const deliverySchema = z.object({
 export type Delivery = z.output<typeof deliverySchema>
 export type Resend = Evidence & { deliveryId: number }
 
-export function findFailedDeliveries() {
+export function findFailedDeliveries(before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
   return call(
     'payment',
-    '/settlement/webhook-deliveries',
+    `/settlement/webhook-deliveries?size=50${page}`,
     z.object({ deliveries: z.array(deliverySchema), nextBefore: z.number().nullable() }),
   )
 }

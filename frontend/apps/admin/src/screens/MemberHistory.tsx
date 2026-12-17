@@ -1,18 +1,19 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
+import type { Tone } from '@jaypay/ui/tones'
 import type { TopUp } from '@jaypay/api/money'
 import type { MadePayment } from '@jaypay/api/payment'
 import type { Remittance } from '@jaypay/api/remittance'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useQuery } from '@tanstack/react-query'
+import { TimelinePager } from '@jaypay/ui/TimelinePager'
+import { useTimeline } from '@jaypay/ui/timeline'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { FlowType } from '../api/eventFlow'
 import { findPayments, findRemittances, findTopUps } from '../api/member'
 
-const shown = 50
-
-type Tone = 'ok' | 'warn' | 'off' | 'danger'
 
 type Outcome = { label: string; tone: Tone }
 
@@ -40,6 +41,20 @@ const paymentOutcomes: Record<MadePayment['paymentStatus'], Outcome> = {
   PAID: { label: 'Paid', tone: 'ok' },
   SETTLED: { label: 'Settled', tone: 'ok' },
   FAILED: { label: 'Failed', tone: 'danger' },
+}
+
+function paymentOutcome(payment: MadePayment): Outcome {
+  const attempts = String(payment.sweepAttempts ?? 0)
+  switch (payment.confirmation) {
+    case 'CONFIRMING':
+      return { label: 'Confirming', tone: 'warn' }
+    case 'RETRYING':
+      return { label: `Retrying, ${attempts} attempts`, tone: 'warn' }
+    case 'IN_REVIEW':
+      return { label: `In review after ${attempts} attempts`, tone: 'danger' }
+    default:
+      return paymentOutcomes[payment.paymentStatus]
+  }
 }
 
 const kinds: Record<'RECHARGE' | 'REMITTANCE' | 'PAYMENT', string> = {
@@ -106,38 +121,81 @@ function paymentEntry(payment: MadePayment): Entry {
     details: <MemberLink label="To merchant" membershipId={payment.franchiseId} />,
     amount: payment.requestPrice,
     incoming: false,
-    outcome: paymentOutcomes[payment.paymentStatus],
+    outcome: paymentOutcome(payment),
   }
 }
 
-function newestFirst(entries: Entry[]) {
-  return entries.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()).slice(0, shown)
+function timeOf(entry: Entry) {
+  return new Date(entry.at).getTime()
 }
+
+const fromTheNewest = { initialPageParam: null as string | null }
 
 function flowLink({ flowType, requestId }: Entry) {
   return `/event-flow?${new URLSearchParams({ flowType, flowId: requestId }).toString()}`
 }
 
 export function MemberHistory({ membershipId }: { membershipId: string }) {
-  const topUps = useQuery({ queryKey: ['top-ups', membershipId], queryFn: () => findTopUps(membershipId) })
-  const remittances = useQuery({ queryKey: ['remittances', membershipId], queryFn: () => findRemittances(membershipId) })
-  const payments = useQuery({ queryKey: ['payments', membershipId], queryFn: () => findPayments(membershipId) })
+  const topUps = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['top-ups', membershipId],
+    queryFn: ({ pageParam }) => findTopUps(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
+  const remittances = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['remittances', membershipId],
+    queryFn: ({ pageParam }) => findRemittances(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
+  const payments = useInfiniteQuery({
+    ...fromTheNewest,
+    queryKey: ['payments', membershipId],
+    queryFn: ({ pageParam }) => findPayments(membershipId, pageParam),
+    getNextPageParam: (last) => last.nextBefore,
+  })
   const sources = [topUps, remittances, payments]
   const loading = sources.some((source) => source.isPending)
-  const entries = newestFirst([
-    ...(topUps.data ?? []).map(topUpEntry),
-    ...(remittances.data ?? []).map((remittance) => remittanceEntry(remittance, membershipId)),
-    ...(payments.data ?? []).map(paymentEntry),
-  ])
+  const timeline = useTimeline(
+    loading
+      ? []
+      : [
+          {
+            rows: (topUps.data?.pages ?? []).map((page) => page.topUps.map(topUpEntry)),
+            more: topUps.hasNextPage,
+            fetchMore: topUps.fetchNextPage,
+            fetching: topUps.isFetchingNextPage,
+            failed: topUps.isFetchNextPageError,
+          },
+          {
+            rows: (remittances.data?.pages ?? []).map((page) =>
+              page.remittances.map((remittance) => remittanceEntry(remittance, membershipId)),
+            ),
+            more: remittances.hasNextPage,
+            fetchMore: remittances.fetchNextPage,
+            fetching: remittances.isFetchingNextPage,
+            failed: remittances.isFetchNextPageError,
+          },
+          {
+            rows: (payments.data?.pages ?? []).map((page) => page.payments.map(paymentEntry)),
+            more: payments.hasNextPage,
+            fetchMore: payments.fetchNextPage,
+            fetching: payments.isFetchingNextPage,
+            failed: payments.isFetchNextPageError,
+          },
+        ],
+    timeOf,
+  )
+  const entries = timeline.shown
   const failed = sources.some((source) => source.isError)
   return (
     <Card title="History">
-      <p className="muted">The newest {shown} top-ups, remittances and payments, newest first. Open a request to follow its steps.</p>
+      <p className="muted">The top-ups, remittances and payments, newest first, a page at a time. Open a request to follow its steps.</p>
       {sources.map((source, index) => (
         <ErrorNotice key={index} error={source.error} />
       ))}
       {loading ? <p className="muted">Loading...</p> : null}
-      {!loading && !failed && entries.length === 0 ? <p className="empty">No top-ups, remittances or payments yet.</p> : null}
+      {!loading && !failed && !timeline.hasOlder && entries.length === 0 ? <p className="empty">No top-ups, remittances or payments yet.</p> : null}
       {!loading && entries.length > 0 ? (
         <div className="table-scroll">
           <table>
@@ -162,7 +220,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
                     {formatWon(entry.amount)}
                   </td>
                   <td>
-                    <span className={`badge badge-${entry.outcome.tone}`}>{entry.outcome.label}</span>
+                    <StatusBadge tone={entry.outcome.tone}>{entry.outcome.label}</StatusBadge>
                   </td>
                   <td>
                     <Link to={flowLink(entry)}>{entry.requestId}</Link>
@@ -173,6 +231,7 @@ export function MemberHistory({ membershipId }: { membershipId: string }) {
           </table>
         </div>
       ) : null}
+      <TimelinePager timeline={timeline} label="Pages of the history" />
     </Card>
   )
 }

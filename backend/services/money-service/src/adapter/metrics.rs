@@ -1,25 +1,34 @@
 use std::{
+    collections::BTreeMap,
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use outlast::deadline::Overdue;
-use outlast::outbox::Waiting;
 use outlast::projection::{Part, status};
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{metrics::Metrics, outlast_gauges::OutlastGauges};
+use jaypay_top_up_review::{Entered, RefundObserved, RefundSafety, refund_safety};
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
-    metrics::{MetricType, gauge::ConstGauge},
+    metrics::{
+        MetricType,
+        counter::ConstCounter,
+        gauge::ConstGauge,
+        histogram::{Histogram, exponential_buckets},
+    },
 };
 
 use sqlx::PgPool;
 
 use crate::{
-    adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
-    domain::{Clearing, Reconciliation},
+    adapter::{
+        notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+        persistence::legacy_top_up_work,
+    },
+    application::TopUpDrain,
+    domain::{Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState},
 };
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
@@ -34,12 +43,11 @@ impl LedgerGauges {
         gauges
     }
 
-    pub fn reconciled(&self, reconciliation: Reconciliation) {
+    pub fn reconciled(&self, reconciliation: Reconciliation, at: SystemTime) {
         *self
             .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some((reconciliation, SystemTime::now()));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((reconciliation, at));
     }
 }
 
@@ -133,14 +141,22 @@ impl Collector for LedgerGauges {
         gauge(
             &mut encoder,
             "jaypay_ledger_reconciled_timestamp_seconds",
-            "Time of the last reconciliation of the ledger that succeeded",
+            "End of the latest reconciliation of the ledger that any instance completed, as the database keeps it",
             millis as f64 / 1000.0,
         )
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct BankBalanceCounts {
+    pub unresolved: i64,
+    pub not_compared: i64,
+    pub sums: Option<SumsState>,
+    pub sums_not_verified_seconds: f64,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct BankBalanceGauges(Arc<Mutex<Option<(i64, i64)>>>);
+pub struct BankBalanceGauges(Arc<Mutex<Option<BankBalanceCounts>>>);
 
 impl BankBalanceGauges {
     pub fn new(metrics: &Metrics) -> Self {
@@ -149,11 +165,11 @@ impl BankBalanceGauges {
         gauges
     }
 
-    pub fn counted(&self, unresolved: i64, not_compared: i64) {
+    pub fn counted(&self, counts: BankBalanceCounts) {
         *self
             .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((unresolved, not_compared));
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
     }
 }
 
@@ -163,21 +179,38 @@ impl Collector for BankBalanceGauges {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((unresolved, not_compared)) = latest else {
+        let Some(counts) = latest else {
             return Ok(());
         };
         gauge(
             &mut encoder,
             "jaypay_bank_balance_differences_unresolved",
             "Differences between the BANK account of the ledger and the balance of the bank statement that are not resolved",
-            unresolved as f64,
+            counts.unresolved as f64,
         )?;
         gauge(
             &mut encoder,
             "jaypay_bank_balance_days_not_compared",
             "Days whose bank balance is due and not yet compared with the ledger, because the statement is not reconciled or banking-service did not answer",
-            not_compared as f64,
-        )
+            counts.not_compared as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_sums_not_verified_seconds",
+            "Seconds since the whole ledger summed again last gave the sums the comparison of the bank balance keeps, counted from the first kept sums while none was verified, 0 while no sums are kept",
+            counts.sums_not_verified_seconds,
+        )?;
+        let mut states = encoder.encode_descriptor(
+            "jaypay_bank_balance_sums_state",
+            "1 for the state of the sums the next comparison of the bank balance adds to, by state, and 0 for every state while no sums are kept",
+            None,
+            MetricType::Gauge,
+        )?;
+        for state in SumsState::ALL {
+            let value = f64::from(u8::from(counts.sums == Some(state)));
+            ConstGauge::new(value).encode(states.encode_family(&[("state", state.name())])?)?;
+        }
+        Ok(())
     }
 }
 
@@ -185,13 +218,14 @@ impl Collector for BankBalanceGauges {
 struct GaveUp {
     rollbacks_unconfirmed: i64,
     needing_review: i64,
+    evidence_conflicts: i64,
     set_aside: i64,
     notices: NoticesBehind,
-    outbox: Waiting,
-    deadlines: Overdue,
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
     entries_not_posted: i64,
+    legacy_work: TopUpDrain,
+    legacy_retired: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -214,12 +248,42 @@ async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
     Ok(behind)
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct GaveUpGauges(Arc<Mutex<Option<GaveUp>>>);
+fn evidence_conflicts(asked: Vec<(String, String, String, Option<String>)>) -> i64 {
+    let mut of_each: BTreeMap<String, (Entered, Vec<RefundObserved>)> = BTreeMap::new();
+    for (request_id, status, outcome, observed) in asked {
+        let entered = match status.as_str() {
+            "CHARGE_REFUSED_BUT_MOVED" => Entered::ChargeRefusedButMoved,
+            _ => Entered::RefundUnconfirmed,
+        };
+        of_each
+            .entry(request_id)
+            .or_insert_with(|| (entered, Vec::new()))
+            .1
+            .push(match observed {
+                Some(observed) => RefundObserved::kept(&observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&outcome),
+            });
+    }
+    of_each
+        .into_values()
+        .filter(|(entered, observed)| {
+            refund_safety(*entered, observed.iter().copied()) == RefundSafety::Conflict
+        })
+        .count() as i64
+}
+
+#[derive(Clone, Debug)]
+pub struct GaveUpGauges {
+    found: Arc<Mutex<Option<GaveUp>>>,
+    outlast: OutlastGauges,
+}
 
 impl GaveUpGauges {
     pub fn new(metrics: &Metrics) -> Self {
-        let gauges = Self::default();
+        let gauges = Self {
+            found: Arc::default(),
+            outlast: OutlastGauges::new(metrics),
+        };
         metrics.collect(gauges.clone());
         gauges
     }
@@ -233,10 +297,25 @@ impl GaveUpGauges {
         let needing_review = sqlx::query_scalar(
             "SELECT count(*) FROM wallet_change \
              WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
-             AND review_needed_at IS NOT NULL",
+             AND review_needed_at IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
+             WHERE opened.request_id = wallet_change.request_id)",
         )
         .fetch_one(pool)
         .await?;
+        let asked: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT change.request_id, change.status, action.outcome, action.observed \
+             FROM wallet_change change JOIN review_action action \
+             ON action.request_id = change.request_id AND action.action = 'ASK_AGAIN' \
+             WHERE change.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND change.review_needed_at IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
+             WHERE opened.request_id = change.request_id) \
+             ORDER BY change.request_id, action.action_id",
+        )
+        .fetch_all(pool)
+        .await?;
+        let evidence_conflicts = evidence_conflicts(asked);
         let set_aside = sqlx::query_scalar(
             "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
         )
@@ -253,19 +332,22 @@ impl GaveUpGauges {
             sqlx::query_scalar("SELECT count(*) FROM entry_not_posted WHERE closed_at IS NULL")
                 .fetch_one(pool)
                 .await?;
+        let (legacy_work, legacy_retired) = legacy_top_up_work(pool).await?;
         let found = GaveUp {
+            legacy_work,
+            legacy_retired,
             entries_not_posted,
             holds_past_their_time,
             oldest_hold_past_its_time,
             rollbacks_unconfirmed,
             needing_review,
+            evidence_conflicts,
             set_aside,
             notices: notices_behind(pool).await?,
-            outbox: outlast::outbox::waiting(pool).await?,
-            deadlines: outlast::deadline::overdue(pool).await?,
         };
+        self.outlast.read(pool).await?;
         *self
-            .0
+            .found
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found);
         Ok(())
@@ -279,7 +361,7 @@ fn seconds(age: Option<Duration>) -> f64 {
 impl Collector for GaveUpGauges {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
         let Some(found) = *self
-            .0
+            .found
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
         else {
@@ -296,6 +378,12 @@ impl Collector for GaveUpGauges {
             "jaypay_recharges_needing_review",
             "Top-ups whose rollback is still unconfirmed after the bank was asked for the last time, so a person has to settle them",
             found.needing_review as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_refund_evidence_conflicts",
+            "Top-ups in review about whose refund the bank gave answers that cannot both be true, so every route is closed until a person reads the evidence",
+            found.evidence_conflicts as f64,
         )?;
         gauge(
             &mut encoder,
@@ -323,30 +411,6 @@ impl Collector for GaveUpGauges {
         )?;
         gauge(
             &mut encoder,
-            "jaypay_outbox_messages",
-            "Messages in outlast_outbox that are not sent yet",
-            found.outbox.messages as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_outbox_oldest_message_age_seconds",
-            "Time since the oldest message in outlast_outbox was published, 0 when it is empty",
-            seconds(found.outbox.oldest),
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_deadlines_failed",
-            "Deadlines in outlast_deadline that used all their attempts and never run again",
-            found.deadlines.failed as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_deadline_oldest_overdue_seconds",
-            "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
-            seconds(found.deadlines.oldest),
-        )?;
-        gauge(
-            &mut encoder,
             "jaypay_holds_past_their_time",
             "Open holds past their time that no round has expired yet, whose money stays reserved",
             found.holds_past_their_time as f64,
@@ -362,6 +426,204 @@ impl Collector for GaveUpGauges {
             "jaypay_entries_not_posted",
             "Entries the code built that cannot be posted and that no staff member closed, each a defect of the service",
             found.entries_not_posted as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_legacy_top_ups_retired",
+            "1 once the old top-ups of money-service were retired, 0 before",
+            f64::from(u8::from(found.legacy_retired)),
+        )?;
+        let mut work = encoder.encode_descriptor(
+            "jaypay_legacy_top_up_work",
+            "Work left of the old top-ups of money-service, by what it is, as the drain of GET /money/top-up-retirement counts it",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (what, left) in found.legacy_work.by_name() {
+            ConstGauge::new(left as f64).encode(work.encode_family(&[("what", what)])?)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunsState {
+    pub scheduled_at: Option<f64>,
+    pub on_demand_at: Option<f64>,
+    pub unverified_seconds: Option<f64>,
+    pub slots_missed: i64,
+    pub running: i64,
+}
+
+type Ends = BTreeMap<(&'static str, &'static str, &'static str), u64>;
+
+#[derive(Debug, Default)]
+struct Runs {
+    ends: Ends,
+    fenced: u64,
+    state: Option<RunsState>,
+    found: Vec<(&'static str, String, i64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReconciliationMetrics {
+    runs: Arc<Mutex<Runs>>,
+    scheduled: Histogram,
+    on_demand: Histogram,
+}
+
+impl Default for ReconciliationMetrics {
+    fn default() -> Self {
+        Self {
+            runs: Arc::default(),
+            scheduled: Histogram::new(exponential_buckets(0.01, 2.0, 14)),
+            on_demand: Histogram::new(exponential_buckets(0.01, 2.0, 14)),
+        }
+    }
+}
+
+impl ReconciliationMetrics {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    fn runs(&self) -> std::sync::MutexGuard<'_, Runs> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn ended(
+        &self,
+        reason: RunReason,
+        outcome: RunOutcome,
+        result: ControlResult,
+        took: Duration,
+    ) {
+        *self
+            .runs()
+            .ends
+            .entry((reason.name(), outcome.name(), result.name()))
+            .or_default() += 1;
+        match reason {
+            RunReason::Scheduled => self.scheduled.observe(took.as_secs_f64()),
+            RunReason::OnDemand => self.on_demand.observe(took.as_secs_f64()),
+        }
+    }
+
+    pub fn abandoned(&self, reason: RunReason) {
+        *self
+            .runs()
+            .ends
+            .entry((
+                reason.name(),
+                RunOutcome::Abandoned.name(),
+                ControlResult::Incomplete.name(),
+            ))
+            .or_default() += 1;
+    }
+
+    pub fn fenced(&self) {
+        self.runs().fenced += 1;
+    }
+
+    pub fn counted(&self, state: RunsState) {
+        self.runs().state = Some(state);
+    }
+
+    pub fn found(&self, findings: &[Finding]) {
+        self.runs().found = findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.invariant.name(),
+                    finding.currency.clone(),
+                    finding.counted,
+                )
+            })
+            .collect();
+    }
+}
+
+impl Collector for ReconciliationMetrics {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let runs = self.runs();
+        let mut ends = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_runs",
+            "Reconciliations of the ledger this instance ended, by reason, outcome and control result",
+            None,
+            MetricType::Counter,
+        )?;
+        for ((reason, outcome, result), count) in &runs.ends {
+            ConstCounter::new(*count).encode(ends.encode_family(&[
+                ("reason", *reason),
+                ("outcome", *outcome),
+                ("result", *result),
+            ])?)?;
+        }
+        ConstCounter::new(runs.fenced).encode(encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_fenced",
+            "Reads of the ledger this instance ended after their run was already marked abandoned, whose result was not kept",
+            None,
+            MetricType::Counter,
+        )?)?;
+        let mut durations = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_duration_seconds",
+            "Time from the start of a reconciliation of the ledger to its end on this instance, by reason",
+            None,
+            MetricType::Histogram,
+        )?;
+        self.scheduled
+            .encode(durations.encode_family(&[("reason", RunReason::Scheduled.name())])?)?;
+        self.on_demand
+            .encode(durations.encode_family(&[("reason", RunReason::OnDemand.name())])?)?;
+        let mut found = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_findings",
+            "What the latest completed reconciliation of the ledger of any instance found, by invariant and currency, absent for what it did not find",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (invariant, currency, counted) in &runs.found {
+            ConstGauge::new(*counted).encode(
+                found
+                    .encode_family(&[("invariant", *invariant), ("currency", currency.as_str())])?,
+            )?;
+        }
+        let Some(state) = runs.state else {
+            return Ok(());
+        };
+        let mut successes = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_last_success_timestamp_seconds",
+            "End of the latest completed reconciliation of the ledger of any instance, by reason, absent while none completed",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (reason, at) in [
+            (RunReason::Scheduled, state.scheduled_at),
+            (RunReason::OnDemand, state.on_demand_at),
+        ] {
+            if let Some(at) = at {
+                ConstGauge::new(at)
+                    .encode(successes.encode_family(&[("reason", reason.name())])?)?;
+            }
+        }
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_unverified_age_seconds",
+            "Seconds since the read of the latest reconciliation of the ledger that passed, counted from the first run while none passed, 0 while none ran",
+            state.unverified_seconds.unwrap_or_default(),
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_slots_missed",
+            "Scheduled slots of the last hour, since the first scheduled run, that no instance claimed",
+            state.slots_missed as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_reconciliation_running",
+            "Reconciliations of the ledger the database holds as running",
+            state.running as f64,
         )
     }
 }

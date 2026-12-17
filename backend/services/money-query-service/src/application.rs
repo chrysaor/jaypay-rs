@@ -60,6 +60,29 @@ pub enum Closing {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    Applied {
+        at: OffsetDateTime,
+    },
+    WaitingApplied {
+        added_to: String,
+    },
+    Waiting,
+    Closed {
+        code: String,
+        reference: Option<String>,
+        corroborated: bool,
+    },
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    pub applied: Applied,
+    pub parked: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Round {
     pub added: u32,
@@ -96,6 +119,7 @@ pub trait RegionTotals: Send + Sync + 'static {
 
     fn waiting(
         &self,
+        after: Option<(OffsetDateTime, Uuid)>,
         at_most: i64,
     ) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
 
@@ -106,6 +130,11 @@ pub trait RegionTotals: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Closing, StoreFailed>> + Send;
 
     fn total_at(&self, address: &str) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn evidence_of(
+        &self,
+        message_id: Uuid,
+    ) -> impl Future<Output = Result<Evidence, StoreFailed>> + Send;
 }
 
 pub trait RegionTotalUseCases: Send + Sync + 'static {
@@ -117,11 +146,22 @@ pub trait RegionTotalUseCases: Send + Sync + 'static {
 
     fn waiting(&self) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
 
+    fn waiting_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        at_most: i64,
+    ) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
+
     fn close(
         &self,
         message_id: Uuid,
         by: &ClosedBy,
     ) -> impl Future<Output = Result<Closing, StoreFailed>> + Send;
+
+    fn evidence_of(
+        &self,
+        message_id: Uuid,
+    ) -> impl Future<Output = Result<Evidence, StoreFailed>> + Send;
 }
 
 pub const LISTED_AT_MOST: i64 = 100;
@@ -203,7 +243,7 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
                 Err(reason) => self.totals.tried(recharge.message_id, reason).await?,
             }
         }
-        let still_waiting = self.totals.waiting(0).await?.count;
+        let still_waiting = self.totals.waiting(None, 0).await?.count;
         Ok(Round {
             added,
             still_waiting,
@@ -211,11 +251,23 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
     }
 
     async fn waiting(&self) -> Result<WaitingList, StoreFailed> {
-        self.totals.waiting(LISTED_AT_MOST).await
+        self.totals.waiting(None, LISTED_AT_MOST).await
+    }
+
+    async fn waiting_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        at_most: i64,
+    ) -> Result<WaitingList, StoreFailed> {
+        self.totals.waiting(after, at_most).await
     }
 
     async fn close(&self, message_id: Uuid, by: &ClosedBy) -> Result<Closing, StoreFailed> {
         self.totals.close(message_id, by).await
+    }
+
+    async fn evidence_of(&self, message_id: Uuid) -> Result<Evidence, StoreFailed> {
+        self.totals.evidence_of(message_id).await
     }
 }
 
@@ -298,7 +350,7 @@ mod tests {
         }
 
         async fn due(&self, _at_most: i64) -> Result<Vec<Waiting>, StoreFailed> {
-            Ok(self.waiting(i64::MAX).await?.oldest)
+            Ok(self.waiting(None, i64::MAX).await?.oldest)
         }
 
         async fn tried(&self, message_id: Uuid, reason: NoAddress) -> Result<(), StoreFailed> {
@@ -311,7 +363,11 @@ mod tests {
             Ok(())
         }
 
-        async fn waiting(&self, at_most: i64) -> Result<WaitingList, StoreFailed> {
+        async fn waiting(
+            &self,
+            _after: Option<(OffsetDateTime, Uuid)>,
+            at_most: i64,
+        ) -> Result<WaitingList, StoreFailed> {
             let kept = self.kept.lock().unwrap();
             Ok(WaitingList {
                 count: i64::try_from(kept.len()).unwrap(),
@@ -326,6 +382,13 @@ mod tests {
                         tried_at: None,
                     })
                     .collect(),
+            })
+        }
+
+        async fn evidence_of(&self, _message_id: Uuid) -> Result<Evidence, StoreFailed> {
+            Ok(Evidence {
+                applied: Applied::Unknown,
+                parked: false,
             })
         }
 

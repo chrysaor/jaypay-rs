@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 use super::{
     Asked, MismatchDetail, NegativeBalanceDetail, PayoutDetail, PayoutStopDetail, RefundDetail,
     STAFF_NOT_NAMED, ScheduleChangeDetail, UnpaidDetail, Web, instant, payout_status_unknown,
-    refund_status_unknown, rejected, staff_named, webhooks::DeliveryDetail,
+    refund_status_unknown, rejected, staff_named, unpaid_reason_asked, webhooks::DeliveryDetail,
 };
 use crate::{
     adapter::{
@@ -30,7 +30,7 @@ use crate::{
     },
     application::{PaymentUseCases, StoreFailed},
     domain::{
-        Listed, PayoutStatus, RefundStatus, UnpaidReason,
+        Listed, PayoutStatus, RefundStatus,
         export::{
             Bounded, CSV, EXPORT_ROW_LIMIT, ExportOutcome, ExportRecord, MemberIds, NewExport,
             within_the_limit,
@@ -69,6 +69,7 @@ const PAYOUTS: Export = Export {
         "acknowledgedAt",
         "outcome",
         "waitingSeconds",
+        "publicId",
     ],
 };
 
@@ -85,6 +86,7 @@ const UNPAID_PAYMENTS: Export = Export {
         "waitingSeconds",
         "payoutId",
         "payoutStatus",
+        "publicId",
     ],
 };
 
@@ -123,6 +125,7 @@ const MERCHANT_PAYOUT_STOPS: Export = Export {
     view: "payout-stop",
     list: "payout-stop-merchants",
     columns: &[
+        "stopId",
         "merchantId",
         "stopped",
         "cause",
@@ -186,6 +189,8 @@ const REFUNDS: Export = Export {
         "concludedAt",
         "ledgerDefectAt",
         "orderId",
+        "publicId",
+        "paymentPublicId",
     ],
 };
 
@@ -485,16 +490,9 @@ pub(super) async fn unpaid<S: PaymentUseCases>(
         Ok(asker) => asker,
         Err(refused) => return *refused,
     };
-    let reason = match Asked(asked).one("reason") {
-        Ok(None) => None,
-        Ok(Some(name)) => match UnpaidReason::ALL
-            .into_iter()
-            .find(|reason| reason.as_str() == name)
-        {
-            Some(reason) => Some(reason),
-            None => return unpaid_reason_unknown(),
-        },
-        Err(_) => return unpaid_reason_unknown(),
+    let reason = match unpaid_reason_asked(&Asked(asked)) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
     };
     let found = web.payments.unpaid_to_export(reason).await;
     sent(
@@ -507,14 +505,6 @@ pub(super) async fn unpaid<S: PaymentUseCases>(
         uri.path(),
     )
     .await
-}
-
-fn unpaid_reason_unknown() -> Response {
-    rejected(
-        "UNPAID_REASON_UNKNOWN",
-        "Send reason as one of the reasons the list of the unpaid payments answers, or leave it out for every reason.",
-    )
-    .into_response()
 }
 
 pub(super) async fn mismatches<S: PaymentUseCases>(

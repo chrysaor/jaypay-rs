@@ -26,8 +26,11 @@ export type ReviewAction = {
   reference: string
 }
 
-export function findReviews() {
-  return call('money', '/money/reviews', z.array(reviewSchema))
+const reviewQueueSchema = z.object({ reviews: z.array(reviewSchema), nextAfter: z.string().nullable(), total: z.number() })
+
+export function findReviews(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('money', `/money/reviews?size=50${from}`, reviewQueueSchema)
 }
 
 export function actOnReview({ requestId, action, reasonCode, reason, reference }: ReviewAction) {
@@ -57,8 +60,15 @@ export type DirectTopUpSettlement = {
   reference: string
 }
 
-export function findOpenDirectTopUps() {
-  return call('money', '/ledger/clearing/direct-top-ups', z.array(openDirectTopUpSchema))
+const directTopUpPageSchema = z.object({
+  directTopUps: z.array(openDirectTopUpSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findOpenDirectTopUps(after: string | null) {
+  const path = `/ledger/clearing/direct-top-ups?size=50${after ? `&after=${encodeURIComponent(after)}` : ''}`
+  return call('money', path, directTopUpPageSchema)
 }
 
 export function settleDirectTopUp({ requestId, outcome, reasonCode, reason, reference }: DirectTopUpSettlement) {

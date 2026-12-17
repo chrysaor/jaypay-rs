@@ -19,7 +19,7 @@ flowchart LR
 - **所有**: サービスは自分のデータベースだけを読み書きします。他のサービスは HTTP で尋ねるか、イベントを追います。
 - **元帳**: money-service が複式簿記の仕訳帳を持ち、すべての残高の基準は仕訳帳です。ウォレットは残高が変わった理由ごとにイベントも残します。hold は仕訳なしでウォレットの金額を確保し、引き落としは残高から確保分を引いた額までしか取りません。hold の確定は、hold を終えるトランザクションの中で仕訳を記録します。期限までに誰も終えなかった hold は money-service の定期処理が失効させ、確保した金額を再び使えるように戻します。
 - **変更の識別子**: お金を変えるすべての変更にはリクエスト id があり、この id は行を削除しないテーブルのキーです。そのため、どれだけ後に再送されても何も動きません。元帳へ送ったコマンドは内容の指紋とともに保存され、同じ id に別の内容が来ると拒否します。
-- **元帳の事実**: 記録された仕訳ごとに、その事実 `ledger.entry-posted` を同じトランザクションで outbox に書き、イベントの id を残します。事実は少なくとも一回 `jaypay.ledger.entries` に届きます。コマンドの応答を失った呼び出し側は、コマンドの識別子で元帳に結果を尋ねます。
+- **元帳の事実**: 記録された仕訳ごとに、その事実 `ledger.entry-posted` を同じトランザクションで outbox に書き、イベントの id を残します。事実は少なくとも一回 `jaypay.ledger.entries` に届きます。コマンドの応答を失った呼び出し側は、コマンドの識別子で元帳に結果を尋ねます。wallet-service が事実の最初の読み手です。チャージの saga は credit、hold、release の事実を inbox で受け取り、応答と同じ遷移に渡し、二つのうち先に来たほうがチャージを進めます。
 - **二つの保証**: 失うとお金が変わるメッセージは、同じトランザクションで書いたテーブルで待ち、少なくとも一回送られます。フローのステップは起きたことを見せるだけなので、Kafka が受け取らなければ捨てます。
 - **読み手**: 読み手は inbox で二つ目の写しを拒否し、読めないレコードはテーブルに退避して先へ進みます。
 - **イベント**: バージョン付きの封筒を一つ使います。スキーマはこのリポジトリのファイルで、レジストリのサーバーはありません。
@@ -36,10 +36,13 @@ flowchart LR
 | 帳簿と元帳が食い違った加盟店だけ支払いが止まる | Verified | payment-service の `tests/merchant_reconciliation.rs` と `tests/settlement.rs` |
 | inbox は、ブローカーがレコードを保持する期間より長くメッセージを覚えている | Verified | ブローカーに保持期間がないか、その期間が短くなければ gate が失敗します |
 | イベントのスキーマが、発行側の書く内容と合っている | Verified | `tests/event_schemas.rs`、`tests/shapes.rs`、そして `docs` ステップの `scripts/verify/events.py` |
-| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 毎分すべてのインスタンスを通じて一つの実行が元帳を照合し、終わらなかった実行は合格にならない | Verified | money-service の `tests/reconciliation_runs.rs`、[0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 通貨ごとにその通貨の行だけで合計が 0 になり、行のない entry と未知の account type の行を検出し、すべての account type が自分の統制を明示する | Verified | money-service の `tests/reconciliation_invariants.rs`、[0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
+| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | すべてのイベントが封筒に入って書かれる | Partial | 読み手は二つの形を両方読みます。発行側がどこまで進んだかは[イベント](../../events.md)にあります。[#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | リリース済みのマイグレーションは変わらない | Verified | gate の `migrations` ステップ |
 | 前のリリースが新しいスキーマで動く | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes) の規則です。前のイメージを新しいスキーマで起動してみる検査はありません |
+| 元帳の応答と仕訳の事実のどちらが先に来ても、チャージは一度だけ進み、同じ事実が再び来ても何も変えない | Verified | PostgreSQL で動く wallet-service の `tests/top_up_saga.rs`。レコードは money-service が書く型で作る |
 | 元帳が発行したイベントを読み手が漏れなく反映した | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) で決定。[#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | データベースを特定の時点へ復元する | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)。今はデータボリュームを複製するものがありません。[クラスターの状態](../../cluster-state.md#gaps)を参照 |
 
@@ -56,7 +59,7 @@ flowchart LR
 | --- | --- | --- |
 | 0.10.0 | 入金されたチャージが outbox を通って少なくとも一回 Kafka に届き、読み手は inbox で一度だけ数える | [0013](../../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md)、[0014](../../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
 | 0.13.0 | 状態をイベントとして保存し、イベントストアは PostgreSQL の上に直接作る | [0034](../../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
-| 0.16.0 | 元帳の仕訳帳が基準になった | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | 元帳の仕訳帳が基準になった | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.16.0 | バージョン付きの封筒一つ、ファイルとして置くスキーマ、退避されるレコード、保持期間の検査 | [0108](../../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md)、[0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md)、[0106](../../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md)、[0107](../../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
 | 0.17.0 | サービスの読み手が Kafka の consumer group になった | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | 金融コマンドの識別子と結果を、記録が残っている間保持する | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |

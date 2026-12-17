@@ -251,16 +251,19 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
         [
             "amount",
             "approvedAt",
+            "confirmation",
             "fee",
             "feeRateBasisPoints",
             "orderId",
             "paymentId",
             "paymentStatus",
             "payout",
+            "publicId",
             "refundableAmount",
             "refundedAmount",
             "requestId",
             "requestedAt",
+            "sweepAttempts",
             "unpaidReason"
         ]
     );

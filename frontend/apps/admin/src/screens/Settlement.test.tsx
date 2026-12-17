@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { renderApp, signedInAs, type TestRole } from '../test/render'
 
-const listRoute = 'GET /api/payment/payment/normal-status'
+const listRoute = 'GET /api/payment/payment/normal-status?size=50'
 
 const payment = {
   paymentId: 10,
@@ -20,8 +20,8 @@ const payment = {
 const another = { ...payment, paymentId: 11, requestPrice: 8000, fee: 280, payout: 7720, franchiseId: '72' }
 const third = { ...payment, paymentId: 12, requestMembershipId: '2' }
 
-function many(count: number, franchiseId = '71') {
-  return Array.from({ length: count }, (_, index) => ({ ...payment, paymentId: 100 + index, franchiseId }))
+function queue(payments: object[], total = payments.length, nextAfter: string | null = null) {
+  return { body: { payments, nextAfter, total } }
 }
 
 function paymentRows() {
@@ -33,8 +33,8 @@ function listed() {
 }
 
 describe('settlement', () => {
-  test('lists the payments awaiting payout with their total', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [payment, another] } })
+  test('lists the payments awaiting payout with their count and the totals of the page', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another], 120, '1764000000000000.11') })
     renderApp('/settlement')
 
     const row = within(await screen.findByRole('row', { name: /#10/ }))
@@ -44,13 +44,13 @@ describe('settlement', () => {
     expect(row.getByText('₩420')).toBeInTheDocument()
     expect(row.getByText('₩11,580')).toBeInTheDocument()
     expect(row.getByText('Awaiting payout')).toBeInTheDocument()
-    expect(screen.getByText(/2 payments awaiting settlement/)).toHaveTextContent(
-      '2 payments awaiting settlement, ₩20,000 in total, ₩19,300 to pay out',
+    expect(screen.getByText(/120 payments awaiting settlement/)).toHaveTextContent(
+      '120 payments awaiting settlement, the oldest first. This page holds ₩20,000 in total, ₩19,300 to pay out.',
     )
   })
 
   test('the paying member and the merchant open their member page', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: { body: [payment] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: queue([payment]) })
     renderApp('/settlement')
 
     const row = within(await screen.findByRole('row', { name: /#10/ }))
@@ -59,7 +59,7 @@ describe('settlement', () => {
   })
 
   test('says that the batch pays out and the bank confirmation clears the list', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [payment] } })
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment]) })
     renderApp('/settlement')
 
     expect(
@@ -68,7 +68,7 @@ describe('settlement', () => {
   })
 
   test.each<TestRole>(['ADMIN', 'OPERATOR', 'VIEWER'])('%s can only read the queue', async (role) => {
-    const requests = fakeRoutes({ ...signedInAs(role), [listRoute]: { body: [payment] } })
+    const requests = fakeRoutes({ ...signedInAs(role), [listRoute]: queue([payment]) })
     renderApp('/settlement')
 
     const row = within(await screen.findByRole('row', { name: /#10/ }))
@@ -78,7 +78,7 @@ describe('settlement', () => {
   })
 
   test('an empty queue says nothing is waiting', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([]) })
     renderApp('/settlement')
 
     expect(await screen.findByText('No payments are awaiting settlement.')).toBeInTheDocument()
@@ -96,85 +96,97 @@ describe('settlement', () => {
     ['the payment', '11', ['#11']],
     ['the paying member', '2', ['#12']],
     ['the merchant', '72', ['#11']],
-  ])('a search link by %s lists only what it finds and keeps the totals of the whole queue', async (_, search, found) => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [payment, another, third] } })
+  ])('a search link by %s lists only what it finds on the page and keeps the count of the whole queue', async (_, search, found) => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another, third], 90) })
     renderApp(`/settlement?q=${encodeURIComponent(search)}`)
 
     await screen.findByRole('table')
     expect(listed()).toEqual(found)
-    expect(screen.getByLabelText('Payment, member or merchant ID')).toHaveValue(search)
-    expect(screen.getByText(/3 payments awaiting settlement/)).toHaveTextContent(
-      '3 payments awaiting settlement, ₩32,000 in total, ₩30,880 to pay out',
-    )
+    expect(screen.getByLabelText('Payment, member or merchant ID on this page')).toHaveValue(search)
+    expect(screen.getByText(/90 payments awaiting settlement/)).toBeInTheDocument()
   })
 
-  test('a search looks among the payments the server sent, without asking again', async () => {
-    const requests = fakeRoutes({ ...signedInAs(), [listRoute]: { body: [payment, another, third] } })
+  test('a search looks among the payments of the page, without asking again', async () => {
+    const requests = fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another, third]) })
     const user = renderApp('/settlement')
 
-    await user.type(await screen.findByLabelText('Payment, member or merchant ID'), '71')
+    await user.type(await screen.findByLabelText('Payment, member or merchant ID on this page'), '71')
     await user.click(screen.getByRole('button', { name: 'Search' }))
 
     await vi.waitFor(() => {
       expect(listed()).toEqual(['#10', '#12'])
     })
-    expect(requests.filter((r) => r.url === '/api/payment/payment/normal-status')).toHaveLength(1)
+    expect(requests.filter((r) => r.url.startsWith('/api/payment/payment/normal-status'))).toHaveLength(1)
   })
 
-  test('a search that finds no payment says so under the totals of the whole queue', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [payment, another] } })
+  test('shows the public id of a payment first and its internal id next to it, and a search takes either', async () => {
+    const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([{ ...payment, publicId }, another, third]) })
+    const user = renderApp('/settlement')
+
+    const row = within(await screen.findByRole('row', { name: /#10/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#10')).toBeInTheDocument()
+    const search = screen.getByLabelText('Payment, member or merchant ID on this page')
+    await user.click(search)
+    await user.paste(`  ${publicId}  `)
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await vi.waitFor(() => {
+      expect(paymentRows()).toHaveLength(1)
+    })
+    expect(within(paymentRows()[0] as HTMLElement).getByText('#10')).toBeInTheDocument()
+    await user.clear(screen.getByLabelText('Payment, member or merchant ID on this page'))
+    await user.type(screen.getByLabelText('Payment, member or merchant ID on this page'), '11')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await vi.waitFor(() => {
+      expect(listed()).toEqual(['#11'])
+    })
+  })
+
+  test('a search that finds no payment on the page says so under the count of the whole queue', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another]) })
     renderApp('/settlement?q=999')
 
-    expect(await screen.findByText('No payment matches this search.')).toBeInTheDocument()
+    expect(await screen.findByText('No payment on this page matches this search.')).toBeInTheDocument()
     expect(screen.getByText(/2 payments awaiting settlement/)).toBeInTheDocument()
     expect(screen.queryByText('No payments are awaiting settlement.')).not.toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
-    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
   })
 
-  test('the pages hold 20 payments each, move forward and back, and stop at the first and the last', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(25) } })
+  test('the next page starts after the mark of the page before and the oldest page comes back', async () => {
+    const mark = '1764000000000000.11'
+    fakeRoutes({
+      ...signedInAs(),
+      [listRoute]: queue([payment, another], 3, mark),
+      [`${listRoute}&after=${encodeURIComponent(mark)}`]: queue([third], 3),
+    })
     const user = renderApp('/settlement')
 
-    const pages = within(await screen.findByRole('navigation', { name: 'Pages' }))
-    expect(pages.getByText('Page 1 of 2')).toBeInTheDocument()
-    expect(pages.getByRole('button', { name: 'Previous' })).toBeDisabled()
-    expect(paymentRows()).toHaveLength(20)
+    const pages = within(await screen.findByRole('navigation', { name: 'Pages of the payments awaiting settlement' }))
+    expect(pages.getByRole('button', { name: 'Oldest' })).toBeDisabled()
+    await vi.waitFor(() => {
+      expect(listed()).toEqual(['#10', '#11'])
+    })
 
     await user.click(pages.getByRole('button', { name: 'Next' }))
 
-    expect(await pages.findByText('Page 2 of 2')).toBeInTheDocument()
+    await vi.waitFor(() => {
+      expect(listed()).toEqual(['#12'])
+    })
     expect(pages.getByRole('button', { name: 'Next' })).toBeDisabled()
-    expect(listed()).toEqual(['#120', '#121', '#122', '#123', '#124'])
-    expect(screen.getByText(/25 payments awaiting settlement/)).toBeInTheDocument()
 
-    await user.click(pages.getByRole('button', { name: 'Previous' }))
+    await user.click(pages.getByRole('button', { name: 'Oldest' }))
 
-    expect(await pages.findByText('Page 1 of 2')).toBeInTheDocument()
-    expect(paymentRows()).toHaveLength(20)
+    await vi.waitFor(() => {
+      expect(listed()).toEqual(['#10', '#11'])
+    })
   })
 
-  test('a new search returns to the first page', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [...many(25, '71'), ...many(20, '72')] } })
-    const user = renderApp('/settlement?page=3')
+  test('one page of payments needs no pager', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: queue([payment, another]) })
+    renderApp('/settlement')
 
-    expect(await screen.findByText('Page 3 of 3')).toBeInTheDocument()
-    await user.type(screen.getByLabelText('Payment, member or merchant ID'), '71')
-    await user.click(screen.getByRole('button', { name: 'Search' }))
-
-    expect(await screen.findByText('Page 1 of 2')).toBeInTheDocument()
-  })
-
-  test('a page past the last says so and leads to the last page', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(25) } })
-    const user = renderApp('/settlement?page=5')
-
-    expect(await screen.findByText(/There is no page 5\. The list ends at page 2\./)).toBeInTheDocument()
-    expect(screen.queryByRole('table')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Go to page 2' }))
-
-    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
-    expect(paymentRows()).toHaveLength(5)
+    expect(await screen.findByText(/2 payments awaiting settlement/)).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages of the payments awaiting settlement' })).not.toBeInTheDocument()
   })
 })

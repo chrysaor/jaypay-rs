@@ -1863,6 +1863,19 @@ impl Stack {
         answer.json().await.unwrap()
     }
 
+    async fn payouts_in(&self, status: &str) -> Vec<Value> {
+        let mut payouts = Vec::new();
+        let mut path = format!("/settlement/payouts?status={status}&size=200");
+        loop {
+            let page = self.get(&path).await;
+            payouts.extend(page["payouts"].as_array().unwrap().iter().cloned());
+            let Some(before) = page["nextBefore"].as_i64() else {
+                return payouts;
+            };
+            path = format!("/settlement/payouts?status={status}&size=200&before={before}");
+        }
+    }
+
     async fn stopped(&self) -> bool {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_stop WHERE lifted_at IS NULL)")
             .fetch_one(self.pool())
@@ -2460,10 +2473,8 @@ impl Run<'_> {
             )?;
         }
         for payout in stack
-            .get("/settlement/payouts?status=CLOSED_BUT_PAID")
+            .payouts_in("CLOSED_BUT_PAID")
             .await
-            .as_array()
-            .unwrap()
             .iter()
             .filter(|payout| payout["acknowledgedAt"].is_null())
         {
@@ -2938,10 +2949,8 @@ impl Run<'_> {
             .collect();
         let negative = stack.negative_merchants().await;
         let unconfirmed: BTreeSet<i64> = stack
-            .get("/settlement/payouts?status=UNCONFIRMED")
+            .payouts_in("UNCONFIRMED")
             .await
-            .as_array()
-            .unwrap()
             .iter()
             .filter_map(|payout| payout["paymentId"].as_i64())
             .collect();

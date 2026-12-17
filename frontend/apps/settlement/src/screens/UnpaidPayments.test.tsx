@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments'
+const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments?size=50'
 const settleAgainRoute = 'POST /api/payment/settlement/unpaid-payments/44/settle-again'
 
 const unpaid = {
@@ -21,13 +21,27 @@ const unpaid = {
 const unconfirmedPayment = { ...unpaid, paymentId: 42, reason: 'PAYOUT_UNCONFIRMED', payoutId: 5, payoutStatus: 'UNCONFIRMED' }
 const notValidPayment = { ...unpaid, paymentId: 43, reason: 'BANK_ACCOUNT_NOT_VALID' }
 
-function many(count: number) {
-  return Array.from({ length: count }, (_, index) => ({ ...unpaid, paymentId: 100 + index }))
+function queue<T extends { reason: string }>(payments: T[], nextAfter: string | null = null) {
+  const byReason = [...new Set(payments.map((payment) => payment.reason))].map((reason) => ({
+    reason,
+    payments: payments.filter((payment) => payment.reason === reason).length,
+  }))
+  return { body: { payments, nextAfter, total: payments.length, byReason } }
 }
 
 describe('unpaid payments', () => {
+  test('shows the public id of a payment first and its internal id next to it', async () => {
+    const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([{ ...unpaid, publicId }]) })
+    renderApp('/unpaid-payments')
+
+    const row = within(await screen.findByRole('row', { name: /#41/ }))
+    expect(row.getByRole('button', { name: publicId })).toHaveTextContent('pay_019b…3f9c2e1b')
+    expect(row.getByText('#41')).toBeInTheDocument()
+  })
+
   test('lists the paid payments that are not paid out with the reason and how long they wait', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: { body: [unpaid, unconfirmedPayment, notValidPayment] } })
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([unpaid, unconfirmedPayment, notValidPayment]) })
     renderApp('/unpaid-payments')
 
     const row = within(await screen.findByRole('row', { name: /#41/ }))
@@ -43,29 +57,64 @@ describe('unpaid payments', () => {
     expect(notValid.getByText('The bank account of the merchant is not valid')).toBeInTheDocument()
   })
   test('says when every paid payment is paid out', async () => {
-    fakeRoutes({ ...signedInAs(), [unpaidRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), [unpaidRoute]: queue([]) })
     renderApp('/unpaid-payments')
 
     expect(await screen.findByText('Every paid payment is paid out.')).toBeInTheDocument()
   })
-  test('shows the payments of one reason and pages of 20', async () => {
-    fakeRoutes({ ...signedInAs(), [unpaidRoute]: { body: [...many(21), unconfirmedPayment] } })
+  test('counts the payments of each reason on the server and asks for the payments of the reason chosen', async () => {
+    const counted = queue([unpaid, unconfirmedPayment])
+    counted.body.total = 130
+    counted.body.byReason = [
+      { reason: 'NO_BANK_ACCOUNT', payments: 120 },
+      { reason: 'PAYOUT_UNCONFIRMED', payments: 10 },
+    ]
+    fakeRoutes({
+      ...signedInAs(),
+      [unpaidRoute]: counted,
+      [`${unpaidRoute}&reason=PAYOUT_UNCONFIRMED`]: queue([unconfirmedPayment]),
+    })
     renderApp('/unpaid-payments')
     const user = userEvent.setup()
 
-    expect(await screen.findByText('Page 1 of 2')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Next' }))
-    expect(screen.getByRole('row', { name: /#42/ })).toBeInTheDocument()
+    expect(await screen.findByText('130 payments wait, the oldest first.')).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Every reason (130)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'The merchant has no registered bank account (120)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'The bank refused the payout (0)' })).toBeInTheDocument()
+
     await user.selectOptions(screen.getByLabelText('Reason'), 'PAYOUT_UNCONFIRMED')
-    expect(screen.getByText('Page 1 of 1')).toBeInTheDocument()
+
+    expect(await screen.findByText('1 payment waits for this reason, the oldest first.')).toBeInTheDocument()
     expect(screen.getByRole('row', { name: /#42/ })).toBeInTheDocument()
-    expect(screen.queryByRole('row', { name: /#100/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /#41/ })).not.toBeInTheDocument()
+  })
+  test('the next page starts after the mark of the page before and a new reason starts from the oldest', async () => {
+    const mark = '1764982800000000.41'
+    fakeRoutes({
+      ...signedInAs(),
+      [unpaidRoute]: queue([unpaid], mark),
+      [`${unpaidRoute}&after=${encodeURIComponent(mark)}`]: queue([notValidPayment]),
+      [`${unpaidRoute}&reason=NO_BANK_ACCOUNT`]: queue([unpaid]),
+    })
+    renderApp('/unpaid-payments')
+    const user = userEvent.setup()
+
+    const pages = within(await screen.findByRole('navigation', { name: 'Pages of the unpaid payments' }))
+    await user.click(pages.getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByRole('row', { name: /#43/ })).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /#41/ })).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Reason'), 'NO_BANK_ACCOUNT')
+
+    expect(await screen.findByRole('row', { name: /#41/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages of the unpaid payments' })).not.toBeInTheDocument()
   })
   test('a settlement manager settles again a payment the ledger refused', async () => {
     const ledger = { ...unpaid, paymentId: 44, reason: 'PAYMENT_DEBIT_OF_ANOTHER_AMOUNT' }
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unpaidRoute]: { body: [ledger, unpaid] },
+      [unpaidRoute]: queue([ledger, unpaid]),
       [settleAgainRoute]: { body: { paymentId: 44, paymentStatus: 'SETTLED' } },
     })
     renderApp('/unpaid-payments')
@@ -85,7 +134,7 @@ describe('unpaid payments', () => {
     const defect = { ...unpaid, paymentId: 45, reason: 'ENTRY_NOT_POSTABLE' }
     fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unpaidRoute]: { body: [defect] },
+      [unpaidRoute]: queue([defect]),
     })
     renderApp('/unpaid-payments')
 
@@ -96,7 +145,7 @@ describe('unpaid payments', () => {
   test('names a payout the bank paid after a close without the bank', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),
-      [unpaidRoute]: { body: [{ ...unpaid, paymentId: 42, reason: 'PAYOUT_CLOSED_BUT_PAID', payoutId: 10, payoutStatus: 'CLOSED_BUT_PAID' }] },
+      [unpaidRoute]: queue([{ ...unpaid, paymentId: 42, reason: 'PAYOUT_CLOSED_BUT_PAID', payoutId: 10, payoutStatus: 'CLOSED_BUT_PAID' }]),
     })
     renderApp('/unpaid-payments')
 

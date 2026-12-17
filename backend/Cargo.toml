@@ -9,8 +9,10 @@ publish = false
 
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
-outlast = { version = "0.5.0", default-features = false }
+outlast = { version = "0.6.0", default-features = false }
 jaypay-common = { path = "libs/common" }
+jaypay-id = { path = "libs/id" }
+jaypay-top-up-review = { path = "libs/top-up-review" }
 money-service = { path = "services/money-service" }
 payment-service = { path = "services/payment-service" }
 remittance-service = { path = "services/remittance-service" }
@@ -50,7 +52,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 tracing = "0.1.44"
 tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
-uuid = { version = "1.29.3", features = ["v4"] }
+uuid = { version = "1.29.3", features = ["v4", "v7"] }
 
 [profile.release]
 strip = true

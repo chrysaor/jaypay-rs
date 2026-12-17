@@ -9,6 +9,7 @@ NAMESPACE_LABEL = "kubernetes.io/metadata.name"
 POD_RULE = {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": ["pods", "pods/ephemeralcontainers"]}
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 PROBE = "admission-probe"
+REFUSING_ENVS = ("dev", "prod")
 
 
 def name(namespace, rule):
@@ -68,6 +69,11 @@ def problems(namespace, manifests):
 def actions(namespace, manifests):
     bindings = named(manifests, BINDING)
     return {rule: bindings[name(namespace, rule)]["spec"]["validationActions"] for rule in RULES if name(namespace, rule) in bindings}
+
+
+def action_problems(namespace, manifests, wanted):
+    return [f"the binding {name(namespace, rule)} has the actions {rule_actions}, not {wanted}"
+            for rule, rule_actions in actions(namespace, manifests).items() if wanted not in rule_actions]
 
 
 def type_check_problems(policy):

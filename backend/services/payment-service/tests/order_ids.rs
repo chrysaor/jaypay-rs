@@ -322,6 +322,7 @@ async fn a_session_tells_a_settled_payment_from_a_paid_one_and_keeps_its_status(
             "orderId",
             "orderName",
             "paymentId",
+            "paymentPublicId",
             "paymentStatus",
             "returnUrl",
             "sessionId",
@@ -430,8 +431,7 @@ async fn a_refund_its_event_and_the_statement_name_the_order_of_the_payment() {
     let of_the_payment = read_by_key(&service, &own, &format!("/payments/{ordered}/refunds")).await;
     assert_eq!(of_the_payment["refunds"][0]["orderId"], order.as_str());
 
-    let dispatcher = payment_service::webhook_dispatcher(&service.database);
-    while dispatcher.run_once().await.unwrap().is_some() {}
+    service.dispatch_webhooks().await;
     let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM webhook_event")
         .fetch_all(service.database.pool())
         .await

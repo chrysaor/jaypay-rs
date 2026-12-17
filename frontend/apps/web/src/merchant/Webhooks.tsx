@@ -1,8 +1,11 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { addEndpoint, disableEndpoint, findDeliveries, findEndpoints, resendDelivery, rotateSigningSecret, type Change } from '../api/merchant'
 import { useMerchant } from './useMerchant'
@@ -46,7 +49,12 @@ export function Webhooks() {
   const [shown, setShown] = useState<Shown | null>(null)
   const [acting, setActing] = useState<{ endpointId: number; action: 'disable' | 'rotate' } | null>(null)
   const endpoints = useQuery({ queryKey: ['webhook-endpoints', merchantId], queryFn: () => findEndpoints(merchantId) })
-  const deliveries = useQuery({ queryKey: ['webhook-deliveries', merchantId], queryFn: () => findDeliveries(merchantId, {}) })
+  const trail = useTrail()
+  const deliveries = useQuery({
+    queryKey: ['webhook-deliveries', merchantId, trail.before],
+    queryFn: () => findDeliveries(merchantId, { before: trail.before }),
+    placeholderData: keepPreviousData,
+  })
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['webhook-endpoints', merchantId] })
     void queryClient.invalidateQueries({ queryKey: ['webhook-deliveries', merchantId] })
@@ -111,7 +119,7 @@ export function Webhooks() {
             {endpoints.data.endpoints.map((endpoint) => (
               <li key={endpoint.endpointId}>
                 <p>
-                  {endpoint.url} <span className="badge">{endpoint.endpointStatus}</span>
+                  {endpoint.url} <StatusBadge>{endpoint.endpointStatus}</StatusBadge>
                 </p>
                 <p className="muted">
                   Added {formatDateTime(endpoint.createdAt)}
@@ -186,6 +194,7 @@ export function Webhooks() {
           </table>
         ) : null}
         {deliveries.data?.deliveries.length === 0 ? <p className="muted">No deliveries yet.</p> : null}
+        <CursorPager trail={trail} nextBefore={deliveries.data?.nextBefore} busy={deliveries.isFetching} />
       </Card>
     </>
   )

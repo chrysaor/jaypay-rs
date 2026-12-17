@@ -1,9 +1,10 @@
 import { fakeRoutes } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const recordRoute = 'GET /api/payment/settlement/exports?size=200'
+const recordRoute = 'GET /api/payment/settlement/exports?size=50'
 
 const exported = {
   exportId: 12,
@@ -44,6 +45,22 @@ describe('the export record of the settlement site', () => {
     expect(other.getByText('None')).toBeInTheDocument()
   })
 
+  test('pages the export record from a cursor kept in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['risk']),
+      [recordRoute]: { body: { exports: [exported], nextBefore: 12 } },
+      [`${recordRoute}&before=12`]: { body: { exports: [refused], nextBefore: null } },
+    })
+    renderApp('/exports')
+    const user = userEvent.setup()
+
+    await screen.findByRole('row', { name: /dana/ })
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /lee/ })).toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /dana/ })).not.toBeInTheDocument()
+  })
+
   test('a settlement operator has no export record to open', async () => {
     const received = fakeRoutes({ ...signedInAs('settlement-operator', ['risk']) })
     renderApp('/exports')
@@ -51,6 +68,6 @@ describe('the export record of the settlement site', () => {
     expect(await screen.findByRole('navigation')).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Export record' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Export record' })).not.toBeInTheDocument()
-    expect(received.map((request) => request.url)).not.toContain('/api/payment/settlement/exports?size=200')
+    expect(received.map((request) => request.url)).not.toContain('/api/payment/settlement/exports?size=50')
   })
 })

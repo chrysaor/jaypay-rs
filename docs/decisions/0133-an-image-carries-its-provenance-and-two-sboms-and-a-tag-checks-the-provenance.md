@@ -62,5 +62,5 @@ This record holds the three decisions of the issue. The provenance and its check
 ## Links
 
 - [#492](https://github.com/chrysaor/jaypay-rs/issues/492)
-- [0097](0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md)
+- [0097](archive/0051-0100/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md)
 - [Using artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)

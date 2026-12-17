@@ -28,6 +28,7 @@ pub mod failpoints {
     pub const SWEEP_AFTER_PICK: &str = "sweep-after-pick";
     pub const REVIEW_BEFORE_NOTE: &str = "review-before-note";
     pub const REVIEW_AFTER_NOTE: &str = "review-after-note";
+    pub const REVIEW_BEFORE_VOID: &str = "review-before-void";
     pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
     pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
     pub const SETTLEMENT_BEFORE_STOP: &str = "settlement-before-stop";
@@ -210,16 +211,18 @@ use crate::{
         encryption::Aes,
         flow::Flow,
         membership::MembershipService,
-        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
-        persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, WebhookFanOut, migrations},
+        persistence::{
+            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
+        },
         reports::{self, CopyGauges, ReadModel},
         web,
         webhook::HttpWebhookSender,
     },
     application::{
-        PaymentService, PaymentUseCases, PayoutPolicy, Rules, RunStopped, ScheduledReconciliation,
-        SweepPolicy,
+        PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation,
+        SettlementRun, SweepPolicy,
     },
     domain::{
         FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, ReconcileEvery,
@@ -233,9 +236,13 @@ pub const FEE_RATE_BASIS_POINTS: i64 = 300;
 pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
+pub const CLOSE_RULES_DISAGREE: &str = "jaypay_payment_close_rules_disagree";
+pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
+pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
+pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -397,6 +404,7 @@ pub fn payout_policy(
             unanswered_review,
             unset.review_after,
         )?,
+        account_lookups: unset.account_lookups,
     })
 }
 
@@ -521,6 +529,18 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("report-copies", RESTART_AFTER, move || {
         reports::watch_copies_every(copied.clone(), copy_gauges.clone(), reports::WATCH_EVERY)
     });
+    let without_public_id = database.clone();
+    let public_id_gauges = PublicIdGauges::new(&metrics);
+    workers.start("fill-public-ids", RESTART_AFTER, move || {
+        fill_public_ids_every(
+            PublicIdFill::new(
+                without_public_id.clone(),
+                public_id_gauges.clone(),
+                PUBLIC_ID_FILL_BATCH,
+            ),
+            PUBLIC_ID_FILL_EVERY,
+        )
+    });
     Ok(App::with_database(
         router(payments, AMOUNT_MAX, approving, gate, read_model),
         metrics,
@@ -635,10 +655,25 @@ async fn approvals_every(approvals: Arc<PaymentApprovals>, every: Duration) {
     }
 }
 
+async fn fill_public_ids_every(mut fill: PublicIdFill, every: Duration) {
+    loop {
+        if let Err(error) = fill.step().await {
+            warn!(%error, "Could not give a public id to the rows that have none");
+        }
+        sleep(every).await;
+    }
+}
+
 pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
     let _ = payments.sweep().await;
     if let Ok(count) = payments.given_up().await {
         given_up.set(count);
+    }
+}
+
+pub async fn watch_close_rules(payments: &Payments, disagree: &Gauge) {
+    if let Ok(count) = payments.close_rules_disagree().await {
+        disagree.set(count);
     }
 }
 
@@ -659,14 +694,20 @@ pub const BACKGROUND: Background = Background {
 pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background: Background) {
     let workers = Workers::new(metrics);
     let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    let disagree = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
     let sweeping = payments.clone();
     workers.start("sweep", background.restart_after, move || {
-        sweep_every(sweeping.clone(), given_up.clone(), background.sweep_every)
+        sweep_every(
+            sweeping.clone(),
+            given_up.clone(),
+            disagree.clone(),
+            background.sweep_every,
+        )
     });
     let settling = payments.clone();
-    let balances = BalanceGauges::new(metrics);
+    let gauges = SettlementGauges::new(metrics);
     workers.start("settle", background.restart_after, move || {
-        settle_every(settling.clone(), balances.clone(), background.settle_every)
+        settle_every(settling.clone(), gauges.clone(), background.settle_every)
     });
     let refunding = payments.clone();
     let refunds = RefundGauges::new(metrics);
@@ -687,9 +728,10 @@ pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background
     });
 }
 
-async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {
+async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, disagree: Gauge, every: Duration) {
     loop {
         sweep_once(&payments, &given_up).await;
+        watch_close_rules(&payments, &disagree).await;
         sleep(every).await;
     }
 }
@@ -805,26 +847,31 @@ async fn deliver_webhooks_every(payments: Arc<Payments>, gauges: WebhookGauges, 
 }
 
 #[derive(Clone)]
-pub struct BalanceGauges {
+pub struct SettlementGauges {
     negative: Gauge,
     overdue: Gauge,
+    runs: SettlementRuns,
 }
 
-impl BalanceGauges {
+impl SettlementGauges {
     pub fn new(metrics: &Metrics) -> Self {
         Self {
             negative: metrics.gauge(BALANCES_NEGATIVE, BALANCES_NEGATIVE_HELP),
             overdue: metrics.gauge(BALANCES_NEGATIVE_OVERDUE, BALANCES_NEGATIVE_OVERDUE_HELP),
+            runs: SettlementRuns::new(metrics),
         }
     }
 }
 
-pub async fn settle_once(payments: &Payments, balances: &BalanceGauges) {
-    if let Err(RunStopped::BankNotAnswered) = payments.settle_paid_payments().await {
-        error!(
-            "Settlement stopped this run, because banking-service did not answer about the account of a merchant"
-        );
+pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
+    let run = payments
+        .settle_paid_payments()
+        .await
+        .unwrap_or(SettlementRun::StoreFailed);
+    if run == SettlementRun::StoreFailed {
+        error!("Settlement stopped this run, because the payment store failed");
     }
+    gauges.runs.count(run);
     let _ = payments.unpaid().await;
     if let Ok(negative) = payments.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
@@ -836,18 +883,18 @@ pub async fn settle_once(payments: &Payments, balances: &BalanceGauges) {
                 balance.merchant
             );
         }
-        balances
+        gauges
             .negative
             .set(i64::try_from(negative.len()).unwrap_or(i64::MAX));
-        balances
+        gauges
             .overdue
             .set(i64::try_from(overdue).unwrap_or(i64::MAX));
     }
 }
 
-async fn settle_every(payments: Arc<Payments>, balances: BalanceGauges, every: Duration) {
+async fn settle_every(payments: Arc<Payments>, gauges: SettlementGauges, every: Duration) {
     loop {
-        settle_once(&payments, &balances).await;
+        settle_once(&payments, &gauges).await;
         sleep(every).await;
     }
 }

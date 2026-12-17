@@ -25,8 +25,8 @@ flowchart LR
 | --- | --- |
 | membership-service | 회원과 Keycloak의 회원 계정 |
 | banking-service | 등록된 은행 계좌와 은행으로 가는 모든 이체. 은행은 대역입니다 |
-| money-service | 지갑, 충전 saga, 복식부기 원장 |
-| wallet-service | 아직 없음. 자기 데이터베이스와 outlast 테이블만 가진 뼈대이며, money-service에서 충전 saga를 넘겨받습니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| money-service | 지갑, 복식부기 원장, 그리고 넘겨주기 전에 시작해 마저 끝내는 충전 |
+| wallet-service | 자기 데이터베이스 위의 충전 saga. gateway가 고객의 충전을 이 서비스로 보내고, 이 서비스가 그 단계를 원장에 보내며, money-service가 시작한 충전과 함께 한 목록으로 보여 줍니다. 이 서비스의 충전 가운데 사람을 기다리는 건은 직원이 이 서비스에서 처리합니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 회원 또는 은행 계좌로 보내는 송금 |
 | payment-service | 결제, 가맹점, 환불, 정산과 지급 |
 | money-aggregation-service | 한 주소에 있는 지갑들의 합. 요청 때 계산합니다 |
@@ -53,7 +53,7 @@ flowchart LR
 
 ## 목표 구조
 
-[0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다.
+[0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다. [개발의 목표 구조](README.md#개발의-목표-구조)의 중심입니다.
 
 - money-service는 원장 서비스가 되고, 충전 saga는 지갑 서비스로 옮깁니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 원장에 쓰는 길은 서비스의 기록 함수 하나뿐이고, 이 함수는 검사를 거친 항목만 받습니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
@@ -67,8 +67,8 @@ flowchart LR
 | 0.10.0 | 모든 서비스가 Rust 이미지로 돌고, Axon Server와 DynamoDB Local이 없어짐 | [0015](../../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
 | 0.10.0 | saga의 단계가 다른 서비스를 HTTP로 부름 | [0010](../../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
 | 0.14.0 | 가맹점이 checkout session과 API 키로 결제를 받음 | [0044](../../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | 정산이 자기 사이트에서 돌아감 | [0075](../../decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service가 원장이 되고, 분개장이 기준이 됨 | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.15.0 | 정산이 자기 사이트에서 돌아감 | [0075](../../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service가 원장이 되고, 분개장이 기준이 됨 | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | 서비스가 동시에 64개 요청만 처리하고 나머지는 거절함 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## 다음 단계

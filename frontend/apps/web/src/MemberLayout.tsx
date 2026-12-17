@@ -2,7 +2,7 @@ import { findMembership } from '@jaypay/api/membership'
 import { useQuery } from '@tanstack/react-query'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { SignInCard, SignInRedirect } from './screens/SignIn'
-import { isReturning, useKeepFresh, useSession, useSignOut, type Session } from './session'
+import { isReturning, useKeepFresh, useMember, useSession, useSignOut, type Session } from './session'
 
 const menu = [
   { to: '/', label: 'Wallet' },
@@ -17,10 +17,15 @@ function MemberName({ membershipId }: { membershipId: string }) {
   return <span className="member-name">{membership.data?.name ?? `Member ${membershipId}`}</span>
 }
 
-function Shell({ session }: { session: Session }) {
+function SignedIn({ session }: { session: Session }) {
+  useKeepFresh(session.tokens)
+  return <Outlet context={session} />
+}
+
+export function MemberShell() {
+  const session = useMember()
   const membership = useQuery({ queryKey: ['membership', session.membershipId], queryFn: () => findMembership(session.membershipId) })
   const signOut = useSignOut(session.tokens)
-  useKeepFresh(session.tokens)
   return (
     <div className="shell">
       <header className="topbar">
@@ -53,7 +58,7 @@ export function MemberLayout() {
   const state = useSession()
   const location = useLocation()
   const returnTo = location.pathname + location.search
-  if (state.status === 'signed-in') return <Shell session={state.session} />
+  if (state.status === 'signed-in') return <SignedIn session={state.session} />
   if (!state.notice && isReturning()) return <SignInRedirect returnTo={returnTo} />
   return <SignInCard notice={state.notice} returnTo={returnTo} />
 }

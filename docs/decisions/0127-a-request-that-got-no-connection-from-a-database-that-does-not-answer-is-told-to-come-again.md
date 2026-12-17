@@ -39,5 +39,5 @@ A statement that fails on a connection the request had, such as a connection tha
 ## Links
 
 - [#471](https://github.com/chrysaor/jaypay-rs/issues/471)
-- [0098](0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)
+- [0098](archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)
 - [0125](0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md)

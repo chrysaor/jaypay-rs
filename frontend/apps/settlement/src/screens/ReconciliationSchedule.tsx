@@ -1,6 +1,10 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useMarkTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
   changeReconcileSchedule,
@@ -20,14 +24,11 @@ const reasonCodeLabels: Partial<Record<string, string>> = reasonCodes
 function ChangeSchedule({ everySeconds }: { everySeconds: number }) {
   const queryClient = useQueryClient()
   const [seconds, setSeconds] = useState(String(everySeconds))
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('OTHER')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('OTHER')
   const change = useMutation({
     mutationFn: changeReconcileSchedule,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['reconcile-schedule'] })
     },
   })
@@ -49,51 +50,15 @@ function ChangeSchedule({ everySeconds }: { everySeconds: number }) {
           }}
         />
       </label>
-      <label>
-        Reason code for the schedule
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for the schedule
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for the schedule
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={`the schedule`} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={change.isPending || !inRange || wanted === everySeconds || reason.trim() === ''}
+          disabled={change.isPending || !inRange || wanted === everySeconds || !evidence.given}
           onClick={() => {
             change.mutate({
               everySeconds: wanted,
-              reasonCode,
-              reason: reason.trim(),
-              reference: reference.trim(),
+              ...evidence.taken(),
             })
           }}
         >
@@ -116,10 +81,13 @@ export function ReconciliationSchedule() {
     queryKey: ['reconcile-schedule'],
     queryFn: findReconcileSchedule,
   })
+  const trail = useMarkTrail()
   const changes = useQuery({
-    queryKey: ['reconcile-schedule', 'changes'],
-    queryFn: findReconcileScheduleChanges,
+    queryKey: ['reconcile-schedule', 'changes', trail.before],
+    queryFn: () => findReconcileScheduleChanges(trail.before),
+    placeholderData: keepPreviousData,
   })
+  const rows = changes.data?.changes ?? []
   return (
     <>
       <h1>Reconciliation schedule</h1>
@@ -146,8 +114,12 @@ export function ReconciliationSchedule() {
       <h2>Changes of the schedule</h2>
       <ExportMenu what="the changes of the schedule" path={exportPaths.scheduleChanges} />
       <ErrorNotice error={changes.error} />
-      {changes.data?.length === 0 ? <p className="empty">The schedule has not been changed.</p> : null}
-      {changes.data && changes.data.length > 0 ? (
+      {changes.data && rows.length === 0 ? (
+        <p className="empty">
+          {trail.page > 1 ? 'No change is left on this page.' : 'The schedule has not been changed.'}
+        </p>
+      ) : null}
+      {rows.length > 0 ? (
         <table>
           <thead>
             <tr>
@@ -161,7 +133,7 @@ export function ReconciliationSchedule() {
             </tr>
           </thead>
           <tbody>
-            {changes.data.map((change) => (
+            {rows.map((change) => (
               <tr key={`${change.changedAt} ${String(change.everySecondsAfter)}`}>
                 <td>{formatDateTime(change.changedAt)}</td>
                 <td>{change.staff}</td>
@@ -175,6 +147,7 @@ export function ReconciliationSchedule() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} />
     </>
   )
 }

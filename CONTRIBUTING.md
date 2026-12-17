@@ -34,7 +34,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the nine services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the nine services in `services/`, the crate every service shares, `libs/common`, and the crate of the typed public ids, `libs/id`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |
@@ -43,7 +43,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 | `scripts/stack/` | What starts, seeds, checks, drives and reads the Compose stack |
 | `scripts/cluster/` | What starts and checks a cluster |
 | `scripts/release/` | Release candidates, promotion, the charts and the merge of a Dependabot PR |
-| `docs/` | The documents that the [README](README.md#documents) lists |
+| `docs/` | The documents that [docs/README.md](docs/README.md) lists |
 
 `master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-rs-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
 
@@ -177,7 +177,7 @@ make down
 | `make images` | Builds the nine services, the three sites and the gateway |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy. `make up STACK=top-up` starts only the workloads the top-ups of `make load` use, see [docs/load.md](docs/load.md) |
 | `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/stack/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
-| `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure |
+| `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure, and before it exits it writes the logs of every container of the Compose stack, with the values of `infra/docker/.env` redacted, to `build/stack-logs/smoke-<UTC time>`, or to `SMOKE_LOGS_DIR` when set, so they outlast `make down`. The smoke of a cluster, `make k8s-smoke`, writes none |
 | `make down` | Stops the stack and keeps its volumes |
 
 You need Docker and Python 3. Building and testing the backend needs rustup, which installs the toolchain that `backend/rust-toolchain.toml` pins. Node 24 or newer is needed only to build and test the frontend outside Docker. The admin console asks for a staff account. The first `make up` creates an admin, an operator and a viewer in the Keycloak realm `staff` from `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in `infra/docker/.env`. The customer site asks for a customer account. Sign in with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. [infra/docker/README.md](infra/docker/README.md) lists every other address, every key of that file, what the seed holds and what the smoke test checks step by step.
@@ -192,7 +192,7 @@ The first `make up` writes `infra/docker/.env` with random secrets. `make smoke`
 
 ### Before a push and while CI runs
 
-CI runs every step on every pull request, the backend tests in three jobs, whatever files the pull request changes. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
+CI runs every step on every pull request, the backend tests in four jobs, whatever files the pull request changes. Each of them restores the Cargo registry and the build of its part that the last run on `develop` saved, see decision 0153. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
 
 - the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
 - a new test five times when it waits on a processor, Kafka, a scheduler or polling;

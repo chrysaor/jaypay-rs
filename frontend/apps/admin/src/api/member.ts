@@ -1,8 +1,10 @@
 import { registeredBankAccountSchema } from '@jaypay/api/banking'
-import { call, parse, postJson, request, ServerError } from '@jaypay/api/client'
-import { memberMoneySchema, topUpSchema } from '@jaypay/api/money'
-import { madePaymentSchema } from '@jaypay/api/payment'
-import { remittanceSchema } from '@jaypay/api/remittance'
+import { call, parse, queryJson, request, ServerError } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
+import { memberMoneySchema, topUpHistorySchema } from '@jaypay/api/money'
+import { paymentHistorySchema } from '@jaypay/api/payment'
+import { remittanceHistorySchema } from '@jaypay/api/remittance'
+import { historyQuery } from '@jaypay/ui/timeline'
 import { z } from 'zod'
 
 function memberPath(prefix: string, membershipId: string) {
@@ -10,7 +12,7 @@ function memberPath(prefix: string, membershipId: string) {
 }
 
 export async function findWallet(membershipId: string) {
-  const wallets = await call('money', '/money/member-money', z.array(memberMoneySchema), postJson({ targetMembershipIds: [membershipId] }))
+  const wallets = await call('money', '/money/member-money', z.array(memberMoneySchema), queryJson({ targetMembershipIds: [membershipId] }))
   return wallets[0] ?? null
 }
 
@@ -43,18 +45,18 @@ const bankAccountChangesSchema = z.object({
 
 export type BankAccountChange = z.output<typeof bankAccountChangesSchema>['changes'][number]
 
-export function findBankAccountChanges(membershipId: string) {
-  return call('banking', `${memberPath('/banking/account', membershipId)}/changes`, bankAccountChangesSchema)
+export function findBankAccountChanges(membershipId: string, before: number | null) {
+  return call('banking', `${memberPath('/banking/account', membershipId)}/changes${beforeOf(before)}`, bankAccountChangesSchema)
 }
 
-export function findTopUps(membershipId: string) {
-  return call('money', memberPath('/money/top-ups', membershipId), z.array(topUpSchema))
+export function findTopUps(membershipId: string, before: string | null) {
+  return call('money', `${memberPath('/money/top-ups', membershipId)}${historyQuery(before)}`, topUpHistorySchema)
 }
 
-export function findRemittances(membershipId: string) {
-  return call('remittance', memberPath('/remittance', membershipId), z.array(remittanceSchema))
+export function findRemittances(membershipId: string, before: string | null) {
+  return call('remittance', `${memberPath('/remittance', membershipId)}${historyQuery(before)}`, remittanceHistorySchema)
 }
 
-export function findPayments(membershipId: string) {
-  return call('payment', memberPath('/payment/history', membershipId), z.array(madePaymentSchema))
+export function findPayments(membershipId: string, before: string | null) {
+  return call('payment', `${memberPath('/payment/history', membershipId)}${historyQuery(before)}`, paymentHistorySchema)
 }

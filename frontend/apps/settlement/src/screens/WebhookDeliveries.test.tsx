@@ -1,10 +1,10 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const listRoute = 'GET /api/payment/settlement/webhook-deliveries'
+const listRoute = 'GET /api/payment/settlement/webhook-deliveries?size=50'
 const resendRoute = 'POST /api/payment/settlement/webhook-deliveries/8/resend'
 
 const failed = {
@@ -56,5 +56,42 @@ describe('webhook deliveries of the settlement site', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Delivery 8 is PENDING.')
     const sent = received.find((request) => `${request.method} ${request.url}` === resendRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The merchant fixed its endpoint', reference: 'TICKET-4' })
+  })
+
+  test('a resend that gets no answer says the outcome is unknown and reads the deliveries again', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['merchant-operations']),
+      [listRoute]: { body: { deliveries: [failed], nextBefore: null } },
+      [resendRoute]: 'unreachable',
+    })
+    const reads = () => received.filter((request) => `${request.method} ${request.url}` === listRoute).length
+    renderApp('/webhook-deliveries')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for delivery 8'), 'The merchant fixed its endpoint')
+    await user.type(screen.getByLabelText('Reference for delivery 8'), 'TICKET-4')
+    const readsBefore = reads()
+    await user.click(screen.getByRole('button', { name: 'Send again' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('it is not known whether the server did it')
+    await waitFor(() => {
+      expect(reads()).toBeGreaterThan(readsBefore)
+    })
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+
+  test('pages the failed deliveries from a cursor kept in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-operator', ['merchant-operations']),
+      [listRoute]: { body: { deliveries: [failed], nextBefore: 8 } },
+      [`${listRoute}&before=8`]: { body: { deliveries: [{ ...failed, deliveryId: 7 }], nextBefore: null } },
+    })
+    renderApp('/webhook-deliveries')
+    const user = userEvent.setup()
+
+    await screen.findByRole('row', { name: /#8 refund.succeeded/ })
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages' })).getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /#7 refund.succeeded/ })).toBeInTheDocument()
+    expect(screen.getByText('Page 2')).toBeInTheDocument()
   })
 })

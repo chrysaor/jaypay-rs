@@ -1,10 +1,11 @@
+import { PublicId } from '@jaypay/ui/PublicId'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef } from 'react'
-import { findMerchants, type PublicMembership } from '../api/members'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useDeferredValue, useRef, useState } from 'react'
+import { findMerchants, MERCHANTS_SHOWN, type PublicMembership } from '../api/members'
 import { requestPayment } from '../api/payment'
 import { useMember } from '../session'
 
@@ -25,12 +26,23 @@ export function Pay() {
   const { membershipId } = useMember()
   const queryClient = useQueryClient()
   const pending = useRef<(Order & { requestId: string }) | null>(null)
-  const merchants = useQuery({ queryKey: ['merchants'], queryFn: findMerchants })
-  const offered = (merchants.data ?? []).filter((merchant) => merchant.membershipId !== membershipId)
+  const [typed, setTyped] = useState('')
+  const name = useDeferredValue(typed).trim()
+  const [paidTo, setPaidTo] = useState('')
+  const [chosen, setChosen] = useState('')
+  const merchants = useQuery({
+    queryKey: ['merchants', name],
+    queryFn: () => findMerchants(name),
+    placeholderData: keepPreviousData,
+  })
+  const offered = (merchants.data?.merchants ?? []).filter((merchant) => merchant.membershipId !== membershipId)
   const labels = labelsOf(offered)
+  const choice = offered.some((merchant) => merchant.membershipId === chosen) ? chosen : ''
   const merchantName = (franchiseId: string) => labels.get(franchiseId) ?? `Merchant ${franchiseId}`
+  const searched = merchants.isSuccess && !merchants.isPlaceholderData
   const pay = useMutation({
     mutationFn: (order: Order) => {
+      setPaidTo(merchantName(order.franchiseId))
       if (pending.current?.franchiseId !== order.franchiseId || pending.current.requestPrice !== order.requestPrice) {
         pending.current = { ...order, requestId: crypto.randomUUID() }
       }
@@ -48,10 +60,27 @@ export function Pay() {
       <Card title="Pay a merchant">
         {merchants.isPending ? <p className="muted">Loading...</p> : null}
         <ErrorNotice error={merchants.error} />
-        {merchants.isSuccess && offered.length === 0 ? (
+        {searched && name === '' && offered.length === 0 ? (
           <p className="notice notice-info">
             No merchant takes JayPay yet. A merchant shows up here once a business signs up for JayPay.
           </p>
+        ) : null}
+        {typed !== '' || offered.length > 0 ? (
+          <label>
+            Find a merchant
+            <input
+              type="search"
+              value={typed}
+              onChange={(event) => {
+                setTyped(event.target.value)
+                setChosen('')
+              }}
+            />
+          </label>
+        ) : null}
+        {searched && name !== '' && offered.length === 0 ? <p className="muted">No merchant has a name with "{name}".</p> : null}
+        {searched && merchants.data.nextBefore !== null ? (
+          <p className="muted">More merchants match than the {MERCHANTS_SHOWN} newest shown here. Type more of the name to find another.</p>
         ) : null}
         {offered.length > 0 ? (
           <form
@@ -63,7 +92,14 @@ export function Pay() {
           >
             <label>
               Merchant
-              <select name="franchiseId" required defaultValue="">
+              <select
+                name="franchiseId"
+                required
+                value={choice}
+                onChange={(event) => {
+                  setChosen(event.target.value)
+                }}
+              >
                 <option value="" disabled>
                   Choose a merchant
                 </option>
@@ -85,12 +121,16 @@ export function Pay() {
         ) : null}
         {payment?.paymentStatus === 'PAID' ? (
           <div className="receipt" role="status">
-            <p className="receipt-title">Payment #{payment.paymentId} approved</p>
+            <p className="receipt-title">Payment approved</p>
             <dl className="details">
+              <dt>Payment id</dt>
+              <dd>
+                <PublicId id={payment.publicId ?? null} fallback={payment.paymentId} whole />
+              </dd>
               <dt>Amount</dt>
               <dd>{formatWon(payment.requestPrice)}</dd>
               <dt>Merchant</dt>
-              <dd>{merchantName(payment.franchiseId)}</dd>
+              <dd>{paidTo}</dd>
               <dt>Approved at</dt>
               <dd>{formatDateTime(payment.approvedAt)}</dd>
             </dl>
@@ -98,7 +138,7 @@ export function Pay() {
         ) : null}
         {payment?.paymentStatus === 'FAILED' ? (
           <div className="notice notice-error" role="alert">
-            Payment #{payment.paymentId} was declined: your wallet holds less than {formatWon(payment.requestPrice)}.
+            Payment {payment.publicId ?? payment.paymentId} was declined: your wallet holds less than {formatWon(payment.requestPrice)}.
           </div>
         ) : null}
         <ErrorNotice error={pay.error} />

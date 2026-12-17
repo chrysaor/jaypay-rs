@@ -1,13 +1,19 @@
 :root {
-  color-scheme: light;
-  --ink: #1f2933;
-  --muted: #52606d;
-  --line: #d9e2ec;
+  --note: #fff8ec;
+  --mark: #e0a458;
+  line-height: 1.55;
   --accent: #1f3a5f;
   --panel: #f5f7fa;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  color: var(--ink);
-  line-height: 1.55;
+  --link: #1f3a5f;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #1f3a5f;
+    --panel: #161b22;
+    --note: #2d230f;
+    --link: #79c0ff;
+  }
 }
 
 * {
@@ -16,7 +22,7 @@
 
 body {
   margin: 0;
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .layout {
@@ -34,7 +40,7 @@ body {
 }
 
 .brand {
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 700;
   text-decoration: none;
 }
@@ -57,7 +63,7 @@ body {
 
 .sidebar a.active {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .content {
@@ -76,12 +82,12 @@ h2 {
 }
 
 a {
-  color: var(--accent);
+  color: var(--link);
 }
 
 a:focus-visible,
 pre:focus-visible {
-  outline: 2px solid #e0a458;
+  outline: 2px solid var(--mark);
   outline-offset: 2px;
 }
 
@@ -104,7 +110,7 @@ pre {
   padding: 14px 16px;
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--panel);
 }
 
@@ -131,8 +137,8 @@ td {
 
 .note {
   padding: 12px 16px;
-  border-left: 4px solid #e0a458;
-  background: #fff8ec;
+  border-left: 4px solid var(--mark);
+  background: var(--note);
 }
 
 .links {
@@ -145,7 +151,7 @@ td {
 .links li {
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 
 @media (max-width: 720px) {

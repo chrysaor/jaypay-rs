@@ -25,8 +25,8 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | --- | --- |
 | membership-service | Members and their accounts in Keycloak |
 | banking-service | Registered bank accounts and every transfer to the bank, which is a stand-in |
-| money-service | Wallets, the top-up saga and the double-entry ledger |
-| wallet-service | Nothing yet: a frame with its own database and the outlast tables, which takes over the top-up saga from money-service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| money-service | Wallets, the double-entry ledger, and the top-ups it started before the handover, which it finishes |
+| wallet-service | The top-up saga on its own database: the gateway sends the top-ups of customers to it, it sends their steps to the ledger, it lists them next to the ones money-service started, and staff settle there the ones of its own that wait for a person, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | Remittances to a member or to a bank account |
 | payment-service | Payments, merchants, refunds, settlement and payouts |
 | money-aggregation-service | The sum of the wallets at one address, computed on request |
@@ -53,7 +53,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 
 ## Target Architecture
 
-Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow.
+Decided in [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow. It is the centre of [the target we build toward](README.md#the-target-we-build-toward).
 
 - money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
 - One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
@@ -67,8 +67,8 @@ Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-jou
 | 0.10.0 | Every service runs from the Rust images, without Axon Server or DynamoDB Local | [0015](../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
 | 0.10.0 | The steps of a saga call other services over HTTP | [0010](../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
 | 0.14.0 | A merchant takes a payment through a checkout session and an API key | [0044](../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | A service works on 64 requests at once and refuses the rest | [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## Next Steps

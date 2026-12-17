@@ -1,9 +1,12 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { findMembership, type Membership } from '@jaypay/api/membership'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { findBankAccount, findBankAccountChanges, findWallet } from '../api/member'
@@ -133,9 +136,9 @@ function BankAccount({ membershipId }: { membershipId: string }) {
           <dd>{account.data.bankAccountNumber}</dd>
           <dt>Status</dt>
           <dd>
-            <span className={account.data.linkedStatusIsValid ? 'badge badge-ok' : 'badge badge-off'}>
+            <StatusBadge tone={account.data.linkedStatusIsValid ? 'ok' : 'off'}>
               {account.data.linkedStatusIsValid ? 'Linked' : 'Not valid'}
-            </span>
+            </StatusBadge>
           </dd>
         </dl>
       ) : null}
@@ -153,10 +156,16 @@ const fields: Record<string, string> = {
 }
 
 function ProfileChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['membership-changes', membershipId], queryFn: () => findMembershipChanges(membershipId) })
+  const trail = useTrail('profileTrail')
+  const changes = useQuery({
+    queryKey: ['membership-changes', membershipId, trail.before],
+    queryFn: () => findMembershipChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the profile"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the profile" />}
       what="Field"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -174,10 +183,16 @@ function accountText(account: { bankName?: string | null; bankAccountNumber?: st
 }
 
 function BankAccountChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['bank-account-changes', membershipId], queryFn: () => findBankAccountChanges(membershipId) })
+  const trail = useTrail('accountTrail')
+  const changes = useQuery({
+    queryKey: ['bank-account-changes', membershipId, trail.before],
+    queryFn: () => findBankAccountChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the bank account"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the bank account" />}
       what="Account"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -191,10 +206,16 @@ function BankAccountChanges({ membershipId }: { membershipId: string }) {
 }
 
 function ApiKeyChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['api-key-changes', membershipId], queryFn: () => findApiKeyChanges(membershipId) })
+  const trail = useTrail('keyTrail')
+  const changes = useQuery({
+    queryKey: ['api-key-changes', membershipId, trail.before],
+    queryFn: () => findApiKeyChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the API keys"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the API keys" />}
       what="Key"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -223,10 +244,16 @@ const terms: Record<string, string> = {
 }
 
 function MerchantChanges({ membershipId }: { membershipId: string }) {
-  const changes = useQuery({ queryKey: ['merchant-changes', membershipId], queryFn: () => findMerchantChanges(membershipId) })
+  const trail = useTrail('termsTrail')
+  const changes = useQuery({
+    queryKey: ['merchant-changes', membershipId, trail.before],
+    queryFn: () => findMerchantChanges(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   return (
     <ChangeHistory
       title="History of the terms"
+      pager={<CursorPager trail={trail} nextBefore={changes.data?.nextBefore} busy={changes.isFetching} label="Pages of the history of the terms" />}
       what="Term"
       error={changes.error}
       rows={changes.data?.changes.map((change) => ({
@@ -316,7 +343,12 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
   const { editMembers } = useAccess()
   const queryClient = useQueryClient()
   const [revoking, setRevoking] = useState<ApiKey | null>(null)
-  const keys = useQuery({ queryKey: ['api-keys', membershipId], queryFn: () => findApiKeys(membershipId) })
+  const trail = useTrail('keysTrail')
+  const keys = useQuery({
+    queryKey: ['api-keys', membershipId, trail.before],
+    queryFn: () => findApiKeys(membershipId, trail.before),
+    placeholderData: keepPreviousData,
+  })
   const revoke = useMutation({
     mutationFn: revokeApiKey,
     onSuccess: () => {
@@ -331,8 +363,10 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
       <p className="muted">The merchant issues its keys in its console. Staff sees them by prefix and can revoke one.</p>
       {keys.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={keys.error} />
-      {keys.data?.length === 0 ? <p className="muted">No API key yet.</p> : null}
-      {keys.data?.length ? (
+      {keys.data?.keys.length === 0 ? (
+        <p className="muted">{trail.before === null ? 'No API key yet.' : 'No API key is left on this page. Newer pages may still hold some.'}</p>
+      ) : null}
+      {keys.data?.keys.length ? (
         <div className="table-scroll">
           <table>
             <thead>
@@ -345,12 +379,12 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
               </tr>
             </thead>
             <tbody>
-              {keys.data.map((key) => (
+              {keys.data.keys.map((key) => (
                 <tr key={key.keyId}>
                   <td>{shown(key)}</td>
                   <td>{key.scopes.join(', ')}</td>
                   <td>{formatDateTime(key.createdAt)}</td>
-                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <span className="badge badge-ok">Active</span>}</td>
+                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <StatusBadge tone="ok">Active</StatusBadge>}</td>
                   <td>
                     {editMembers && !key.revokedAt ? (
                       <button
@@ -370,6 +404,7 @@ function ApiKeys({ membershipId }: { membershipId: string }) {
           </table>
         </div>
       ) : null}
+      <CursorPager trail={trail} nextBefore={keys.data?.nextBefore} busy={keys.isFetching} label="Pages of the API keys" />
       {revoking ? (
         <form
           className="stack"
@@ -429,7 +464,7 @@ export function MemberDetail() {
             <Changes membershipId={membershipId} corp={member.data.corp} />
           </div>
           <div className="member-history">
-            <MemberHistory membershipId={membershipId} />
+            <MemberHistory key={membershipId} membershipId={membershipId} />
           </div>
         </div>
       ) : null}

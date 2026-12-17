@@ -665,6 +665,17 @@ class Traffic:
             return None
         return reply
 
+    def payouts(self, status_name):
+        path, rows = f"/payment/settlement/payouts?status={status_name}&size=200", []
+        while True:
+            page = self.listed(path)
+            if not page:
+                return rows
+            rows.extend(page["payouts"])
+            if page["nextBefore"] is None:
+                return rows
+            path = f"/payment/settlement/payouts?status={status_name}&size=200&before={page['nextBefore']}"
+
     def gather(self):
         statuses, leftovers, payments = {}, [], {}
         mine = set(self.members)
@@ -697,7 +708,7 @@ class Traffic:
             if item.get("franchiseId") in mine:
                 leftovers.append({"kind": "unpaid_payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["reason"]})
         for status_name in PAYOUTS_TO_HANDLE:
-            for item in self.listed(f"/payment/settlement/payouts?status={status_name}") or []:
+            for item in self.payouts(status_name):
                 if item.get("merchantId") in mine and item.get("lastAttempt", True) and not item.get("acknowledgedAt"):
                     leftovers.append({"kind": "payout", "id": str(item["payoutId"]), "request_id": payments.get(str(item["paymentId"])), "state": item["payoutStatus"]})
         late = self.listed("/money/money/late-work") or {}
@@ -777,7 +788,7 @@ def operator_closes_stuck_remittance(traffic):
 def operator_asks_payout_again(traffic):
     mine = set(traffic.members)
     for status_name in ("NEEDS_REVIEW", "PROCESSING", "UNCONFIRMED"):
-        for item in traffic.listed(f"/payment/settlement/payouts?status={status_name}") or []:
+        for item in traffic.payouts(status_name):
             if item.get("merchantId") in mine:
                 status, reply = traffic.as_staff("POST", f"/payment/settlement/payouts/{item['payoutId']}/ask-again", traffic.reason("asks the bank again about a payout"))
                 if status not in (200, 409):
@@ -801,7 +812,7 @@ def act_on_remittance_reviews(reason, action, what):
 def act_on_payouts(status_name, action, what):
     def scenario(traffic):
         mine = set(traffic.members)
-        for item in traffic.listed(f"/payment/settlement/payouts?status={status_name}") or []:
+        for item in traffic.payouts(status_name):
             if item.get("merchantId") in mine and item.get("lastAttempt", True) and not item.get("acknowledgedAt"):
                 status, reply = traffic.as_staff("POST", f"/payment/settlement/payouts/{item['payoutId']}/{action}", traffic.reason(what))
                 if status not in (200, 409):

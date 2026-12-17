@@ -1,23 +1,36 @@
-use std::time::Duration;
+use jaypay_top_up_review::{
+    Approval, ChargeEvidence, Entered, Facts, OnTheLedger, Owner, Pending, RefundObserved,
+    RefundSafety, Refusal, decide, refund_safety,
+};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
+};
 
 use time::{Date, OffsetDateTime};
+use tokio::sync::watch;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 use crate::domain::{
-    BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
-    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
-    DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable,
-    PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
+    BalanceDifferenceChange, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf,
+    ClaimStatus, ComparedDay, ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding,
+    KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
+    MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+    MessageSetAside, NotPosted, NotRefundable, OldTopUp, OpenedTopUp, PaidTwice, Payee,
+    PaymentRefund, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage,
+    SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    debit_of_the_remittance, holds_the_recharge_of,
 };
-use crate::ledger::{Command, Recorded, Scope, staff_named};
+use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
 pub const LATE_AFTER: Duration = Duration::from_secs(60);
-pub const LATE_WORK_SHOWN: u32 = 100;
+pub const LATE_WORK_SHOWN: i64 = 100;
 pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
 pub const MESSAGE_CANCELLED: &str = "CANCELLED";
 pub const MESSAGE_SET_ASIDE: &str = "SET_ASIDE";
@@ -75,6 +88,7 @@ pub struct AccountNotConfirmed;
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChangeFailed {
     RequestIdReused,
+    TopUpsMoved,
     NotRefundable(NotRefundable),
     MoneyHeld,
     MembershipNotConfirmed,
@@ -199,13 +213,17 @@ pub trait Accounts: Send + Sync {
 
 pub trait Refunds: Send + Sync {
     fn ask_refund(&self, request_id: &str) -> impl Future<Output = RefundAsked> + Send;
+
+    fn charge_of(&self, request_id: &str) -> impl Future<Output = ChargeEvidence> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewFailed {
     NotInReview,
+    Refused(Refusal),
     StoreFailed,
     NotPosted(NotPosted),
+    TopUpsRetired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +299,7 @@ pub enum LateWorkFailed {
     MessageIsNoNotice,
     MessageNotSetAside,
     TopUpHasNoDeadline,
+    TopUpsRetired,
     StoreFailed,
 }
 
@@ -341,6 +360,10 @@ pub trait Store: Send + Sync {
         request_id: &str,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
+    fn admits_top_ups(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn close_top_ups(&self, by: &str) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn command(
         &self,
         scope: Scope,
@@ -355,24 +378,77 @@ pub trait Store: Send + Sync {
     fn top_ups(
         &self,
         membership_id: &str,
+        before: Option<(OffsetDateTime, String)>,
         shown: i64,
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
-    fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+    fn old_top_ups(
+        &self,
+        asked: &OldTopUpsAsked,
+        shown: i64,
+    ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
 
-    fn late_work(
+    fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
+
+    fn retirement(&self) -> impl Future<Output = Result<RetirementState, StoreFailed>> + Send;
+
+    fn legacy_notices(&self) -> impl Future<Output = Result<LegacyNotices, StoreFailed>> + Send;
+
+    fn request_id_records(
+        &self,
+        asked: RecordsAsked<'_>,
+    ) -> impl Future<Output = Result<Vec<RequestIdRecords>, StoreFailed>> + Send;
+
+    fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> impl Future<Output = Result<Vec<OpenedTopUp>, StoreFailed>> + Send;
+
+    fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<ReviewEvidence>, StoreFailed>> + Send;
+
+    fn request_id_taken(
+        &self,
+        request_id: &str,
+        caller: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn reviews(
+        &self,
+        after: Option<(OffsetDateTime, String)>,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn reviews_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn late_deadlines(
         &self,
         longer_than: Duration,
-        shown: u32,
-    ) -> impl Future<Output = Result<LateWork, StoreFailed>> + Send;
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<LateDeadline>, i64), StoreFailed>> + Send;
 
-    fn reconcile(
+    fn late_messages(
         &self,
-        mismatches_shown: i64,
-    ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
+        longer_than: Duration,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<LateMessage>, i64), StoreFailed>> + Send;
+
+    fn set_aside_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<SetAsideMessage>, i64), StoreFailed>> + Send;
 
     fn wallets_not_matching_events(
         &self,
+        after: Option<i64>,
         shown: i64,
     ) -> impl Future<Output = Result<WalletEventMismatches, StoreFailed>> + Send;
 
@@ -494,6 +570,35 @@ pub trait Books: Send {
         posting: Posting<'_>,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn admits_top_ups_until_the_commit(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn retired_until_the_commit(
+        &mut self,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn admission_closed_at_for_good(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<OffsetDateTime>, StoreFailed>> + Send;
+
+    fn kept_retirement(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<Retirement>, StoreFailed>> + Send;
+
+    fn top_up_drain(&mut self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
+
+    fn legacy_notices(
+        &mut self,
+    ) -> impl Future<Output = Result<Vec<LegacyNotice>, StoreFailed>> + Send;
+
+    fn legacy_top_ups(&mut self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn record_retirement(
+        &mut self,
+        retirement: &NewRetirement<'_>,
+    ) -> impl Future<Output = Result<Retirement, StoreFailed>> + Send;
+
     fn need_review(
         &mut self,
         request_id: &str,
@@ -516,6 +621,17 @@ pub trait Books: Send {
         &mut self,
         action: &ReviewAction,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn audit_refund(
+        &mut self,
+        action: &ReviewAction,
+        observed: RefundObserved,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn refund_observed(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Vec<RefundObserved>, StoreFailed>> + Send;
 
     fn find_entry(
         &mut self,
@@ -595,6 +711,574 @@ pub struct MoneyService<S, M, A, F> {
     steps: F,
 }
 
+pub const DRAIN_VERSION: u32 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetirementMethod {
+    Certified,
+    FreshInstall,
+}
+
+impl RetirementMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Certified => "CERTIFIED",
+            Self::FreshInstall => "FRESH_INSTALL",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Certified, Self::FreshInstall]
+            .into_iter()
+            .find(|method| method.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetirementAsked {
+    pub reason: Reason,
+    pub notices_expected: i64,
+    pub notice_set_digest: String,
+    pub notice_evidence_digest: String,
+    pub notice_evidence_reference: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NewRetirement<'a> {
+    pub retirement_id: Uuid,
+    pub method: RetirementMethod,
+    pub admission_closed_at: OffsetDateTime,
+    pub drain: TopUpDrain,
+    pub legacy_top_ups: i64,
+    pub asked: &'a RetirementAsked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retirement {
+    pub retirement_id: Uuid,
+    pub method: RetirementMethod,
+    pub drain_version: i32,
+    pub admission_closed_at: OffsetDateTime,
+    pub certified_at: OffsetDateTime,
+    pub certified_by: String,
+    pub reason_code: String,
+    pub reason_note: String,
+    pub reason_reference: Option<String>,
+    pub legacy_top_ups: i64,
+    pub notices_expected: i64,
+    pub notice_set_digest: String,
+    pub notice_evidence_digest: String,
+    pub notice_evidence_reference: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetirementState {
+    pub admission_closed_at: Option<OffsetDateTime>,
+    pub record: Option<Retirement>,
+    pub drain: TopUpDrain,
+}
+
+impl RetirementState {
+    pub fn safe_now(&self) -> bool {
+        self.record.is_some() && self.drain.drained()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RetirementFailed {
+    NotClosed,
+    NotDrained(TopUpDrain),
+    NoticesChanged { count: i64, digest: String },
+    StoreFailed,
+}
+
+impl From<StoreFailed> for RetirementFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl RetirementFailed {
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::NotClosed => "REFUSED_TOP_UPS_NOT_CLOSED",
+            Self::NotDrained(_) => "REFUSED_TOP_UPS_NOT_DRAINED",
+            Self::NoticesChanged { .. } => "REFUSED_NOTICES_CHANGED",
+            Self::StoreFailed => "FAILED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopUpDrain {
+    pub running: i64,
+    pub in_review: i64,
+    pub unsettled: i64,
+    pub held: i64,
+    pub refunds: i64,
+    pub messages: i64,
+    pub deadlines: i64,
+    pub approvals: i64,
+    pub set_aside: i64,
+    pub notices: i64,
+    pub unknown: i64,
+    pub starts_top_ups: bool,
+}
+
+impl TopUpDrain {
+    pub fn by_name(self) -> [(&'static str, i64); 12] {
+        [
+            ("running", self.running),
+            ("in_review", self.in_review),
+            ("unsettled", self.unsettled),
+            ("held", self.held),
+            ("refunds", self.refunds),
+            ("messages", self.messages),
+            ("deadlines", self.deadlines),
+            ("approvals", self.approvals),
+            ("set_aside", self.set_aside),
+            ("notices", self.notices),
+            ("unknown", self.unknown),
+            ("starts_top_ups", i64::from(self.starts_top_ups)),
+        ]
+    }
+
+    pub fn drained(self) -> bool {
+        !self.starts_top_ups
+            && [
+                self.running,
+                self.in_review,
+                self.unsettled,
+                self.held,
+                self.refunds,
+                self.messages,
+                self.deadlines,
+                self.approvals,
+                self.set_aside,
+                self.notices,
+                self.unknown,
+            ]
+            .iter()
+            .all(|left| *left == 0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OldTopUpsAsked {
+    After(Option<String>),
+    Only(String),
+    OfMember { member: i64, after: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegacyTopUps {
+    pub top_ups: Vec<RequestIdUsed>,
+    pub next: Option<String>,
+}
+
+pub const RECORDS_READ_AT_ONCE: i64 = 500;
+pub const RECORDS_READ_FOR_A_PAGE: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordsAsked<'a> {
+    Of(&'a str),
+    After(Option<&'a str>, i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeKept {
+    pub membership_id: String,
+    pub change_type: String,
+    pub amount: i64,
+    pub status: String,
+    pub refunds_another: bool,
+    pub requested_at: SystemTime,
+    pub review_needed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandKept {
+    pub scope: String,
+    pub operation: String,
+    pub recorded: Recorded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineKept {
+    pub account_type: String,
+    pub account_owner: String,
+    pub amount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestIdRecords {
+    pub request_id: String,
+    pub change: Option<ChangeKept>,
+    pub opened_by: Option<String>,
+    pub commands: Vec<CommandKept>,
+    pub saga_running: Option<bool>,
+    pub lines: Vec<LineKept>,
+    pub suspense: Vec<SuspenseKept>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuspenseKept {
+    pub entry_key: String,
+    pub amount: i64,
+}
+
+impl RequestIdRecords {
+    pub fn none(request_id: &str) -> Self {
+        Self {
+            request_id: request_id.to_owned(),
+            change: None,
+            opened_by: None,
+            commands: Vec::new(),
+            saga_running: None,
+            lines: Vec::new(),
+            suspense: Vec::new(),
+        }
+    }
+
+    fn held(&self) -> impl Iterator<Item = i64> + '_ {
+        self.suspense
+            .iter()
+            .filter(|line| holds_the_recharge_of(&line.entry_key, &self.request_id))
+            .map(|line| line.amount)
+    }
+
+    fn known_to_the_journal(&self) -> bool {
+        !self.lines.is_empty() || !self.suspense.is_empty()
+    }
+
+    fn names_a_top_up_from_the_bank(&self) -> bool {
+        let moves = |account: AccountType| {
+            self.lines
+                .iter()
+                .any(|line| line.account_type == account.name())
+        };
+        (moves(AccountType::Wallet) && moves(AccountType::Bank)) || !self.suspense.is_empty()
+    }
+
+    fn shown_as_a_top_up_by_the_journal(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.account_type == AccountType::Wallet.name())
+            || self.held().next().is_some()
+    }
+
+    fn of_the_change(&self) -> Option<&CommandKept> {
+        self.commands
+            .iter()
+            .find(|command| command.scope == Scope::Change.name())
+    }
+
+    fn operation(&self) -> Option<String> {
+        self.of_the_change()
+            .or_else(|| self.commands.first())
+            .map(|command| command.operation.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyRecord {
+    LedgerCommand,
+    Saga,
+    WalletChangeOnly,
+}
+
+impl LegacyRecord {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LedgerCommand => "LEDGER_COMMAND",
+            Self::Saga => "SAGA",
+            Self::WalletChangeOnly => "WALLET_CHANGE_ONLY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestIdUse {
+    None,
+    WalletTopUp,
+    LegacyTopUp(LegacyRecord),
+    OtherChange,
+    Unknown,
+    Contradictory,
+}
+
+impl RequestIdUse {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::WalletTopUp => "WALLET_TOP_UP",
+            Self::LegacyTopUp(_) => "LEGACY_TOP_UP",
+            Self::OtherChange => "OTHER_CHANGE",
+            Self::Unknown => "UNKNOWN",
+            Self::Contradictory => "CONTRADICTORY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordProblem {
+    OpenedAndRunByTheSaga,
+    NotAnIncrease,
+    CommandOfAnotherOperation,
+    CommandContentDiffers,
+    ResultDiffers,
+    JournalDiffers,
+    ChangeMissing,
+    ChangeTypeUnknown,
+    StatusUnknown,
+    OperationUnknown,
+    ScopeUnknown,
+    FingerprintVersionUnknown,
+    CommandMissing,
+    JournalMissing,
+    KindNotProvable,
+}
+
+impl RecordProblem {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenedAndRunByTheSaga => "OPENED_AND_RUN_BY_THE_SAGA",
+            Self::NotAnIncrease => "NOT_AN_INCREASE",
+            Self::CommandOfAnotherOperation => "COMMAND_OF_ANOTHER_OPERATION",
+            Self::CommandContentDiffers => "COMMAND_CONTENT_DIFFERS",
+            Self::ResultDiffers => "RESULT_DIFFERS",
+            Self::JournalDiffers => "JOURNAL_DIFFERS",
+            Self::ChangeMissing => "CHANGE_MISSING",
+            Self::ChangeTypeUnknown => "CHANGE_TYPE_UNKNOWN",
+            Self::StatusUnknown => "STATUS_UNKNOWN",
+            Self::OperationUnknown => "OPERATION_UNKNOWN",
+            Self::ScopeUnknown => "SCOPE_UNKNOWN",
+            Self::FingerprintVersionUnknown => "FINGERPRINT_VERSION_UNKNOWN",
+            Self::CommandMissing => "COMMAND_MISSING",
+            Self::JournalMissing => "JOURNAL_MISSING",
+            Self::KindNotProvable => "KIND_NOT_PROVABLE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestIdUsed {
+    pub records: RequestIdRecords,
+    pub used_as: RequestIdUse,
+    pub operation: Option<String>,
+    pub problems: Vec<RecordProblem>,
+}
+
+#[derive(Default)]
+struct Problems {
+    contradicting: Vec<RecordProblem>,
+    unknown: Vec<RecordProblem>,
+}
+
+impl Problems {
+    fn into_use(self, sound: RequestIdUse) -> (RequestIdUse, Vec<RecordProblem>) {
+        let used_as = if !self.contradicting.is_empty() {
+            RequestIdUse::Contradictory
+        } else if !self.unknown.is_empty() {
+            RequestIdUse::Unknown
+        } else {
+            sound
+        };
+        let mut problems = self.contradicting;
+        problems.extend(self.unknown);
+        (used_as, problems)
+    }
+}
+
+impl RequestIdUsed {
+    pub fn of(records: RequestIdRecords) -> Self {
+        let (used_as, problems) = classified(&records);
+        let operation = match used_as {
+            RequestIdUse::WalletTopUp | RequestIdUse::LegacyTopUp(_) => {
+                Some(Operation::TopUp.name().to_owned())
+            }
+            _ => records.operation(),
+        };
+        Self {
+            records,
+            used_as,
+            operation,
+            problems,
+        }
+    }
+
+    pub fn listed_as_legacy(&self) -> bool {
+        matches!(
+            self.used_as,
+            RequestIdUse::LegacyTopUp(_) | RequestIdUse::Unknown | RequestIdUse::Contradictory
+        )
+    }
+
+    pub fn in_review(&self) -> bool {
+        self.records.change.as_ref().is_some_and(|change| {
+            change.review_needed
+                && matches!(
+                    ChangeStatus::named(&change.status),
+                    Some(ChangeStatus::RollbackUnconfirmed | ChangeStatus::ChargeRefusedButMoved)
+                )
+        })
+    }
+
+    pub fn running(&self) -> bool {
+        self.records.saga_running == Some(true)
+    }
+}
+
+fn classified(records: &RequestIdRecords) -> (RequestIdUse, Vec<RecordProblem>) {
+    if records
+        .commands
+        .iter()
+        .any(|command| Scope::named(&command.scope).is_none())
+    {
+        return (RequestIdUse::Unknown, vec![RecordProblem::ScopeUnknown]);
+    }
+    let of_the_change = records.of_the_change();
+    let named_a_top_up =
+        of_the_change.is_some_and(|command| command.operation == Operation::TopUp.name());
+    let claimed = records.opened_by.is_some() || named_a_top_up || records.saga_running.is_some();
+    let Some(change) = &records.change else {
+        return if claimed || of_the_change.is_some() || records.names_a_top_up_from_the_bank() {
+            (RequestIdUse::Unknown, vec![RecordProblem::ChangeMissing])
+        } else if !records.commands.is_empty() || records.known_to_the_journal() {
+            (RequestIdUse::OtherChange, Vec::new())
+        } else {
+            (RequestIdUse::None, Vec::new())
+        };
+    };
+    let change_type = ChangeType::named(&change.change_type);
+    let status = ChangeStatus::named(&change.status);
+    let mut problems = Problems::default();
+    if change_type.is_none() {
+        problems.unknown.push(RecordProblem::ChangeTypeUnknown);
+    }
+    if status.is_none() {
+        problems.unknown.push(RecordProblem::StatusUnknown);
+    }
+    if of_the_change.is_some_and(|command| Operation::named(&command.operation).is_none()) {
+        problems.unknown.push(RecordProblem::OperationUnknown);
+    }
+    if !claimed {
+        if !problems.unknown.is_empty() {
+            return problems.into_use(RequestIdUse::Unknown);
+        }
+        if of_the_change.is_some() || !may_be_a_top_up(records, change, change_type, status) {
+            return (RequestIdUse::OtherChange, Vec::new());
+        }
+        if let Some(status) = status {
+            let held = records.held().next().is_some();
+            journal_checked(records, change, status, held, &mut problems);
+        }
+        if problems.contradicting.is_empty() && !records.shown_as_a_top_up_by_the_journal() {
+            problems.unknown.push(RecordProblem::KindNotProvable);
+        }
+        return problems.into_use(RequestIdUse::LegacyTopUp(LegacyRecord::WalletChangeOnly));
+    }
+    if records.opened_by.is_some() && records.saga_running.is_some() {
+        problems
+            .contradicting
+            .push(RecordProblem::OpenedAndRunByTheSaga);
+    }
+    if change_type == Some(ChangeType::Decrease) || change.refunds_another {
+        problems.contradicting.push(RecordProblem::NotAnIncrease);
+    }
+    match of_the_change {
+        Some(_) if !named_a_top_up => problems
+            .contradicting
+            .push(RecordProblem::CommandOfAnotherOperation),
+        Some(command) => {
+            let top_up = Command::top_up(&records.request_id, &change.membership_id, change.amount);
+            match top_up.is(&command.recorded) {
+                None => problems
+                    .unknown
+                    .push(RecordProblem::FingerprintVersionUnknown),
+                Some(false) => problems
+                    .contradicting
+                    .push(RecordProblem::CommandContentDiffers),
+                Some(true) => {}
+            }
+            if command.recorded.result != change.status {
+                problems.contradicting.push(RecordProblem::ResultDiffers);
+            }
+        }
+        None if records.opened_by.is_some() => problems.unknown.push(RecordProblem::CommandMissing),
+        None => {}
+    }
+    if let (Some(ChangeType::Increase), Some(status)) = (change_type, status) {
+        journal_checked(records, change, status, true, &mut problems);
+    }
+    let sound = if records.opened_by.is_some() {
+        RequestIdUse::WalletTopUp
+    } else if named_a_top_up {
+        RequestIdUse::LegacyTopUp(LegacyRecord::LedgerCommand)
+    } else {
+        RequestIdUse::LegacyTopUp(LegacyRecord::Saga)
+    };
+    problems.into_use(sound)
+}
+
+fn may_be_a_top_up(
+    records: &RequestIdRecords,
+    change: &ChangeKept,
+    change_type: Option<ChangeType>,
+    status: Option<ChangeStatus>,
+) -> bool {
+    change_type == Some(ChangeType::Increase)
+        && !change.refunds_another
+        && status != Some(ChangeStatus::Voided)
+        && debit_of_the_remittance(&records.request_id).is_none()
+        && !records
+            .lines
+            .iter()
+            .any(|line| line.account_type == AccountType::DirectTopUpClearing.name())
+}
+
+fn journal_checked(
+    records: &RequestIdRecords,
+    change: &ChangeKept,
+    status: ChangeStatus,
+    required: bool,
+    problems: &mut Problems,
+) {
+    let (wallet, counter): (Vec<&LineKept>, Vec<&LineKept>) = records
+        .lines
+        .iter()
+        .partition(|line| line.account_type == AccountType::Wallet.name());
+    let credited = -wallet
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
+    let debited = counter
+        .iter()
+        .map(|line| i128::from(line.amount))
+        .sum::<i128>();
+    let as_posted = if wallet.is_empty() {
+        counter.is_empty()
+    } else {
+        status == ChangeStatus::Succeeded
+            && wallet
+                .iter()
+                .all(|line| line.account_owner == change.membership_id)
+            && counter
+                .iter()
+                .all(|line| line.account_type == AccountType::Bank.name())
+            && credited == i128::from(change.amount)
+            && debited == i128::from(change.amount)
+    };
+    let held_as_asked = records
+        .held()
+        .all(|amount| i128::from(amount).abs() == i128::from(change.amount));
+    if !as_posted || !held_as_asked {
+        problems.contradicting.push(RecordProblem::JournalDiffers);
+    } else if wallet.is_empty() && status == ChangeStatus::Succeeded && required {
+        problems.unknown.push(RecordProblem::JournalMissing);
+    }
+}
+
 impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     MoneyService<S, M, A, F>
 {
@@ -609,6 +1293,20 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             accounts,
             steps,
         }
+    }
+
+    pub async fn starts_top_ups(&self) -> Result<bool, StoreFailed> {
+        self.store.admits_top_ups().await
+    }
+
+    pub async fn close_top_ups_for_good(&self, by: &str) -> Result<(), StoreFailed> {
+        if self.store.close_top_ups(by).await? {
+            warn!(
+                by,
+                "money-service starts no top-up from now on, and nothing opens it again"
+            );
+        }
+        Ok(())
     }
 
     pub async fn recharge(
@@ -630,19 +1328,33 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 Err(ChangeFailed::RequestIdReused)
             };
         }
+        let moved = || {
+            info!(
+                request_id,
+                membership_id,
+                "A new top-up was refused, because wallet-service starts the top-ups now"
+            );
+            ChangeFailed::TopUpsMoved
+        };
+        if !self.store.admits_top_ups().await? {
+            return Err(moved());
+        }
         let account = self.accounts.registered_account(membership_id).await?;
         let mut work = self.store.begin().await?;
+        let admitted = work.books().admits_top_ups_until_the_commit().await?;
         if let Some(earlier) = self
             .earlier(work.books(), &pending, None, Repeatable::Recharge)
             .await?
         {
             return Ok(earlier);
         }
+        if !admitted {
+            return Err(moved());
+        }
         let Some(account) = account else {
-            let failed = work
-                .books()
-                .settle(request_id, ChangeStatus::Failed)
-                .await?;
+            let books = work.books();
+            let failed = books.settle(request_id, ChangeStatus::Failed).await?;
+            top_up_recorded(books, &failed, &[]).await?;
             work.commit().await?;
             info!(
                 request_id,
@@ -1041,7 +1753,216 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     }
 
     pub async fn top_ups(&self, membership_id: &str) -> Result<Vec<TopUp>, StoreFailed> {
-        self.store.top_ups(membership_id, TOP_UPS_SHOWN).await
+        self.store.top_ups(membership_id, None, TOP_UPS_SHOWN).await
+    }
+
+    pub async fn old_top_ups(
+        &self,
+        asked: &OldTopUpsAsked,
+        shown: i64,
+    ) -> Result<Vec<OldTopUp>, StoreFailed> {
+        self.store.old_top_ups(asked, shown).await
+    }
+
+    pub async fn top_ups_opened_by(
+        &self,
+        caller: &str,
+        after: Option<&str>,
+        only: Option<&str>,
+        shown: i64,
+    ) -> Result<Vec<OpenedTopUp>, StoreFailed> {
+        self.store
+            .top_ups_opened_by(caller, after, only, shown)
+            .await
+    }
+
+    pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
+        self.store.top_up_drain().await
+    }
+
+    pub async fn retirement(&self) -> Result<RetirementState, StoreFailed> {
+        self.store.retirement().await
+    }
+
+    pub async fn legacy_notices(&self) -> Result<LegacyNotices, StoreFailed> {
+        self.store.legacy_notices().await
+    }
+
+    pub async fn retire_top_ups(
+        &self,
+        asked: &RetirementAsked,
+    ) -> Result<RetirementState, RetirementFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let closed_at = books.admission_closed_at_for_good().await?;
+        if let Some(record) = books.kept_retirement().await? {
+            let drain = books.top_up_drain().await?;
+            return Ok(RetirementState {
+                admission_closed_at: closed_at,
+                record: Some(record),
+                drain,
+            });
+        }
+        let refused = match closed_at {
+            None => Err(RetirementFailed::NotClosed),
+            Some(closed_at) => {
+                let drain = books.top_up_drain().await?;
+                let notices = LegacyNotices::of(books.legacy_notices().await?);
+                if !drain.drained() {
+                    Err(RetirementFailed::NotDrained(drain))
+                } else if !notices.bound_by(asked.notices_expected, &asked.notice_set_digest) {
+                    Err(RetirementFailed::NoticesChanged {
+                        count: notices.count(),
+                        digest: notices.digest,
+                    })
+                } else {
+                    Ok((closed_at, drain))
+                }
+            }
+        };
+        let (closed_at, drain) = match refused {
+            Ok(kept) => kept,
+            Err(failed) => {
+                drop(work);
+                self.keep_the_refusal(asked, &failed).await?;
+                return Err(failed);
+            }
+        };
+        let legacy_top_ups = books.legacy_top_ups().await?;
+        let record = books
+            .record_retirement(&NewRetirement {
+                retirement_id: Uuid::now_v7(),
+                method: RetirementMethod::Certified,
+                admission_closed_at: closed_at,
+                drain,
+                legacy_top_ups,
+                asked,
+            })
+            .await?;
+        books
+            .audit(&ReviewAction {
+                request_id: RETIREMENT_OF_THE_TOP_UPS.to_owned(),
+                action: ReviewActionKind::RetireTopUps,
+                outcome: "RETIRED",
+                reason: asked.reason.clone(),
+                subject: Some(format!(
+                    "retirement {} evidence {} {}",
+                    record.retirement_id,
+                    asked.notice_evidence_digest,
+                    asked.notice_evidence_reference
+                )),
+            })
+            .await?;
+        work.commit().await?;
+        warn!(
+            retirement_id = %record.retirement_id,
+            staff = asked.reason.staff,
+            legacy_top_ups,
+            notices = asked.notices_expected,
+            "The old top-ups of money-service were retired, and no action of staff starts their work again"
+        );
+        Ok(RetirementState {
+            admission_closed_at: Some(closed_at),
+            record: Some(record),
+            drain,
+        })
+    }
+
+    async fn keep_the_refusal(
+        &self,
+        asked: &RetirementAsked,
+        failed: &RetirementFailed,
+    ) -> Result<(), StoreFailed> {
+        let mut work = self.store.begin().await?;
+        work.books()
+            .audit(&ReviewAction {
+                request_id: RETIREMENT_OF_THE_TOP_UPS.to_owned(),
+                action: ReviewActionKind::RetireTopUps,
+                outcome: failed.outcome(),
+                reason: asked.reason.clone(),
+                subject: None,
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            staff = asked.reason.staff,
+            outcome = failed.outcome(),
+            "The old top-ups of money-service were not retired"
+        );
+        Ok(())
+    }
+
+    pub async fn request_id_used(&self, request_id: &str) -> Result<RequestIdUsed, StoreFailed> {
+        let records = self
+            .store
+            .request_id_records(RecordsAsked::Of(request_id))
+            .await?
+            .pop()
+            .unwrap_or_else(|| RequestIdRecords::none(request_id));
+        Ok(RequestIdUsed::of(records))
+    }
+
+    pub async fn legacy_top_ups(
+        &self,
+        after: Option<&str>,
+        size: usize,
+    ) -> Result<LegacyTopUps, StoreFailed> {
+        let mut read_after = after.map(str::to_owned);
+        let mut listed = Vec::new();
+        let mut read = 0;
+        loop {
+            let records = self
+                .store
+                .request_id_records(RecordsAsked::After(
+                    read_after.as_deref(),
+                    RECORDS_READ_AT_ONCE,
+                ))
+                .await?;
+            let last = records.len() < usize::try_from(RECORDS_READ_AT_ONCE).unwrap_or(0);
+            for records in records {
+                read += 1;
+                read_after = Some(records.request_id.clone());
+                let used = RequestIdUsed::of(records);
+                if used.listed_as_legacy() {
+                    listed.push(used);
+                    if listed.len() >= size {
+                        return Ok(LegacyTopUps {
+                            top_ups: listed,
+                            next: read_after,
+                        });
+                    }
+                }
+            }
+            if last {
+                return Ok(LegacyTopUps {
+                    top_ups: listed,
+                    next: None,
+                });
+            }
+            if read >= RECORDS_READ_FOR_A_PAGE {
+                return Ok(LegacyTopUps {
+                    top_ups: listed,
+                    next: read_after,
+                });
+            }
+        }
+    }
+
+    pub async fn request_id_taken(
+        &self,
+        request_id: &str,
+        caller: &str,
+    ) -> Result<bool, StoreFailed> {
+        self.store.request_id_taken(request_id, caller).await
+    }
+
+    pub async fn top_up_page(
+        &self,
+        membership_id: &str,
+        before: Option<(OffsetDateTime, String)>,
+        limit: i64,
+    ) -> Result<Vec<TopUp>, StoreFailed> {
+        self.store.top_ups(membership_id, before, limit).await
     }
 
     pub async fn record_payout(
@@ -1464,40 +2385,63 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(change)
     }
 
+    pub async fn review_evidence(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<(ReviewEvidence, RefundSafety)>, StoreFailed> {
+        Ok(self
+            .store
+            .review_evidence(request_id)
+            .await?
+            .map(|evidence| {
+                let safety = refund_safety_of(evidence.change.status, &evidence.actions);
+                (evidence, safety)
+            }))
+    }
+
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
-        self.store.reviews().await
+        self.store.reviews(None, None).await
+    }
+
+    pub async fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, String)>,
+        limit: i64,
+    ) -> Result<(Vec<Review>, i64), StoreFailed> {
+        let found = self.store.reviews(after, Some(limit)).await?;
+        Ok((found, self.store.reviews_count().await?))
     }
 
     pub async fn late_work(&self) -> Result<LateWork, StoreFailed> {
-        self.store.late_work(LATE_AFTER, LATE_WORK_SHOWN).await
+        Ok(LateWork {
+            deadlines: self.late_deadlines(None, LATE_WORK_SHOWN).await?.0,
+            messages: self.late_messages(None, LATE_WORK_SHOWN).await?.0,
+            set_aside: self.set_aside_messages(None, LATE_WORK_SHOWN).await?.0,
+        })
     }
 
-    pub async fn resolve_review(
+    pub async fn late_deadlines(
         &self,
-        request_id: &str,
-        resolution: Resolution,
-        reason: &Reason,
-        approval: Option<i64>,
-    ) -> Result<(), ReviewFailed> {
-        let mut work = self.store.begin().await?;
-        let change = reviewed(work.books(), request_id).await?;
-        settle_review(&mut work, &change, resolution).await?;
-        if let Some(approval_id) = approval {
-            work.books()
-                .approval_carried_out(approval_id, resolution.name())
-                .await?;
-        }
-        work.books()
-            .audit(&ReviewAction {
-                request_id: request_id.to_owned(),
-                action: ReviewActionKind::Resolve,
-                outcome: resolution.name(),
-                reason: reason.clone(),
-                subject: None,
-            })
-            .await?;
-        work.commit().await?;
-        Ok(())
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateDeadline>, i64), StoreFailed> {
+        self.store.late_deadlines(LATE_AFTER, after, limit).await
+    }
+
+    pub async fn late_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<LateMessage>, i64), StoreFailed> {
+        self.store.late_messages(LATE_AFTER, after, limit).await
+    }
+
+    pub async fn set_aside_messages(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<SetAsideMessage>, i64), StoreFailed> {
+        self.store.set_aside_messages(after, limit).await
     }
 
     pub async fn run_deadline_again(
@@ -1506,6 +2450,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         reason: &Reason,
     ) -> Result<String, LateWorkFailed> {
         let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(LateWorkFailed::TopUpsRetired);
+        }
         let request_id = match work.run_deadline_again(deadline_id).await? {
             DeadlineRunAgain::Scheduled { request_id } => request_id,
             DeadlineRunAgain::NotFailed => return Err(LateWorkFailed::DeadlineNotFailed),
@@ -1536,6 +2483,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         reason: &Reason,
     ) -> Result<String, LateWorkFailed> {
         let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(LateWorkFailed::TopUpsRetired);
+        }
         let (request_id, kind) = match work.cancel_message(message_id).await? {
             MessageCancelled::Cancelled { request_id, kind } => (request_id, kind),
             MessageCancelled::NotWaiting => return Err(LateWorkFailed::MessageNotWaiting),
@@ -1571,6 +2521,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         reason: &Reason,
     ) -> Result<MessageNamed, LateWorkFailed> {
         let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(LateWorkFailed::TopUpsRetired);
+        }
         let named = match work.set_message_aside(message_id).await? {
             MessageSetAside::SetAside(named) => named,
             MessageSetAside::NotWaiting => return Err(LateWorkFailed::MessageNotWaiting),
@@ -1602,6 +2555,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         reason: &Reason,
     ) -> Result<MessageNamed, LateWorkFailed> {
         let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(LateWorkFailed::TopUpsRetired);
+        }
         let named = match work.send_message_again(message_id).await? {
             MessageSentAgain::Waiting(named) => named,
             MessageSentAgain::NotSetAside => return Err(LateWorkFailed::MessageNotSetAside),
@@ -1625,14 +2581,18 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(named)
     }
 
-    pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
-        self.store.reconcile(MISMATCHES_SHOWN).await
-    }
-
     pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
         self.store
-            .wallets_not_matching_events(MISMATCHES_SHOWN)
+            .wallets_not_matching_events(None, MISMATCHES_SHOWN)
             .await
+    }
+
+    pub async fn wallets_not_matching_events_after(
+        &self,
+        after: Option<i64>,
+        shown: i64,
+    ) -> Result<WalletEventMismatches, StoreFailed> {
+        self.store.wallets_not_matching_events(after, shown).await
     }
 
     fn recorded_payout(&self, as_asked: bool) -> Result<(), PayoutFailed> {
@@ -1722,6 +2682,66 @@ async fn reviewed<B: Books>(books: &mut B, request_id: &str) -> Result<WalletCha
     }
 }
 
+pub fn refund_safety_of(status: ChangeStatus, actions: &[ReviewActionKept]) -> RefundSafety {
+    let entered = match status {
+        ChangeStatus::ChargeRefusedButMoved => Entered::ChargeRefusedButMoved,
+        _ => Entered::RefundUnconfirmed,
+    };
+    refund_safety(
+        entered,
+        actions
+            .iter()
+            .filter(|kept| kept.action == "ASK_AGAIN")
+            .map(|kept| match &kept.observed {
+                Some(observed) => RefundObserved::kept(observed),
+                None => RefundObserved::kept_by_money_service_without_evidence(&kept.outcome),
+            }),
+    )
+}
+
+async fn refund_safety_in<B: Books>(
+    books: &mut B,
+    change: &WalletChange,
+) -> Result<RefundSafety, StoreFailed> {
+    let entered = match change.status {
+        ChangeStatus::ChargeRefusedButMoved => Entered::ChargeRefusedButMoved,
+        _ => Entered::RefundUnconfirmed,
+    };
+    Ok(refund_safety(
+        entered,
+        books.refund_observed(&change.request_id).await?,
+    ))
+}
+
+async fn facts_of<B: Books>(
+    books: &mut B,
+    change: &WalletChange,
+    charge: ChargeEvidence,
+    approval: Option<i64>,
+) -> Result<Facts, StoreFailed> {
+    Ok(Facts {
+        amount: change.amount,
+        owner: match books.opened_by(&change.request_id).await? {
+            None => Owner::Here,
+            Some(_) => Owner::Elsewhere,
+        },
+        review: jaypay_top_up_review::Review::Open,
+        pending: Pending::Nothing,
+        approval: match approval {
+            Some(_) => Approval::Given,
+            None => Approval::NotNeeded,
+        },
+        refund: refund_safety_in(books, change).await?,
+        charge,
+        ledger: match Held::of(change.status) {
+            Some(_) => OnTheLedger::Held {
+                amount: change.amount,
+            },
+            None => OnTheLedger::Unknown,
+        },
+    })
+}
+
 async fn settle_review<W: Work>(
     work: &mut W,
     change: &WalletChange,
@@ -1754,32 +2774,139 @@ async fn settle_review<W: Work>(
 impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedRequests>
     MoneyService<S, M, A, F>
 {
+    pub async fn resolve_review(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+        reason: &Reason,
+        approval: Option<i64>,
+    ) -> Result<(), ReviewFailed> {
+        let charge = match resolution {
+            Resolution::Charged => self.accounts.charge_of(request_id).await,
+            Resolution::Refunded => ChargeEvidence::Unknown,
+        };
+        let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(ReviewFailed::TopUpsRetired);
+        }
+        let change = reviewed(work.books(), request_id).await?;
+        let facts = facts_of(work.books(), &change, charge, approval).await?;
+        if let Err(refusal) = decide(resolution.asked(), &facts) {
+            warn!(
+                request_id,
+                resolution = resolution.name(),
+                refusal = refusal.name(),
+                refund = facts.refund.name(),
+                "A review was not resolved, because what is known about the bank does not allow it"
+            );
+            return Err(ReviewFailed::Refused(refusal));
+        }
+        settle_review(&mut work, &change, resolution).await?;
+        if let Some(approval_id) = approval {
+            work.books()
+                .approval_carried_out(approval_id, resolution.name())
+                .await?;
+        }
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.to_owned(),
+                action: ReviewActionKind::Resolve,
+                outcome: resolution.name(),
+                reason: reason.clone(),
+                subject: None,
+            })
+            .await?;
+        work.commit().await?;
+        Ok(())
+    }
+
+    pub async fn may_resolve(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+    ) -> Result<WalletChange, ReviewFailed> {
+        let charge = match resolution {
+            Resolution::Charged => self.accounts.charge_of(request_id).await,
+            Resolution::Refunded => ChargeEvidence::Unknown,
+        };
+        let mut work = self.store.begin().await?;
+        if work.books().retired_until_the_commit().await? {
+            return Err(ReviewFailed::TopUpsRetired);
+        }
+        let change = reviewed(work.books(), request_id).await?;
+        let facts = facts_of(work.books(), &change, charge, None).await?;
+        decide(resolution.asked(), &facts).map_err(ReviewFailed::Refused)?;
+        Ok(change)
+    }
+
     pub async fn ask_again(
         &self,
         request_id: &str,
         reason: &Reason,
     ) -> Result<RefundAsked, ReviewFailed> {
+        let asking = |outcome: &'static str| ReviewAction {
+            request_id: request_id.to_owned(),
+            action: ReviewActionKind::AskAgain,
+            outcome,
+            reason: reason.clone(),
+            subject: None,
+        };
         {
             let mut work = self.store.begin().await?;
-            reviewed(work.books(), request_id).await?;
+            if work.books().retired_until_the_commit().await? {
+                return Err(ReviewFailed::TopUpsRetired);
+            }
+            let change = reviewed(work.books(), request_id).await?;
+            if work.books().opened_by(request_id).await?.is_some() {
+                return Err(ReviewFailed::Refused(Refusal::NotOwnedHere));
+            }
+            if refund_safety_in(work.books(), &change).await? == RefundSafety::Conflict {
+                return Err(ReviewFailed::Refused(Refusal::EvidenceConflicts));
+            }
+            work.books()
+                .audit_refund(
+                    &asking(RefundObserved::Requested.name()),
+                    RefundObserved::Requested,
+                )
+                .await?;
+            work.commit().await?;
         }
         let asked = self.accounts.ask_refund(request_id).await;
         let mut work = self.store.begin().await?;
-        let change = reviewed(work.books(), request_id).await?;
-        if asked == RefundAsked::Finished {
-            settle_review(&mut work, &change, Resolution::Refunded).await?;
-        } else {
-            work.books().note_review(request_id, asked.error()).await?;
-        }
+        let retired = work.books().retired_until_the_commit().await?;
+        let change = work.books().find_for_update(request_id).await?;
         work.books()
-            .audit(&ReviewAction {
-                request_id: request_id.to_owned(),
-                action: ReviewActionKind::AskAgain,
-                outcome: asked.name(),
-                reason: reason.clone(),
-                subject: None,
-            })
+            .audit_refund(&asking(asked.name()), asked.observed())
             .await?;
+        match change {
+            Some(_) if retired => warn!(
+                request_id,
+                outcome = asked.name(),
+                "The bank answered about the refund of a top-up after the old top-ups were retired, so the answer was kept and nothing else changed"
+            ),
+            Some(change) if work.books().in_review(request_id).await? => {
+                match refund_safety_in(work.books(), &change).await? {
+                    RefundSafety::RollbackCompleted => {
+                        settle_review(&mut work, &change, Resolution::Refunded).await?;
+                    }
+                    RefundSafety::Conflict => {
+                        error!(
+                            request_id,
+                            "The bank said that the refund of a top-up in review finished and that it was refused, so nobody resolves it until a person has looked"
+                        );
+                        work.books()
+                            .note_review(request_id, crate::domain::REFUND_EVIDENCE_CONFLICTS)
+                            .await?;
+                    }
+                    _ => work.books().note_review(request_id, asked.error()).await?,
+                }
+            }
+            _ => warn!(
+                request_id,
+                outcome = asked.name(),
+                "The bank answered about the refund of a top-up that is no longer in review, so the answer was kept and nothing else changed"
+            ),
+        }
         work.commit().await?;
         Ok(asked)
     }
@@ -1823,9 +2950,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             if books.opened_by(request_id).await?.as_deref() != Some(caller) {
                 return Ok(WalletStep::OpenedElsewhere);
             }
-            if command.step.settles_a_hold() && books.in_review(request_id).await? {
-                return Ok(WalletStep::InReview);
-            }
         } else if !command.step.may_open_the_top_up() {
             return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
         } else if books.claim(&command.pending()).await?.is_none() {
@@ -1833,12 +2957,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
             return Ok(WalletStep::OpenedElsewhere);
         }
-        let answer = match command.step {
-            TopUpStep::Hold(Held::RefusedCharge) => {
-                need_review(books, command, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED).await?
-            }
-            _ => carry_top_up(books, command).await?,
-        };
+        let answer = carry_top_up(books, command).await?;
         if books.run_by_the_saga(request_id).await? {
             return Ok(WalletStep::OpenedElsewhere);
         }
@@ -1869,7 +2988,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 pub enum WalletStep {
     Answered(TopUpAnswer),
     OpenedElsewhere,
-    InReview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1887,10 +3005,6 @@ impl TopUpStep {
             self,
             Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
-    }
-
-    fn settles_a_hold(self) -> bool {
-        matches!(self, Self::CreditHeld(_) | Self::Release(_))
     }
 }
 
@@ -2015,7 +3129,7 @@ pub async fn carry_top_up<B: Books>(
     ) && (stored_as(books, &released).await?
         || stored_as(
             books,
-            &Entry::recharge_released_under_the_prefix(request_id, change.amount),
+            &Entry::recharge_released_by_the_release_before(request_id, change.amount),
         )
         .await?);
     let step = match top_up_rule(command.step, change.status, released_before) {
@@ -2050,9 +3164,14 @@ pub async fn carry_top_up<B: Books>(
         }
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
-            let held = Entry::recharge_held(request_id, change.amount);
-            post(books, &held).await??;
-            (status, vec![held.key().to_owned()])
+            let held_before = Entry::recharge_held_by_the_release_before(request_id, change.amount);
+            if stored_as(books, &held_before).await? {
+                (status, vec![held_before.key().to_owned()])
+            } else {
+                let held = Entry::recharge_held(request_id, change.amount);
+                post(books, &held).await??;
+                (status, vec![held.key().to_owned()])
+            }
         }
         TopUpMove::Release => {
             post(books, &released).await??;
@@ -2158,6 +3277,11 @@ pub trait BalanceBooks: Send + Sync {
 
     fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn verify_sums(
+        &self,
+        when: VerifyWhen,
+    ) -> impl Future<Output = Result<SumsRun, StoreFailed>> + Send;
+
     fn comparisons(
         &self,
         before: Option<i64>,
@@ -2228,6 +3352,16 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         Ok(compared)
     }
 
+    pub async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
+        let run = self.store.verify_sums(when).await;
+        if self.store.recount().await.is_err() {
+            warn!(
+                "Could not count the gauges of the bank balance after the verification of its sums"
+            );
+        }
+        run
+    }
+
     pub async fn comparisons(
         &self,
         before: Option<i64>,
@@ -2268,5 +3402,282 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         let acted = self.store.act(difference_id, action, by).await?;
         self.store.recount().await?;
         Ok(acted)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconciliationTiming {
+    pub every: Duration,
+    pub scheduled_budget: Duration,
+    pub on_demand_budget: Duration,
+    pub abandoned_after: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub run_id: i64,
+    pub reason: RunReason,
+    pub started: Instant,
+    pub budget: Duration,
+}
+
+impl Claim {
+    pub fn left(&self) -> Duration {
+        self.budget.saturating_sub(self.started.elapsed())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub ledger: LedgerRead,
+    pub read_at: OffsetDateTime,
+    pub snapshot_xmin: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    TimedOut(String),
+    Busy(String),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Kept(RunOutcome, ControlResult),
+    Fenced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotRun {
+    ClaimedElsewhere,
+    Ended(Ended),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnDemand {
+    pub run_id: i64,
+    pub read_at: OffsetDateTime,
+    pub result: ControlResult,
+    pub reconciliation: Reconciliation,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRefused {
+    Busy,
+    TimedOut,
+    Failed,
+}
+
+pub trait ReconciliationBooks: Send + Sync + 'static {
+    fn sweep(
+        &self,
+        abandoned_after: Duration,
+    ) -> impl Future<Output = Result<u64, StoreFailed>> + Send;
+
+    fn claim_slot(
+        &self,
+        every: Duration,
+        budget: Duration,
+    ) -> impl Future<Output = Result<Option<Claim>, StoreFailed>> + Send;
+
+    fn start(&self, budget: Duration) -> impl Future<Output = Result<Claim, StoreFailed>> + Send;
+
+    fn read(&self, claim: &Claim) -> impl Future<Output = Result<Read, Unread>> + Send;
+
+    fn finish(
+        &self,
+        claim: &Claim,
+        read: &Read,
+    ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
+
+    fn not_read(
+        &self,
+        claim: &Claim,
+        unread: &Unread,
+    ) -> impl Future<Output = Result<Ended, StoreFailed>> + Send;
+
+    fn recount(&self, every: Duration) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn kept(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<KeptRun>, StoreFailed>> + Send;
+
+    fn kept_run(
+        &self,
+        run_id: i64,
+    ) -> impl Future<Output = Result<Option<KeptRun>, StoreFailed>> + Send;
+}
+
+type Answer = watch::Receiver<Option<Result<OnDemand, ReadRefused>>>;
+
+pub struct LedgerReconciliations<S> {
+    store: S,
+    timing: ReconciliationTiming,
+    reading: Mutex<Option<Answer>>,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+}
+
+struct ReadEnds<S: ReconciliationBooks>(Arc<LedgerReconciliations<S>>);
+
+impl<S: ReconciliationBooks> Drop for ReadEnds<S> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .reading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+impl<S: ReconciliationBooks> LedgerReconciliations<S> {
+    pub fn new(store: S, timing: ReconciliationTiming) -> Self {
+        Self {
+            store,
+            timing,
+            reading: Mutex::default(),
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    #[must_use]
+    pub fn with_failpoints(
+        mut self,
+        failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = failpoints;
+        self
+    }
+
+    pub fn timing(&self) -> ReconciliationTiming {
+        self.timing
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub async fn run_slot(&self) -> Result<SlotRun, StoreFailed> {
+        let abandoned = self.store.sweep(self.timing.abandoned_after).await?;
+        if abandoned > 0 {
+            error!(
+                abandoned,
+                "Reconciliations of the ledger did not end by their deadline and are marked abandoned"
+            );
+        }
+        let Some(claim) = self
+            .store
+            .claim_slot(self.timing.every, self.timing.scheduled_budget)
+            .await?
+        else {
+            return Ok(SlotRun::ClaimedElsewhere);
+        };
+        failpoint_in!(self.failpoints, RECONCILE_AFTER_CLAIM);
+        Ok(SlotRun::Ended(self.read_and_keep(&claim).await?.0))
+    }
+
+    pub async fn recount(&self) -> Result<(), StoreFailed> {
+        self.store.recount(self.timing.every).await
+    }
+
+    pub async fn read_now(self: &Arc<Self>) -> Result<OnDemand, ReadRefused> {
+        let mut answer = {
+            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(answer) = reading.as_ref() {
+                answer.clone()
+            } else {
+                let (tell, answer) = watch::channel(None);
+                *reading = Some(answer.clone());
+                let ends = ReadEnds(self.clone());
+                tokio::spawn(async move {
+                    let read = ends.0.read_on_demand().await;
+                    drop(ends);
+                    let _ = tell.send(Some(read));
+                });
+                answer
+            }
+        };
+        match answer.wait_for(Option::is_some).await {
+            Ok(read) => read.clone().unwrap_or(Err(ReadRefused::Failed)),
+            Err(_) => Err(ReadRefused::Failed),
+        }
+    }
+
+    async fn read_on_demand(&self) -> Result<OnDemand, ReadRefused> {
+        let claim = self
+            .store
+            .start(self.timing.on_demand_budget)
+            .await
+            .map_err(|StoreFailed| ReadRefused::Failed)?;
+        let (ended, read) = self
+            .read_and_keep(&claim)
+            .await
+            .map_err(|StoreFailed| ReadRefused::Failed)?;
+        match (ended, read) {
+            (Ended::Kept(RunOutcome::Completed, result), Ok(read)) => Ok(OnDemand {
+                run_id: claim.run_id,
+                read_at: read.read_at,
+                result,
+                reconciliation: read.ledger.reconciliation(),
+                findings: read.ledger.findings(),
+            }),
+            (_, Err(Unread::Busy(_))) => Err(ReadRefused::Busy),
+            (_, Err(Unread::Failed(_))) => Err(ReadRefused::Failed),
+            _ => Err(ReadRefused::TimedOut),
+        }
+    }
+
+    async fn read_and_keep(
+        &self,
+        claim: &Claim,
+    ) -> Result<(Ended, Result<Read, Unread>), StoreFailed> {
+        match self.store.read(claim).await {
+            Ok(read) => {
+                failpoint_in!(self.failpoints, RECONCILE_AFTER_READ);
+                let ended = match self.store.finish(claim, &read).await {
+                    Ok(ended) => ended,
+                    Err(not_kept) => {
+                        let unkept =
+                            Unread::Failed("The result of the read could not be kept".to_owned());
+                        if self.store.not_read(claim, &unkept).await.is_err() {
+                            warn!(
+                                run_id = claim.run_id,
+                                "A reconciliation of the ledger could not be marked failed after its result was not kept"
+                            );
+                        }
+                        return Err(not_kept);
+                    }
+                };
+                if ended == Ended::Fenced {
+                    warn!(
+                        run_id = claim.run_id,
+                        "A reconciliation of the ledger read the ledger after it was marked abandoned, so its result is not kept"
+                    );
+                }
+                Ok((ended, Ok(read)))
+            }
+            Err(unread) => {
+                warn!(
+                    run_id = claim.run_id,
+                    reason = claim.reason.name(),
+                    unread = ?unread,
+                    "A reconciliation of the ledger did not read the ledger"
+                );
+                Ok((self.store.not_read(claim, &unread).await?, Err(unread)))
+            }
+        }
+    }
+
+    pub async fn kept(&self, before: Option<i64>, limit: i64) -> Result<Vec<KeptRun>, StoreFailed> {
+        self.store.kept(before, limit).await
+    }
+
+    pub async fn kept_run(&self, run_id: i64) -> Result<Option<KeptRun>, StoreFailed> {
+        self.store.kept_run(run_id).await
     }
 }

@@ -254,6 +254,12 @@ impl Stack {
     async fn as_the_site(&self, sql: &str) -> (StatusCode, String) {
         self.as_user(reports::USER, &self.site_password, sql).await
     }
+
+    async fn now(&self) -> time::OffsetDateTime {
+        let (status, seconds) = self.as_the_site("SELECT toUnixTimestamp(now())").await;
+        assert_eq!(status, StatusCode::OK, "{seconds}");
+        time::OffsetDateTime::from_unix_timestamp(seconds.trim().parse().unwrap()).unwrap()
+    }
 }
 
 async fn rows_of(pool: &PgPool, question: &str) -> Vec<Value> {
@@ -424,7 +430,7 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
         .collect();
     assert_eq!(read, ["payment", "payout"]);
     let copied_at = jaypay_common::instant::parse(sales["copiedAt"].as_str().unwrap()).unwrap();
-    let age = (time::OffsetDateTime::now_utc() - copied_at).whole_seconds();
+    let age = (stack.now().await - copied_at).whole_seconds();
     assert!((0..180).contains(&age), "{sales}");
     assert!(sales["ageSeconds"].as_i64().unwrap() <= age + 5, "{sales}");
 
@@ -515,6 +521,160 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
     assert_eq!(
         views, answered,
         "a view of settlement.xml that no report of this test reads"
+    );
+}
+
+const ENTRIES_OF_EACH_DOMAIN: &str = "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES \
+     ('top-up-r1', '2026-12-01 01:00+00'), ('top-up-r2-held', '2026-12-01 02:00+00'), \
+     ('released:top-up-r2', '2026-12-01 03:00+00'), ('direct-top-up-1', '2026-12-01 04:00+00'), \
+     ('payment-7-decrease', '2026-12-01 05:00+00'), ('hold:payment:r-1', '2026-12-01 06:00+00'), \
+     ('refund:7:3', '2026-12-01 07:00+00'), ('payout:7', '2026-12-01 08:00+00'), \
+     ('confirmed:payout:7', '2026-12-01 09:00+00'), ('recovered:payment-8-decrease', '2026-12-01 10:00+00'), \
+     ('not-paid:payment-9-decrease', '2026-12-01 11:00+00'), ('remittance-5-decrease', '2026-12-01 12:00+00'), \
+     ('remittance-5-increase', '2026-12-01 13:00+00'), ('adjustment:0193', '2026-12-01 14:00+00'), \
+     ('opening:12', '2026-12-01 15:00+00'), ('top-up-r3', '2026-12-02 23:59:59.9+00'), \
+     ('top-up-r2', '2026-12-01 03:30+00'), ('opening:payment:42', '2026-12-01 15:30+00'), \
+     ('direct-top-up-settlement:direct-top-up-1', '2026-12-01 16:00+00'), \
+     ('direct-top-up-settlement:direct-top-up-2', '2026-12-01 17:00+00'), \
+     ('remittance-6-decrease', '2026-12-01 18:00+00'), ('remittance-6-refund', '2026-12-01 19:00+00'), \
+     ('remittance-7-increase', '2026-12-01 20:00+00'), ('hold:payment:r-2', '2026-12-01 21:00+00'), \
+     ('w-1', '2026-12-01 22:00+00'), ('w-2', '2026-12-01 23:00+00')";
+
+const LINES_OF_EACH_DOMAIN: &str = "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES \
+     ('top-up-r1', 'BANK', 'jaypay', 1000), ('top-up-r1', 'WALLET', '12', -1000), \
+     ('top-up-r2-held', 'BANK', 'jaypay', 400), ('top-up-r2-held', 'RECHARGE_SUSPENSE', 'top-up-r2', -400), \
+     ('released:top-up-r2', 'RECHARGE_SUSPENSE', 'top-up-r2', 400), ('released:top-up-r2', 'BANK', 'jaypay', -400), \
+     ('direct-top-up-1', 'DIRECT_TOP_UP_CLEARING', 'direct-top-up-1', 300), ('direct-top-up-1', 'WALLET', '12', -300), \
+     ('payment-7-decrease', 'WALLET', '12', 2000), ('payment-7-decrease', 'MERCHANT_PAYABLES', '1000041', -1940), \
+     ('payment-7-decrease', 'FEE_REVENUE', 'jaypay', -60), \
+     ('hold:payment:r-1', 'WALLET', '13', 500), ('hold:payment:r-1', 'MERCHANT_PAYABLES', '1000041', -500), \
+     ('refund:7:3', 'MERCHANT_PAYABLES', '1000041', 970), ('refund:7:3', 'FEE_REVENUE', 'jaypay', 30), \
+     ('refund:7:3', 'WALLET', '12', -1000), \
+     ('payout:7', 'MERCHANT_PAYABLES', '1000041', 970), ('payout:7', 'BANK_TRANSFER_CLEARING', 'payout:7', -970), \
+     ('confirmed:payout:7', 'BANK_TRANSFER_CLEARING', 'payout:7', 970), ('confirmed:payout:7', 'BANK', 'jaypay', -970), \
+     ('recovered:payment-8-decrease', 'BANK', 'jaypay', 50), \
+     ('recovered:payment-8-decrease', 'PAID_AHEAD_OF_BANK', 'payment-8-decrease', -50), \
+     ('not-paid:payment-9-decrease', 'BANK_TRANSFER_CLEARING', 'payment-9-decrease', 70), \
+     ('not-paid:payment-9-decrease', 'PAID_AHEAD_OF_BANK', 'payment-9-decrease', -70), \
+     ('remittance-5-decrease', 'WALLET', '12', 800), ('remittance-5-decrease', 'BANK', 'jaypay', -800), \
+     ('remittance-5-increase', 'BANK', 'jaypay', 800), ('remittance-5-increase', 'WALLET', '14', -800), \
+     ('adjustment:0193', 'ADJUSTMENTS', 'jaypay', 25), ('adjustment:0193', 'WALLET', '12', -25), \
+     ('opening:12', 'BANK', 'jaypay', 5000), ('opening:12', 'WALLET', '12', -5000), \
+     ('top-up-r3', 'BANK', 'jaypay', 600), ('top-up-r3', 'WALLET', '15', -600), \
+     ('top-up-r2', 'BANK', 'jaypay', 400), ('top-up-r2', 'WALLET', '16', -400), \
+     ('opening:payment:42', 'BANK', 'jaypay', 970), ('opening:payment:42', 'MERCHANT_PAYABLES', '1000041', -970), \
+     ('direct-top-up-settlement:direct-top-up-1', 'BANK', '', 300), \
+     ('direct-top-up-settlement:direct-top-up-1', 'DIRECT_TOP_UP_CLEARING', 'direct-top-up-1', -300), \
+     ('direct-top-up-settlement:direct-top-up-2', 'ADJUSTMENTS', '', 200), \
+     ('direct-top-up-settlement:direct-top-up-2', 'DIRECT_TOP_UP_CLEARING', 'direct-top-up-2', -200), \
+     ('remittance-6-decrease', 'WALLET', '12', 300), ('remittance-6-decrease', 'BANK', 'jaypay', -300), \
+     ('remittance-6-refund', 'BANK', 'jaypay', 300), ('remittance-6-refund', 'WALLET', '12', -300), \
+     ('remittance-7-increase', 'DIRECT_TOP_UP_CLEARING', 'remittance-7-increase', 200), \
+     ('remittance-7-increase', 'WALLET', '14', -200), \
+     ('hold:payment:r-2', 'WALLET', '13', 50), ('hold:payment:r-2', 'FEE_REVENUE', 'jaypay', -50), \
+     ('w-1', 'WALLET', '12', 100), ('w-1', 'BANK', 'jaypay', -100), \
+     ('w-2', 'WALLET', '12', 150), ('w-2', 'BANK_TRANSFER_CLEARING', 'w-2', -150)";
+
+const MORE_ENTRIES_THAN_THE_SITE_MAY_READ_ROWS: [&str; 2] = [
+    "INSERT INTO ledger_entry (entry_key, recorded_at) \
+     SELECT 'top-up-bulk-' || n, '2026-11-30 12:00+00' FROM generate_series(1, 10001) AS n",
+    "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+     SELECT 'top-up-bulk-' || n, side.account_type, side.account_owner, side.amount \
+     FROM generate_series(1, 10001) AS n \
+     CROSS JOIN (VALUES ('BANK', 'jaypay', 1), ('WALLET', '12', -1)) AS side (account_type, account_owner, amount)",
+];
+
+#[tokio::test]
+async fn the_ledger_by_domain_names_each_entry_by_its_key_and_its_accounts() {
+    let databases = databases().await;
+    may_log_in(&databases.3, true).await;
+    for statement in [ENTRIES_OF_EACH_DOMAIN, LINES_OF_EACH_DOMAIN]
+        .into_iter()
+        .chain(MORE_ENTRIES_THAN_THE_SITE_MAY_READ_ROWS)
+    {
+        sqlx::query(statement).execute(&databases.4).await.unwrap();
+    }
+    let stack = clickhouse(databases, configuration("config.d/settlement.xml")).await;
+    stack.every_copy_is("CURRENT").await;
+
+    let (status, every) = stack
+        .get("/settlement/reports/by-domain?from=2026-11-30&to=2026-12-02")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    let rows: Vec<(String, String, i64, i64)> = every["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["day"].as_str().unwrap().to_owned(),
+                row["domain"].as_str().unwrap().to_owned(),
+                row["entries"].as_i64().unwrap(),
+                row["amount"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, String, i64, i64)> = [
+        ("2026-12-02", "TOP_UP", 1, 600),
+        ("2026-12-01", "ADJUSTMENT", 2, 225),
+        ("2026-12-01", "BANK", 8, 3290),
+        ("2026-12-01", "OTHER", 2, 5970),
+        ("2026-12-01", "PAYMENT", 3, 2550),
+        ("2026-12-01", "PAYOUT", 1, 970),
+        ("2026-12-01", "REFUND", 1, 1000),
+        ("2026-12-01", "REMITTANCE", 2, 1100),
+        ("2026-12-01", "TOP_UP", 4, 1900),
+        ("2026-12-01", "WITHDRAWAL", 2, 250),
+        ("2026-11-30", "TOP_UP", 10001, 10001),
+    ]
+    .into_iter()
+    .map(|(day, domain, entries, amount)| (day.to_owned(), domain.to_owned(), entries, amount))
+    .collect();
+    assert_eq!(rows, expected, "{every}");
+    let read: Vec<&str> = every["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|copy| copy["copy"].as_str().unwrap())
+        .collect();
+    assert_eq!(read, ["ledger_entry", "ledger_line"]);
+    let (status, plan) = stack
+        .as_the_site(
+            "EXPLAIN actions = 1 SELECT * FROM settlement.ledger_by_domain_and_day \
+             WHERE day BETWEEN '2026-12-01' AND '2026-12-02'",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    assert!(
+        plan.contains("Prewhere filter column:  toDate(recorded_at) <= \\'2026-12-02\\'"),
+        "the days asked are read from ledger_entry before the join: {plan}"
+    );
+
+    let (status, payments) = stack
+        .get("/settlement/reports/by-domain?from=2026-12-01&to=2026-12-02&domain=PAYMENT")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{payments}");
+    assert_eq!(payments["rows"].as_array().unwrap().len(), 1, "{payments}");
+    assert_eq!(payments["rows"][0]["domain"], "PAYMENT");
+
+    let (status, refused) = stack
+        .get("/settlement/reports/by-domain?domain=payment")
+        .await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_DOMAIN"))
+    );
+    let (status, refused) = stack.get("/settlement/reports/sales?domain=PAYMENT").await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_DOMAIN"))
+    );
+    let (status, refused) = stack
+        .get("/settlement/reports/by-domain?merchantId=1000041")
+        .await;
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_MERCHANT"))
     );
 }
 

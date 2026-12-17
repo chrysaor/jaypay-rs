@@ -16,6 +16,8 @@ import release_candidate
 CANDIDATE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-rc\.([0-9a-f]{7,40})")
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 CHARTS = ("service", "frontend")
+ADMISSION_POLICY = "admission-policy"
+REFUSAL = "validationActions: [Deny, Audit]"
 CHECKS = (
     ("The gate", "make verify"),
     ("The image scan", "make scan-images"),
@@ -166,6 +168,27 @@ def charts_text(path, revision, version):
     return "\n".join([*named, *lines]) + "\n"
 
 
+def refusal_text(path):
+    lines = path.read_text().splitlines() if path.exists() else []
+    kept, inside = [], False
+    for line in lines:
+        if line.startswith("validationActions:"):
+            inside = True
+            continue
+        if inside and line.startswith((" ", "-")):
+            continue
+        inside = False
+        kept.append(line)
+    return "\n".join([REFUSAL, *kept]) + "\n"
+
+
+def unrefused(env_dir, env):
+    if any((env_dir / ADMISSION_POLICY).glob("*.yaml")):
+        return []
+    return [f"`{env}/{ADMISSION_POLICY}/` holds no values file, so no admission policy checks a pod of `{env}`, "
+            f"and `{env}/{ADMISSION_POLICY}.yaml` refuses nothing."]
+
+
 def charts_setting(env_dir, key):
     return next((line.split(":", 1)[1].strip() for line in (env_dir / "charts.yaml").read_text().splitlines()
                  if line.startswith(f"{key}:")), "")
@@ -176,7 +199,8 @@ def charts_of(env_dir):
 
 
 def write_version(env_dir, revision, version, tag, digests):
-    changes = {env_dir / "charts.yaml": charts_text(env_dir / "charts.yaml", revision, version)}
+    changes = {env_dir / "charts.yaml": charts_text(env_dir / "charts.yaml", revision, version),
+               env_dir / f"{ADMISSION_POLICY}.yaml": refusal_text(env_dir / f"{ADMISSION_POLICY}.yaml")}
     for chart in CHARTS:
         path = env_dir / f"{chart}.yaml"
         changes[path] = image_text(path, tag, {name: digests[name] for name in workloads(env_dir, chart)})
@@ -212,7 +236,7 @@ def check_rows(run, jobs):
     return rows, problems
 
 
-def body(summary, registry, tag, commit, revision, digests, served, charts, env, github):
+def body(summary, registry, tag, commit, revision, digests, served, charts, env_dir, env, github):
     run, jobs = github.release_run(commit)
     rows, problems = check_rows(run, jobs)
     if revision != commit:
@@ -230,7 +254,9 @@ def body(summary, registry, tag, commit, revision, digests, served, charts, env,
         if current != digests[name]:
             problems.append(f"`{registry.repository(name)}:{tag}` now names `{current}`, not `{digests[name]}`, "
                             f"so the checks below may be of another build.")
-    text = [summary, ""]
+    problems += unrefused(env_dir, env)
+    text = [summary, "", f"The API server refuses a pod of `{env}` that breaks a pod rule: `{env}/{ADMISSION_POLICY}.yaml` "
+            f"sets `{REFUSAL}`.", ""]
     if problems:
         text += ["## Not checked", "", *(f"- {problem}" for problem in problems), ""]
     text += ["## Images", "", "| Image | Digest | Platforms |", "| --- | --- | --- |", *images, ""]
@@ -272,7 +298,7 @@ def deploy(args, registry, github):
     version = args.candidate if charts and all(charts.values()) else ""
     summary = (f"Deploys the release candidate `{args.candidate}` to `{args.env}`: each image by the digest of its image list, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
-    text, problems = body(summary, registry, args.candidate, commit, revision, digests, served, charts, args.env, github)
+    text, problems = body(summary, registry, args.candidate, commit, revision, digests, served, charts, env_dir, args.env, github)
     write_version(env_dir, revision, version, args.candidate, digests)
     return text, problems
 
@@ -309,7 +335,7 @@ def promote(args, registry, github):
     if revision != commit:
         charts = {}
     text, problems = body(summary, registry, tag, commit, revision, {name: digests[name] for name in names}, served,
-                          charts, args.target, github)
+                          charts, target, args.target, github)
     write_version(target, revision, version, tag, digests)
     return text, problems
 

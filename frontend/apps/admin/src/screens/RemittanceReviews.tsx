@@ -1,7 +1,12 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
+import { bankAnswers, bankRefusalOf, refundRefusals, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { Link } from 'react-router'
 import {
   actOnRemittanceReview,
@@ -14,7 +19,7 @@ import {
 } from '../api/remittanceReview'
 import { isApproval, waitingFor } from '../api/approval'
 import { useAccess } from '../permissions'
-import { PaymentReviews } from './PaymentReviews'
+import { sections } from './waiting'
 
 const closings: Partial<Record<string, string>> = {
   BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
@@ -29,14 +34,11 @@ const closings: Partial<Record<string, string>> = {
 
 function Actions({ review }: { review: RemittanceReview }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const act = useMutation({
     mutationFn: actOnRemittanceReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['remittance-reviews'] })
     },
   })
@@ -44,54 +46,18 @@ function Actions({ review }: { review: RemittanceReview }) {
     act.mutate({
       remittanceId: review.remittanceId,
       action,
-      reasonCode,
-      reason: reason.trim(),
-      reference: reference.trim(),
+      ...evidence.taken(),
     })
   }
-  const blocked = act.isPending || reason.trim() === ''
+  const blocked = act.isPending || !evidence.given
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
   const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
   const refundRefused = review.reviewReason === 'REFUND_REFUSED'
   const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
-  const unproven = blocked || reference.trim() === ''
+  const unproven = blocked || !evidence.referenced
   return (
     <div className="stack">
-      <label>
-        Reason code for {review.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {review.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {review.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={review.requestId} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         {paidTwice ? (
           <button
@@ -177,12 +143,13 @@ function Actions({ review }: { review: RemittanceReview }) {
       ) : act.data ? (
         <p className="notice notice-success" role="status">
           {act.data.decidedBy === 'BANK'
-            ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
+            ? `The bank answered: ${wordsOf(bankAnswers, act.data.bankAnswer)}. Its answer decided instead of yours. `
             : null}
           {act.data.outcome === undefined ? null : closings[act.data.outcome]}
           The remittance is now {act.data.remittanceStatus}.
         </p>
       ) : null}
+      <Sending pending={act.isPending} />
       <ErrorNotice error={act.error} />
     </div>
   )
@@ -193,7 +160,7 @@ function RefundRefusal({ review }: { review: RemittanceReview }) {
   return (
     <>
       <br />
-      <span>Refund refusal: {review.refundRefusal}</span>
+      <span>Refund refusal: {wordsOf(refundRefusals, review.refundRefusal)}</span>
     </>
   )
 }
@@ -203,11 +170,11 @@ function BankAnswer({ review }: { review: RemittanceReview }) {
   return (
     <>
       <br />
-      Bank answer: {review.bankAnswer}
+      Bank answer: {wordsOf(bankAnswers, review.bankAnswer)}
       {review.refusalCode === null ? null : (
         <>
           <br />
-          Refusal: {review.refusalCode} {review.refusalMessage}
+          Refusal: {bankRefusalOf(review.refusalCode, review.refusalMessage)}
         </>
       )}
     </>
@@ -216,14 +183,17 @@ function BankAnswer({ review }: { review: RemittanceReview }) {
 
 export function RemittanceReviews() {
   const { editMembers } = useAccess()
+  const mark = useQueueMark('remittanceAfter')
   const reviews = useQuery({
-    queryKey: ['remittance-reviews'],
-    queryFn: findRemittanceReviews,
+    queryKey: ['remittance-reviews', mark.after],
+    queryFn: () => findRemittanceReviews(mark.after),
+    placeholderData: keepPreviousData,
   })
-  const rows = reviews.data ?? []
+  const rows = reviews.data?.reviews ?? []
+  const total = reviews.data?.total ?? 0
   return (
-    <>
-      <h2>Remittances</h2>
+    <section aria-labelledby={sections.remittances}>
+      <h2 id={sections.remittances}>Remittances</h2>
       <p className="summary">
         Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
         reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
@@ -244,7 +214,9 @@ export function RemittanceReviews() {
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
-      {reviews.data?.length === 0 ? <p className="empty">No remittance needs review.</p> : null}
+      {total === 1 ? <p className="muted">1 remittance waits for review.</p> : null}
+      {total > 1 ? <p className="muted">{total} remittances wait for review, the oldest first.</p> : null}
+      {reviews.data?.total === 0 ? <p className="empty">No remittance needs review.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -285,7 +257,7 @@ export function RemittanceReviews() {
           </tbody>
         </table>
       ) : null}
-      <PaymentReviews />
-    </>
+      <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the remittances to review" />
+    </section>
   )
 }

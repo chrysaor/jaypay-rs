@@ -1,10 +1,10 @@
 import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
-import { waitFor } from '@testing-library/react'
+import { waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
 const payRoute = 'POST /api/payment/payment/request'
-const merchantsRoute = 'GET /api/membership/memberships/merchants'
+const merchantsRoute = 'GET /api/membership/memberships/merchants?size=50'
 
 const merchants = [
   { membershipId: '7', name: 'Jay Coffee', corp: true },
@@ -12,10 +12,13 @@ const merchants = [
   { membershipId: '8', name: 'Seoul Books', corp: true },
 ]
 
-const payRoutes = { ...signedInRoutes, [merchantsRoute]: { body: merchants } }
+const payRoutes = { ...signedInRoutes, [merchantsRoute]: { body: { merchants, nextBefore: null } } }
+
+const publicId = 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'
 
 const payment = {
   paymentId: 10,
+  publicId,
   requestId: 'r-10',
   requestMembershipId: '1',
   franchiseId: '7',
@@ -49,7 +52,9 @@ describe('pay', () => {
     const form = await pay(user)
 
     const receipt = await form.findByRole('status')
-    expect(receipt).toHaveTextContent('Payment #10 approved')
+    expect(receipt).toHaveTextContent('Payment approved')
+    expect(within(receipt).getByText(publicId)).toHaveClass('public-id-whole')
+    expect(receipt).not.toHaveTextContent('#10')
     expect(receipt).toHaveTextContent('₩12,000')
     expect(receipt).toHaveTextContent('Jay Coffee')
     const [sent] = paymentRequests(requests)
@@ -71,7 +76,7 @@ describe('pay', () => {
   test('tells two merchants with the same name apart by their ID', async () => {
     fakeRoutes({
       ...signedInRoutes,
-      [merchantsRoute]: { body: [...merchants, { membershipId: '9', name: 'Jay Coffee', corp: true }] },
+      [merchantsRoute]: { body: { merchants: [...merchants, { membershipId: '9', name: 'Jay Coffee', corp: true }], nextBefore: null } },
     })
     renderApp('/pay', { signedIn: true })
 
@@ -85,8 +90,52 @@ describe('pay', () => {
     ])
   })
 
+  test('finds a merchant by a part of its name and says when more merchants match than it shows', async () => {
+    fakeRoutes({
+      ...payRoutes,
+      [merchantsRoute]: { body: { merchants, nextBefore: 1 } },
+      [merchantsRoute.replace('?', '?name=books&')]: { body: { merchants: [merchants[2]], nextBefore: null } },
+      [merchantsRoute.replace('?', '?name=nothing&')]: { body: { merchants: [], nextBefore: null } },
+    })
+    const user = renderApp('/pay', { signedIn: true })
+
+    const form = await region('Pay a merchant')
+    expect(await form.findByText(/More merchants match than the 50 newest shown here/)).toBeInTheDocument()
+    await user.click(form.getByLabelText('Find a merchant'))
+    await user.paste('books')
+    await waitFor(() => {
+      expect(form.getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a merchant', 'Seoul Books'])
+    })
+    expect(form.queryByText(/More merchants match/)).not.toBeInTheDocument()
+    await user.clear(form.getByLabelText('Find a merchant'))
+    await user.paste('nothing')
+    expect(await form.findByText('No merchant has a name with "nothing".')).toBeInTheDocument()
+  })
+
+  test('a search that leaves out the chosen merchant asks for a merchant again and pays nobody', async () => {
+    const requests = fakeRoutes({
+      ...payRoutes,
+      [merchantsRoute.replace('?', '?name=books&')]: { body: { merchants: [merchants[2]], nextBefore: null } },
+      [payRoute]: { body: payment },
+    })
+    const user = renderApp('/pay', { signedIn: true })
+
+    const form = await region('Pay a merchant')
+    await form.findByRole('option', { name: 'Jay Coffee' })
+    await user.selectOptions(form.getByLabelText('Merchant'), 'Jay Coffee')
+    await user.type(form.getByLabelText('Amount'), '12000')
+    await user.click(form.getByLabelText('Find a merchant'))
+    await user.paste('books')
+    await waitFor(() => {
+      expect(form.getAllByRole('option').map((option) => option.textContent)).toEqual(['Choose a merchant', 'Seoul Books'])
+    })
+    expect(form.getByLabelText('Merchant')).toHaveValue('')
+    await user.click(form.getByRole('button', { name: 'Pay' }))
+    expect(paymentRequests(requests)).toHaveLength(0)
+  })
+
   test('says so when there is no merchant to pay', async () => {
-    fakeRoutes({ ...signedInRoutes, [merchantsRoute]: { body: [] } })
+    fakeRoutes({ ...signedInRoutes, [merchantsRoute]: { body: { merchants: [], nextBefore: null } } })
     renderApp('/pay', { signedIn: true })
 
     const form = await region('Pay a merchant')
@@ -108,7 +157,7 @@ describe('pay', () => {
 
     const form = await pay(user)
 
-    expect(await form.findByRole('alert')).toHaveTextContent('Payment #10 was declined: your wallet holds less than ₩12,000.')
+    expect(await form.findByRole('alert')).toHaveTextContent(`Payment ${publicId} was declined: your wallet holds less than ₩12,000.`)
     expect(form.queryByRole('status')).not.toBeInTheDocument()
   })
 

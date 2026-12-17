@@ -1,7 +1,8 @@
 import { call, postJson } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { membershipSchema, type Membership } from '@jaypay/api/membership'
 import { z } from 'zod'
-import { pageSize } from '../pages'
+import { pageSize } from '@jaypay/ui/pages'
 import type { ReasonCode } from './remittanceReview'
 
 const memberListSchema = z.object({
@@ -51,8 +52,8 @@ export function modifyMembership({ reference, ...edit }: MembershipEdit) {
   })
 }
 
-export function findMembershipChanges(membershipId: string) {
-  return call('membership', `${membershipPath(membershipId)}/changes`, membershipChangesSchema)
+export function findMembershipChanges(membershipId: string, before: number | null) {
+  return call('membership', `${membershipPath(membershipId)}/changes${beforeOf(before)}`, membershipChangesSchema)
 }
 
 const pendingAccountSchema = z.object({
@@ -71,8 +72,15 @@ const accountCheckedSchema = z.object({
 export type PendingAccount = z.output<typeof pendingAccountSchema>
 export type PendingAccountCheck = { membershipId: string; reasonCode: ReasonCode; reason: string; reference: string }
 
-export function findPendingAccounts() {
-  return call('membership', '/memberships/pending-accounts', z.array(pendingAccountSchema))
+const pendingQueueSchema = z.object({
+  pendingAccounts: z.array(pendingAccountSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findPendingAccounts(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('membership', `/memberships/pending-accounts?size=50${from}`, pendingQueueSchema)
 }
 
 export function checkPendingAccountAgain({ membershipId, reasonCode, reason, reference }: PendingAccountCheck) {

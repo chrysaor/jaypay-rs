@@ -951,7 +951,7 @@ async fn a_wallet_changed_past_the_ledger_shows_as_a_difference_and_a_mismatched
     );
     assert_eq!(
         after["mismatchedWallets"],
-        json!([{ "membershipId": member, "walletBalance": 4500, "ledgerBalance": 4000 }])
+        json!([{ "membershipId": member, "currency": "KRW", "walletBalance": 4500, "ledgerBalance": 4000 }])
     );
 
     money
@@ -978,7 +978,7 @@ async fn lists_the_first_fifty_mismatched_wallets_by_member_and_counts_them_all(
     assert_eq!(shown.len(), 50);
     assert_eq!(
         shown[0],
-        json!({ "membershipId": "1", "walletBalance": 1, "ledgerBalance": 0 })
+        json!({ "membershipId": "1", "currency": "KRW", "walletBalance": 1, "ledgerBalance": 0 })
     );
     assert_eq!(shown[1]["membershipId"], "10");
 }
@@ -1110,8 +1110,17 @@ async fn the_reconciliation_answers_its_fields_in_one_order() {
         .await
         .unwrap();
 
+    let (figures, run) = response.split_once(r#","runId":"#).unwrap();
+    let (run_id, read) = run.split_once(',').unwrap();
+
     assert_eq!(
-        response,
-        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[],"mismatchedReservedCount":0,"mismatchedReserved":[]}"#
+        figures,
+        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[],"mismatchedReservedCount":0,"mismatchedReserved":[]"#
+    );
+    assert!(run_id.parse::<i64>().unwrap() > 0, "{response}");
+    assert!(
+        read.starts_with(r#""result":"NOT_APPLICABLE","readAt":""#)
+            && read.ends_with(r#"Z","findings":[]}"#),
+        "{response}"
     );
 }

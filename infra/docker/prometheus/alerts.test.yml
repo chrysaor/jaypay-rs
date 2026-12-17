@@ -163,6 +163,32 @@ tests:
         alertname: LedgerEntryUnbalanced
         exp_alerts: []
 
+  - name: an entry without lines raises the alert and a watched finding does not
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_findings{instance="money-service:9080", job="jaypay", service="money-service", invariant="EMPTY_ENTRY"}'
+        values: '_x30 2x60 _x30'
+      - series: 'jaypay_ledger_reconciliation_findings{instance="money-service:9080", job="jaypay", service="money-service", invariant="RESERVED_DIFFERS", currency="KRW"}'
+        values: '3x120'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LedgerInvariantBroken
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LedgerInvariantBroken
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+              invariant: EMPTY_ENTRY
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled breaks EMPTY_ENTRY with a count of 2, and GET /ledger/reconciliation/runs shows the finding of the latest run
+      - eval_time: 25m
+        alertname: LedgerInvariantBroken
+        exp_alerts: []
+
   - name: a balance row that differs from its lines for 10 minutes raises the alert
     interval: 10s
     input_series:
@@ -266,6 +292,34 @@ tests:
               service: money-service
             exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+
+  - name: scheduled reconciliations that no instance claims raise the alert after 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 6x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: No money-service claimed 6 of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
+
+  - name: a few missed slots raise no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciliation_slots_missed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LedgerReconciliationSlotsMissed
+        exp_alerts: []
 
   - name: one replica that still reconciles keeps the alert quiet
     interval: 1m
@@ -544,6 +598,198 @@ tests:
         alertname: RechargeNeedsReview
         exp_alerts: []
 
+  - name: answers of the bank that conflict about a refund at money-service raise the alert until a person settled it outside the routes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_refund_evidence_conflicts{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: 2 top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept
+      - eval_time: 18m
+        alertname: RechargeRefundEvidenceConflicts
+        exp_alerts: []
+
+  - name: a top-up of wallet-service that waits for a person raises the alert until a person settles it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_waiting_for_a_person{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them
+      - eval_time: 18m
+        alertname: WalletTopUpWaitsForAPerson
+        exp_alerts: []
+
+  - name: answers of the bank that conflict about a refund at wallet-service raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_refund_evidence_conflicts{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept
+      - eval_time: 18m
+        alertname: WalletTopUpRefundEvidenceConflicts
+        exp_alerts: []
+
+  - name: a top-up the ledger refused whose charge moved and that nobody owns raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_moved_without_an_owner{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each
+      - eval_time: 18m
+        alertname: WalletTopUpMovedWithoutAnOwner
+        exp_alerts: []
+
+  - name: top-ups the look for an owner could not check for half an hour raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_not_checked_for_an_owner{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 3x40 0x5'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 3 top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, what was known of each stays, and top_up_owner_check of the database wallet names each with its failure
+      - eval_time: 50m
+        alertname: WalletTopUpsNotCheckedForAnOwner
+        exp_alerts: []
+
+  - name: a comparison of the handover that found a difference raises the alert until a comparison finds none
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_handover_differences{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: The newest comparison of the handover found 2 top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
+      - eval_time: 18m
+        alertname: HandoverTopUpsDiffer
+        exp_alerts: []
+
+  - name: a top-up the ledger refused raises the alert for an hour and not for the ones known before
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_ledger_refused{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '1x90 2x120'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 2 top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error
+      - eval_time: 160m
+        alertname: WalletTopUpRefusedByTheLedger
+        exp_alerts: []
+
+  - name: an action on a top-up in review that stays unfinished raises the alert after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_review_actions_not_finished{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 1x3 0x5 1x20 0x5'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 1 actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them
+      - eval_time: 38m
+        alertname: WalletTopUpReviewActionNotFinished
+        exp_alerts: []
+
+  - name: a handover nobody compared for two hours raises the alert until a comparison finishes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_handover_comparison_age_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x130 0x10'
+    alert_rule_test:
+      - eval_time: 119m
+        alertname: HandoverNotCompared
+        exp_alerts: []
+      - eval_time: 125m
+        alertname: HandoverNotCompared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No comparison of the handover of the top-ups has finished for 2h 5m 0s, so nobody knows whether wallet-service and money-service still agree
+      - eval_time: 135m
+        alertname: HandoverNotCompared
+        exp_alerts: []
+
   - name: a direct top-up that stays open in its clearing account for more than an hour raises the alert
     interval: 1m
     input_series:
@@ -715,6 +961,33 @@ tests:
               service: money-service
             exp_annotations:
               summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
+
+  - name: a deadline and a step of a top-up of wallet-service that gave up or wait raise the alerts of wallet-service
+    interval: 1m
+    input_series:
+      - series: 'jaypay_deadlines_failed{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 1x10'
+      - series: 'jaypay_outbox_oldest_message_age_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x10'
+      - series: 'jaypay_deadlines_failed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DeadlineFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 1 deadlines of wallet-service used all their attempts and wait for a person to run them again
+      - eval_time: 6m
+        alertname: OutboxMessageWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: A message of wallet-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
 
   - name: a credited top-up that stays set aside for an hour raises the alert
     interval: 1m
@@ -943,6 +1216,29 @@ tests:
             exp_annotations:
               summary: No member of the Kafka group event-flow of event-flow-service reads a partition of wallet.events, so its records wait unread. Restart the service and check the warnings of its Kafka reader
 
+  - name: a Kafka reader whose loop stopped turning raises the alert
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_loop_turned_seconds{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '0+60x5 300x15'
+      - series: 'kafka_consumer_loop_turned_seconds{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: KafkaReaderLoopStopped
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: KafkaReaderLoopStopped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: event-flow-service
+              instance: event-flow-service-a:9080
+              group: event-flow
+              topic: wallet.events
+            exp_annotations:
+              summary: The Kafka reader of wallet.events in event-flow-service-a:9080 of event-flow-service has not turned its loop for two minutes, so it takes no new assignment. Restart the instance and check the warnings of its Kafka reader
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:
@@ -1032,6 +1328,44 @@ tests:
               service: money-service
             exp_annotations:
               summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time
+
+  - name: kept sums of the bank balance that differ from the ledger raise the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_sums_state{instance="money-service:9080", job="jaypay", service="money-service", state="VERIFIED"}'
+        values: '1x5 0x10'
+      - series: 'jaypay_bank_balance_sums_state{instance="money-service:9080", job="jaypay", service="money-service", state="SUM_MISMATCH"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceSumsMismatch
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceSumsMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank
+
+  - name: kept sums of the bank balance that nothing verified for 2 days raise the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_sums_not_verified_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x60'
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: BankBalanceSumsNotVerified
+        exp_alerts: []
+      - eval_time: 50h
+        alertname: BankBalanceSumsNotVerified
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: No sums of the comparison of the bank balance were verified against the whole ledger for 2d 2h 0m 0s, because the verification failed or did not run
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m

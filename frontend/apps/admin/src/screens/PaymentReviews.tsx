@@ -1,13 +1,18 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { Link } from 'react-router'
 import { closePaymentReview, findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
-import { LateWork } from './LateWork'
-import { PendingAccounts } from './PendingAccounts'
+import { sections } from './waiting'
 
 const closedAs = {
   VOIDED: 'The debit was voided before it applied, so the payment is now FAILED and the payer was not debited.',
@@ -17,73 +22,33 @@ const closedAs = {
 
 function Actions({ review }: { review: PaymentReview }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const retry = useMutation({
     mutationFn: retryPaymentReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
     },
   })
   const close = useMutation({
     mutationFn: closePaymentReview,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
     },
   })
   const pending = retry.isPending || close.isPending
   const action = () => ({
     paymentId: review.paymentId,
-    reasonCode,
-    reason: reason.trim(),
-    reference: reference.trim(),
+    ...evidence.taken(),
   })
   return (
     <div className="stack">
-      <label>
-        Reason code for {review.requestId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {review.requestId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {review.requestId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={review.requestId} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={pending || reason.trim() === ''}
+          disabled={pending || !evidence.given}
           onClick={() => {
             retry.mutate(action())
           }}
@@ -92,7 +57,7 @@ function Actions({ review }: { review: PaymentReview }) {
         </button>
         <button
           type="button"
-          disabled={pending || reason.trim() === ''}
+          disabled={pending || !evidence.given}
           onClick={() => {
             close.mutate(action())
           }}
@@ -110,6 +75,7 @@ function Actions({ review }: { review: PaymentReview }) {
           The payment is now {retry.data.paymentStatus}.
         </p>
       ) : null}
+      <Sending pending={pending} />
       <ErrorNotice error={retry.error} />
       <ErrorNotice error={close.error} />
     </div>
@@ -118,11 +84,18 @@ function Actions({ review }: { review: PaymentReview }) {
 
 export function PaymentReviews() {
   const { editMembers } = useAccess()
-  const reviews = useQuery({ queryKey: ['payment-reviews'], queryFn: findPaymentReviews })
-  const rows = reviews.data ?? []
+  const mark = useQueueMark('paymentAfter')
+  const reviews = useQuery({
+    queryKey: ['payment-reviews', mark.after],
+    queryFn: () => findPaymentReviews(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = reviews.data?.reviews ?? []
+  const total = reviews.data?.total ?? 0
+  const said = useRowIdShortcut()
   return (
-    <>
-      <h2>Payments</h2>
+    <section aria-labelledby={sections.payments}>
+      <h2 id={sections.payments}>Payments</h2>
       <p className="summary">
         Payments the sweep gave up on: money-service never said whether the payer was debited. Trying again sends the
         same debit once more, which debits once, and the payment ends paid or failed. Closing asks money-service to
@@ -131,7 +104,9 @@ export function PaymentReviews() {
         here. Every try and every close is recorded with its reason code, reason and reference.
       </p>
       <ErrorNotice error={reviews.error} />
-      {reviews.data?.length === 0 ? <p className="empty">No payment needs review.</p> : null}
+      {total === 1 ? <p className="muted">1 payment waits for review.</p> : null}
+      {total > 1 ? <p className="muted">{total} payments wait for review, the oldest first.</p> : null}
+      {reviews.data?.total === 0 ? <p className="empty">No payment needs review.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -148,7 +123,10 @@ export function PaymentReviews() {
           <tbody>
             {rows.map((review) => (
               <tr key={review.paymentId}>
-                <td>{review.requestId}</td>
+                <td>
+                  <PublicId id={review.publicId ?? null} internal={review.paymentId} />{' '}
+                  <span className="muted">{review.requestId}</span>
+                </td>
                 <td>
                   <Link to={`/members/${encodeURIComponent(review.requestMembershipId)}`}>
                     {review.requestMembershipId}
@@ -168,8 +146,8 @@ export function PaymentReviews() {
           </tbody>
         </table>
       ) : null}
-      <LateWork />
-      <PendingAccounts />
-    </>
+      <QueuePager mark={mark} nextAfter={reviews.data?.nextAfter} busy={reviews.isFetching} label="Pages of the payments to review" />
+      <CopiedNotice said={said} />
+    </section>
   )
 }

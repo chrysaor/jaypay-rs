@@ -13,6 +13,7 @@ developers=${SMOKE_DEVELOPERS_URL:-http://localhost:8099}
 keycloak=${SMOKE_KEYCLOAK_URL:-http://localhost:8092}
 banking=${SMOKE_BANKING_URL:-http://banking-service:8080}
 money=${SMOKE_MONEY_URL:-http://money-service:8080}
+wallet=${SMOKE_WALLET_URL:-http://wallet-service:8080}
 clickhouse=${SMOKE_CLICKHOUSE_URL:-http://localhost:8123}
 prometheus=${SMOKE_PROMETHEUS_URL:-http://localhost:9090}
 grafana=${SMOKE_GRAFANA_URL:-http://localhost:3030}
@@ -48,7 +49,17 @@ remove_smoke_users() {
   fi
   rm -rf "$work"
 }
-trap remove_smoke_users EXIT
+keep_logs() {
+  local target=${SMOKE_LOGS_DIR:-$root/build/stack-logs/smoke-$(date -u +%Y%m%dT%H%M%SZ)}
+  [ "$stack" = compose ] || return 0
+  python3 "$root/scripts/stack/stack-logs.py" "$target" >&2 || echo "smoke: the logs of the services could not be written to $target" >&2
+}
+end_smoke() {
+  local status=$?
+  [ "$status" -eq 0 ] || keep_logs
+  remove_smoke_users
+}
+trap end_smoke EXIT
 : >"$work/last"
 http_status=000
 bearer=""
@@ -66,6 +77,7 @@ service_token_file() {
   case "$1" in
     "$banking"/*) printf '%s' "${SMOKE_BANKING_TOKEN_FILE:-}" ;;
     "$money"/*) printf '%s' "${SMOKE_MONEY_TOKEN_FILE:-}" ;;
+    "$wallet"/*) printf '%s' "${SMOKE_WALLET_TOKEN_FILE:-}" ;;
   esac
 }
 
@@ -312,6 +324,25 @@ postgres_number() {
   fi
 }
 
+sign_in_to_postgres() {
+  if [ "$stack" = kubernetes ]; then
+    cluster exec postgres-0 -- psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
+  else
+    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
+  fi
+}
+
+wallet_reaches_only_its_database() {
+  [ "$(sign_in_to_postgres wallet wallet)" = 1 ] || fail "the user wallet cannot sign in to the database wallet: $(sign_in_to_postgres wallet wallet)"
+  for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' "$root/infra/docker/postgres/initdb.d/01-databases.sql"); do
+    [ "$database" = wallet ] && continue
+    case "$(sign_in_to_postgres wallet "$database")" in
+      *"permission denied for database"*) ;;
+      *) fail "the user wallet signed in to the database $database, which belongs to another service" ;;
+    esac
+  done
+}
+
 copies_are_current() {
   call GET "$settlement/api/payment/settlement/reports/copies" "$(hex 16)"
   observed "HTTP $http_status $(response)"
@@ -346,12 +377,12 @@ reports_match_postgres() {
 }
 
 postgres_memory_percent() {
-  local cgroup='cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max && sed -n "s/^inactive_file //p" /sys/fs/cgroup/memory.stat'
+  local cgroup='cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max && sed -n "s/^active_file //p; s/^inactive_file //p" /sys/fs/cgroup/memory.stat'
   if [ "$stack" = kubernetes ]; then
     cluster exec postgres-0 -- sh -c "$cgroup"
   else
     docker exec "$(docker compose -f "$compose_file" ps -q postgres)" sh -c "$cgroup"
-  fi | awk '{ v[NR] = $1 } END { if (NR != 3 || v[2] !~ /^[0-9]+$/) exit 1; printf "%d\n", (v[1] - v[3]) * 100 / v[2] }'
+  fi | awk '{ v[NR] = $1 } END { if (NR != 4 || v[2] !~ /^[0-9]+$/) exit 1; printf "%d %d\n", (v[1] - v[3] - v[4]) * 100 / v[2], (v[3] + v[4]) * 100 / v[2] }'
 }
 
 started_at() {
@@ -675,16 +706,19 @@ eventually 60 "the bank account never got an aggregate" bank_account_registered 
 log "open a wallet"
 open_wallet "$membership_id"
 
+log "wallet-service signs in to PostgreSQL as a user that reaches only its own database"
+wallet_reaches_only_its_database
+
 log "top up 10000 through the saga"
 saga_trace=$(hex 16)
 saga_top_up='{"requestId":"smoke-saga-'$run'","targetMembershipId":"'$membership_id'","amount":10000}'
-request "saga top-up" POST "$money/money/increase-eda" "$saga_trace" "$saga_top_up"
+request "saga top-up" POST "$wallet/money/increase-eda" "$saga_trace" "$saga_top_up"
 eventually 90 "the saga top-up never reached the wallet" wallet_balance_is "$membership_id" 10000
-request "repeated saga top-up" POST "$money/money/increase-eda" "$(hex 16)" "$saga_top_up"
+request "repeated saga top-up" POST "$wallet/money/increase-eda" "$(hex 16)" "$saga_top_up"
 
 log "top up 5000 more through the saga"
 kafka_trace=$(hex 16)
-request "second saga top-up" POST "$money/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
+request "second saga top-up" POST "$wallet/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
 eventually 90 "the second saga top-up never reached the wallet" wallet_balance_is "$membership_id" 15000
 
 log "top up 2000 through the customer site, the way the wallet page does"
@@ -783,12 +817,37 @@ as_member "$sync_member" request "synchronous bank account registration" POST "$
   '{"membershipId":"'$sync_member'","bankName":"Jay Bank","bankAccountNumber":"2002-'$run'","valid":true}'
 [ -n "$(json_field aggregateIdentifier)" ] || fail "synchronous registration stored no aggregate: $(response)"
 open_wallet "$sync_member"
-request "saga top-up of the synchronously registered account" POST "$money/money/increase-eda" "$(hex 16)" \
+request "saga top-up of the synchronously registered account" POST "$wallet/money/increase-eda" "$(hex 16)" \
   '{"requestId":"smoke-sync-'$run'","targetMembershipId":"'$sync_member'","amount":4000}'
 eventually 90 "the saga top-up of the synchronously registered account never reached the wallet" wallet_balance_is "$sync_member" 4000
 
+wallet_top_up_is() {
+  call POST "$wallet/wallet/top-ups" "$(hex 16)" "$1"
+  observed "HTTP $http_status: $(response)"
+  [ "$http_status" = 200 ] && [ "$(json_field status)" = "$2" ]
+}
+
+wallet_top_up='{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1500,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+wallet_top_ups_open=true
+region_expected=22500
+call POST "$wallet/wallet/top-ups" "$(hex 16)" "$wallet_top_up"
+if [ "$http_status" = 409 ] && [ "$(json_field error)" = TOP_UPS_NOT_OPEN ]; then
+  log "wallet-service does not start top-ups in this environment, so its top-up is left out"
+  wallet_top_ups_open=false
+  region_expected=21000
+else
+  log "top the second member up 1500 more through the saga of wallet-service, which credits the wallet once"
+  [ "$http_status" = 200 ] && [ "$(json_field status)" = PENDING ] || fail "the top-up through wallet-service returned HTTP $http_status: $(response)"
+  eventually 90 "the top-up through wallet-service never reached the wallet" wallet_balance_is "$sync_member" 5500
+  eventually 30 "a repeated top-up through wallet-service never answered SUCCEEDED" wallet_top_up_is "$wallet_top_up" SUCCEEDED
+  wallet_balance_is "$sync_member" 5500 || fail "a repeated top-up through wallet-service changed the wallet: $(cat "$work/last")"
+  expect "the requestId of a top-up through wallet-service for another amount" 409 POST "$wallet/wallet/top-ups" "$(hex 16)" \
+    '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+  [ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "the reused requestId of wallet-service answered $(response)"
+fi
+
 recharge_failed() {
-  call POST "$money/money/increase-eda" "$(hex 16)" "$1"
+  call POST "$wallet/money/increase-eda" "$(hex 16)" "$1"
   observed "HTTP $http_status: $(response)"
   [ "$http_status" = 200 ] && [ "$(json_field moneyChangingResultStatus)" = 2 ]
 }
@@ -800,14 +859,14 @@ as_member "$refused_member" request "bank account registration the bank will ref
   '{"membershipId":"'$refused_member'","bankName":"Jay Bank","bankAccountNumber":"5002-'$run'-refused","valid":true}'
 open_wallet "$refused_member"
 refused_top_up='{"requestId":"smoke-refused-'$run'","targetMembershipId":"'$refused_member'","amount":3000}'
-request "saga top-up the bank refuses" POST "$money/money/increase-eda" "$(hex 16)" "$refused_top_up"
+request "saga top-up the bank refuses" POST "$wallet/money/increase-eda" "$(hex 16)" "$refused_top_up"
 eventually 90 "the refused saga top-up never ended as FAILED" recharge_failed "$refused_top_up"
 wallet_balance_is "$refused_member" 0 || fail "a refused saga top-up moved the wallet: $(cat "$work/last")"
 
 log "a saga top-up of a member that membership-service does not know, who has no bank account, ends as FAILED and opens no wallet"
 unknown_member="9$run"
 unknown_top_up='{"requestId":"smoke-unknown-'$run'","targetMembershipId":"'$unknown_member'","amount":6000}'
-request "saga top-up of an unknown member" POST "$money/money/increase-eda" "$(hex 16)" "$unknown_top_up"
+request "saga top-up of an unknown member" POST "$wallet/money/increase-eda" "$(hex 16)" "$unknown_top_up"
 eventually 90 "the saga top-up of the unknown member never ended as FAILED" recharge_failed "$unknown_top_up"
 has_no_wallet "$unknown_member" || fail "a saga top-up of a member without a bank account left a wallet: $(cat "$work/last")"
 
@@ -1024,6 +1083,7 @@ lists() {
   python3 - "$work/body" "$@" <<'PY' 2>/dev/null
 import json, sys
 entries = json.load(open(sys.argv[1]))
+entries = entries["merchants"] if isinstance(entries, dict) else entries
 wanted = dict(pair.split("=", 1) for pair in sys.argv[2:])
 sys.exit(0 if any(all(str(entry.get(key)) == value for key, value in wanted.items()) for entry in entries) else 1)
 PY
@@ -1031,7 +1091,7 @@ PY
 names_only() {
   python3 - "$work/body" <<'PY' 2>/dev/null
 import json, sys
-entries = json.load(open(sys.argv[1]))
+entries = json.load(open(sys.argv[1]))["merchants"]
 sys.exit(0 if entries and all(set(entry) == {"membershipId", "name", "corp"} for entry in entries) else 1)
 PY
 }
@@ -1050,7 +1110,7 @@ lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=PAID || l
 not_yours "the top-ups of another member" GET "$web/api/money/money/top-ups/$receiver" "$(hex 16)"
 not_yours "the remittances of another member" GET "$web/api/remittance/remittance/$receiver" "$(hex 16)"
 not_yours "the payments of another member" GET "$web/api/payment/payment/history/$receiver" "$(hex 16)"
-as_member "$membership_id" request "the merchants" GET "$web/api/membership/memberships/merchants" "$(hex 16)"
+as_member "$membership_id" request "the merchants" GET "$web/api/membership/memberships/merchants?ids=$merchant,$receiver" "$(hex 16)"
 lists "membershipId=$merchant" "name=Smoke Merchant" corp=True || fail "the merchants lack the smoke merchant: $(response)"
 ! lists "membershipId=$receiver" || fail "the merchants list a member that is not corporate: $(response)"
 names_only || fail "the merchants answer more than an ID, a name and a corporate flag: $(response)"
@@ -1160,6 +1220,11 @@ as_member "$membership_id" expect "the event flows with a customer token" 401 GE
 as_staff VIEWER eventually 60 "the saga top-up smoke-saga-$run never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-saga-$run" SUCCEEDED "" \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 10000 ] || fail "the flow smoke-saga-$run names $(response)"
+if [ "$wallet_top_ups_open" = true ]; then
+  as_staff VIEWER eventually 60 "the top-up smoke-wallet-$run of wallet-service never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-wallet-$run" SUCCEEDED "" \
+    "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
+  ! grep -q -e "2002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
+fi
 as_staff VIEWER eventually 60 "the saga top-up of the unknown member never failed at its request" flow_is RECHARGE "smoke-unknown-$run" FAILED RECHARGE_REQUESTED \
   "RECHARGE_REQUESTED"
 as_staff VIEWER eventually 60 "the saga top-up the bank refused never failed at the charge" flow_is RECHARGE "smoke-refused-$run" FAILED BANK_CHARGED \
@@ -1206,7 +1271,7 @@ as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showe
 ! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
 
 log "a viewer reads the saga top-ups of region $region"
-as_staff VIEWER eventually 60 "the region total never reached 21000" region_total_is 21000
+as_staff VIEWER eventually 60 "the region total never reached $region_expected" region_total_is "$region_expected"
 
 log "an operator edits a member"
 as_staff OPERATOR request "member edit by an operator" PUT "$member_url" "$(hex 16)" "$member"
@@ -1463,10 +1528,10 @@ if [ "$stack" = kubernetes ]; then
   log "$(cat "$work/last")"
 fi
 
-log "PostgreSQL keeps at least a fifth of its memory limit free"
-postgres_memory_percent=$(postgres_memory_percent) || fail "could not read the memory of the postgres container"
-[ "$postgres_memory_percent" -le 80 ] || fail "PostgreSQL uses $postgres_memory_percent% of its memory limit"
-log "PostgreSQL uses $postgres_memory_percent% of its memory limit"
+log "PostgreSQL keeps at least a fifth of its memory limit free of what the kernel cannot reclaim, the cache of the files it read left out"
+read -r postgres_memory_percent postgres_cache_percent <<<"$(postgres_memory_percent)" && [ -n "$postgres_cache_percent" ] || fail "could not read the memory of the postgres container"
+[ "$postgres_memory_percent" -le 80 ] || fail "PostgreSQL uses $postgres_memory_percent% of its memory limit besides $postgres_cache_percent% for the cache of its files"
+log "PostgreSQL uses $postgres_memory_percent% of its memory limit besides $postgres_cache_percent% for the cache of its files"
 
 log "a staff account made in Keycloak signs in, and once disabled it can no longer sign in or refresh"
 new_staff="smoke-$run"
@@ -1534,7 +1599,7 @@ for check in \
   "Kafka:$kafka_trace:money-service,event-flow-service" \
   "payment flow:$payment_trace:payment-service,event-flow-service" \
   "remittance flow:$remittance_trace:remittance-service,event-flow-service" \
-  "Saga:$saga_trace:money-service,banking-service"; do
+  "Saga:$saga_trace:wallet-service,money-service,banking-service"; do
   IFS=: read -r boundary trace required <<<"$check"
   eventually 60 "the $boundary trace does not span $required" trace_spans "$trace" "$required"
   log "$boundary trace $trace spans $required"

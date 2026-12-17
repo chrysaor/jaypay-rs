@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) makes money-service the ledger, and [#355](https://github.com/chrysaor/jaypay-rs/issues/355) is its first step: a typed command for each change, recorded with the caller, the operation, the business id, a fingerprint of the payload, the result and the entries it wrote. The issue asks that a command that is repeated answers what it answered, that one whose payload changed is refused, and that a request id recorded by the schema before this one still answers its result. Its review adds that the record is kept as long as the financial records and that a void and a final refusal are recorded too.
+Decision [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) makes money-service the ledger, and [#355](https://github.com/chrysaor/jaypay-rs/issues/355) is its first step: a typed command for each change, recorded with the caller, the operation, the business id, a fingerprint of the payload, the result and the entries it wrote. The issue asks that a command that is repeated answers what it answered, that one whose payload changed is refused, and that a request id recorded by the schema before this one still answers its result. Its review adds that the record is kept as long as the financial records and that a void and a final refusal are recorded too.
 
 Before this, a repeated request was compared with its `wallet_change` row: the member, the direction and the amount. A payment sent again under its request id for another merchant or with another fee, a debit sent again as a transfer to a bank account, and a refund sent again for another debit were all answered with the result of the first.
 
@@ -49,4 +49,4 @@ Option 2, as the issue names it.
 ## Links
 
 - [#355](https://github.com/chrysaor/jaypay-rs/issues/355)
-- [0087](0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)
+- [0087](archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)

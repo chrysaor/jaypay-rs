@@ -44,7 +44,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
+    "18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
@@ -57,7 +57,10 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
-        payouts: PayoutPolicy::default(),
+        payouts: PayoutPolicy {
+            account_lookups: Duration::from_secs(3),
+            ..PayoutPolicy::default()
+        },
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
@@ -229,7 +232,7 @@ pub struct Payment {
     pub management: String,
     pub payments: Arc<Payments>,
     pub approvals: Arc<PaymentApprovals>,
-    pub balances: payment_service::BalanceGauges,
+    pub gauges: payment_service::SettlementGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -239,6 +242,22 @@ pub struct Payment {
 }
 
 impl Payment {
+    pub async fn dispatch_webhooks(&self) {
+        let dispatcher = payment_service::webhook_dispatcher(&self.database);
+        loop {
+            sqlx::query(
+                "UPDATE outlast_outbox SET available_at = now() - interval '1 minute' \
+                 WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
+            )
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+            if dispatcher.run_once().await.unwrap().is_none() {
+                return;
+            }
+        }
+    }
+
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
     }
@@ -273,7 +292,7 @@ impl Payment {
             )
             .unwrap(),
         );
-        let balances = payment_service::BalanceGauges::new(&metrics);
+        let gauges = payment_service::SettlementGauges::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
             database.pool().clone(),
@@ -286,7 +305,7 @@ impl Payment {
             management: format!("http://{}", serve(app.management).await),
             payments,
             approvals,
-            balances,
+            gauges,
             database,
             jaypay,
             postgres,

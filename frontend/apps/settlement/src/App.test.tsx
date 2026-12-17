@@ -7,9 +7,9 @@ import { pendingKey, renderApp, signedInAs, type TestRole } from './test/render'
 const endpoints = '/realms/staff/protocol/openid-connect'
 const stopRoute = 'GET /api/payment/settlement/payout-stop'
 const scheduleRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule'
-const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes'
-const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID'
-const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments'
+const scheduleChangesRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule/changes?size=50'
+const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID&size=50'
+const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments?size=50'
 const reconciliationRoute = 'GET /api/payment/settlement/merchant-reconciliation'
 
 const noStop = { stopped: false, stoppedAt: null, reason: null, liftedAt: null, liftedBy: null, liftReason: null }
@@ -18,9 +18,9 @@ const schedule = { everySeconds: 3600, changedAt: null, checkedAt: null, dueAt: 
 const answers = {
   [stopRoute]: { body: noStop },
   [scheduleRoute]: { body: schedule },
-  [scheduleChangesRoute]: { body: [] },
-  [payoutsRoute]: { body: [] },
-  [unpaidRoute]: { body: [] },
+  [scheduleChangesRoute]: { body: { changes: [], nextBefore: null } },
+  [payoutsRoute]: { body: { payouts: [], nextBefore: null } },
+  [unpaidRoute]: { body: { payments: [], nextAfter: null, total: 0, byReason: [] } },
   [reconciliationRoute]: { body: { checkedAt: null, mismatches: [] } },
 }
 

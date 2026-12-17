@@ -1,6 +1,5 @@
 import { fakeRoutes } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
@@ -9,6 +8,7 @@ const salesRoute = 'GET /api/payment/settlement/reports/sales'
 const timesRoute = 'GET /api/payment/settlement/reports/settlement-times'
 const payablesRoute = 'GET /api/payment/settlement/reports/payables'
 const failedRoute = 'GET /api/payment/settlement/reports/failed-payments'
+const domainRoute = 'GET /api/payment/settlement/reports/by-domain'
 
 function copy(name: string, more: object = {}) {
   return {
@@ -94,15 +94,29 @@ const answered = {
       },
     ],
   ),
+  [domainRoute]: report(
+    [copy('ledger_entry'), copy('ledger_line')],
+    [
+      { day: '2026-12-06', domain: 'PAYMENT', entries: 3, amount: 30000 },
+      { day: '2026-12-06', domain: 'BANK', entries: 1, amount: 970 },
+    ],
+  ),
+}
+
+function sales(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...sale,
+    merchantId: String(1009001 + index),
+  }))
 }
 
 describe('reports of the settlement site', () => {
-  test('each report says as of when its copies are and shows its numbers', async () => {
-    fakeRoutes({
+  test('each report says as of when its copies are and shows its numbers, one report at a time', async () => {
+    const received = fakeRoutes({
       ...signedInAs('settlement-manager', ['finance']),
       ...answered,
     })
-    renderApp('/reports')
+    const user = renderApp('/reports')
 
     const sales = within(await screen.findByRole('region', { name: 'Sales, fees and payouts' }))
     expect(await sales.findByRole('status')).toHaveTextContent(
@@ -120,17 +134,71 @@ describe('reports of the settlement site', () => {
     ).toBeInTheDocument()
     expect(copies.getByRole('row', { name: /payout Current .* under a minute Unknown None/ })).toBeInTheDocument()
     expect(copies.getByText(/A copy older than 3 min is behind/)).toBeInTheDocument()
+    expect(received.some((request) => request.url.includes('/reports/payables'))).toBe(false)
 
-    const payables = within(screen.getByRole('region', { name: 'Payables over time' }))
+    await user.click(screen.getByRole('button', { name: 'Payables over time' }))
+    const payables = within(await screen.findByRole('region', { name: 'Payables over time' }))
     expect(await payables.findByRole('row', { name: /2026-12-06 -₩500 ₩28,600/ })).toBeInTheDocument()
-    const times = within(screen.getByRole('region', { name: 'Time from payment to settlement' }))
+    expect(screen.queryByRole('region', { name: 'Sales, fees and payouts' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Time from payment to settlement' }))
+    const times = within(await screen.findByRole('region', { name: 'Time from payment to settlement' }))
     expect(
       await times.findByRole('row', {
         name: /2026-12-06 2 1 h 2 min 1 h 4 min 1 h 5 min/,
       }),
     ).toBeInTheDocument()
-    const failed = within(screen.getByRole('region', { name: 'Failed payments' }))
+
+    await user.click(screen.getByRole('button', { name: 'Failed payments' }))
+    const failed = within(await screen.findByRole('region', { name: 'Failed payments' }))
     expect(await failed.findByRole('row', { name: /2026-12-06 1009001 1 4 ₩7,000/ })).toBeInTheDocument()
+  })
+
+  test('the ledger by domain names each domain in words and narrows to one', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-viewer', ['risk']),
+      ...answered,
+      [`${domainRoute}?domain=PAYMENT`]: report(
+        [copy('ledger_entry'), copy('ledger_line')],
+        [{ day: '2026-12-06', domain: 'PAYMENT', entries: 3, amount: 30000 }],
+      ),
+    })
+    const user = renderApp('/reports?report=by-domain')
+
+    const byDomain = within(await screen.findByRole('region', { name: 'Ledger by domain' }))
+    expect(await byDomain.findByRole('row', { name: /2026-12-06 Payments 3 ₩30,000/ })).toBeInTheDocument()
+    expect(byDomain.getByRole('row', { name: /2026-12-06 Answers of the bank 1 ₩970/ })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Merchant id')).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Domain'), 'PAYMENT')
+    await user.click(screen.getByRole('button', { name: 'Show' }))
+
+    await expect
+      .poll(() => received.map((request) => request.url))
+      .toContain('/api/payment/settlement/reports/by-domain?domain=PAYMENT')
+    expect(await screen.findByLabelText('Domain')).toHaveValue('PAYMENT')
+    await expect.poll(() => screen.queryByRole('row', { name: /Answers of the bank/ })).toBeNull()
+  })
+
+  test('a long report shows 20 rows a page, keeps the page in the address and starts again on new days', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      ...answered,
+      [salesRoute]: report([copy('payment'), copy('payout')], sales(45)),
+      [`${salesRoute}?from=2026-12-01`]: report([copy('payment'), copy('payout')], sales(25)),
+    })
+    const user = renderApp('/reports?page=2')
+
+    expect(await screen.findByText('Rows 21–40 of 45')).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /1009021/ })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Last' }))
+    expect(await screen.findByText('Rows 41–45 of 45')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('From'), '2026-12-01')
+    await user.click(screen.getByRole('button', { name: 'Show' }))
+
+    expect(await screen.findByText('Rows 1–20 of 25')).toBeInTheDocument()
+    expect(received.at(-1)?.url).toBe('/api/payment/settlement/reports/sales?from=2026-12-01')
   })
 
   test('a report whose copy is behind says so with the failure, and a viewer sees masked merchants', async () => {
@@ -175,11 +243,11 @@ describe('reports of the settlement site', () => {
     ).toBeInTheDocument()
   })
 
-  test('the days and the merchant asked for go to every report, and a report without its copy shows the answer', async () => {
+  test('the days and the merchant asked for stay with the reports that take them, and a report without its copy shows the answer', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator', ['merchant-operations']),
       ...answered,
-      [payablesRoute]: {
+      [`${payablesRoute}?from=2026-12-01&to=2026-12-07&merchantId=1009001`]: {
         status: 503,
         body: {
           error: 'COPY_NOT_READY',
@@ -187,23 +255,25 @@ describe('reports of the settlement site', () => {
         },
       },
     })
-    renderApp('/reports')
-    const user = userEvent.setup()
+    const user = renderApp('/reports?report=failed-payments')
 
-    const payables = within(await screen.findByRole('region', { name: 'Payables over time' }))
-    expect(await payables.findByRole('alert')).toHaveTextContent(
-      'ClickHouse has not copied ledger_line from PostgreSQL yet.',
-    )
-
+    await screen.findByRole('region', { name: 'Failed payments' })
     await user.type(screen.getByLabelText('From'), '2026-12-01')
     await user.type(screen.getByLabelText('To'), '2026-12-07')
     await user.type(screen.getByLabelText('Merchant id'), '1009001')
     await user.click(screen.getByRole('button', { name: 'Show' }))
 
-    await screen.findByRole('region', { name: 'Failed payments' })
     const asked = () => received.map((request) => `${request.method} ${request.url}`)
     await expect.poll(asked).toContain(`${failedRoute}?from=2026-12-01&to=2026-12-07&merchantId=1009001`)
-    expect(asked()).toContain(`${salesRoute}?from=2026-12-01&to=2026-12-07&merchantId=1009001`)
-    expect(asked()).toContain(`${timesRoute}?from=2026-12-01&to=2026-12-07`)
+
+    await user.click(screen.getByRole('button', { name: 'Time from payment to settlement' }))
+    await expect.poll(asked).toContain(`${timesRoute}?from=2026-12-01&to=2026-12-07`)
+
+    await user.click(screen.getByRole('button', { name: 'Payables over time' }))
+    const payables = within(await screen.findByRole('region', { name: 'Payables over time' }))
+    expect(await payables.findByRole('alert')).toHaveTextContent(
+      'ClickHouse has not copied ledger_line from PostgreSQL yet.',
+    )
+    expect(asked()).toContain(`${payablesRoute}?from=2026-12-01&to=2026-12-07&merchantId=1009001`)
   })
 })

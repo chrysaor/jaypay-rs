@@ -1,9 +1,9 @@
-import { call, postJson } from '@jaypay/api/client'
+import { call, postJson, queryJson } from '@jaypay/api/client'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
 
 export function aggregateMoneySum(address: string) {
-  return call('money-aggregation', '/money/aggregation/get-money-sum-by-address', z.number(), postJson({ address }))
+  return call('money-aggregation', '/money/aggregation/get-money-sum-by-address', z.number(), queryJson({ address }))
 }
 
 export function queryMoneySum(address: string) {
@@ -26,8 +26,13 @@ export type WaitingRecharge = z.infer<typeof waitingRechargeSchema>
 
 const waiting = '/money/query/recharges-waiting-for-address'
 
-export function findWaitingRecharges() {
-  return call('money-query', waiting, z.object({ count: z.number(), recharges: z.array(waitingRechargeSchema) }))
+export function findWaitingRecharges(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call(
+    'money-query',
+    `${waiting}?size=50${from}`,
+    z.object({ recharges: z.array(waitingRechargeSchema), nextAfter: z.string().nullable(), total: z.number() }),
+  )
 }
 
 export type WaitingRechargeClosing = {

@@ -1,3 +1,4 @@
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
@@ -30,9 +31,9 @@ export function BankAccount() {
             <dd>{account.data.bankAccountNumber}</dd>
             <dt>Status</dt>
             <dd>
-              <span className={account.data.linkedStatusIsValid ? 'badge badge-ok' : 'badge badge-warn'}>
+              <StatusBadge tone={account.data.linkedStatusIsValid ? 'ok' : 'warn'}>
                 {account.data.linkedStatusIsValid ? 'Linked' : 'Not linked'}
-              </span>
+              </StatusBadge>
             </dd>
           </dl>
         </Card>

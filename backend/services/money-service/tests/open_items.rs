@@ -151,3 +151,114 @@ async fn open_items_are_listed_only_for_a_clearing_or_a_suspense_account_named_o
     assert_eq!(empty, StatusCode::OK);
     assert_eq!(nothing, json!([]));
 }
+
+async fn line_at(pool: &PgPool, key: &str, kind: &str, owner: &str, amount: i64, at: &str) {
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, $2::timestamptz)")
+        .bind(key)
+        .bind(at)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (kind, owner, signed) in [(kind, owner, amount), ("BANK", "", -amount)] {
+        sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(key)
+        .bind(kind)
+        .bind(owner)
+        .bind(signed)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+fn owners(page: &Value, field: &str, owner: &str) -> Vec<String> {
+    page[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item[owner].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn open_items_and_open_direct_top_ups_page_oldest_first_after_a_mark_that_tells_items_of_the_same_time_apart()
+ {
+    let money = Money::start().await;
+    let pool = money.database.pool();
+    for (kind, prefix) in [
+        ("BANK_TRANSFER_CLEARING", "payout"),
+        ("DIRECT_TOP_UP_CLEARING", "top-up"),
+    ] {
+        for (owner, at) in [
+            ("c", "2026-12-02T00:00:00Z"),
+            ("b", "2026-12-01T00:00:00Z"),
+            ("a", "2026-12-01T00:00:00Z"),
+        ] {
+            line_at(
+                pool,
+                &format!("{prefix}-{owner}"),
+                kind,
+                &format!("{prefix}-{owner}"),
+                100,
+                at,
+            )
+            .await;
+        }
+    }
+    let items = format!("{LIST}?account=BANK_TRANSFER_CLEARING");
+    let direct = "/ledger/clearing/direct-top-ups";
+
+    for (path, field, owner, prefix) in [
+        (items.as_str(), "openItems", "accountOwner", "payout"),
+        (direct, "directTopUps", "requestId", "top-up"),
+    ] {
+        let joined = if path.contains('?') { '&' } else { '?' };
+        let (status, first) = money.get(&format!("{path}{joined}size=2")).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(
+            owners(&first, field, owner),
+            [format!("{prefix}-a"), format!("{prefix}-b")]
+        );
+        assert_eq!(first["total"], 3);
+        let next = first["nextAfter"].as_str().unwrap().to_owned();
+        let (_, second) = money
+            .get(&format!(
+                "{path}{joined}size=2&after={}",
+                urlencoding(&next)
+            ))
+            .await;
+        assert_eq!(owners(&second, field, owner), [format!("{prefix}-c")]);
+        assert_eq!(second["nextAfter"], Value::Null);
+        assert_eq!(second["total"], 3);
+
+        for refused in [
+            "size=0",
+            "after=x",
+            "size=1&size=2",
+            "before=1",
+            "after=1.aa%F0%9F%92%B5",
+        ]
+        .into_iter()
+        .filter(|refused| field == "openItems" || !refused.contains("%F0"))
+        {
+            let (status, answer) = money.get(&format!("{path}{joined}{refused}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+            assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
+        }
+        let (_, whole) = money.get(path).await;
+        assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+    }
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}

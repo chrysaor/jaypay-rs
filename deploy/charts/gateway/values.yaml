@@ -43,6 +43,7 @@ adminConsole:
     membership: membership-service
     banking: banking-service
     money: money-service
+    wallet: wallet-service
     remittance: remittance-service
     payment: payment-service
     money-aggregation: money-aggregation-service
@@ -63,15 +64,17 @@ adminConsole:
     - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/investigate" }
     - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/resolve" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
-    - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
+    - { role: viewer, service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: viewer, service: money, method: GET, path: /money/reviews }
-    - { role: viewer, service: money, method: GET, path: /money/late-work }
+    - { role: viewer, service: money, method: GET, path: "/money/reviews/[^/]+" }
+    - { role: viewer, service: money, method: GET, path: "/money/late-work(/(deadlines|messages|set-aside))?" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustments }
     - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
     - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
     - { role: viewer, service: money, method: GET, path: /ledger/open-items }
+    - { role: viewer, service: money, method: GET, path: /ledger/reconciliation }
     - { role: viewer, service: money, method: GET, path: /ledger/open-holds }
     - { role: viewer, service: money, method: GET, path: /ledger/entries-not-posted }
     - { role: operator, service: money, method: POST, path: "/ledger/entries-not-posted/[0-9]+/close" }
@@ -87,11 +90,25 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/set-aside" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/set-aside/[^/]+/send-again" }
+    - { role: viewer, service: money, method: GET, path: /money/top-up-retirement }
+    - { role: viewer, service: money, method: GET, path: /money/top-up-retirement/notices }
+    - { role: admin, service: money, method: POST, path: /money/top-up-retirement }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/reviews }
+    - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/resolve" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/handover-comparisons }
+    - { role: operator, service: wallet, method: POST, path: /wallet/handover-comparisons }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/approvals }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve" }
+    - { role: admin, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve-as-admin" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/refuse" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/cancel" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
@@ -110,6 +127,7 @@ adminConsole:
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: money-query, method: GET, path: /money/query/recharges-waiting-for-address }
+    - { role: viewer, service: money-query, method: GET, path: "/money/query/messages/[0-9a-f-]+" }
     - { role: operator, service: money-query, method: POST, path: "/money/query/recharges-waiting-for-address/[0-9a-f-]+/close" }
     - { role: viewer, service: money-query, method: GET, path: /money/query/parked-records }
     - { role: operator, service: money-query, method: POST, path: "/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again" }
@@ -159,6 +177,7 @@ customerSite:
     membership: membership-service
     banking: banking-service
     money: money-service
+    wallet: wallet-service
     remittance: remittance-service
     payment: payment-service
   routes:
@@ -171,8 +190,8 @@ customerSite:
     - { service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { service: banking, method: POST, path: /banking/account/register }
     - { service: money, method: POST, path: /money/member-money }
-    - { service: money, method: POST, path: /money/increase-eda }
-    - { service: money, method: GET, path: "/money/top-ups/[0-9]+" }
+    - { service: money, moved: wallet, method: POST, path: /money/increase-eda }
+    - { service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
     - { service: remittance, method: POST, path: /remittance/request }
     - { service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { service: payment, method: POST, path: /payment/request }
@@ -282,6 +301,7 @@ settlementSite:
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/settlement-times }
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/payables }
     - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/failed-payments }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/by-domain }
     - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts/export }
     - { view: unpaid-payments, role: settlement-operator, service: payment, method: GET, path: /settlement/unpaid-payments/export }
     - { view: merchant-reconciliation, role: settlement-operator, service: payment, method: GET, path: /settlement/merchant-reconciliation/export }

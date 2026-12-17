@@ -52,7 +52,8 @@ test('the shop sends the member to JayPay, the member approves, and the shop com
   await page.goto(checkout)
   await pay.click()
   const receipt = page.getByRole('status')
-  await expect(receipt).toContainText(/Payment #\d+ approved/)
+  await expect(receipt).toContainText('Payment approved')
+  await expect(receipt).toContainText(/pay_[0-9a-f]{32}/)
   await expect(receipt).toContainText(price)
   await page.getByRole('link', { name: 'Return to the shop' }).click()
 

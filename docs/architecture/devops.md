@@ -39,7 +39,8 @@ Current.
 | A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image. The tag refuses a candidate without one, and `make deploy-dev` and `make promote-prod` a digest without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
-| The cluster refuses an image without a valid attestation | Not Implemented | [#588](https://github.com/chrysaor/jaypay-rs/issues/588) |
+| The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
+| The cluster refuses a pod that breaks a pod rule | Implemented | `make deploy-dev` and `make promote-prod` write the refusal next to the digests in the environment repository, and the local cluster warns, [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
 | A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
@@ -51,7 +52,6 @@ Current.
 
 - The environment repository holds the Argo CD configuration, and the charts go out by version, [#194](https://github.com/chrysaor/jaypay-rs/issues/194).
 - A release candidate is published in half the time: one run of the gate and images built once, [#396](https://github.com/chrysaor/jaypay-rs/issues/396).
-- The environments on AWS refuse a pod that breaks a rule, [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
 - Proposed, not decided: a candidate opens the deployment pull request for `dev` by itself, the smoke test runs after the sync, and a record in the environment repository names the commit of each repository and the digest of each workload of a deployment.
 
 ## Architecture Evolution
@@ -61,15 +61,15 @@ Current.
 | 0.10.0 | One Dockerfile builds every service as a static binary on distroless | [0002](../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
 | 0.10.0 | The local cluster runs on kind | [0016](../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
 | 0.14.0 | The environments are local, dev, staging and prod, and a candidate publishes its charts by version | [0043](../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | The stacks scan the images of others | [0084](../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.15.0 | The stacks scan the images of others | [0084](../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | CI runs the self-test when the checks can change, and the backend tests in three jobs | [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 
 ## Next Steps
 
-- [#588](https://github.com/chrysaor/jaypay-rs/issues/588): the cluster refuses an image without an attestation.
 - [#493](https://github.com/chrysaor/jaypay-rs/issues/493): a scan of the gateway of a running stack for each candidate.
 - [#396](https://github.com/chrysaor/jaypay-rs/issues/396): a faster candidate.
 - [#194](https://github.com/chrysaor/jaypay-rs/issues/194) and [#129](https://github.com/chrysaor/jaypay-rs/issues/129): the environment repository.

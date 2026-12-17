@@ -177,7 +177,10 @@ where
         &self,
         status: PayoutStatus,
     ) -> Result<Bounded<Payout>, StoreFailed> {
-        let rows = self.store.payouts(status, ONE_MORE_THAN_THE_LIMIT).await?;
+        let rows = self
+            .store
+            .payouts(status, None, ONE_MORE_THAN_THE_LIMIT)
+            .await?;
         self.counted(rows, Selected::Payouts(status)).await
     }
 
@@ -201,7 +204,10 @@ where
     }
 
     async fn schedule_changes_to_export(&self) -> Result<Bounded<ScheduleChange>, StoreFailed> {
-        let rows = self.store.schedule_changes(ONE_MORE_THAN_THE_LIMIT).await?;
+        let rows = self
+            .store
+            .schedule_changes(None, ONE_MORE_THAN_THE_LIMIT)
+            .await?;
         self.counted(rows, Selected::ScheduleChanges).await
     }
 
@@ -219,7 +225,7 @@ where
     ) -> Result<Bounded<Refund>, StoreFailed> {
         let rows = self
             .store
-            .refunds_in(status, ONE_MORE_THAN_THE_LIMIT)
+            .refunds_in(status, None, ONE_MORE_THAN_THE_LIMIT)
             .await?;
         self.counted(rows, Selected::Refunds(status)).await
     }

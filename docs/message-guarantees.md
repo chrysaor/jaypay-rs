@@ -39,6 +39,7 @@ At least once means a receiver can get the same message twice, minutes or months
 | remittance-service | A request for a remittance | The same `request_id` | The unique key of `remittance`. Each move of it has a request id of its own at money-service and banking-service | Always | Yes |
 | payment-service | A request for a payment, a refund | The same request id, the same order number of the merchant, the same idempotency key of the merchant | The unique keys of `payment` and of the refunds | Always | Yes |
 | money-query-service | `jaypay.wallet.recharged` | The same `messageId` | `outlast_inbox`, in the transaction that counts the top-up. A top-up that waited for an address or was closed is refused by its row in `recharge_waiting_for_address`, which stays | 30 days, `KEEP_HANDLED_RECHARGES`. The broker keeps a record 7 days, `KAFKA_LOG_RETENTION_HOURS` | No. A total for reading |
+| wallet-service | `jaypay.ledger.entries` | The same event id | `outlast_inbox` under `ledger-entries`, in the transaction that moves the top-up, and the stage of the saga in `outlast_saga`, which takes a fact only while it waits for that step and is moved by the answer of the ledger or the fact, whichever comes first | The inbox 30 days, `KEEP_TAKEN_ENTRIES`. The stage as long as the saga is kept | No. It moves the saga of a top-up, and the ledger has already moved the money |
 | event-flow-service | `jaypay.flow.events` | The same flow and step | The unique key of `flow_step` | Until the flow is deleted, 30 days after its newest step | No. A copy for reading |
 
 Every receiver that moves money refuses a repeat by a key of its own tables that is never deleted, so a repeat at any age moves nothing. `the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_is_not_charged_again` in the tests of money-service holds this for the one that also forgets rows.
@@ -64,14 +65,14 @@ A message goes through `outlast_outbox` when its loss changes money, a balance, 
 
 ## When a guaranteed message does not get through
 
-At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work`, which the Reviews page of the admin console shows, lists the messages published, except the facts of the ledger, and the deadlines first due more than a minute ago, the oldest first and at most 100 of each, with the top-up, the kind, the attempts, the last error and the time since when.
+At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped. `GET /money/late-work/messages` and `GET /money/late-work/deadlines`, which the Reviews page of the admin console shows, list the messages published, except the facts of the ledger, and the deadlines first due more than a minute ago, the oldest first and 50 to a page, with the top-up, the kind, the attempts, the last error and the time since when.
 
 | Alert | Fires while |
 | --- | --- |
 | `OutboxMessageWaits` | The oldest message in `outlast_outbox` was published more than 5 minutes ago |
 | `DeadlineOverdue` | A deadline that can still run was first due more than 5 minutes ago: no worker ran it, or it keeps failing. A retry does not reset the time |
 | `WalletRechargedSetAside` | A `wallet-recharged` message was set aside more than an hour ago and not sent again |
-| `DeadlineFailed` | A deadline of a top-up failed 10 times and does not run by itself. Its top-up is on the Reviews page with the state `DEADLINE_FAILED`, and an operator runs the deadline again there once the cause in its last error is gone, see decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) |
+| `DeadlineFailed` | A deadline of a top-up failed 10 times and does not run by itself. Its top-up is on the Reviews page with the state `DEADLINE_FAILED`, and an operator runs the deadline again there once the cause in its last error is gone, see decision [0061](decisions/archive/0051-0100/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) |
 | `WorkerPanicked` | A dispatcher, the deadline worker or a periodic round of money-service panicked in the last 10 minutes. The worker went on, and what it worked on is tried again |
 | `RechargeRollbackUnconfirmed` | A top-up has a rollback the bank has not confirmed, while the saga still asks the bank and after it stopped |
 | `RechargeHeldInSuspense` | The amount of such a top-up has been in `RECHARGE_SUSPENSE` for more than an hour |

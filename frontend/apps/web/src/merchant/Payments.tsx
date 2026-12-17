@@ -2,13 +2,17 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { pastedId, useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
+import { Link, useNavigate } from 'react-router'
 import { findPayouts, findReceived } from '../api/merchant'
+import { paymentPath } from './paymentPath'
 import { orderText } from './order'
 import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
-import { reasonText } from './reasons'
+import { merchantUnpaidReasons, wordsOf } from '@jaypay/ui/words'
 
 function Pages({ next, pages, onPage }: { next: number | null | undefined; pages: (number | null)[]; onPage: (pages: (number | null)[]) => void }) {
   return (
@@ -29,6 +33,8 @@ export function Payments() {
   const [paymentPages, setPaymentPages] = useState<(number | null)[]>([null])
   const [payoutPages, setPayoutPages] = useState<(number | null)[]>([null])
   const [orderId, setOrderId] = useState<string | null>(null)
+  const navigate = useNavigate()
+  const said = useRowIdShortcut()
   const period = periodOf(range.first, range.last)
   const paymentBefore = paymentPages.at(-1) ?? null
   const payoutBefore = payoutPages.at(-1) ?? null
@@ -78,6 +84,19 @@ export function Payments() {
           </label>
           <button className="primary">Find</button>
         </form>
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            const asked = pastedId(readForm(event).text('publicId'))
+            if (asked !== '') void navigate(`/merchant/payments/${encodeURIComponent(asked)}`)
+          }}
+        >
+          <label>
+            Payment id
+            <input name="publicId" placeholder="pay_..." autoComplete="off" spellCheck={false} />
+          </label>
+          <button className="primary">Open the payment</button>
+        </form>
         <p className="muted">An order id is found in every period. A payment a customer made without your checkout has no order id.</p>
         <ErrorNotice error={received.error} />
         {received.data ? (
@@ -92,19 +111,27 @@ export function Payments() {
                 <th scope="col">Refunded</th>
                 <th scope="col">Status</th>
                 <th scope="col">Why not paid out</th>
+                <th scope="col">Details</th>
               </tr>
             </thead>
             <tbody>
               {received.data.payments.map((payment) => (
                 <tr key={payment.paymentId}>
-                  <th scope="row">{payment.paymentId}</th>
+                  <th scope="row">
+                    <PublicId id={payment.publicId ?? null} fallback={payment.paymentId} />
+                  </th>
                   <td>{orderText(payment.orderId)}</td>
                   <td>{formatDateTime(payment.requestedAt)}</td>
                   <td>{formatWon(payment.amount)}</td>
                   <td>{formatWon(payment.fee)}</td>
                   <td>{formatWon(payment.refundedAmount)}</td>
                   <td>{payment.paymentStatus}</td>
-                  <td>{payment.unpaidReason ? reasonText(payment.unpaidReason) : '-'}</td>
+                  <td>{payment.unpaidReason ? wordsOf(merchantUnpaidReasons, payment.unpaidReason) : '-'}</td>
+                  <td>
+                    <Link to={paymentPath(payment)} aria-label={`Open payment ${payment.publicId ?? String(payment.paymentId)}`}>
+                      Open
+                    </Link>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -131,7 +158,9 @@ export function Payments() {
             <tbody>
               {payouts.data.payouts.map((payout) => (
                 <tr key={payout.payoutId}>
-                  <th scope="row">{payout.payoutId}</th>
+                  <th scope="row">
+                    <PublicId id={payout.publicId ?? null} fallback={payout.payoutId} />
+                  </th>
                   <td>{formatDateTime(payout.requestedAt)}</td>
                   <td>{formatWon(payout.amount)}</td>
                   <td>
@@ -139,10 +168,14 @@ export function Payments() {
                   </td>
                   <td>{payout.payoutStatus}</td>
                   <td>
-                    {payout.notPaidReason ? reasonText(payout.notPaidReason) : '-'}
+                    {payout.notPaidReason ? wordsOf(merchantUnpaidReasons, payout.notPaidReason) : '-'}
                     {payout.refusalCode ? ` (bank code ${payout.refusalCode})` : ''}
                   </td>
-                  <td>{payout.payments.map((payment) => payment.paymentId).join(', ')}</td>
+                  <td>
+                    {payout.payments.map((payment) => (
+                      <PublicId key={`${String(payment.paymentId)}-${String(payment.attempt)}`} id={payment.publicId ?? null} fallback={payment.paymentId} />
+                    ))}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -151,6 +184,7 @@ export function Payments() {
         {payouts.data?.payouts.length === 0 ? <p className="muted">No payouts in this period.</p> : null}
         <Pages next={payouts.data?.nextBefore} pages={payoutPages} onPage={setPayoutPages} />
       </Card>
+      <CopiedNotice said={said} />
     </>
   )
 }

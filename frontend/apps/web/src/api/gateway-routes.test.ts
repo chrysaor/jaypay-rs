@@ -19,10 +19,11 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   registerMembership: () => auth.registerMembership({ name: 'Jay', email: 'jay@example.com', address: 'Seoul', corp: false, password: crypto.randomUUID() }),
   findMembership: () => membership.findMembership('12'),
   findMemberName: () => members.findMemberName('12'),
-  findMerchants: () => members.findMerchants(),
-  findTopUps: () => money.findTopUps('1'),
-  findPayments: () => payment.findPayments('1'),
-  findRemittances: () => remittance.findRemittances('1'),
+  findMerchants: () => members.findMerchants(''),
+  findMerchantsWith: () => members.findMerchantsWith(['7']),
+  findTopUps: () => money.findTopUps('1', null),
+  findPayments: () => payment.findPayments('1', null),
+  findRemittances: () => remittance.findRemittances('1', null),
   findBankAccount: () => banking.findBankAccount('12'),
   registerBankAccount: () => banking.registerBankAccount({ membershipId: '1', bankName: 'Jay Bank', bankAccountNumber: '1', valid: true }),
   findBalance: () => money.findBalance('1'),
@@ -40,6 +41,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findSummary: () => merchant.findSummary('1', period),
   findStatistics: () => merchant.findStatistics('1', period, 'DAY', 'Asia/Seoul'),
   findReceived: () => merchant.findReceived('1', period, { before: 9 }),
+  findPaymentById: () => merchant.findPaymentById('1', 6),
+  findPaymentByPublicId: () => merchant.findPaymentByPublicId('1', 'pay_019b2f6c7d8e7a1b9c3d4e5f3f9c2e1b'),
   findPayouts: () => merchant.findPayouts('1', period, {}),
   findReconciliation: () => merchant.findReconciliation('1'),
   findStatement: () => merchant.findStatement('1', period),
@@ -53,10 +56,10 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   rotateSigningSecret: () => merchant.rotateSigningSecret('1', 3, change),
   findDeliveries: () => merchant.findDeliveries('1', {}),
   resendDelivery: () => merchant.resendDelivery('1', 4, change),
-  findKeys: () => merchant.findKeys('1'),
+  findKeys: () => merchant.findKeys('1', { before: null }),
   issueKey: () => merchant.issueKey('1', ['READ']),
   revokeKey: () => merchant.revokeKey('1', 5),
-  findKeyChanges: () => merchant.findKeyChanges('1'),
+  findKeyChanges: () => merchant.findKeyChanges('1', {}),
   findCheckout: () => checkout.findCheckout(sessionId),
   approveCheckout: () => checkout.approveCheckout(sessionId, '1'),
 }
@@ -76,7 +79,7 @@ function routes(list = 'routes'): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const site = /^customerSite:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
   const listed = new RegExp(`^ {2}${list}:\\n((?: {4}- .*\\n)*)`, 'm').exec(site)?.[1] ?? ''
-  return [...listed.matchAll(/^ {4}- \{ service: ([a-z-]+), method: ([A-Z]+), path: (?:"([^"]+)"|([^ ,}]+))[ ,]/gm)].map(
+  return [...listed.matchAll(/^ {4}- \{ service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: (?:"([^"]+)"|([^ ,}]+))[ ,]/gm)].map(
     ([, service = '', method = '', quoted, bare = '']) => ({
       key: `${method} ${quoted ?? bare}`,
       service,

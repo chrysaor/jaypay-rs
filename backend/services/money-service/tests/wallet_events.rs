@@ -3,6 +3,7 @@ mod support;
 use money_service::adapter::persistence::wallet_event;
 use money_service::domain::{WalletEvent, balance_of};
 use outlast::events::{Recorded, Stream, read_stream};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, new_member, new_request_id};
 
@@ -444,4 +445,57 @@ async fn a_wallet_whose_events_and_journal_lines_differ_is_named_with_both_balan
         differing["walletsNotMatchingTheJournal"],
         json!([{"membershipId": member, "eventBalance": 1050, "journalBalance": 1000}])
     );
+}
+
+#[tokio::test]
+async fn the_wallets_whose_events_and_journal_lines_differ_page_by_member_after_the_last_member() {
+    let money = Money::start().await;
+    let mut members = Vec::new();
+    for _ in 0..3 {
+        let member = money.member_with_balance(0).await;
+        let mut transaction = money.database.pool().begin().await.unwrap();
+        outlast::events::append(
+            &mut transaction,
+            &outlast::events::Stream::new("wallet", member.clone()),
+            outlast::events::Expected::Any,
+            &[outlast::events::NewEvent::new(
+                "wallet-topped-up",
+                &json!({"requestId": new_request_id(), "amount": 50}),
+            )
+            .unwrap()],
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        members.push(member);
+    }
+    members.sort_by_key(|member| member.parse::<i64>().unwrap());
+    let listed = |page: &Value| -> Vec<String> {
+        page["walletsNotMatchingTheJournal"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|wallet| wallet["membershipId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let path = "/ledger/wallet-events/mismatches";
+
+    let (status, first) = money.get(&format!("{path}?size=2")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(listed(&first), members[..2]);
+    assert_eq!(first["walletsNotMatchingTheJournalCount"], 3);
+    let next = first["nextAfter"].as_str().unwrap().to_owned();
+    assert_eq!(next, members[1]);
+    let (_, second) = money.get(&format!("{path}?size=2&after={next}")).await;
+    assert_eq!(listed(&second), members[2..]);
+    assert_eq!(second["nextAfter"], Value::Null);
+    assert_eq!(second["walletsNotMatchingTheJournalCount"], 3);
+
+    for refused in ["size=0", "after=x", "size=1&size=2", "before=1"] {
+        let (status, answer) = money.get(&format!("{path}?{refused}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
+    }
+    let (_, whole) = money.get(path).await;
+    assert_eq!(listed(&whole), members);
 }

@@ -272,3 +272,49 @@ async fn refuses_a_member_id_that_is_not_a_member_number() {
     let (status, body) = money.get("/money/top-ups/007").await;
     assert_eq!((status, body), (StatusCode::OK, json!([])));
 }
+
+#[tokio::test]
+async fn a_member_pages_their_top_ups_newest_first_before_a_mark_that_keeps_top_ups_of_one_moment_by_request_id()
+ {
+    let money = Money::start().await;
+    let member = new_member();
+    let key = new_request_id();
+    let named = |name: &str| format!("{name}-{key}");
+    for (name, seconds_ago) in [("c", 1), ("a", 1), ("b", 1), ("d", 2)] {
+        change(
+            &money,
+            &member,
+            &named(name),
+            "INCREASE",
+            "SUCCEEDED",
+            None,
+            seconds_ago,
+        )
+        .await;
+    }
+
+    let (status, page) = money
+        .get_as(&format!("/money/top-ups/{member}?size=2"), &member)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(ids(&page["topUps"]), [named("a"), named("b")]);
+    let mark = page["nextBefore"].as_str().unwrap().to_owned();
+
+    let (status, rest) = money
+        .get_as(
+            &format!("/money/top-ups/{member}?size=2&before={}", mark),
+            &member,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rest}");
+    assert_eq!(ids(&rest["topUps"]), [named("c"), named("d")]);
+    assert_eq!(rest["nextBefore"], Value::Null);
+
+    for refused in ["size=0", "before=7", "after=1.a"] {
+        let (status, body) = money
+            .get_as(&format!("/money/top-ups/{member}?{refused}"), &member)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(body["error"], "INVALID_PAGE", "{refused}");
+    }
+}

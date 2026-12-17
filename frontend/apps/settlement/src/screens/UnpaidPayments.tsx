@@ -1,39 +1,19 @@
+import { unpaidReasons, wordsOf } from '@jaypay/ui/words'
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { findUnpaidPayments, settleAgain, type UnpaidPayment } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
 import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
-import { Pager, PastLastPage } from '../Pager'
-import { pageCount, pageOf, rowsOfPage } from '../pages'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useAccess, useMemberId } from '../permissions'
 
-const reasons: Record<string, string> = {
-  MERCHANT_SWITCHED_OFF: 'The merchant is switched off',
-  NO_BANK_ACCOUNT: 'The merchant has no registered bank account',
-  BANK_ACCOUNT_NOT_VALID: 'The bank account of the merchant is not valid',
-  LEDGER_REFUSED: 'The ledger refused to record the payout',
-  PAYMENT_DEBIT_NOT_IN_LEDGER: 'The ledger holds no debit of the payment',
-  PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the debit of the payment for another merchant',
-  PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'The ledger holds the debit of the payment with another amount',
-  PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds the debit of the payment with another fee',
-  ENTRY_NOT_POSTABLE: 'The ledger cannot post the entry of the payout until its defect is fixed',
-  PAYOUT_UNCONFIRMED: 'The bank has not answered the payout',
-  PAYOUT_PROCESSING: 'The bank still processes the payout',
-  PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
-  PAYOUT_NOT_SENT: 'The bank never received the payout, and the next run sends a new attempt',
-  PAYOUT_REFUSED: 'The bank refused the payout',
-  PAYOUT_CLOSED_BUT_PAID: 'The bank paid a payout a person had closed as not paid without the bank',
-  PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
-  NOT_TRIED: 'No settlement run has tried it',
-  MERCHANT_PAYOUTS_STOPPED: 'A settlement manager stopped the payouts of the merchant',
-  MERCHANT_NOT_RECONCILED: 'The payments of the merchant do not reconcile with the ledger',
-  REFUND_IN_PROGRESS: 'A refund of the payment is open, or the payment is refunded in full',
-  MERCHANT_BALANCE_NEGATIVE: 'The merchant owes more for refunds than it is owed',
-}
 
 const ledgerReasons = new Set([
   'LEDGER_REFUSED',
@@ -76,22 +56,26 @@ function SettleAgain({ payment }: { payment: UnpaidPayment }) {
 export function UnpaidPayments() {
   const { acts } = useAccess()
   const memberId = useMemberId()
-  const unpaid = useQuery({ queryKey: ['unpaid-payments'], queryFn: findUnpaidPayments })
   const [params, setParams] = useSearchParams()
   const reason = params.get('reason') ?? ''
-  const page = pageOf(params.get('page'))
-  const payments = unpaid.data ?? []
-  const found = reason ? payments.filter((payment) => payment.reason === reason) : payments
-  const pages = pageCount(found.length)
-  const shown = rowsOfPage(found, page)
-  const open = (nextReason: string, nextPage: number) => {
+  const mark = useQueueMark('after')
+  const unpaid = useQuery({
+    queryKey: ['unpaid-payments', reason, mark.after],
+    queryFn: () => findUnpaidPayments(reason, mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const shown = unpaid.data?.payments ?? []
+  const found = unpaid.data?.total ?? 0
+  const counted = new Map((unpaid.data?.byReason ?? []).map((count) => [count.reason, count.payments]))
+  const every = [...counted.values()].reduce((sum, payments) => sum + payments, 0)
+  const open = (nextReason: string) => {
     const next = new URLSearchParams(params)
     next.delete('reason')
-    next.delete('page')
+    next.delete('after')
     if (nextReason) next.set('reason', nextReason)
-    if (nextPage > 1) next.set('page', String(nextPage))
     setParams(next)
   }
+  const said = useRowIdShortcut()
   return (
     <>
       <h1>Unpaid payments</h1>
@@ -103,8 +87,8 @@ export function UnpaidPayments() {
       </p>
       <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />
-      {unpaid.data?.length === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
-      {payments.length > 0 ? (
+      {unpaid.data && every === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
+      {every > 0 ? (
         <>
           <div className="toolbar">
             <label>
@@ -112,27 +96,24 @@ export function UnpaidPayments() {
               <select
                 value={reason}
                 onChange={(event) => {
-                  open(event.target.value, 1)
+                  open(event.target.value)
                 }}
               >
-                <option value="">Every reason ({payments.length})</option>
-                {Object.entries(reasons).map(([code, label]) => (
+                <option value="">Every reason ({every})</option>
+                {Object.entries(unpaidReasons).map(([code, label]) => (
                   <option key={code} value={code}>
-                    {label} ({payments.filter((payment) => payment.reason === code).length})
+                    {label} ({counted.get(code) ?? 0})
                   </option>
                 ))}
               </select>
             </label>
           </div>
-          {found.length === 0 ? <p className="empty">No payment waits for this reason.</p> : null}
-          {found.length > 0 && shown.length === 0 ? (
-            <PastLastPage
-              page={page}
-              pages={pages}
-              onOpen={(nextPage) => {
-                open(reason, nextPage)
-              }}
-            />
+          {found === 0 ? <p className="empty">No payment waits for this reason.</p> : null}
+          {found > 0 ? (
+            <p className="muted">
+              {found} {found === 1 ? 'payment waits' : 'payments wait'}
+              {reason ? ' for this reason' : ''}, the oldest first.
+            </p>
           ) : null}
           {shown.length > 0 ? (
             <>
@@ -152,12 +133,14 @@ export function UnpaidPayments() {
                 <tbody>
                   {shown.map((payment) => (
                     <tr key={payment.paymentId}>
-                      <td>#{payment.paymentId}</td>
+                      <td>
+                        <PublicId id={payment.publicId ?? null} internal={payment.paymentId} />
+                      </td>
                       <td>{memberId(payment.franchiseId)}</td>
                       <td>{formatWon(payment.amount)}</td>
                       <td>{formatDateTime(payment.paidAt)}</td>
                       <td>{formatWaiting(payment.waitingSeconds)}</td>
-                      <td>{reasons[payment.reason] ?? payment.reason}</td>
+                      <td>{wordsOf(unpaidReasons, payment.reason)}</td>
                       <td>
                         {payment.payoutId === null
                           ? 'None'
@@ -170,17 +153,12 @@ export function UnpaidPayments() {
                   ))}
                 </tbody>
               </table>
-              <Pager
-                page={page}
-                pages={pages}
-                onOpen={(nextPage) => {
-                  open(reason, nextPage)
-                }}
-              />
             </>
           ) : null}
         </>
       ) : null}
+      <QueuePager mark={mark} nextAfter={unpaid.data?.nextAfter} busy={unpaid.isFetching} label="Pages of the unpaid payments" />
+      <CopiedNotice said={said} />
     </>
   )
 }

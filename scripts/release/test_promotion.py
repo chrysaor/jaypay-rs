@@ -18,6 +18,8 @@ COMMIT = "abc1234" + "5" * 33
 OLD_CHARTS = "1" * 40
 RUN_URL = "https://github.com/example/jaypay/actions/runs/7"
 WORKLOADS = {"service": ["first-service", "second-service"], "frontend": ["frontend-web"]}
+WARNING = "validationActions: [Warn, Audit]\n"
+REFUSAL = "validationActions: [Deny, Audit]\n"
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
@@ -133,7 +135,7 @@ class Promotion(unittest.TestCase):
         self.addCleanup(self.registry.shutdown)
         for name in sum(WORKLOADS.values(), []):
             self.registry.manifests[(name, CANDIDATE)] = image_list(name, CANDIDATE)
-        for chart in WORKLOADS:
+        for chart in (*WORKLOADS, "admission-policy"):
             self.registry.manifests[(f"charts/{chart}", CANDIDATE)] = chart_manifest(chart, CANDIDATE)
         gh = self.work / "bin" / "gh"
         gh.parent.mkdir()
@@ -157,6 +159,8 @@ class Promotion(unittest.TestCase):
                        f"image:\n  tag: 0.8.0-rc.2c97a3a\nenv:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name={env}\n")
             self.write(f"{env}/frontend.yaml", "image:\n  tag: 0.8.0-rc.2c97a3a\n")
             self.write(f"{env}/dependency.yaml", "resources: {}\n")
+            self.write(f"{env}/admission-policy.yaml", WARNING)
+            self.write(f"{env}/admission-policy/pods.yaml", "unpinnedImages: []\n")
             for chart, names in WORKLOADS.items():
                 for name in names:
                     self.write(f"{env}/{chart}/{name}.yaml", "replicas: 1\n")
@@ -206,6 +210,33 @@ class Promotion(unittest.TestCase):
                          f"image:\n  tag: {CANDIDATE}\n  digests:\n    frontend-web: {self.digest('frontend-web')}\n")
         self.assertEqual(self.read("dev/dependency.yaml"), "resources: {}\n")
         self.assertEqual({path: text for path, text in self.snapshot().items() if "/prod/" in path}, prod)
+
+    def test_deploy_turns_the_pod_rules_of_the_environment_from_a_warning_into_a_refusal(self):
+        result, body = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("dev/admission-policy.yaml"), REFUSAL)
+        self.assertEqual(self.read("prod/admission-policy.yaml"), WARNING)
+        self.assertIn("refuses", body[:body.index("## Images")])
+
+    def test_deploy_keeps_the_other_settings_of_the_admission_policy(self):
+        self.write("dev/admission-policy.yaml", "other: 1\nvalidationActions:\n  - Warn\n  - Audit\nlast: 2\n")
+
+        result, _ = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("dev/admission-policy.yaml"), REFUSAL + "other: 1\nlast: 2\n")
+
+    def test_deploy_to_an_environment_without_admission_policies_writes_the_refusal_and_says_no_policy_refuses(self):
+        (self.environments / "dev" / "admission-policy.yaml").unlink()
+        (self.environments / "dev" / "admission-policy" / "pods.yaml").unlink()
+        (self.environments / "dev" / "admission-policy").rmdir()
+
+        result, body = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("dev/admission-policy.yaml"), REFUSAL)
+        self.assertIn("`dev/admission-policy/`", body[body.index("## Not checked"):body.index("## Images")])
 
     def test_a_chart_without_a_workload_to_pin_gets_an_empty_map_of_digests(self):
         for name in WORKLOADS["service"]:
@@ -281,7 +312,7 @@ class Promotion(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         charts = body[body.index("## Charts"):body.index("## Checks")]
-        for chart in WORKLOADS:
+        for chart in (*WORKLOADS, "admission-policy"):
             self.assertIn(f"| `{self.registry.address}/example/jaypay-rs-charts/{chart}` | `{CANDIDATE}` | "
                           f"`{digest_of(chart_manifest(chart, CANDIDATE))}` |", charts)
         self.assertNotIn("Not checked", body)
@@ -380,6 +411,7 @@ class Promotion(unittest.TestCase):
         self.assertEqual(self.read("prod/service.yaml"),
                          self.read("dev/service.yaml").replace("name=dev", "name=prod"))
         self.assertEqual(self.read("prod/frontend.yaml"), self.read("dev/frontend.yaml"))
+        self.assertEqual(self.read("prod/admission-policy.yaml"), REFUSAL)
         self.assertIn(f"{RUN_URL}/job/2#step:9:1", body)
         self.assertNotIn("Not checked", body)
 

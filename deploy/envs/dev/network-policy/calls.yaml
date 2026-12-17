@@ -15,18 +15,19 @@ gateway:
   payment-service: [http]
   remittance-service: [http]
   shop-server: [http]
+  wallet-service: [http]
 calls:
   banking-service:
-    http: [money-service, payment-service, remittance-service]
+    http: [money-service, payment-service, remittance-service, wallet-service]
     management: [platform/prometheus]
   event-flow-service:
     management: [platform/prometheus]
   kafka:
-    kafka: [event-flow-service, kafka, money-query-service, money-service, payment-service, remittance-service]
+    kafka: [event-flow-service, kafka, money-query-service, money-service, payment-service, remittance-service, wallet-service]
   keycloak:
     http: [keycloak-config, membership-service]
   membership-service:
-    http: [banking-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service]
+    http: [banking-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service, wallet-service]
     management: [platform/prometheus]
   money-aggregation-service:
     management: [platform/prometheus]

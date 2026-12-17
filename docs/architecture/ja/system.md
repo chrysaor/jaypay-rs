@@ -25,8 +25,8 @@ flowchart LR
 | --- | --- |
 | membership-service | 会員と Keycloak の会員アカウント |
 | banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
-| money-service | ウォレット、チャージの saga、複式簿記の元帳 |
-| wallet-service | まだなし。自分のデータベースと outlast のテーブルだけを持つ骨組みで、money-service から入金の saga を引き継ぎます。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| money-service | ウォレット、複式簿記の元帳、そして引き継ぎの前に始めて最後まで進める入金 |
+| wallet-service | 自分のデータベース上の入金の saga。gateway が顧客の入金をこのサービスに送り、このサービスがその手順を元帳に送り、money-service が始めた入金と合わせて一つの一覧で返します。このサービスの入金のうち人の判断を待つものは、担当者がこのサービスで処理します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 会員または銀行口座への送金 |
 | payment-service | 決済、加盟店、返金、精算と支払い |
 | money-aggregation-service | 一つの住所にあるウォレットの合計。リクエスト時に計算します |
@@ -53,7 +53,7 @@ flowchart LR
 
 ## 目標アーキテクチャ
 
-[0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。
+[0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。 [開発の目標アーキテクチャ](README.md#開発の目標アーキテクチャ)の中心です。
 
 - money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 元帳に書く道はサービスの記録関数一つだけで、この関数は検査を通った仕訳だけを受け取ります。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
@@ -67,8 +67,8 @@ flowchart LR
 | 0.10.0 | すべてのサービスが Rust のイメージで動き、Axon Server と DynamoDB Local がなくなった | [0015](../../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
 | 0.10.0 | saga のステップが他のサービスを HTTP で呼ぶ | [0010](../../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
 | 0.14.0 | 加盟店が checkout session と API キーで決済を受ける | [0044](../../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
 | 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## 次のステップ

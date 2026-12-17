@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -67,6 +67,7 @@ struct World {
     account_lookups: usize,
     account_checks: usize,
     charges: Vec<String>,
+    amounts: HashMap<String, Value>,
     rollbacks: Vec<String>,
     unanswered_rollbacks: usize,
 }
@@ -77,6 +78,8 @@ pub struct Banking {
     held: watch::Sender<bool>,
     lookups_held: watch::Sender<bool>,
     lookups_waiting: watch::Sender<usize>,
+    rollbacks_held: watch::Sender<bool>,
+    rollbacks_waiting: watch::Sender<usize>,
 }
 
 impl Default for Banking {
@@ -86,6 +89,8 @@ impl Default for Banking {
             held: watch::Sender::new(false),
             lookups_held: watch::Sender::new(false),
             lookups_waiting: watch::Sender::new(0),
+            rollbacks_held: watch::Sender::new(false),
+            rollbacks_waiting: watch::Sender::new(0),
         }
     }
 }
@@ -161,6 +166,30 @@ impl Banking {
 
     pub fn release_charges(&self) {
         self.held.send_replace(false);
+    }
+
+    pub fn charged_amount(&self, id: &str, amount: i64) {
+        self.with(|world| {
+            world
+                .amounts
+                .insert(format!("recharge-{id}"), amount.into())
+        });
+    }
+
+    pub fn hold_rollbacks(&self) {
+        self.rollbacks_held.send_replace(true);
+    }
+
+    pub fn release_rollbacks(&self) {
+        self.rollbacks_held.send_replace(false);
+    }
+
+    pub async fn rollbacks_waiting(&self, waiting: usize) {
+        let mut arrived = self.rollbacks_waiting.subscribe();
+        arrived
+            .wait_for(|arrived| *arrived >= waiting)
+            .await
+            .unwrap();
     }
 
     pub fn hold_account_lookups(&self) {
@@ -300,7 +329,12 @@ async fn charge(State(banking): State<Banking>, Json(request): Json<Value>) -> R
     if charge == Charge::Unanswered {
         return unavailable();
     }
-    banking.with(|world| world.charges.push(id.clone()));
+    banking.with(|world| {
+        world.charges.push(id.clone());
+        world
+            .amounts
+            .insert(format!("recharge-{id}"), request["moneyAmount"].clone());
+    });
     let _ = held.wait_for(|held| !*held).await;
     let status = match banking.with(|world| world.charge) {
         Charge::Confirmed => 0,
@@ -345,9 +379,9 @@ async fn charge(State(banking): State<Banking>, Json(request): Json<Value>) -> R
 
 async fn inquire(State(banking): State<Banking>, Json(request): Json<Value>) -> Response {
     let id = request["requestId"].as_str().unwrap_or_default().to_owned();
-    let inquiry = banking.with(|world| {
+    let (inquiry, amount) = banking.with(|world| {
         world.inquiries.push(id.clone());
-        world.inquiry
+        (world.inquiry, world.amounts.get(&id).cloned())
     });
     let (outcome, decision, moved) = match inquiry {
         Inquiry::Unanswered => return unavailable(),
@@ -359,6 +393,7 @@ async fn inquire(State(banking): State<Banking>, Json(request): Json<Value>) -> 
     Json(json!({
         "requestId": id,
         "outcome": outcome,
+        "moneyAmount": amount,
         "bankDecision": decision,
         "moneyMoved": moved,
     }))
@@ -376,6 +411,13 @@ async fn roll_back(State(banking): State<Banking>, Json(request): Json<Value>) -
         return unavailable();
     }
     banking.with(|world| world.rollbacks.push(id.clone()));
+    let mut held = banking.rollbacks_held.subscribe();
+    if *held.borrow() {
+        banking
+            .rollbacks_waiting
+            .send_modify(|waiting| *waiting += 1);
+        let _ = held.wait_for(|held| !*held).await;
+    }
     let outcome = match refund {
         Refund::Finished => "FINISHED",
         Refund::Unconfirmed => "UNCONFIRMED",

@@ -1,7 +1,11 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { approvalWhys, wordsOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import {
   approvalPlaces,
   decideApproval,
@@ -24,16 +28,11 @@ function Decide({
 }) {
   const queryClient = useQueryClient()
   const { staff } = useStaff()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>(
-    'CONFIRMED_WITH_THE_OTHER_SIDE',
-  )
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE',)
   const decide = useMutation({
     mutationFn: decideApproval,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['approvals', place] })
     },
   })
@@ -42,52 +41,16 @@ function Decide({
       place,
       approvalId: approval.approvalId,
       decision,
-      reasonCode,
-      reason: reason.trim(),
-      reference: reference.trim(),
+      ...evidence.taken(),
     })
   }
   const blocked =
-    decide.isPending || reason.trim() === '' || approval.status !== 'WAITING'
+    decide.isPending || !evidence.given || approval.status !== 'WAITING'
   const own = approval.requestedBy === staff.username
   const name = `approval ${String(approval.approvalId)}`
   return (
     <div className="stack">
-      <label>
-        Reason code for {name}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {name}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for {name}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={name} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         {own ? (
           <button
@@ -147,17 +110,19 @@ function Decide({
 
 function Place({ place }: { place: ApprovalPlace }) {
   const { editMembers } = useAccess()
+  const trail = useTrail(`${place}Trail`)
   const approvals = useQuery({
-    queryKey: ['approvals', place],
-    queryFn: () => findApprovals(place),
+    queryKey: ['approvals', place, trail.before],
+    queryFn: () => findApprovals(place, trail.before),
+    placeholderData: (previous) => previous,
   })
-  const rows = approvals.data ?? []
+  const rows = approvals.data?.approvals ?? []
   const { label } = approvalPlaces[place]
   return (
     <section aria-label={label}>
       <h3>{label}</h3>
       <ErrorNotice error={approvals.error} />
-      {approvals.data?.length === 0 ? (
+      {approvals.data?.approvals.length === 0 ? (
         <p className="empty">No request waits.</p>
       ) : null}
       {rows.length > 0 ? (
@@ -196,7 +161,7 @@ function Place({ place }: { place: ApprovalPlace }) {
                 <td>
                   {neededLabels[approval.needed]}
                   <br />
-                  {approval.why}
+                  {wordsOf(approvalWhys, approval.why)}
                 </td>
                 <td>{approval.status}</td>
                 <td>
@@ -217,6 +182,7 @@ function Place({ place }: { place: ApprovalPlace }) {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={approvals.data?.nextBefore} busy={approvals.isFetching} label={`Pages of the ${place} approvals`} />
     </section>
   )
 }

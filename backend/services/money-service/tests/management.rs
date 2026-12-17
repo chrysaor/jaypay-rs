@@ -65,6 +65,7 @@ fn reconciliation(
 fn mismatch() -> WalletMismatch {
     WalletMismatch {
         membership_id: "7".to_owned(),
+        currency: "KRW".to_owned(),
         wallet_balance: 4500,
         ledger_balance: 4000,
     }
@@ -91,6 +92,7 @@ fn a_balance_row_that_differs_from_its_lines_is_counted() {
     gauges.reconciled(
         reconciliation(0, 0, Vec::new(), NOTHING_OPEN, NOTHING_OPEN)
             .with_account_balances(2, Vec::new()),
+        SystemTime::now(),
     );
 
     assert_eq!(
@@ -107,13 +109,10 @@ fn a_wallet_changed_past_the_ledger_shows_as_the_difference_and_a_mismatched_wal
     let metrics = Metrics::default();
     let gauges = LedgerGauges::new(&metrics);
 
-    gauges.reconciled(reconciliation(
-        -500,
-        0,
-        vec![mismatch()],
-        NOTHING_OPEN,
-        NOTHING_OPEN,
-    ));
+    gauges.reconciled(
+        reconciliation(-500, 0, vec![mismatch()], NOTHING_OPEN, NOTHING_OPEN),
+        SystemTime::now(),
+    );
 
     let text = metrics.encode();
     assert_eq!(value(&text, "jaypay_ledger_difference"), Some(-500.0));
@@ -134,7 +133,10 @@ fn an_entry_that_does_not_balance_shows_in_its_gauge() {
     let metrics = Metrics::default();
     let gauges = LedgerGauges::new(&metrics);
 
-    gauges.reconciled(reconciliation(0, 2, vec![], NOTHING_OPEN, NOTHING_OPEN));
+    gauges.reconciled(
+        reconciliation(0, 2, vec![], NOTHING_OPEN, NOTHING_OPEN),
+        SystemTime::now(),
+    );
 
     let text = metrics.encode();
     assert_eq!(value(&text, "jaypay_ledger_unbalanced_entries"), Some(2.0));
@@ -152,7 +154,10 @@ fn each_clearing_account_reports_the_age_of_its_oldest_item_and_0_when_none_is_o
         oldest_item_age_seconds: Some(7200),
     };
 
-    gauges.reconciled(reconciliation(0, 0, vec![], NOTHING_OPEN, open));
+    gauges.reconciled(
+        reconciliation(0, 0, vec![], NOTHING_OPEN, open),
+        SystemTime::now(),
+    );
 
     let text = metrics.encode();
     assert_eq!(
@@ -181,14 +186,14 @@ fn the_gauges_follow_the_newest_reconciliation() {
         oldest_item_age_seconds: Some(60),
     };
 
-    gauges.reconciled(reconciliation(
-        -500,
-        1,
-        vec![mismatch()],
-        NOTHING_OPEN,
-        open,
-    ));
-    gauges.reconciled(reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN));
+    gauges.reconciled(
+        reconciliation(-500, 1, vec![mismatch()], NOTHING_OPEN, open),
+        SystemTime::now(),
+    );
+    gauges.reconciled(
+        reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN),
+        SystemTime::now(),
+    );
 
     let text = metrics.encode();
     assert_eq!(value(&text, "jaypay_ledger_difference"), Some(0.0));
@@ -209,7 +214,10 @@ fn each_run_moves_the_time_of_the_last_reconciliation() {
     let gauges = LedgerGauges::new(&metrics);
     let before = now();
 
-    gauges.reconciled(reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN));
+    gauges.reconciled(
+        reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN),
+        SystemTime::now(),
+    );
 
     let reconciled_at = value(
         &metrics.encode(),
@@ -229,7 +237,10 @@ fn no_gauge_exists_until_a_reconciliation_succeeds() {
 
     assert!(!metrics.encode().contains("jaypay_ledger"));
 
-    gauges.reconciled(reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN));
+    gauges.reconciled(
+        reconciliation(0, 0, vec![], NOTHING_OPEN, NOTHING_OPEN),
+        SystemTime::now(),
+    );
     assert!(
         metrics
             .encode()

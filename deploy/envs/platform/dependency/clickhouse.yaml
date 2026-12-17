@@ -1,4 +1,4 @@
-image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
 user: 101
 group: 101
 scratch:

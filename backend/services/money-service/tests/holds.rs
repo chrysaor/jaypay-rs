@@ -1056,8 +1056,8 @@ async fn a_wallet_that_reserves_other_than_its_open_holds_is_reported_by_the_rec
     assert_eq!(before["mismatchedReserved"], json!([]));
     assert_eq!(found["mismatchedReservedCount"], 2, "{found}");
     let mut expected = vec![
-        json!({"membershipId": more, "reserved": 3500, "openHolds": 3000}),
-        json!({"membershipId": less, "reserved": 0, "openHolds": 3000}),
+        json!({"membershipId": more, "currency": "KRW", "reserved": 3500, "openHolds": 3000}),
+        json!({"membershipId": less, "currency": "KRW", "reserved": 0, "openHolds": 3000}),
     ];
     expected.sort_by_key(|wallet| wallet["membershipId"].as_str().unwrap().to_owned());
     assert_eq!(found["mismatchedReserved"], Value::Array(expected));

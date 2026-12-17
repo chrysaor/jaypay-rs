@@ -1,7 +1,8 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 
 export type Evidence = {
@@ -23,63 +24,26 @@ type ActProps<T> = {
 
 export function DifferenceAct<T>({ differenceId, state, subject, actOn, done, onDone }: ActProps<T>) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
   const act = useMutation({
     mutationFn: actOn,
     onSuccess: (changed) => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       onDone(done(changed))
       void queryClient.invalidateQueries({ queryKey: ['bank-statement'] })
     },
   })
   const send = (action: Evidence['action']) => {
-    act.mutate({ differenceId, action, reasonCode, reason: reason.trim(), reference: reference.trim() })
+    act.mutate({ differenceId, action, ...evidence.taken() })
   }
   return (
     <div className="stack">
-      <label>
-        Reason code for {subject}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for {subject}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Evidence for {subject}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={subject} codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
       <div className="toolbar">
         {state === 'OPEN' ? (
           <button
             type="button"
-            disabled={act.isPending || reason.trim() === ''}
+            disabled={act.isPending || !evidence.given}
             onClick={() => {
               send('investigate')
             }}
@@ -89,7 +53,7 @@ export function DifferenceAct<T>({ differenceId, state, subject, actOn, done, on
         ) : null}
         <button
           type="button"
-          disabled={act.isPending || reason.trim() === '' || reference.trim() === ''}
+          disabled={act.isPending || !evidence.given || !evidence.referenced}
           onClick={() => {
             send('resolve')
           }}

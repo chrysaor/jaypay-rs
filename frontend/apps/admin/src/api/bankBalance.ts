@@ -1,4 +1,5 @@
 import { call, postJson } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
 
@@ -50,12 +51,12 @@ const changeSchema = z.object({
 export type BalanceComparison = z.output<typeof comparisonSchema>
 export type BalanceDifference = z.output<typeof balanceDifferenceSchema>
 
-export function findBalanceComparisons() {
-  return call('money', `${base}/comparisons`, z.object({ comparisons: z.array(comparisonSchema) }))
+export function findBalanceComparisons(before: number | null) {
+  return call('money', `${base}/comparisons${beforeOf(before)}`, z.object({ comparisons: z.array(comparisonSchema), nextBefore: z.number().nullable() }))
 }
 
-export function findBalanceDifferences() {
-  return call('money', `${base}/differences`, z.object({ differences: z.array(balanceDifferenceSchema) }))
+export function findBalanceDifferences(before: number | null) {
+  return call('money', `${base}/differences${beforeOf(before)}`, z.object({ differences: z.array(balanceDifferenceSchema), nextBefore: z.number().nullable() }))
 }
 
 export function findBalanceDifferenceChanges(differenceId: number) {

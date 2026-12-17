@@ -86,3 +86,55 @@ async fn a_parked_record_that_is_no_step_is_still_refused_and_can_be_closed() {
         1
     );
 }
+
+async fn park_at(flows: &EventFlow, offset: i64, seconds_ago: i64) {
+    sqlx::query(
+        "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries, parked_at) \
+         VALUES ('event-flow-service', $1, 2, $2, 'not json', 'PostgreSQL refuses a value of the record', 1, \
+         date_trunc('second', now()) - make_interval(secs => $3))",
+    )
+    .bind(TOPIC)
+    .bind(offset)
+    .bind(seconds_ago as f64)
+    .execute(flows.database.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_the_parked_records_oldest_first_after_a_mark_that_tells_records_of_the_same_time_apart()
+ {
+    let flows = EventFlow::start().await;
+    park_at(&flows, 9, 300).await;
+    park_at(&flows, 5, 100).await;
+    park_at(&flows, 6, 100).await;
+    let offsets = |body: &Value| {
+        body["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| record["offset"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let (code, first) = flows.text("/flows/parked-records?size=2").await;
+    let first: Value = serde_json::from_str(&first).unwrap();
+    let mark = first["nextAfter"].as_str().unwrap().to_owned();
+    let (_, second) = flows
+        .text(&format!("/flows/parked-records?size=2&after={mark}"))
+        .await;
+    let second: Value = serde_json::from_str(&second).unwrap();
+
+    assert_eq!(code, StatusCode::OK, "{first}");
+    assert_eq!(offsets(&first), [9, 5], "{first}");
+    assert_eq!(first["total"], 3, "{first}");
+    assert_eq!(offsets(&second), [6], "{second}");
+    assert_eq!(second["nextAfter"], Value::Null, "{second}");
+    assert_eq!(parked(&flows).await["count"], 3);
+    for refused in ["?size=0", "?after=x", "?size=2&size=3", "?before=1"] {
+        let (code, body) = flows.text(&format!("/flows/parked-records{refused}")).await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused} {body}");
+    }
+}

@@ -1,3 +1,4 @@
+import { evidenceReasonCodes, type EvidenceReasonCode } from '@jaypay/ui/words'
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
 import { approvalSchema } from './approval'
@@ -39,12 +40,7 @@ const actedSchema = z.object({
   bankAnswer: z.string().nullable().optional(),
 })
 
-export const reasonCodes = {
-  SYSTEM_FAULT: 'System fault',
-  CONFIRMED_WITH_THE_OTHER_SIDE: 'Confirmed with the other side',
-  CUSTOMER_REQUEST: 'Customer request',
-  OTHER: 'Other',
-}
+export const reasonCodes = evidenceReasonCodes
 
 export const reviewReasons = {
   REFUNDED_BUT_PAID: 'The bank paid a transfer a person closed as not paid',
@@ -55,7 +51,7 @@ export const reviewReasons = {
   REFUND_REFUSED: 'The ledger refuses the refund of the sender',
 }
 
-export type ReasonCode = keyof typeof reasonCodes
+export type ReasonCode = EvidenceReasonCode
 export type RemittanceReview = z.output<typeof remittanceReviewSchema>
 export type RemittanceReviewAction = {
   remittanceId: string
@@ -72,8 +68,15 @@ export type RemittanceReviewAction = {
   reference: string
 }
 
-export function findRemittanceReviews() {
-  return call('remittance', '/remittance/reviews', z.array(remittanceReviewSchema))
+const remittanceReviewQueueSchema = z.object({
+  reviews: z.array(remittanceReviewSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findRemittanceReviews(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('remittance', `/remittance/reviews?size=50${from}`, remittanceReviewQueueSchema)
 }
 
 export function actOnRemittanceReview({ remittanceId, action, reasonCode, reason, reference }: RemittanceReviewAction) {

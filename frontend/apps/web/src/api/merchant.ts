@@ -37,6 +37,7 @@ const receivedSchema = z.object({
   payments: z.array(
     z.object({
       paymentId: z.number(),
+      publicId: z.string().nullish(),
       orderId: z.string().nullable(),
       amount: z.number(),
       fee: z.number(),
@@ -55,6 +56,7 @@ const payoutsSchema = z.object({
   payouts: z.array(
     z.object({
       payoutId: z.number(),
+      publicId: z.string().nullish(),
       amount: z.number(),
       bankName: z.string(),
       bankAccountNumber: z.string(),
@@ -63,7 +65,7 @@ const payoutsSchema = z.object({
       refusalCode: z.string().nullable(),
       requestedAt: z.string(),
       answeredAt: z.string().nullable(),
-      payments: z.array(z.object({ paymentId: z.number(), attempt: z.number() })),
+      payments: z.array(z.object({ paymentId: z.number(), publicId: z.string().nullish(), attempt: z.number() })),
     }),
   ),
   nextBefore: z.number().nullable(),
@@ -101,7 +103,9 @@ const statementSchema = z.object({
 
 const refundSchema = z.object({
   refundId: z.number(),
+  publicId: z.string().nullish(),
   paymentId: z.number(),
+  paymentPublicId: z.string().nullish(),
   orderId: z.string().nullish(),
   amount: z.number(),
   reason: z.string(),
@@ -198,8 +202,21 @@ export function findStatistics(merchantId: string, period: Period, unit: Unit, t
   return call('payment', `${merchantPath(merchantId)}/statistics${query({ ...period, unit, timeZone })}`, statisticsSchema)
 }
 
+export type Received = z.output<typeof receivedSchema>['payments'][number]
+
 export function findReceived(merchantId: string, period: Period | null, page: PageAsked & { orderId?: string | null }) {
   return call('payment', `${merchantPath(merchantId)}/payments${query({ ...period, before: page.before, orderId: page.orderId })}`, receivedSchema)
+}
+
+export async function findPaymentByPublicId(merchantId: string, publicId: string): Promise<Received | null> {
+  const found = await call('payment', `${merchantPath(merchantId)}/payments${query({ publicId })}`, receivedSchema)
+  return found.payments[0] ?? null
+}
+
+export async function findPaymentById(merchantId: string, paymentId: number): Promise<Received | null> {
+  const found = await call('payment', `${merchantPath(merchantId)}/payments${query({ before: paymentId + 1, size: 1 })}`, receivedSchema)
+  const payment = found.payments[0] ?? null
+  return payment?.paymentId === paymentId ? payment : null
 }
 
 export function findPayouts(merchantId: string, period: Period, page: PageAsked) {
@@ -263,8 +280,12 @@ export function resendDelivery(merchantId: string, deliveryId: number, change: C
   return call('payment', `${merchantPath(merchantId)}/webhook-deliveries/${String(deliveryId)}/resend`, z.unknown(), postJson(change))
 }
 
-export function findKeys(merchantId: string) {
-  return call('payment', `${merchantPath(merchantId)}/api-keys`, z.array(keySchema))
+export function findKeys(merchantId: string, page: PageAsked) {
+  return call(
+    'payment',
+    `${merchantPath(merchantId)}/api-keys${query({ size: 50, before: page.before })}`,
+    z.object({ keys: z.array(keySchema), nextBefore: z.number().nullable() }),
+  )
 }
 
 export function issueKey(merchantId: string, scopes: readonly string[]) {
@@ -275,12 +296,13 @@ export function revokeKey(merchantId: string, keyId: number) {
   return call('payment', `${merchantPath(merchantId)}/api-keys/${String(keyId)}`, keySchema, { method: 'DELETE' })
 }
 
-export function findKeyChanges(merchantId: string) {
+export function findKeyChanges(merchantId: string, page: PageAsked) {
   return call(
     'payment',
-    `${merchantPath(merchantId)}/api-key-changes`,
+    `${merchantPath(merchantId)}/api-key-changes${query({ before: page.before })}`,
     z.object({
       changes: z.array(z.object({ changeId: z.number(), prefix: z.string(), action: z.string(), changedBy: z.string(), changedAt: z.string() })),
+      nextBefore: z.number().nullable(),
     }),
   )
 }

@@ -80,6 +80,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
         approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
         holds_open: true,
         top_ups_open: true,
+        starts_top_ups: true,
         failpoints: Arc::default(),
     };
     let metrics = Metrics::default();
@@ -89,7 +90,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
             &settings,
             BankBalanceGauges::new(&metrics),
             metrics.clone(),
-            money_service::BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
+            money_service::BALANCE_TIMING,
         )
         .unwrap(),
     );

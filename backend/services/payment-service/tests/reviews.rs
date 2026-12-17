@@ -1,8 +1,11 @@
 mod support;
 
+use jaypay_common::metrics::Metrics;
+use payment_service::{CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP, watch_close_rules};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, payment, request_id};
+use time::OffsetDateTime;
 
 const STAFF: &str = "operator-kim";
 
@@ -478,6 +481,73 @@ async fn closing_is_refused_while_money_service_does_not_say_what_became_of_the_
 }
 
 #[tokio::test]
+async fn a_repeated_request_does_not_pay_a_payment_whose_close_did_not_finish_and_the_list_says_so()
+{
+    let stuck = Stuck::before_the_debit().await;
+    let refused = stuck.close().await;
+    stuck.money_service_answers_again();
+    let merchant = stuck.reviews().await[0]["franchiseId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let repeated = stuck
+        .service
+        .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
+        .await;
+    let listed = stuck.reviews().await;
+    let (status, paged) = stuck.service.get("/payment/reviews?size=50").await;
+    let closed = stuck.close().await;
+
+    assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(repeated.0, StatusCode::CONFLICT, "{}", repeated.1);
+    assert_eq!(repeated.1["error"], "PAYMENT_BEING_CLOSED");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0]["lastError"],
+        "A staff member started to close the payment and the close did not finish"
+    );
+    assert_eq!(status, StatusCode::OK, "{paged}");
+    assert_eq!(paged["reviews"][0]["lastError"], listed[0]["lastError"]);
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(closed.1["debit"], "VOIDED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+}
+
+#[tokio::test]
+async fn a_retry_by_hand_after_a_close_that_did_not_finish_lets_a_repeated_request_answer_the_payment()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    let refused = stuck.close().await;
+    let merchant = stuck.reviews().await[0]["franchiseId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let tried = stuck
+        .retry(json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "The customer wants to pay"}))
+        .await;
+    let listed = stuck.reviews().await;
+    stuck.money_service_answers_again();
+    let repeated = stuck
+        .service
+        .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
+        .await;
+
+    assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
+    assert_eq!(tried.1["paymentStatus"], "REQUESTED");
+    assert_eq!(
+        listed[0]["lastError"],
+        "The debit of the payer is not confirmed"
+    );
+    assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
+    assert_eq!(repeated.1["paymentStatus"], "PAID");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 7000);
+}
+
+#[tokio::test]
 async fn closing_without_a_reason_a_named_staff_member_or_a_payment_in_review_is_refused_and_asks_nothing()
  {
     let stuck = Stuck::before_the_debit().await;
@@ -570,4 +640,233 @@ async fn a_debit_that_was_voided_and_whose_payment_was_not_closed_ends_the_payme
     assert_eq!(tried.1["paymentStatus"], "FAILED");
     assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
     assert_eq!(stuck.reviews().await.len(), 0);
+}
+
+async fn given_up_payments(service: &Payment) -> Vec<i64> {
+    let merchant = service.jaypay.merchant();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let payer = service.jaypay.member_with_balance(10000);
+        service
+            .jaypay
+            .with(|ledger| ledger.money_silent.insert(payer.clone()));
+        let request_id = request_id();
+        let (status, _) = service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        ids.push(
+            sqlx::query_scalar("SELECT payment_id FROM payment WHERE request_id = $1")
+                .bind(&request_id)
+                .fetch_one(service.database.pool())
+                .await
+                .unwrap(),
+        );
+    }
+    for _ in 0..3 {
+        service.sweep().await;
+    }
+    ids
+}
+
+fn payment_ids(listed: &Value) -> Vec<i64> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|review| review["paymentId"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_payments_to_review_page_oldest_first_after_a_mark_and_a_request_without_a_page_gets_the_list()
+ {
+    let service = Payment::start().await;
+    let given_up = given_up_payments(&service).await;
+
+    let (status, every) = service.get("/payment/reviews").await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    assert_eq!(payment_ids(&every), given_up, "{every}");
+
+    let (status, first) = service.get("/payment/reviews?size=2").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(payment_ids(&first["reviews"]), given_up[..2], "{first}");
+    assert_eq!(first["total"], 3, "{first}");
+    let mark = first["nextAfter"]
+        .as_str()
+        .expect("a mark after a full page");
+    let (_, rest) = service
+        .get(&format!("/payment/reviews?size=2&after={mark}"))
+        .await;
+    assert_eq!(payment_ids(&rest["reviews"]), given_up[2..], "{rest}");
+    assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
+    assert_eq!(rest["total"], 3, "{rest}");
+
+    for wrong in ["size=0", "size=201", "after=x", "after=1.0", "before=5"] {
+        let (status, body) = service.get(&format!("/payment/reviews?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_history_and_the_merchant_list_say_how_far_the_confirmation_of_a_payment_got() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(payer.clone()));
+    let (status, _) = service
+        .post(&payment(&request_id, &payer, &merchant, "3000"))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let confirmation = async |service: &Payment| {
+        let (status, history) = service.get(&format!("/payment/history/{payer}")).await;
+        assert_eq!(status, StatusCode::OK, "{history}");
+        let (status, received) = service
+            .get(&format!("/merchants/{merchant}/payments"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{received}");
+        let made = &history[0];
+        let paid = &received["payments"][0];
+        assert_eq!(
+            (&made["confirmation"], &made["sweepAttempts"]),
+            (&paid["confirmation"], &paid["sweepAttempts"]),
+            "{history} {received}"
+        );
+        (made["confirmation"].clone(), made["sweepAttempts"].clone())
+    };
+
+    assert_eq!(
+        confirmation(&service).await,
+        (json!("CONFIRMING"), json!(0))
+    );
+    service.sweep().await;
+    assert_eq!(confirmation(&service).await, (json!("RETRYING"), json!(1)));
+    service.sweep().await;
+    service.sweep().await;
+    assert_eq!(confirmation(&service).await, (json!("IN_REVIEW"), json!(3)));
+
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&payer));
+    let (status, paid) = service
+        .post(&payment(&request_id, &payer, &merchant, "3000"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!(paid["paymentStatus"], "PAID");
+    assert_eq!(paid["confirmation"], Value::Null, "{paid}");
+    assert_eq!(confirmation(&service).await, (Value::Null, json!(3)));
+}
+
+impl Stuck {
+    async fn close_requested_at(&self) -> Option<OffsetDateTime> {
+        sqlx::query_scalar("SELECT close_requested_at FROM payment WHERE payment_id = $1")
+            .bind(self.id)
+            .fetch_one(self.service.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn close_rules_disagreeing(&self) -> String {
+        let metrics = Metrics::default();
+        let gauge = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
+        watch_close_rules(&self.service.payments, &gauge).await;
+        metrics
+            .encode()
+            .lines()
+            .find(|line| line.starts_with(&format!("{CLOSE_RULES_DISAGREE} ")))
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn a_late_answer_of_an_earlier_close_is_written(&self) {
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome) \
+             VALUES ($1, 'CLOSE', 'REQUESTED', 'SYSTEM_FAULT', 'late', 'CASE-9', $2, 'VOID_NOT_CONFIRMED')",
+        )
+        .bind(self.id)
+        .bind(STAFF)
+        .execute(self.service.database.pool())
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_payment_keeps_when_a_close_was_asked_until_a_retry_or_the_end_of_the_close_and_a_disagreement_with_the_history_is_counted()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    assert_eq!(stuck.close_requested_at().await, None);
+
+    let refused = stuck.close().await;
+    let asked = stuck.close_requested_at().await;
+    let refused_again = stuck.close().await;
+    let kept = stuck.close_requested_at().await;
+    let agreeing_while_closing = stuck.close_rules_disagreeing().await;
+
+    assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(refused_again.1["error"], "VOID_NOT_CONFIRMED");
+    assert!(asked.is_some());
+    assert_eq!(kept, asked);
+    assert_eq!(agreeing_while_closing, format!("{CLOSE_RULES_DISAGREE} 0"));
+
+    let tried = stuck
+        .retry(json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "The customer wants to pay"}))
+        .await;
+    assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 0")
+    );
+
+    stuck.a_late_answer_of_an_earlier_close_is_written().await;
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 1")
+    );
+
+    stuck.money_service_answers_again();
+    let closed = stuck.close().await;
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 0")
+    );
+}
+
+#[tokio::test]
+async fn a_payment_a_repeated_request_pays_while_a_close_is_starting_keeps_no_close() {
+    let stuck = Stuck::before_the_debit().await;
+    let merchant = stuck.reviews().await[0]["franchiseId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sqlx::query("UPDATE payment SET close_requested_at = now() WHERE payment_id = $1")
+        .bind(stuck.id)
+        .execute(stuck.service.database.pool())
+        .await
+        .unwrap();
+    stuck.money_service_answers_again();
+
+    let repeated = stuck
+        .service
+        .post(&payment(&stuck.request_id, &stuck.payer, &merchant, "3000"))
+        .await;
+
+    assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
+    assert_eq!(repeated.1["paymentStatus"], "PAID");
+    assert_eq!(stuck.close_requested_at().await, None);
+    assert_eq!(
+        stuck.close_rules_disagreeing().await,
+        format!("{CLOSE_RULES_DISAGREE} 0")
+    );
 }

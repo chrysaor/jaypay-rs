@@ -1,11 +1,16 @@
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { Sending } from '@jaypay/ui/Sending'
 import { formatDateTime } from '@jaypay/ui/format'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { checkPendingAccountAgain, findPendingAccounts, type PendingAccount } from '../api/membership'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
+import { sections } from './waiting'
 
 const outcomes = {
   ACCOUNT_CREATED: 'The account exists, so the sign-up is complete.',
@@ -14,64 +19,25 @@ const outcomes = {
 
 function Actions({ pending }: { pending: PendingAccount }) {
   const queryClient = useQueryClient()
-  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const check = useMutation({
     mutationFn: checkPendingAccountAgain,
     onSuccess: () => {
-      setReason('')
-      setReference('')
+      evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['pending-accounts'] })
     },
   })
   return (
     <div className="stack">
-      <label>
-        Reason code for member {pending.membershipId}
-        <select
-          value={reasonCode}
-          onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode)
-          }}
-        >
-          {Object.entries(reasonCodes).map(([code, label]) => (
-            <option key={code} value={code}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Reason for member {pending.membershipId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <label>
-        Reference for member {pending.membershipId}
-        <input
-          value={reference}
-          maxLength={200}
-          onChange={(event) => {
-            setReference(event.target.value)
-          }}
-        />
-      </label>
+      <EvidenceFields subject={`member ${pending.membershipId}`} codes={reasonCodes} evidence={evidence} />
       <div className="toolbar">
         <button
           type="button"
-          disabled={check.isPending || reason.trim() === ''}
+          disabled={check.isPending || !evidence.given}
           onClick={() => {
             check.mutate({
               membershipId: pending.membershipId,
-              reasonCode,
-              reason: reason.trim(),
-              reference: reference.trim(),
+              ...evidence.taken(),
             })
           }}
         >
@@ -83,6 +49,7 @@ function Actions({ pending }: { pending: PendingAccount }) {
           {outcomes[check.data.outcome]}
         </p>
       ) : null}
+      <Sending pending={check.isPending} />
       <ErrorNotice error={check.error} />
     </div>
   )
@@ -90,11 +57,17 @@ function Actions({ pending }: { pending: PendingAccount }) {
 
 export function PendingAccounts() {
   const { editMembers } = useAccess()
-  const pending = useQuery({ queryKey: ['pending-accounts'], queryFn: findPendingAccounts })
-  const rows = pending.data ?? []
+  const mark = useQueueMark('pendingAfter')
+  const pending = useQuery({
+    queryKey: ['pending-accounts', mark.after],
+    queryFn: () => findPendingAccounts(mark.after),
+    placeholderData: keepPreviousData,
+  })
+  const rows = pending.data?.pendingAccounts ?? []
+  const total = pending.data?.total ?? 0
   return (
-    <>
-      <h2>Pending accounts</h2>
+    <section aria-labelledby={sections.pendingAccounts}>
+      <h2 id={sections.pendingAccounts}>Pending accounts</h2>
       <p className="summary">
         Members whose sign-up stopped after the member was stored and before the sign-in service confirmed the account.
         membership-service asks the sign-in service about each one five minutes after its sign-up, up to five times. An
@@ -102,7 +75,9 @@ export function PendingAccounts() {
         the reason and the reference.
       </p>
       <ErrorNotice error={pending.error} />
-      {pending.data?.length === 0 ? <p className="empty">No sign-up waits for its account.</p> : null}
+      {pending.data?.total === 0 ? <p className="empty">No sign-up waits for its account.</p> : null}
+      {total === 1 ? <p className="muted">1 sign-up waits for its account.</p> : null}
+      {total > 1 ? <p className="muted">{total} sign-ups wait for their account, the oldest first.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -133,6 +108,7 @@ export function PendingAccounts() {
           </tbody>
         </table>
       ) : null}
-    </>
+      <QueuePager mark={mark} nextAfter={pending.data?.nextAfter} busy={pending.isFetching} label="Pages of the pending accounts" />
+    </section>
   )
 }

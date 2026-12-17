@@ -1,11 +1,15 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
-import { renderApp, signedInAs } from '../test/render'
+import { region, renderApp, signedInAs } from '../test/render'
 
-const moneyList = 'GET /api/money/money/approvals'
-const remittanceList = 'GET /api/remittance/remittance/approvals'
+const moneyList = 'GET /api/money/money/approvals?size=50'
+const remittanceList = 'GET /api/remittance/remittance/approvals?size=50'
+
+function page(approvals: unknown[], nextBefore: number | null = null) {
+  return { approvals, nextBefore }
+}
 const approveRoute = 'POST /api/remittance/remittance/approvals/7/approve'
 const asAdminRoute = 'POST /api/money/money/approvals/9/approve-as-admin'
 const cancelRoute = 'POST /api/remittance/remittance/approvals/7/cancel'
@@ -58,12 +62,39 @@ const large = {
 
 function lists(remittance: unknown[], money: unknown[] = []) {
   return {
-    [moneyList]: { body: money },
-    [remittanceList]: { body: remittance },
+    [moneyList]: { body: page(money) },
+    [remittanceList]: { body: page(remittance) },
   }
 }
 
 describe('approvals', () => {
+  test('each place pages its requests older and newer on its own and keeps the page in the address', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [moneyList]: { body: page([]) },
+      [remittanceList]: { body: page([{ ...waiting, approvalId: 8 }], 8) },
+      [`${remittanceList}&before=8`]: { body: page([{ ...waiting, approvalId: 7 }]) },
+    })
+    renderApp('/approvals')
+    const user = userEvent.setup()
+
+    const remittances = await region('Remittances')
+    const shown = () => remittances.queryAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0]?.firstChild?.textContent)
+    await waitFor(() => {
+      expect(shown()).toEqual(['8'])
+    })
+    const pages = within(remittances.getByRole('navigation', { name: 'Pages of the remittance approvals' }))
+    await user.click(pages.getByRole('button', { name: 'Older' }))
+    await waitFor(() => {
+      expect(shown()).toEqual(['7'])
+    })
+    expect(pages.getByText('Page 2')).toBeInTheDocument()
+    await user.click(pages.getByRole('button', { name: 'Newer' }))
+    await waitFor(() => {
+      expect(shown()).toEqual(['8'])
+    })
+  })
+
   test('lists the open requests of the money and remittance services with what they need, leaves payouts to the settlement site, and a viewer decides nothing', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...lists([waiting], [large]) })
     renderApp('/approvals')
@@ -72,6 +103,7 @@ describe('approvals', () => {
     const row = within(await remittances.findByRole('row', { name: /remittance:review:id-1/ }))
     expect(row.getByText('₩250,000')).toBeInTheDocument()
     expect(row.getByText(/A second person/)).toBeInTheDocument()
+    expect(row.getByText(/The amount needs a second person/)).toBeInTheDocument()
     const ledger = within(screen.getByRole('region', { name: 'Wallets and the ledger' }))
     expect(await ledger.findByText('lee')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Payouts' })).not.toBeInTheDocument()

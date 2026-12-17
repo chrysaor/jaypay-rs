@@ -685,3 +685,67 @@ async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_ref
             .unwrap();
     assert_eq!(kept, [(STAFF.to_owned(), "OTHER".to_owned(), None)]);
 }
+
+fn remittance_ids(listed: &Value) -> Vec<String> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|review| review["remittanceId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn listed(remittance: &Remittance, query: &str) -> (StatusCode, Value) {
+    remittance
+        .send(
+            remittance
+                .client()
+                .get(format!("{}/remittance/reviews{query}", remittance.service)),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_remittances_to_review_page_oldest_first_after_a_mark_and_a_request_without_a_page_gets_the_list()
+ {
+    let remittance = Remittance::start().await;
+    let mut given_up = Vec::new();
+    for _ in 0..3 {
+        let sender = remittance.jaypay.member_with_balance(10000);
+        let receiver = remittance.jaypay.member_with_balance(0);
+        remittance
+            .jaypay
+            .with(|ledger| ledger.money_silent.insert(sender.clone()));
+        let request_id = request_id();
+        let (status, _) = remittance
+            .post(&to_member(&request_id, &sender, &receiver, "2500"))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        given_up.push(remittance.stored_remittance_id(&request_id).await);
+    }
+    for _ in 0..3 {
+        remittance.sweep().await;
+    }
+
+    let (status, every) = listed(&remittance, "").await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    assert_eq!(remittance_ids(&every), given_up, "{every}");
+
+    let (status, first) = listed(&remittance, "?size=2").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(remittance_ids(&first["reviews"]), given_up[..2], "{first}");
+    assert_eq!(first["total"], 3, "{first}");
+    let mark = first["nextAfter"]
+        .as_str()
+        .expect("a mark after a full page");
+    let (_, rest) = listed(&remittance, &format!("?size=2&after={mark}")).await;
+    assert_eq!(remittance_ids(&rest["reviews"]), given_up[2..], "{rest}");
+    assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
+    assert_eq!(rest["total"], 3, "{rest}");
+
+    for wrong in ["size=0", "size=201", "after=x", "after=1.42", "before=5"] {
+        let (status, body) = listed(&remittance, &format!("?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
+    }
+}

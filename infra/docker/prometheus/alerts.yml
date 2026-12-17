@@ -141,6 +141,13 @@ groups:
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} entries whose lines do not add up to 0
+      - alert: LedgerInvariantBroken
+        labels:
+          severity: critical
+          service: money-service
+        expr: jaypay_ledger_reconciliation_findings{invariant=~"JOURNAL_NOT_ZERO|EMPTY_ENTRY|UNKNOWN_ACCOUNT_TYPE"} > 0
+        annotations:
+          summary: The ledger that {{ $labels.instance }} reconciled breaks {{ $labels.invariant }} with a count of {{ $value }}, and GET /ledger/reconciliation/runs shows the finding of the latest run
       - alert: AccountBalanceRowDiffersFromItsLines
         labels:
           severity: warning
@@ -165,6 +172,14 @@ groups:
         for: 3m
         annotations:
           summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+      - alert: LedgerReconciliationSlotsMissed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_ledger_reconciliation_slots_missed) > 5
+        for: 10m
+        annotations:
+          summary: No money-service claimed {{ $value }} of the scheduled reconciliations of the ledger of the last hour, so the ledger was checked less often than each minute
       - alert: BankTransferNotConfirmed
         labels:
           severity: warning
@@ -202,6 +217,71 @@ groups:
         expr: max by (namespace) (jaypay_recharges_needing_review) > 0
         annotations:
           summary: '{{ $value }} top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved'
+      - alert: RechargeRefundEvidenceConflicts
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_recharge_refund_evidence_conflicts) > 0
+        annotations:
+          summary: '{{ $value }} top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept'
+      - alert: WalletTopUpWaitsForAPerson
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_waiting_for_a_person) > 0
+        annotations:
+          summary: '{{ $value }} top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them'
+      - alert: WalletTopUpRefundEvidenceConflicts
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_up_refund_evidence_conflicts) > 0
+        annotations:
+          summary: '{{ $value }} top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept'
+      - alert: WalletTopUpMovedWithoutAnOwner
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_moved_without_an_owner) > 0
+        annotations:
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
+      - alert: HandoverTopUpsDiffer
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_handover_differences) > 0
+        annotations:
+          summary: The newest comparison of the handover found {{ $value }} top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
+      - alert: WalletTopUpRefusedByTheLedger
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_ledger_refused) > max by (namespace) (jaypay_wallet_top_ups_ledger_refused offset 1h)
+        annotations:
+          summary: '{{ $value }} top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error'
+      - alert: WalletTopUpsNotCheckedForAnOwner
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_not_checked_for_an_owner) > 0
+        for: 30m
+        annotations:
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service could not be checked for money moved without an owner, because the ledger, banking-service or money-service did not answer or the bank has not settled the charge, what was known of each stays, and top_up_owner_check of the database wallet names each with its failure'
+      - alert: WalletTopUpReviewActionNotFinished
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_up_review_actions_not_finished) > 0
+        for: 10m
+        annotations:
+          summary: '{{ $value }} actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them'
+      - alert: HandoverNotCompared
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_handover_comparison_age_seconds) > 7200
+        annotations:
+          summary: No comparison of the handover of the top-ups has finished for {{ $value | humanizeDuration }}, so nobody knows whether wallet-service and money-service still agree
       - alert: OutboxMessageWaits
         labels:
           severity: warning
@@ -329,6 +409,13 @@ groups:
         for: 10m
         annotations:
           summary: 'No member of the Kafka group {{ $labels.group }} of {{ $labels.service }} reads a partition of {{ $labels.topic }}, so its records wait unread. Restart the service and check the warnings of its Kafka reader'
+      - alert: KafkaReaderLoopStopped
+        labels:
+          severity: critical
+        expr: time() - max by (namespace, service, instance, group, topic) (kafka_consumer_loop_turned_seconds{job="jaypay"}) > 120
+        for: 2m
+        annotations:
+          summary: 'The Kafka reader of {{ $labels.topic }} in {{ $labels.instance }} of {{ $labels.service }} has not turned its loop for two minutes, so it takes no new assignment. Restart the instance and check the warnings of its Kafka reader'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning
@@ -378,6 +465,20 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time'
+      - alert: BankBalanceSumsMismatch
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_sums_state{state="SUM_MISMATCH"}) > 0
+        annotations:
+          summary: 'The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank'
+      - alert: BankBalanceSumsNotVerified
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_sums_not_verified_seconds) > 172800
+        annotations:
+          summary: 'No sums of the comparison of the bank balance were verified against the whole ledger for {{ $value | humanizeDuration }}, because the verification failed or did not run'
       - alert: FlowStepsDropped
         labels:
           severity: warning

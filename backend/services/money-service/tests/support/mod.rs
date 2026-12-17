@@ -31,11 +31,11 @@ use jaypay_common::{
     metrics::Metrics,
     server::App,
 };
+use money_service::application::ReconciliationTiming;
 use money_service::{
-    DEADLINE_ATTEMPTS, Settings,
+    DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::{
         approvals::MoneyCarry,
-        metrics::LedgerGauges,
         persistence::migrations,
         recharge::{Calls, Recharge, RechargeTiming},
     },
@@ -60,11 +60,17 @@ use uuid::Uuid;
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 pub const POSTGRES_TAG: &str =
-    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
+    "18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
+pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
+    every: RECONCILE_EVERY,
+    scheduled_budget: Duration::from_secs(5),
+    on_demand_budget: Duration::from_secs(5),
+    abandoned_after: Duration::from_secs(1),
+};
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
     deadline: Duration::from_secs(60),
@@ -277,10 +283,38 @@ pub struct Money {
     pub postgres: Postgres,
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
+    pub reconciliations: Arc<Reconciliations>,
     flow: FlowEvents,
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
     client: reqwest::Client,
+    _warnings: WarningsOnFailure,
+}
+
+pub struct WarningsOnFailure(usize);
+
+impl Default for WarningsOnFailure {
+    fn default() -> Self {
+        Self(warnings_so_far())
+    }
+}
+
+impl Drop for WarningsOnFailure {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let warned = WARNINGS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let since = warned.get(self.0..).unwrap_or_default();
+            eprintln!(
+                "--- {} warnings and errors logged since this test started, with those of tests running beside it ---",
+                since.len()
+            );
+            for line in since {
+                eprint!("{line}");
+            }
+        }
+    }
 }
 
 pub struct Process {
@@ -311,6 +345,7 @@ impl Money {
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: false,
             top_ups_open: true,
+            starts_top_ups: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -328,6 +363,25 @@ impl Money {
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
             top_ups_open: false,
+            starts_top_ups: true,
+            failpoints: Arc::default(),
+        };
+        Self::start_wired(Postgres::start().await, members, settings).await
+    }
+
+    pub async fn start_after_the_handover() -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
+            starts_top_ups: false,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -344,6 +398,7 @@ impl Money {
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
             top_ups_open: true,
+            starts_top_ups: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
@@ -361,6 +416,7 @@ impl Money {
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
             top_ups_open: true,
+            starts_top_ups: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -385,6 +441,7 @@ impl Money {
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
             top_ups_open: true,
+            starts_top_ups: true,
             failpoints: Arc::default(),
         };
         let (money, steps) = Self::start_woken(
@@ -403,6 +460,7 @@ impl Money {
         settings: Settings,
         steps_poll_every: Option<Duration>,
     ) -> (Self, Option<Dispatcher<Calls>>) {
+        let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
@@ -432,14 +490,23 @@ impl Money {
             )
             .unwrap(),
         );
-        tokio::spawn(money_service::reconcile_every(
-            money.clone(),
-            LedgerGauges::new(&metrics),
-            RECONCILE_EVERY,
+        if !settings.starts_top_ups {
+            money.close_top_ups_for_good("money-service").await.unwrap();
+        }
+        let reconciliations = Arc::new(money_service::reconciliations(
+            &database,
+            &settings,
+            &metrics,
+            &format!("test-{}", Uuid::new_v4().simple()),
+            money_service::adapter::reconciliation::RECONCILIATION_POOL,
+            RECONCILIATION_TIMING,
         ));
+        tokio::spawn(money_service::reconcile_every(reconciliations.clone()));
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
-            money_service::router(money, approvals.clone(), &settings),
+            money_service::router(money, approvals.clone(), &settings).merge(
+                money_service::adapter::web::reconciliation_routes(reconciliations.clone()),
+            ),
             metrics,
             database.clone(),
         );
@@ -451,10 +518,12 @@ impl Money {
             postgres,
             settings,
             approvals,
+            reconciliations,
             flow,
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
             client: reqwest::Client::new(),
+            _warnings: warnings,
         };
         (money, steps)
     }
@@ -728,6 +797,15 @@ impl Money {
             .await
             .unwrap();
     }
+
+    pub async fn execute_with(&self, sql: &'static str, id: uuid::Uuid, seconds_ago: f64) {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(seconds_ago)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
 }
 
 pub fn change_body(request_id: &str, member: &str, amount: &str) -> String {
@@ -833,15 +911,54 @@ impl Write for WriterOfThisThread {
     }
 }
 
-pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+struct Warnings;
+
+impl Write for Warnings {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        WARNINGS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(String::from_utf8_lossy(bytes).into_owned());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn one_subscriber() {
+    use tracing_subscriber::{Layer, filter::LevelFilter, layer::SubscriberExt};
     ONE_SUBSCRIBER.call_once(|| {
-        tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(|| WriterOfThisThread)
-                .finish(),
-        )
-        .unwrap();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::registry()
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(|| WriterOfThisThread)
+                        .with_filter(LevelFilter::INFO),
+                )
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_ansi(false)
+                        .with_writer(|| Warnings)
+                        .with_filter(LevelFilter::WARN),
+                ),
+        );
     });
+}
+
+fn warnings_so_far() -> usize {
+    one_subscriber();
+    WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
+
+pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    one_subscriber();
     let output = Captured::default();
     CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
     let result = work.await;

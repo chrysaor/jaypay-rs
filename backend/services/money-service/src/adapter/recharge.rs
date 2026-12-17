@@ -31,6 +31,14 @@ pub const CHARGE: &str = "request-firm-banking";
 pub const ROLL_BACK: &str = "rollback-firm-banking";
 pub const ASK_ABOUT_CHARGE: &str = "inquire-firm-banking";
 pub const WALLET_RECHARGED: &str = "wallet-recharged";
+pub const STEPS: [&str; 5] = [
+    CHECK_MEMBERSHIP,
+    CHECK_ACCOUNT,
+    CHARGE,
+    ASK_ABOUT_CHARGE,
+    ROLL_BACK,
+];
+pub const TIMEOUT: &str = "durably-saga:recharge";
 pub const TOPIC: &str = "jaypay.wallet.recharged";
 
 #[derive(Clone, Copy, Debug)]
@@ -657,15 +665,7 @@ impl Calls {
 
 impl Transport for Calls {
     fn kinds(&self) -> Vec<String> {
-        [
-            CHECK_MEMBERSHIP,
-            CHECK_ACCOUNT,
-            CHARGE,
-            ASK_ABOUT_CHARGE,
-            ROLL_BACK,
-        ]
-        .map(str::to_owned)
-        .to_vec()
+        STEPS.map(str::to_owned).to_vec()
     }
 
     async fn send(&self, message: &Message) -> Result<(), BoxError> {

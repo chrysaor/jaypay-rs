@@ -1,8 +1,6 @@
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
-pub const RECHARGE_PREFIX: &str = "recharge-";
-pub const REFUND_SUFFIX: &str = "-refund";
-pub const LONGEST_REQUEST_ID: usize = 64;
+pub use jaypay_common::bank_ids::{LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferStatus {

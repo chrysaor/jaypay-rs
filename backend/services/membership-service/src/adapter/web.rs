@@ -13,7 +13,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
     instant, java,
-    paging::Page,
+    paging::{LARGEST_PAGE, Mark, Page, QueuePage, sends_no_page},
     service_identity,
     staff::{self, ReasonSent, Requester},
 };
@@ -24,7 +24,8 @@ use crate::{
     application::{AccountsFailed, Failed, StoreFailed, signed_up_inside},
     domain::{
         AccountCheck, ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest,
-        RecordedChange, SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
+        PendingAccount, RecordedChange, SIGNED_UP_INSIDE, Search, SignUp, StaffReason,
+        well_formed_email,
     },
 };
 
@@ -286,24 +287,74 @@ struct PendingAccountView {
     given_up: bool,
 }
 
-async fn pending_accounts(State(memberships): Service, uri: Uri, headers: HeaderMap) -> Response {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingAccountQueue {
+    pending_accounts: Vec<PendingAccountView>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+impl From<PendingAccount> for PendingAccountView {
+    fn from(pending: PendingAccount) -> Self {
+        Self {
+            membership_id: pending.id.to_string(),
+            given_up: pending.given_up(),
+            name: pending.name,
+            pending_since: instant::text(pending.pending_since),
+            checks: pending.checks,
+        }
+    }
+}
+
+async fn pending_accounts(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
     if !staff::names_staff(&headers) {
         return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
     }
-    match memberships.pending_accounts().await {
-        Ok(pending) => Json(
-            pending
-                .into_iter()
-                .map(|pending| PendingAccountView {
-                    membership_id: pending.id.to_string(),
-                    given_up: pending.given_up(),
-                    name: pending.name,
-                    pending_since: instant::text(pending.pending_since),
-                    checks: pending.checks,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+    if sends_no_page(&pairs) {
+        return match memberships.pending_accounts().await {
+            Ok(pending) => Json(
+                pending
+                    .into_iter()
+                    .map(PendingAccountView::from)
+                    .collect::<Vec<_>>(),
+            )
+            .into_response(),
+            Err(StoreFailed) => store_failed(uri.path()),
+        };
+    }
+    let page = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page
+        .after
+        .map(|mark| (mark.since, MembershipId::new(mark.id)));
+    match memberships
+        .pending_accounts_after(after, page.one_more())
+        .await
+    {
+        Ok((found, total)) => {
+            let queued = page.cut(found, |pending| Mark {
+                since: pending.pending_since,
+                id: pending.id.number(),
+            });
+            Json(PendingAccountQueue {
+                pending_accounts: queued
+                    .items
+                    .into_iter()
+                    .map(PendingAccountView::from)
+                    .collect(),
+                next_after: queued.next_after,
+                total,
+            })
+            .into_response()
+        }
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }
@@ -474,16 +525,87 @@ async fn public(State(memberships): Service, uri: Uri, Path(id): Path<String>) -
     }
 }
 
-async fn merchants(State(memberships): Service, uri: Uri) -> Response {
-    match memberships.merchants().await {
-        Ok(members) => Json(
-            members
-                .iter()
-                .map(PublicMembership::from)
-                .collect::<Vec<_>>(),
-        )
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantList<'a> {
+    merchants: Vec<PublicMembership<'a>>,
+    next_before: Option<i64>,
+}
+
+enum MerchantsAsked {
+    Everyone,
+    Named(Option<String>, Page),
+    With(Vec<MembershipId>),
+}
+
+const INVALID_MERCHANT_IDS: Refusal = Refusal {
+    error: "INVALID_MERCHANT_IDS",
+    message: "Send ids as 1 to 200 membership ids separated by commas, without name, size or before.",
+};
+
+impl MerchantsAsked {
+    fn of(pairs: &[(String, String)]) -> Result<Self, Box<Response>> {
+        let named = |name: &str| pairs.iter().any(|(key, _)| key == name);
+        if named("ids") {
+            return Self::with_ids(pairs)
+                .ok_or_else(|| Box::new(INVALID_MERCHANT_IDS.answer(StatusCode::BAD_REQUEST)));
+        }
+        if !named("name") && !named("size") && !named("before") {
+            return Ok(Self::Everyone);
+        }
+        let name = pairs
+            .iter()
+            .find(|(key, _)| key == "name")
+            .map(|(_, value)| value.clone());
+        Ok(Self::Named(name, Page::asked(pairs)?))
+    }
+
+    fn with_ids(pairs: &[(String, String)]) -> Option<Self> {
+        let [(key, ids)] = pairs else {
+            return None;
+        };
+        let ids: Option<Vec<MembershipId>> = (key == "ids")
+            .then(|| ids.split(',').map(MembershipId::parse).collect())
+            .flatten();
+        ids.filter(|ids| (1..=LARGEST_PAGE).contains(&i64::try_from(ids.len()).unwrap_or(i64::MAX)))
+            .map(Self::With)
+    }
+}
+
+async fn merchants(
+    State(memberships): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let asked = match MerchantsAsked::of(&pairs) {
+        Ok(asked) => asked,
+        Err(refused) => return *refused,
+    };
+    let found = match asked {
+        MerchantsAsked::Everyone => memberships.merchants().await.map(|members| (members, None)),
+        MerchantsAsked::Named(name, page) => memberships
+            .merchants_named(name.as_deref(), page.before, page.one_more())
+            .await
+            .map(|found| {
+                let listed = page.cut(found, |member| member.id.number());
+                (listed.items, Some(listed.next_before))
+            }),
+        MerchantsAsked::With(ids) => memberships
+            .merchants_with(&ids)
+            .await
+            .map(|members| (members, Some(None))),
+    };
+    let Ok((members, paged)) = found else {
+        return store_failed(uri.path());
+    };
+    let merchants = members.iter().map(PublicMembership::from).collect();
+    match paged {
+        None => Json::<Vec<PublicMembership>>(merchants).into_response(),
+        Some(next_before) => Json(MerchantList {
+            merchants,
+            next_before,
+        })
         .into_response(),
-        Err(StoreFailed) => store_failed(uri.path()),
     }
 }
 

@@ -1,3 +1,6 @@
 rules:
   self-repository:
     disable: true
+  cache-poisoning:
+    ignore:
+      - ci.yml

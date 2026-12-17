@@ -43,10 +43,11 @@ export function exportCsv(path: string) {
   return download('payment', path)
 }
 
-export function findExports() {
+export function findExports(before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
   return call(
     'payment',
-    '/settlement/exports?size=200',
+    `/settlement/exports?size=50${page}`,
     z.object({ exports: z.array(exportSchema), nextBefore: z.number().nullable() }),
   )
 }

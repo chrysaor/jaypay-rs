@@ -11,7 +11,7 @@ JayPay is not safe to run with real money: the bank is a stand-in inside banking
 | The data volume of PostgreSQL is not copied | Every row and every account is lost with it | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | Records that were published and not read are lost with the volume of Kafka | A read model misses them and nothing says so | [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | EKS enforces no NetworkPolicy | A pod reaches a service the policy forbids. The service token still refuses it | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
-| The API server only warns about a pod that breaks a rule | An image without a digest or a root user starts | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
+| The refusal of a pod that breaks a rule has not run on AWS yet | Until it has, an image without a digest or a root user may start there | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service and remittance-service reach their memory limit under load | They start again | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | Payments to one merchant wait for its balance row | 500 a second is not followed | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
 | Comparisons read a whole table at every run | They slow down as the ledger grows and once stopped the outbox | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |

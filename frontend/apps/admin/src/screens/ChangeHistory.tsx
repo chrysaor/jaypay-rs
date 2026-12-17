@@ -1,5 +1,6 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
+import type { ReactNode } from 'react'
 
 export type ChangeRow = {
   changeId: number
@@ -21,7 +22,9 @@ function changedBy(row: ChangeRow) {
   return row.changedBy
 }
 
-export function ChangeHistory({ title, what, rows, error }: { title: string; what: string; rows: ChangeRow[] | undefined; error: Error | null }) {
+type Props = { title: string; what: string; rows: ChangeRow[] | undefined; error: Error | null; pager?: ReactNode }
+
+export function ChangeHistory({ title, what, rows, error, pager }: Props) {
   return (
     <>
       <h3>{title}</h3>
@@ -56,6 +59,7 @@ export function ChangeHistory({ title, what, rows, error }: { title: string; wha
         </table>
       ) : null}
       {rows?.length === 0 ? <p className="muted">No change recorded yet.</p> : null}
+      {pager}
     </>
   )
 }

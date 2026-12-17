@@ -17,6 +17,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 jaypay-common.workspace = true
+jaypay-id = { workspace = true, features = ["sqlx"] }
 prometheus-client.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

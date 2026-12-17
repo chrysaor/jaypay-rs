@@ -1,4 +1,8 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
@@ -17,8 +21,8 @@ use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
     BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
     Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
-    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    LARGEST_PAGE, LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId,
+    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
     PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
     PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
@@ -26,11 +30,10 @@ use crate::domain::{
     RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
     RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
     SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
-    mismatches, webhook::WebhookPolicy,
+    UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
-pub const PAYOUT_LIST_SIZE: i64 = 200;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
@@ -130,6 +133,7 @@ pub enum PaymentRefused {
     Refused(Refusal),
     RequestIdReused,
     NotConfirmed,
+    BeingClosed,
     MembershipNotConfirmed,
     StoreFailed,
 }
@@ -292,27 +296,37 @@ impl From<StoreFailed> for ApprovalRefused {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum RunStopped {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SettlementRun {
+    NothingToPay,
+    PayoutsStopped,
+    LedgerNotReconciled,
+    LedgerUnread,
+    MerchantLedgersUnread,
+    PaidOut,
+    AccountsUnanswered,
     StoreFailed,
-    BankNotAnswered,
 }
 
-impl From<StoreFailed> for RunStopped {
-    fn from(_: StoreFailed) -> Self {
-        Self::StoreFailed
-    }
-}
-
-impl From<BankNotAnswered> for RunStopped {
-    fn from(_: BankNotAnswered) -> Self {
-        Self::BankNotAnswered
+impl SettlementRun {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NothingToPay => "NOTHING_TO_PAY",
+            Self::PayoutsStopped => "PAYOUTS_STOPPED",
+            Self::LedgerNotReconciled => "LEDGER_NOT_RECONCILED",
+            Self::LedgerUnread => "LEDGER_UNREAD",
+            Self::MerchantLedgersUnread => "MERCHANT_LEDGERS_UNREAD",
+            Self::PaidOut => "PAID_OUT",
+            Self::AccountsUnanswered => "ACCOUNTS_UNANSWERED",
+            Self::StoreFailed => "STORE_FAILED",
+        }
     }
 }
 
 pub struct Swept {
     pub payment: Payment,
     pub attempt: i32,
+    pub close_unfinished: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +365,7 @@ pub trait Payments {
     fn paid_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
@@ -368,6 +383,16 @@ pub trait Payments {
         attempts: i32,
     ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
+    fn reviews_after(
+        &self,
+        attempts: i32,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn reviews_count(&self, attempts: i32)
+    -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
     fn note_retry(
         &self,
         id: i64,
@@ -382,6 +407,10 @@ pub trait Payments {
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
+    fn close_unfinished(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn close_rules_disagree(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
     fn close_review(
         &self,
         payment: &Payment,
@@ -390,6 +419,14 @@ pub trait Payments {
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_after(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
@@ -488,6 +525,7 @@ pub trait Payouts {
     fn payouts(
         &self,
         status: PayoutStatus,
+        before: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
 
@@ -597,6 +635,7 @@ pub trait MerchantReconciliations {
 
     fn schedule_changes(
         &self,
+        before: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
@@ -643,6 +682,13 @@ pub trait Refunds {
     ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
 
     fn refunds_in(
+        &self,
+        status: RefundStatus,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
+
+    fn oldest_refunds_in(
         &self,
         status: RefundStatus,
         limit: i64,
@@ -704,6 +750,12 @@ pub trait PayoutStops {
 
     fn merchant_stops(&self) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
 
+    fn merchant_stops_before(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
     fn stop(&self, reason: &str) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn stop_by_staff(
@@ -732,6 +784,13 @@ pub trait ApiKeys {
     fn keys_of(
         &self,
         merchant: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
+
+    fn keys_before(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
 
     fn revoke(
@@ -869,7 +928,50 @@ pub trait FlowSteps {
     fn refund_concluded(&self, refund: &Refund);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpaidPage {
+    pub payments: Vec<UnpaidPayment>,
+    pub total: i64,
+    pub by_reason: Vec<(UnpaidReason, i64)>,
+}
+
+impl UnpaidPage {
+    fn of(
+        mut unpaid: Vec<UnpaidPayment>,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Self {
+        let count = |of: UnpaidReason, unpaid: &[UnpaidPayment]| {
+            i64::try_from(unpaid.iter().filter(|payment| payment.reason == of).count())
+                .unwrap_or(i64::MAX)
+        };
+        let by_reason = UnpaidReason::ALL
+            .into_iter()
+            .map(|of| (of, count(of, &unpaid)))
+            .filter(|(_, payments)| *payments > 0)
+            .collect();
+        unpaid.retain(|payment| reason.is_none_or(|reason| payment.reason == reason));
+        unpaid.sort_by_key(|unpaid| (unpaid.payment.requested_at, unpaid.payment.id));
+        let total = i64::try_from(unpaid.len()).unwrap_or(i64::MAX);
+        let payments = unpaid
+            .into_iter()
+            .filter(|unpaid| {
+                after.is_none_or(|after| (unpaid.payment.requested_at, unpaid.payment.id) > after)
+            })
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        Self {
+            payments,
+            total,
+            by_reason,
+        }
+    }
+}
+
 pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
+    fn review_after_attempts(&self) -> i32;
+
     fn request(
         &self,
         requested: NewPayment,
@@ -880,9 +982,28 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         membership_id: &MembershipId,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
+    fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
+    fn payable_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<Payment>, i64), StoreFailed>> + Send;
+
     fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<Swept>, i64), StoreFailed>> + Send;
 
     fn retry_review(
         &self,
@@ -903,10 +1024,18 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
 
     fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
 
+    fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<UnpaidPage, StoreFailed>> + Send;
+
     fn payouts(
         &self,
         status: PayoutStatus,
-    ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<Payout>, StoreFailed>> + Send;
 
     fn ask_bank_again(
         &self,
@@ -1003,6 +1132,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         page: Page,
     ) -> impl Future<Output = Result<Listed<KeyChange>, StoreFailed>> + Send;
 
+    fn key_page(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<IssuedKey>, StoreFailed>> + Send;
+
     fn keys(
         &self,
         merchant: &MembershipId,
@@ -1064,6 +1199,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
     fn refunds_in(
         &self,
         status: RefundStatus,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
+
+    fn oldest_refunds_in(
+        &self,
+        status: RefundStatus,
     ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
 
     fn act_on_refund(
@@ -1102,6 +1243,11 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         &self,
     ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
 
+    fn merchant_payout_stop_page(
+        &self,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<PayoutStop>, StoreFailed>> + Send;
+
     fn stop_payouts(
         &self,
         merchant: Option<MembershipId>,
@@ -1137,6 +1283,12 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         &self,
     ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 
+    fn reconcile_schedule_changes_page(
+        &self,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
+
     fn lift_payout_stop(
         &self,
         merchant: Option<MembershipId>,
@@ -1148,6 +1300,7 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
 pub struct PayoutPolicy {
     pub processing_alert: Duration,
     pub review_after: Duration,
+    pub account_lookups: Duration,
 }
 
 impl Default for PayoutPolicy {
@@ -1155,6 +1308,7 @@ impl Default for PayoutPolicy {
         Self {
             processing_alert: Duration::from_secs(3600),
             review_after: Duration::from_secs(3600),
+            account_lookups: Duration::from_secs(30),
         }
     }
 }
@@ -1298,6 +1452,10 @@ where
         self.store.given_up(self.sweep.attempts).await
     }
 
+    pub async fn close_rules_disagree(&self) -> Result<i64, StoreFailed> {
+        self.store.close_rules_disagree().await
+    }
+
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
         let mut swept = Vec::new();
         let mut every_payment_resumed = true;
@@ -1308,7 +1466,10 @@ where
                 .sweep_next(self.sweep.retry_after, self.sweep.attempts, &swept)
                 .await?;
             failpoint!(self, SWEEP_AFTER_PICK);
-            let Some(Swept { payment, attempt }) = next else {
+            let Some(Swept {
+                payment, attempt, ..
+            }) = next
+            else {
                 break;
             };
             swept.push(payment.id);
@@ -1448,11 +1609,11 @@ where
         Ok(concluded)
     }
 
-    pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
+    pub async fn settle_paid_payments(&self) -> Result<SettlementRun, StoreFailed> {
         self.ask_about_payouts_closed_without_the_bank().await?;
         self.claim_payouts_paid_twice().await?;
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
-            return Ok(());
+            return Ok(SettlementRun::PayoutsStopped);
         }
         if self.store.payable().await?.is_empty()
             && !self
@@ -1463,40 +1624,61 @@ where
                 .iter()
                 .any(|mismatch| mismatch.holds_payouts())
         {
-            return Ok(());
+            return Ok(SettlementRun::NothingToPay);
         }
         match self.ledger_reconciles().await? {
             Some(true) => {}
-            Some(false) => return Ok(()),
+            Some(false) => return Ok(SettlementRun::LedgerNotReconciled),
             None => {
                 warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
-                return Ok(());
+                return Ok(SettlementRun::LedgerUnread);
             }
         }
         if self.reconcile_merchants().await?.is_none() {
             warn!(
                 "Settlement pays nothing out in this run, because the ledger of each merchant could not be read"
             );
-            return Ok(());
+            return Ok(SettlementRun::MerchantLedgersUnread);
         }
         let payable = self.store.payable().await?;
-        let mut accounts: HashMap<MembershipId, AccountOnFile> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
+        let mut unanswered_for = Duration::ZERO;
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
+                None if unanswered_for >= self.payouts.account_lookups => {
+                    warn!(
+                        merchant_id = merchant.as_str(),
+                        "Settlement did not ask about the account of merchant {}, because the lookups banking-service did not answer in this run took {:?}, so no payment of it is paid out in this run",
+                        merchant.as_str(),
+                        unanswered_for
+                    );
+                    accounts.insert(merchant.clone(), None);
+                    None
+                }
                 None => {
                     failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
+                    let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
-                    let account = account?;
+                    let account = account.ok();
+                    if account.is_none() {
+                        unanswered_for += asked.elapsed();
+                        warn!(
+                            merchant_id = merchant.as_str(),
+                            "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
+                            merchant.as_str()
+                        );
+                    }
                     accounts.insert(merchant.clone(), account.clone());
                     account
                 }
             };
             match account {
-                AccountOnFile::Valid(account) => self.settle(&payment, &account).await?,
-                AccountOnFile::Missing => {
+                None => {}
+                Some(AccountOnFile::Valid(account)) => self.settle(&payment, &account).await?,
+                Some(AccountOnFile::Missing) => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -1509,7 +1691,7 @@ where
                         .await?;
                     self.flow.waiting_for_account(&payment);
                 }
-                AccountOnFile::NotValid(account) => {
+                Some(AccountOnFile::NotValid(account)) => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -1525,7 +1707,11 @@ where
                 }
             }
         }
-        Ok(())
+        Ok(if accounts.values().any(Option::is_none) {
+            SettlementRun::AccountsUnanswered
+        } else {
+            SettlementRun::PaidOut
+        })
     }
 
     pub async fn reconcile_merchants_when_due(
@@ -1654,7 +1840,7 @@ where
         let Some(payment) = &self.store.start_payout(payable.id).await? else {
             info!(
                 payment_id = payable.id,
-                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, or it is refunded in full",
+                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, it is refunded in full, or another run is starting a payout of its merchant",
                 payable.id
             );
             return Ok(());
@@ -2010,6 +2196,10 @@ where
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,
 {
+    fn review_after_attempts(&self) -> i32 {
+        self.sweep.attempts
+    }
+
     async fn request(&self, requested: NewPayment) -> Result<Payment, PaymentRefused> {
         let (payment, earlier) = match self.store.find_by_request_id(&requested.request_id).await? {
             Some(payment) => (payment, true),
@@ -2025,21 +2215,67 @@ where
         if payment.status != PaymentStatus::Requested {
             return Ok(payment);
         }
-        self.resume(&payment)
+        if earlier && self.store.close_unfinished(payment.id).await? {
+            return Err(PaymentRefused::BeingClosed);
+        }
+        let concluded = self
+            .resume(&payment)
             .await?
-            .ok_or(PaymentRefused::NotConfirmed)
+            .ok_or(PaymentRefused::NotConfirmed)?;
+        if earlier
+            && concluded.status == PaymentStatus::Paid
+            && self.store.close_unfinished(concluded.id).await?
+        {
+            error!(
+                payment_id = concluded.id,
+                debit_request_id = concluded.debit_request_id(),
+                "A repeated request paid payment {} while a staff member started to close it, so the close did not stop it: check the reason of the close and refund the payment when the close was meant to stop it",
+                concluded.id
+            );
+        }
+        Ok(concluded)
     }
 
     async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Payment>, StoreFailed> {
-        self.store.paid_by(membership_id, HISTORY_SIZE).await
+        self.store.paid_by(membership_id, None, HISTORY_SIZE).await
+    }
+
+    async fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<Payment>, StoreFailed> {
+        self.store.paid_by(membership_id, before, limit).await
     }
 
     async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {
         self.store.payable().await
     }
 
+    async fn payable_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<(Vec<Payment>, i64), StoreFailed> {
+        let found = self.store.payable_after(after, limit).await?;
+        Ok((found, self.store.payable_count().await?))
+    }
+
     async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
         self.store.reviews(self.sweep.attempts).await
+    }
+
+    async fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<(Vec<Swept>, i64), StoreFailed> {
+        let found = self
+            .store
+            .reviews_after(self.sweep.attempts, after, limit)
+            .await?;
+        Ok((found, self.store.reviews_count(self.sweep.attempts).await?))
     }
 
     async fn retry_review(&self, id: i64, reason: Reason) -> Result<Payment, ReviewRefused> {
@@ -2065,6 +2301,7 @@ where
             .note_close(id, self.sweep.attempts, &reason)
             .await?;
         let payment = noted.ok_or(ReviewRefused::NotInReview)?;
+        failpoint!(self, REVIEW_BEFORE_VOID);
         let debit = self.wallet.void_debit(&payment).await;
         let moved = self.store.close_review(&payment, debit, &reason).await?;
         info!(
@@ -2138,8 +2375,25 @@ where
         Ok(unpaid)
     }
 
-    async fn payouts(&self, status: PayoutStatus) -> Result<Vec<Payout>, StoreFailed> {
-        self.store.payouts(status, PAYOUT_LIST_SIZE).await
+    async fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<UnpaidPage, StoreFailed> {
+        Ok(UnpaidPage::of(self.unpaid().await?, reason, after, limit))
+    }
+
+    async fn payouts(
+        &self,
+        status: PayoutStatus,
+        page: Page,
+    ) -> Result<Listed<Payout>, StoreFailed> {
+        let found = self
+            .store
+            .payouts(status, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |payout| payout.id))
     }
 
     async fn ask_bank_again(
@@ -2475,6 +2729,18 @@ where
         self.store.keys_of(merchant).await
     }
 
+    async fn key_page(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<IssuedKey>, StoreFailed> {
+        let found = self
+            .store
+            .keys_before(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |key| key.id))
+    }
+
     async fn key_changes(
         &self,
         merchant: &MembershipId,
@@ -2659,8 +2925,20 @@ where
         Ok(page.cut(found, |refund| refund.id))
     }
 
-    async fn refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
-        self.store.refunds_in(status, PAYOUT_LIST_SIZE).await
+    async fn refunds_in(
+        &self,
+        status: RefundStatus,
+        page: Page,
+    ) -> Result<Listed<Refund>, StoreFailed> {
+        let found = self
+            .store
+            .refunds_in(status, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |refund| refund.id))
+    }
+
+    async fn oldest_refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
+        self.store.oldest_refunds_in(status, LARGEST_PAGE).await
     }
 
     async fn act_on_refund(
@@ -2769,6 +3047,17 @@ where
         self.store.merchant_stops().await
     }
 
+    async fn merchant_payout_stop_page(
+        &self,
+        page: Page,
+    ) -> Result<Listed<PayoutStop>, StoreFailed> {
+        let found = self
+            .store
+            .merchant_stops_before(page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |stop| stop.id))
+    }
+
     async fn stop_payouts(
         &self,
         merchant: Option<MembershipId>,
@@ -2858,7 +3147,17 @@ where
     }
 
     async fn reconcile_schedule_changes(&self) -> Result<Vec<ScheduleChange>, StoreFailed> {
-        self.store.schedule_changes(SCHEDULE_CHANGE_LIST_SIZE).await
+        self.store
+            .schedule_changes(None, SCHEDULE_CHANGE_LIST_SIZE)
+            .await
+    }
+
+    async fn reconcile_schedule_changes_page(
+        &self,
+        before: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        self.store.schedule_changes(before, limit).await
     }
 
     async fn lift_payout_stop(

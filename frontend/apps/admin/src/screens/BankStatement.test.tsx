@@ -56,6 +56,7 @@ describe('the bank statement', () => {
     const row = within(await screen.findByRole('row', { name: /r-7/ }))
     expect(row.getByText('Only at the bank')).toBeInTheDocument()
     expect(row.getByText('Open')).toBeInTheDocument()
+    expect(row.getByText('-₩600, Failed')).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /2026-12-06/ })).getByText('Statement not issued yet')).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /Differences found/ })).getByText('12')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Investigate' })).not.toBeInTheDocument()
@@ -304,5 +305,54 @@ describe('the bank balance', () => {
       reason: 'A bank fee we did not book',
       reference: 'FEE-ADVICE-1',
     })
+  })
+})
+
+describe('the lists of the bank statement', () => {
+  test('an older page left without a difference does not say that everything agrees', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [`${differencesRoute}?before=8`]: { body: { differences: [], nextBefore: null } },
+      [runsRoute]: { body: { runs: [run], nextBefore: null } },
+      [`${balanceDifferencesRoute}?before=6`]: { body: { differences: [], nextBefore: null } },
+      [comparisonsRoute]: { body: { comparisons: [comparison], nextBefore: null } },
+    })
+    renderApp('/bank-statement?differencesTrail=8&balanceTrail=6')
+
+    expect(await screen.findByText('No unresolved difference is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(await screen.findByText('No unresolved balance difference is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(screen.queryByText('The statements and the transfers agree.')).not.toBeInTheDocument()
+    expect(screen.queryByText('The ledger and the balance of the bank agree.')).not.toBeInTheDocument()
+  })
+
+  test('each pages on its own from a cursor kept in the address', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [differencesRoute]: { body: { differences: [{ ...difference, differenceId: 8, requestId: 'r-new' }], nextBefore: 8 } },
+      [`${differencesRoute}?before=8`]: { body: { differences: [{ ...difference, requestId: 'r-old' }], nextBefore: null } },
+      [runsRoute]: { body: { runs: [{ ...run, runId: 5, day: '2026-11-21' }], nextBefore: 5 } },
+      [`${runsRoute}?before=5`]: { body: { runs: [{ ...run, day: '2026-11-20' }], nextBefore: null } },
+      [balanceDifferencesRoute]: { body: { differences: [{ ...balanceDifference, differenceId: 6, day: '2026-11-11' }], nextBefore: 6 } },
+      [`${balanceDifferencesRoute}?before=6`]: { body: { differences: [{ ...balanceDifference, day: '2026-11-10' }], nextBefore: null } },
+      [comparisonsRoute]: { body: { comparisons: [{ ...comparison, comparisonId: 12, day: '2026-11-01' }], nextBefore: 12 } },
+      [`${comparisonsRoute}?before=12`]: { body: { comparisons: [{ ...comparison, day: '2026-10-31' }], nextBefore: null } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    const older = async (name: string) => {
+      await user.click(within(await screen.findByRole('navigation', { name })).getByRole('button', { name: 'Older' }))
+    }
+
+    expect(await screen.findByRole('row', { name: /r-new/ })).toBeInTheDocument()
+    await older('Pages of the unresolved differences')
+    expect(await screen.findByRole('row', { name: /r-old/ })).toBeInTheDocument()
+    await older('Pages of the days')
+    expect(await screen.findByRole('row', { name: /2026-11-20/ })).toBeInTheDocument()
+    await older('Pages of the unresolved balance differences')
+    expect(await screen.findByRole('row', { name: /2026-11-10/ })).toBeInTheDocument()
+    await older('Pages of the compared days')
+    expect(await screen.findByRole('row', { name: /2026-10-31/ })).toBeInTheDocument()
+    expect(screen.getByRole('row', { name: /r-old/ })).toBeInTheDocument()
+    expect(received.filter((request) => request.url.includes('?before='))).toHaveLength(4)
   })
 })

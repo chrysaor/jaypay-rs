@@ -338,6 +338,36 @@ impl Members for PgMembers {
         .await
     }
 
+    async fn merchants_named(
+        &self,
+        name: Option<&str>,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Membership>, StoreFailed> {
+        let pattern = name.map(|name| format!("%{}%", like_literal(name)));
+        self.members(
+            sqlx::query_as(select_where!(
+                "is_corp AND is_valid AND ($1::text IS NULL OR lower(name) LIKE $1 ESCAPE '!') \
+                 AND ($2::bigint IS NULL OR membership_id < $2) ORDER BY membership_id DESC LIMIT $3"
+            ))
+            .bind(pattern)
+            .bind(before)
+            .bind(limit),
+        )
+        .await
+    }
+
+    async fn merchants_with(&self, ids: &[MembershipId]) -> Result<Vec<Membership>, StoreFailed> {
+        let numbers: Vec<i64> = ids.iter().map(|id| id.number()).collect();
+        self.members(
+            sqlx::query_as(select_where!(
+                "is_corp AND is_valid AND membership_id = ANY($1) ORDER BY membership_id DESC"
+            ))
+            .bind(numbers),
+        )
+        .await
+    }
+
     async fn named_like(
         &self,
         name: &str,
@@ -451,11 +481,24 @@ impl Members for PgMembers {
     }
 
     async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
+        self.pending_accounts_after(None, i64::MAX).await
+    }
+
+    async fn pending_accounts_after(
+        &self,
+        after: Option<(OffsetDateTime, MembershipId)>,
+        limit: i64,
+    ) -> Result<Vec<PendingAccount>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows: Vec<(i64, Option<String>, OffsetDateTime, i32)> = sqlx::query_as(
             "SELECT membership_id, name, account_pending_since, account_checks FROM membership \
-             WHERE account_state = 'PENDING' ORDER BY account_pending_since, membership_id",
+             WHERE account_state = 'PENDING' \
+             AND ($1::timestamptz IS NULL OR (account_pending_since, membership_id) > ($1, $2)) \
+             ORDER BY account_pending_since, membership_id LIMIT $3",
         )
+        .bind(after.map(|(since, _)| since))
+        .bind(after.map(|(_, id)| id.number()))
+        .bind(limit)
         .fetch_all(&mut *connection)
         .await
         .map_err(failed)?;
@@ -468,6 +511,14 @@ impl Members for PgMembers {
                 checks,
             })
             .collect())
+    }
+
+    async fn pending_account_count(&self) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar("SELECT count(*) FROM membership WHERE account_state = 'PENDING'")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(failed)
     }
 
     async fn due_pending_accounts(

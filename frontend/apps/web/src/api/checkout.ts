@@ -10,6 +10,7 @@ const checkoutSchema = z.object({
   returnUrl: z.string(),
   status: z.enum(['OPEN', 'PAID', 'FAILED', 'EXPIRED']),
   paymentId: z.number().nullish(),
+  paymentPublicId: z.string().nullish(),
   expiresAt: z.string(),
 })
 

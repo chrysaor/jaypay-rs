@@ -548,3 +548,60 @@ async fn the_check_of_these_tests_takes_a_member_whose_wait_began_after_the_cloc
 
     assert_eq!(pending(&service).await[0]["checks"], 1);
 }
+
+#[tokio::test]
+async fn the_pending_members_page_oldest_first_after_the_mark_of_the_page_before_with_their_total()
+{
+    let service = Membership::start().await;
+    for id in 1..=4 {
+        service.insert(id, Some("Kim"), "Seoul", true, false).await;
+    }
+    sqlx::query(
+        "UPDATE membership SET account_state = 'PENDING', account_checks = 0, \
+         account_pending_since = timestamptz '2026-12-01 00:00:00+00' + make_interval(secs => CASE membership_id WHEN 2 THEN 1 ELSE 0 END) \
+         WHERE membership_id IN (1, 2, 3)",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    let ids = |page: &Value| -> Vec<String> {
+        page["pendingAccounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pending| pending["membershipId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (status, first) = service
+        .get_as_staff("/memberships/pending-accounts?size=2")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(ids(&first), ["1", "3"]);
+    assert_eq!(first["total"], 3);
+    let after = first["nextAfter"].as_str().unwrap().to_owned();
+    let (status, second) = service
+        .get_as_staff(&format!(
+            "/memberships/pending-accounts?size=2&after={after}"
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(ids(&second), ["2"]);
+    assert_eq!(second["nextAfter"], Value::Null);
+    assert_eq!(second["total"], 3);
+    assert_eq!(
+        pending(&service)
+            .await
+            .iter()
+            .map(|pending| pending["membershipId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["1", "3", "2"]
+    );
+    for refused in ["size=0", "before=1", "after=1", "after=x.1"] {
+        let (status, answer) = service
+            .get_as_staff(&format!("/memberships/pending-accounts?{refused}"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
+    }
+}

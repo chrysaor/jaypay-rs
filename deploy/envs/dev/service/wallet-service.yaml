@@ -1,8 +1,15 @@
 env:
-  DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+  APPROVAL_ADMIN_ABOVE: "1000000"
+  APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+  APPROVAL_SECOND_PERSON_ABOVE: "100000"
+  DATABASE_URL: postgres://wallet@postgres:5432/wallet
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  SERVICE_BANKING_URL: http://banking-service:8080
+  SERVICE_MEMBERSHIP_URL: http://membership-service:8080
   SERVICE_MONEY_URL: http://money-service:8080
+  WALLET_TOP_UPS_OPEN: "true"
 secretEnv:
-  DATABASE_PASSWORD: POSTGRES_PASSWORD
+  DATABASE_PASSWORD: WALLET_DATABASE_PASSWORD
 resources:
   requests:
     memory: 64Mi

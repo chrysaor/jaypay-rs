@@ -48,6 +48,20 @@ export class ServerError extends Error {
   }
 }
 
+export class OutcomeUnknown extends Error {
+  constructor() {
+    super(
+      'No answer arrived, so it is not known whether the server did it. Check the result before you try again.',
+    )
+  }
+}
+
+const reads = new WeakSet<RequestInit>()
+
+function changes(init: RequestInit) {
+  return (init.method ?? 'GET') !== 'GET' && !reads.has(init)
+}
+
 function withToken(init: RequestInit, token: string): RequestInit {
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${token}`)
@@ -58,11 +72,27 @@ export function postJson(value: unknown): RequestInit {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }
 }
 
+export function queryJson(value: unknown): RequestInit {
+  const init = postJson(value)
+  reads.add(init)
+  return init
+}
+
 async function send(service: Service, path: string, init: RequestInit, token: string | undefined) {
   try {
     return await fetch(`/api/${service}${path}`, token ? withToken(init, token) : init)
   } catch {
+    if (changes(init)) throw new OutcomeUnknown()
     throw new Error('Could not reach the server.')
+  }
+}
+
+async function bodyOf(response: Response, init: RequestInit) {
+  try {
+    return await response.text()
+  } catch {
+    if (changes(init)) throw new OutcomeUnknown()
+    throw new Error('The answer of the server broke off.')
   }
 }
 
@@ -76,12 +106,18 @@ async function answered(service: Service, path: string, init: RequestInit): Prom
       if (response.status === 401) sent.end()
     }
   }
-  if (!response.ok) throw new ServerError(response.status, await response.text())
+  if (!response.ok) {
+    const text = await bodyOf(response, init)
+    if (changes(init) && (response.status === 502 || response.status === 504) && readProblem(text) === null) {
+      throw new OutcomeUnknown()
+    }
+    throw new ServerError(response.status, text)
+  }
   return response
 }
 
 export async function request(service: Service, path: string, init: RequestInit = { method: 'GET' }): Promise<string> {
-  return (await answered(service, path, init)).text()
+  return bodyOf(await answered(service, path, init), init)
 }
 
 export type Download = { fileName: string | null; blob: Blob }

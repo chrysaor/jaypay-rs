@@ -8,6 +8,7 @@ import * as bankBalance from './bankBalance'
 import * as bankStatement from './bankStatement'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
+import * as ledger from './ledger'
 import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
@@ -20,7 +21,7 @@ import * as settlement from './settlement'
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
-    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place).catch(() => undefined)
+    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place, null).catch(() => undefined)
   },
   decideApproval: async () => {
     const evidence = { approvalId: 3, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
@@ -44,19 +45,19 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: '',
     }),
-  findMembershipChanges: () => membership.findMembershipChanges('12'),
-  findPendingAccounts: () => membership.findPendingAccounts(),
+  findMembershipChanges: () => membership.findMembershipChanges('12', null),
+  findPendingAccounts: () => membership.findPendingAccounts(null),
   checkPendingAccountAgain: () =>
     membership.checkPendingAccountAgain({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findWallet: () => member.findWallet('12'),
   findBankAccount: () => member.findBankAccount('12'),
-  findBankAccountChanges: () => member.findBankAccountChanges('12'),
-  findTopUps: () => member.findTopUps('12'),
-  findRemittances: () => member.findRemittances('12'),
-  findPayments: () => member.findPayments('12'),
+  findBankAccountChanges: () => member.findBankAccountChanges('12', null),
+  findTopUps: () => member.findTopUps('12', null),
+  findRemittances: () => member.findRemittances('12', null),
+  findPayments: () => member.findPayments('12', null),
   findMerchant: () => merchant.findMerchant('12'),
-  findMerchantChanges: () => merchant.findMerchantChanges('12'),
-  findApiKeyChanges: () => merchant.findApiKeyChanges('12'),
+  findMerchantChanges: () => merchant.findMerchantChanges('12', null),
+  findApiKeyChanges: () => merchant.findApiKeyChanges('12', null),
   changeMerchant: () =>
     merchant.changeMerchant({
       merchantId: '12',
@@ -66,21 +67,23 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: '',
     }),
-  findApiKeys: () => merchant.findApiKeys('12'),
+  findApiKeys: () => merchant.findApiKeys('12', null),
   revokeApiKey: () => merchant.revokeApiKey({ merchantId: '12', keyId: 3, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
-  findWaitingRecharges: () => money.findWaitingRecharges(),
+  findWaitingRecharges: () => money.findWaitingRecharges(null),
   closeWaitingRecharge: () =>
     money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
-  findReviews: () => review.findReviews(),
-  findLateWork: () => lateWork.findLateWork(),
-  findStatementRuns: () => bankStatement.findStatementRuns(),
-  findStatementDifferences: () => bankStatement.findStatementDifferences(),
+  findAwaitingSettlement: () => settlement.findAwaitingSettlement(null),
+  findReviews: () => review.findReviews(null),
+  findLateDeadlines: () => lateWork.findLateDeadlines(null),
+  findLateMessages: () => lateWork.findLateMessages(null),
+  findSetAside: () => lateWork.findSetAside(null),
+  findStatementRuns: () => bankStatement.findStatementRuns(null),
+  findStatementDifferences: () => bankStatement.findStatementDifferences(null),
   findStatementRevisions: () => bankStatement.findStatementRevisions('2026-12-05'),
-  findBalanceComparisons: () => bankBalance.findBalanceComparisons(),
-  findBalanceDifferences: () => bankBalance.findBalanceDifferences(),
+  findBalanceComparisons: () => bankBalance.findBalanceComparisons(null),
+  findBalanceDifferences: () => bankBalance.findBalanceDifferences(null),
   findBalanceDifferenceChanges: () => bankBalance.findBalanceDifferenceChanges(4),
   actOnBalanceDifference: async () => {
     const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'FEE-1' }
@@ -105,7 +108,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
     await review.actOnReview({ ...evidence, action: 'REFUNDED' })
   },
-  findOpenDirectTopUps: () => review.findOpenDirectTopUps(),
+  findOpenDirectTopUps: () => review.findOpenDirectTopUps(null),
   settleDirectTopUp: () =>
     review.settleDirectTopUp({
       requestId: 'r-1',
@@ -114,7 +117,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: 'statement line 4',
     }),
-  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
+  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(null),
   actOnRemittanceReview: async () => {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
@@ -127,13 +130,13 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       .catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
-  findPaymentReviews: () => paymentReview.findPaymentReviews(),
+  findPaymentReviews: () => paymentReview.findPaymentReviews(null),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   closePaymentReview: () =>
     paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findParkedRecords: async () => {
-    for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place).catch(() => undefined)
+    for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place, null).catch(() => undefined)
   },
   endParkedRecord: async () => {
     const record = { topic: 'jaypay.wallet.recharged', partition: 2, offset: 41, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
@@ -141,21 +144,57 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       for (const ending of ['process-again', 'close'] as const) await parked.endParkedRecord({ ...record, place, ending }).catch(() => undefined)
     }
   },
-  findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
+  findFlows: () => eventFlow.findFlows({ status: 'FAILED', flowType: 'PAYMENT', q: '', before: null }),
+  findOpenHolds: () => ledger.findOpenHolds('WALLET', '12'),
+  releaseHold: () => ledger.releaseHold({ holdKey: 'payment:r-1', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  recountWalletReserved: () =>
+    ledger.recountWalletReserved({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findEntriesNotPosted: () => ledger.findEntriesNotPosted(),
+  closeEntryNotPosted: () => ledger.closeEntryNotPosted({ defectId: 9, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findOpenItems: () => ledger.findOpenItems('RECHARGE_SUSPENSE', null),
+  findReconciliation: () => ledger.findReconciliation(),
+  recountAccountBalance: () =>
+    ledger.recountAccountBalance({
+      accountType: 'MERCHANT_PAYABLES',
+      accountOwner: '71',
+      currency: 'KRW',
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
+  recordAdjustment: () =>
+    ledger.recordAdjustment({
+      incident: 'INC-1',
+      lines: [
+        { accountType: 'BANK', accountOwner: '', amount: 1 },
+        { accountType: 'ADJUSTMENTS', accountOwner: '', amount: -1 },
+      ],
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: 'INC-1',
+    }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
 const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor']
 
 const routesWithoutAScreenYet = [
-  'POST /ledger/adjustments',
-  'GET /ledger/open-items',
-  'GET /ledger/open-holds',
-  'GET /ledger/entries-not-posted',
-  'POST /ledger/entries-not-posted/[0-9]+/close',
-  'POST /ledger/open-holds/[^/]+/release',
-  'POST /ledger/wallets/reserved/recount',
-  'POST /ledger/account-balances/recount',
+  'GET /money/reviews/[^/]+',
+  'GET /money/top-up-retirement',
+  'GET /money/top-up-retirement/notices',
+  'POST /money/top-up-retirement',
+  'GET /wallet/reviews',
+  'GET /wallet/reviews/[^/]+',
+  'POST /wallet/reviews/[^/]+/ask-again',
+  'POST /wallet/reviews/[^/]+/resolve',
+  'GET /wallet/handover-comparisons',
+  'POST /wallet/handover-comparisons',
+  'GET /wallet/approvals',
+  'POST /wallet/approvals/[0-9]+/approve',
+  'POST /wallet/approvals/[0-9]+/approve-as-admin',
+  'POST /wallet/approvals/[0-9]+/refuse',
+  'POST /wallet/approvals/[0-9]+/cancel',
+  'GET /money/query/messages/[0-9a-f-]+',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -178,7 +217,7 @@ type Route = { key: string; role: string; pattern: RegExp }
 function routes(): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const admin = /^adminConsole:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
-  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
+  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
     ([, role = '', service = '', method = '', path = '']) => ({
       key: `${method} ${path}`,
       role,
@@ -199,7 +238,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, ledger, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -219,7 +258,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -244,8 +283,16 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/late-work/messages/[^/]+/cancel',
       'operator POST /money/late-work/messages/[^/]+/set-aside',
       'operator POST /money/late-work/set-aside/[^/]+/send-again',
+      'admin POST /money/top-up-retirement',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
+      'operator POST /wallet/reviews/[^/]+/ask-again',
+      'operator POST /wallet/reviews/[^/]+/resolve',
+      'operator POST /wallet/handover-comparisons',
+      'operator POST /wallet/approvals/[0-9]+/approve',
+      'admin POST /wallet/approvals/[0-9]+/approve-as-admin',
+      'operator POST /wallet/approvals/[0-9]+/refuse',
+      'operator POST /wallet/approvals/[0-9]+/cancel',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',

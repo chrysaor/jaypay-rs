@@ -57,7 +57,9 @@ describe('the reference of the developer site', () => {
   })
 
   test('names the fields of a listed API key as docs/api-contract.md does', () => {
-    const contracted = Object.keys(bodies('GET', '/merchants/{merchantId}/api-keys').response).map((name) => name.replace('[].', ''))
+    const contracted = Object.keys(bodies('GET', '/merchants/{merchantId}/api-keys').response)
+      .filter((name) => name.startsWith('keys[].'))
+      .map((name) => name.slice('keys[].'.length))
 
     expect(apiKeyFields.map((field) => field.name).sort()).toEqual(contracted.sort())
   })

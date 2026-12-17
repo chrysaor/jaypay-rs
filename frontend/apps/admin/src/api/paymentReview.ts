@@ -4,6 +4,7 @@ import type { ReasonCode } from './remittanceReview'
 
 const paymentReviewSchema = z.object({
   paymentId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   requestMembershipId: z.string(),
   franchiseId: z.string(),
@@ -26,8 +27,15 @@ const closedSchema = z.object({
 export type PaymentReview = z.output<typeof paymentReviewSchema>
 export type PaymentRetry = { paymentId: number; reasonCode: ReasonCode; reason: string; reference: string }
 
-export function findPaymentReviews() {
-  return call('payment', '/payment/reviews', z.array(paymentReviewSchema))
+const paymentReviewQueueSchema = z.object({
+  reviews: z.array(paymentReviewSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+})
+
+export function findPaymentReviews(after: string | null) {
+  const from = after === null ? '' : `&after=${encodeURIComponent(after)}`
+  return call('payment', `/payment/reviews?size=50${from}`, paymentReviewQueueSchema)
 }
 
 export function retryPaymentReview({ paymentId, reasonCode, reason, reference }: PaymentRetry) {

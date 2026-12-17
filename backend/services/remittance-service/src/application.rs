@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use time::OffsetDateTime;
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -113,6 +114,7 @@ pub trait Remittances {
     fn sent_or_received_by(
         &self,
         membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
@@ -131,6 +133,18 @@ pub trait Remittances {
         &self,
         sweep: SweepPolicy,
     ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn reviews_after(
+        &self,
+        sweep: SweepPolicy,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: Option<i64>,
+    ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn reviews_count(
+        &self,
+        sweep: SweepPolicy,
+    ) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn act(&self, action: &ReviewAction) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
@@ -302,7 +316,20 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
         membership_id: &MembershipId,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
+    fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
     fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<(Vec<Review>, i64), StoreFailed>> + Send;
 
     fn in_review(
         &self,
@@ -913,12 +940,35 @@ where
 
     async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Remittance>, StoreFailed> {
         self.remittances
-            .sent_or_received_by(membership_id, HISTORY_SIZE)
+            .sent_or_received_by(membership_id, None, HISTORY_SIZE)
+            .await
+    }
+
+    async fn history_page(
+        &self,
+        membership_id: &MembershipId,
+        before: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<Vec<Remittance>, StoreFailed> {
+        self.remittances
+            .sent_or_received_by(membership_id, before, limit)
             .await
     }
 
     async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         self.remittances.reviews(self.sweep).await
+    }
+
+    async fn review_page(
+        &self,
+        after: Option<(OffsetDateTime, Uuid)>,
+        limit: i64,
+    ) -> Result<(Vec<Review>, i64), StoreFailed> {
+        let found = self
+            .remittances
+            .reviews_after(self.sweep, after, Some(limit))
+            .await?;
+        Ok((found, self.remittances.reviews_count(self.sweep).await?))
     }
 
     async fn in_review(&self, id: Uuid) -> Result<Option<Review>, StoreFailed> {

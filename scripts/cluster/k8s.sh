@@ -46,6 +46,7 @@ repository_envs=()
 
 state=build/k8s
 argocd_install=build/charts/argocd/local.yaml
+kyverno_install=build/charts/kyverno-local/kyverno.yaml
 . scripts/cluster/k8s-lib.sh
 
 rendered_containers() {
@@ -257,12 +258,15 @@ up() {
     cluster create namespace "$(env_namespace "$env")" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
     cluster --namespace "$(env_namespace "$env")" create secret generic jaypay --from-env-file=infra/docker/.env --dry-run=client --output yaml |
       cluster --namespace "$(env_namespace "$env")" apply --server-side --filename - >/dev/null
+    checks_provenance "$(env_namespace "$env")" warn
   done
   log "installing Argo CD"
   with_retries install_argocd
   connect_environment_repository
   log "installing Envoy Gateway"
   with_retries install_envoy_gateway
+  log "installing Kyverno"
+  with_retries install_kyverno
   trap stop_pulls EXIT
   pull_images
   publish_working_tree
@@ -273,6 +277,9 @@ up() {
   remove_repository_only_envs
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
+  wait_for_kyverno
+  wait_for_image_policies
+  log "Kyverno ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
     cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
   done
@@ -355,7 +362,7 @@ smoke() {
 }
 
 smoke_environment() {
-  local web_port admin_port partner_port settlement_port shop_port developers_port clickhouse prometheus banking money grafana vault tokens
+  local web_port admin_port partner_port settlement_port shop_port developers_port clickhouse prometheus banking money wallet grafana vault tokens
   web_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="web")].port}')
   admin_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="admin")].port}')
   partner_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="partner")].port}')
@@ -372,6 +379,8 @@ smoke_environment() {
   forward keycloak "$namespace" service/keycloak 8092:8080
   forward money-service "$namespace" service/money-service :8080
   money=$forwarded_port
+  forward wallet-service "$namespace" service/wallet-service :8080
+  wallet=$forwarded_port
   forward grafana "$platform_namespace" service/grafana :3000
   grafana=$forwarded_port
   forward vault "$namespace" service/vault :8200
@@ -391,10 +400,10 @@ smoke_environment() {
   service_tokens
   SMOKE_STACK=kubernetes SMOKE_CONTEXT=$context SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" SMOKE_SETTLEMENT_URL="http://localhost:$settlement_port" SMOKE_SHOP_URL="${shop_port:+http://localhost:$shop_port}" SMOKE_DEVELOPERS_URL="http://localhost:$developers_port" \
     SMOKE_CLICKHOUSE_URL="http://127.0.0.1:$clickhouse" SMOKE_PROMETHEUS_URL="http://127.0.0.1:$prometheus" \
-    SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" \
+    SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" SMOKE_WALLET_URL="http://127.0.0.1:$wallet" \
     SMOKE_GRAFANA_URL="http://127.0.0.1:$grafana" SMOKE_VAULT_URL="http://127.0.0.1:$vault" \
     SMOKE_SERVICE_URLS="http://127.0.0.1:$banking http://127.0.0.1:$money" \
-    SMOKE_SERVICE_NAME=gateway SMOKE_BANKING_TOKEN_FILE="$tokens/gateway-banking-service" SMOKE_MONEY_TOKEN_FILE="$tokens/gateway-money-service" scripts/stack/smoke.sh
+    SMOKE_SERVICE_NAME=gateway SMOKE_BANKING_TOKEN_FILE="$tokens/gateway-banking-service" SMOKE_MONEY_TOKEN_FILE="$tokens/gateway-money-service" SMOKE_WALLET_TOKEN_FILE="$tokens/gateway-wallet-service" scripts/stack/smoke.sh
   callers_are_proven
 }
 
@@ -416,6 +425,7 @@ service_tokens() {
   tokens=$(mktemp -d "$state/service-tokens.XXXXXX")
   service_token envoy-gateway-system "$gateway" banking-service "$tokens/gateway-banking-service"
   service_token envoy-gateway-system "$gateway" money-service "$tokens/gateway-money-service"
+  service_token envoy-gateway-system "$gateway" wallet-service "$tokens/gateway-wallet-service"
   service_token "$namespace" payment-service banking-service "$tokens/payment-service-banking-service"
   service_token "$namespace" money-query-service banking-service "$tokens/money-query-service-banking-service"
 }
@@ -531,6 +541,19 @@ admission_check() {
     fi
     python3 scripts/cluster/admission-check.py "$root" "$(env_namespace "$env")" "$context"
   done
+  for env in "${envs[@]}"; do
+    python3 scripts/cluster/attestation-check.py "$root" "$(env_namespace "$env")" "$context"
+  done
+  refusal_check
+}
+
+refusal_check() {
+  local status=0
+  cluster create namespace provenance-refusal --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+  checks_provenance provenance-refusal deny
+  python3 scripts/cluster/attestation-check.py "$root" provenance-refusal "$context" || status=$?
+  cluster delete namespace provenance-refusal --wait=false >/dev/null
+  return "$status"
 }
 
 down() {

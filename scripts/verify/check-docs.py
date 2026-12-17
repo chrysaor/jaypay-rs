@@ -26,6 +26,8 @@ CALL_PURPOSES = {
     ("payment-service", "membership-service"): "payer and merchant check",
     ("payment-service", "money-service"): "wallet debit",
     ("wallet-service", "money-service"): "top-up steps",
+    ("wallet-service", "membership-service"): "member check",
+    ("wallet-service", "banking-service"): "account check, charge, refund",
     ("payment-service", "banking-service"): "merchant account, firm banking",
     ("money-aggregation-service", "membership-service"): "members by address",
     ("money-aggregation-service", "money-service"): "balances",
@@ -44,6 +46,7 @@ PRODUCERS = {
 CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
     "consume_wallet_recharges": "jaypay.wallet.recharged",
+    "consume_ledger_entries": "jaypay.ledger.entries",
 }
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site",
               "frontend-shop": "demo shop", "frontend-developers": "developer site"}
@@ -56,8 +59,8 @@ KAFKA = "kafka.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "system-reference.md")
 COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "alertmanager", "grafana"]
-FLOW_SERVICES = ["money-service", "payment-service", "remittance-service"]
-FLOW_CALL_ADAPTERS = ["banking.rs", "money.rs", "membership.rs"]
+FLOW_SERVICES = ["money-service", "payment-service", "remittance-service", "wallet-service"]
+FLOW_CALL_ADAPTERS = ["banking.rs", "ledger.rs", "money.rs", "membership.rs"]
 FLOW_CALL_ROUTE = re.compile(r'"(/(?:banking|money|ledger|memberships)(?:/[^"]*)?)"')
 FAILURE_PATHS = "## Failure paths between services"
 FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
@@ -66,6 +69,10 @@ REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
 ERRORS_OF_SERVICES = "## Codes of the services"
 ERRORS_OF_GATEWAY = "## Codes of the gateway"
 ERROR_CODE = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+DECISIONS_DIR = os.path.join("docs", "decisions")
+DECISION_RECORD = re.compile(r"\d{4}-.+\.md$")
+DECISIONS_AT_MOST = 100
+DECISIONS_MOVED_AT_ONCE = 50
 ERROR_CODE_FORMS = [
     rf'error:\s*"({ERROR_CODE})"',
     rf'"error":\s*"({ERROR_CODE})"',
@@ -692,33 +699,34 @@ def picture_problems(text, document, link, description):
         f"{document}: the text of {link} differs from its description, which scripts/verify/check-docs.py draws:\n{description}"]
 
 
-def check_readme(root, m, descriptions):
-    text = read(os.path.join(root, "README.md"))
-    alt_problems = picture_problems(text, "README.md", f"{DIAGRAM_DIR}/{OVERVIEW}", descriptions[OVERVIEW])
-    alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+def check_system_reference(root, m, descriptions):
+    text = read(os.path.join(root, ARCHITECTURE_DOC))
+    alt_problems = picture_problems(text, ARCHITECTURE_DOC, f"{os.path.basename(DIAGRAM_DIR)}/{OVERVIEW}", descriptions[OVERVIEW])
+    alt_problems += picture_problems(text, ARCHITECTURE_DOC,
                                      f"{os.path.basename(DIAGRAM_DIR)}/{REQUEST_PATH}", descriptions[REQUEST_PATH])
     if KAFKA in descriptions:
-        alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+        alt_problems += picture_problems(text, ARCHITECTURE_DOC,
                                          f"{os.path.basename(DIAGRAM_DIR)}/{KAFKA}", descriptions[KAFKA])
     header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
     if not header:
-        return alt_problems + ["README.md: no table that starts with | Service |"]
+        return alt_problems + [f"{ARCHITECTURE_DOC}: no table that starts with | Service |"]
     columns = [c.strip() for c in header.group(1).split("|")]
     if "Host port" not in columns:
-        return alt_problems + ["README.md: the Service table has no Host port column"]
+        return alt_problems + [f"{ARCHITECTURE_DOC}: the Service table has no Host port column"]
     index = columns.index("Host port")
     rows = table_rows(text[header.start():])
     problems = alt_problems
     for name in m["services"] + m["sites"] + m["edge"]:
-        row = rows.get(f"[{name}](docs/services.md#{name})") or rows.get(name)
+        row = rows.get(f"[{name}](services.md#{name})") or rows.get(name)
         if row is None:
-            problems.append(f"README.md: the Service table has no row {name}")
+            problems.append(f"{ARCHITECTURE_DOC}: the Service table has no row {name}")
         elif row[index] != expected_port(m["info"][name]["port"]):
-            problems.append(f"README.md: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
+            problems.append(f"{ARCHITECTURE_DOC}: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
     return problems
 
 
 MEMORY_UNITS = {"m": 1, "g": 1024}
+STACK_DOC = os.path.join("infra", "docker", "README.md")
 MEMORY_SENTENCE = re.compile(r"The (\d+) containers of the stack have memory limits that add up to ([\d,]+) MiB")
 
 
@@ -728,11 +736,11 @@ def check_memory_of_the_stack(root):
     if without:
         return [f"infra/docker/compose.yaml: {name} has no mem_limit" for name in without]
     total = sum(int(entry["mem_limit"][:-1]) * MEMORY_UNITS[entry["mem_limit"][-1]] for entry in containers.values())
-    said = MEMORY_SENTENCE.search(read(os.path.join(root, "README.md")))
+    said = MEMORY_SENTENCE.search(read(os.path.join(root, STACK_DOC)))
     if not said:
-        return ["README.md: no sentence says how many containers the stack has and what their memory limits add up to"]
+        return [f"{STACK_DOC}: no sentence says how many containers the stack has and what their memory limits add up to"]
     if (int(said.group(1)), int(said.group(2).replace(",", ""))) != (len(containers), total):
-        return [f"README.md: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
+        return [f"{STACK_DOC}: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
     return []
 
 
@@ -862,7 +870,10 @@ def check_flow_step_series(root):
 def repeatable(root):
     requests = set()
     for service in FLOW_SERVICES:
-        application = read(os.path.join(root, "backend", "services", service, "src", "application.rs"))
+        path = os.path.join(root, "backend", "services", service, "src", "application.rs")
+        if not os.path.exists(path):
+            continue
+        application = read(path)
         names = re.search(r"impl Repeatable \{(.*?)\n\}", application, re.DOTALL)
         requests |= {(service, name) for name in re.findall(r'=> "([^"]+)"', names.group(1))} if names else set()
     return requests
@@ -940,6 +951,17 @@ def check_cluster_state(root):
     return problems
 
 
+def check_decisions(root):
+    folder = os.path.join(root, DECISIONS_DIR)
+    records = sorted(name for name in os.listdir(folder) if DECISION_RECORD.match(name)) if os.path.isdir(folder) else []
+    if len(records) <= DECISIONS_AT_MOST:
+        return []
+    oldest = records[:DECISIONS_MOVED_AT_ONCE]
+    archive = f"{DECISIONS_DIR}/archive/{oldest[0][:4]}-{oldest[-1][:4]}"
+    return [f"{DECISIONS_DIR} holds {len(records)} records and may hold {DECISIONS_AT_MOST}: move the {len(oldest)} oldest, {oldest[0][:4]} to {oldest[-1][:4]}, "
+            f"to {archive}/ with git mv, give that folder a README.md with their rows of the index, and change every link to them, see {DECISIONS_DIR}/README.md"]
+
+
 def report(problems, message):
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -970,14 +992,15 @@ def main():
         if name not in known:
             problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/verify/check-docs.py")
     problems += check_services_doc(root, m)
-    problems += check_readme(root, m, descriptions)
+    problems += check_system_reference(root, m, descriptions)
     problems += check_memory_of_the_stack(root)
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)
     problems += check_error_codes(root)
     problems += check_cluster_state(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources")
+    problems += check_decisions(root)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the Service table of the system reference, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources, and {DECISIONS_DIR} holds at most {DECISIONS_AT_MOST} records")
 
 
 if __name__ == "__main__":

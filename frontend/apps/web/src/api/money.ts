@@ -1,5 +1,6 @@
-import { call, postJson } from '@jaypay/api/client'
-import { memberMoneySchema, topUpSchema } from '@jaypay/api/money'
+import { call, postJson, queryJson } from '@jaypay/api/client'
+import { memberMoneySchema, topUpHistorySchema } from '@jaypay/api/money'
+import { historyQuery } from '@jaypay/ui/timeline'
 import { z } from 'zod'
 
 const moneyChangingResultSchema = z.object({
@@ -9,8 +10,8 @@ const moneyChangingResultSchema = z.object({
   amount: z.number(),
 })
 
-export function findTopUps(membershipId: string) {
-  return call('money', `/money/top-ups/${encodeURIComponent(membershipId)}`, z.array(topUpSchema))
+export function findTopUps(membershipId: string, before: string | null) {
+  return call('money', `/money/top-ups/${encodeURIComponent(membershipId)}${historyQuery(before)}`, topUpHistorySchema)
 }
 
 export function requestTopUp(input: { requestId: string; targetMembershipId: string; amount: number }) {
@@ -22,7 +23,7 @@ export async function findBalance(membershipId: string) {
     'money',
     '/money/member-money',
     z.array(memberMoneySchema),
-    postJson({ targetMembershipIds: [membershipId] }),
+    queryJson({ targetMembershipIds: [membershipId] }),
   )
   return wallets[0]?.balance ?? 0
 }

@@ -29,15 +29,13 @@ use crate::{
     domain::{
         AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
         CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
-        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
-        StatementLine, StatementRevision, StatementRun, TransferStatus, day_named, day_text,
-        masked, revision_changes, well_formed_request_id,
+        RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges, Settlement,
+        StaffReason, StatementLine, StatementRevision, StatementRun, TransferStatus, day_named,
+        day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
-pub const LONGEST_RECHARGE_REQUEST_ID: usize =
-    LONGEST_REQUEST_ID - RECHARGE_PREFIX.len() - REFUND_SUFFIX.len();
+pub use jaypay_common::bank_ids::LONGEST_RECHARGE_REQUEST_ID;
 
 pub type Banking<B> = BankingService<PgBanking, B, MembershipService>;
 
@@ -700,15 +698,18 @@ async fn voided<B: Bank + 'static>(
 struct InquiryDetail<'a> {
     request_id: &'a str,
     outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    money_amount: Option<i64>,
     #[serde(flatten)]
     answer: BankAnswerDetail<'a>,
 }
 
 impl<'a> InquiryDetail<'a> {
-    fn of(request_id: &'a str, inquired: &'a Inquired) -> Self {
+    fn of(request_id: &'a str, inquired: &'a Inquired, money_amount: Option<i64>) -> Self {
         Self {
             request_id,
             outcome: inquired.inquiry.name(),
+            money_amount,
             answer: BankAnswerDetail::from(inquired.settlement.as_ref()),
         }
     }
@@ -732,11 +733,17 @@ async fn inquire<B: Bank + 'static>(
     };
     let inquired = outliving_its_caller({
         let request_id = request_id.clone();
-        async move { banking.inquire(&request_id).await }
+        async move {
+            let inquired = banking.inquire(&request_id).await?;
+            let amount = banking.amount_of(&request_id).await?;
+            Ok((inquired, amount))
+        }
     })
     .await;
     match inquired {
-        Ok(inquired) => Json(InquiryDetail::of(&request_id, &inquired)).into_response(),
+        Ok((inquired, amount)) => {
+            Json(InquiryDetail::of(&request_id, &inquired, amount)).into_response()
+        }
         Err(StoreFailed) => store_failed(path),
     }
 }

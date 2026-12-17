@@ -2,9 +2,13 @@ import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
-import { renderApp, signedInAs } from '../test/render'
+import { region, renderApp, signedInAs } from '../test/render'
 
-const listRoute = 'GET /api/money/money/reviews'
+function queued<T>(reviews: T[]) {
+  return { reviews, nextAfter: null, total: reviews.length }
+}
+
+const listRoute = 'GET /api/money/money/reviews?size=50'
 const askRoute = 'POST /api/money/money/reviews/r-1/ask-again'
 const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
 
@@ -20,7 +24,7 @@ const review = {
   deadlineId: null,
 }
 
-const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const settleRoute = 'POST /api/money/ledger/clearing/direct-top-ups/t-9/settle'
 
 const directTopUp = {
@@ -32,18 +36,18 @@ const directTopUp = {
 }
 
 const remittances = {
-  [directRoute]: { body: [] },
-  'GET /api/remittance/remittance/reviews': { body: [] },
-  'GET /api/payment/payment/reviews': { body: [] },
-  'GET /api/membership/memberships/pending-accounts': { body: [] },
+  [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
+  'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
+  'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
 describe('reviews', () => {
   test('lists the top-ups that need review with what the bank last said', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([review]) } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByRole('link', { name: '7' })).toHaveAttribute('href', '/members/7')
     expect(row.getByText('₩700')).toBeInTheDocument()
     expect(row.getByText('14 times')).toBeInTheDocument()
@@ -52,25 +56,25 @@ describe('reviews', () => {
 
   test('names a top-up whose charge the bank refused although the money moved', async () => {
     const refused = { ...review, state: 'CHARGE_REFUSED_BUT_MOVED', attempts: 0, lastError: 'CHARGE_REFUSED_BUT_MOVED' }
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [refused] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([refused]) } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByText('Charge refused, money moved')).toBeInTheDocument()
   })
 
   test('says when nothing needs review', async () => {
-    fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: queued([]) } })
     renderApp('/reviews')
 
     expect(await screen.findByText('Nothing needs review.')).toBeInTheDocument()
   })
 
   test('a viewer gets no action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([review]) } })
     renderApp('/reviews')
 
-    await screen.findByRole('row', { name: /r-1/ })
+    await (await region('Top-ups')).findByRole('row', { name: /r-1/ })
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Action' })).not.toBeInTheDocument()
   })
@@ -79,7 +83,7 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...remittances,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [resolveRoute]: { body: { requestId: 'r-1', outcome: 'CHARGED' } },
     })
     renderApp('/reviews')
@@ -106,7 +110,7 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...remittances,
-      [listRoute]: { body: [review] },
+      [listRoute]: { body: queued([review]) },
       [askRoute]: { body: { requestId: 'r-1', outcome: 'UNCONFIRMED' } },
     })
     renderApp('/reviews')
@@ -124,14 +128,14 @@ describe('reviews', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...remittances,
-      [listRoute]: { body: [] },
-      [directRoute]: { body: [directTopUp] },
+      [listRoute]: { body: queued([]) },
+      [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: null, total: 1 } },
       [settleRoute]: { body: { requestId: 't-9', outcome: 'RECEIVED_BY_THE_BANK', amount: 900 } },
     })
     renderApp('/reviews')
     const user = userEvent.setup()
 
-    const row = within(await screen.findByRole('row', { name: /t-9/ }))
+    const row = within(await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ }))
     expect(row.getByText('₩900')).toBeInTheDocument()
     expect(row.getByText('Late')).toBeInTheDocument()
     const settle = screen.getByRole('button', { name: 'Settle as received by the bank' })
@@ -151,22 +155,68 @@ describe('reviews', () => {
   })
 
   test('a viewer sees an open direct top-up without an action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [] }, [directRoute]: { body: [directTopUp] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: queued([]) }, [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: null, total: 1 } } })
     renderApp('/reviews')
 
-    await screen.findByRole('row', { name: /t-9/ })
+    await (await region('Direct top-ups')).findByRole('row', { name: /t-9/ })
     expect(screen.queryByRole('button', { name: 'Write off' })).not.toBeInTheDocument()
   })
 
   test('a top-up whose deadline failed is listed with that state and points at the deadline instead of the bank', async () => {
     const failed = { ...review, state: 'DEADLINE_FAILED', attempts: 10, lastError: 'The money store failed', deadlineId: 'd-2' }
-    fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: [failed] } })
+    fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: queued([failed]) } })
     renderApp('/reviews')
 
-    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    const row = within(await (await region('Top-ups')).findByRole('row', { name: /r-1/ }))
     expect(row.getByText('Deadline failed')).toBeInTheDocument()
     expect(row.getByText('The money store failed')).toBeInTheDocument()
     expect(row.getByText(/Run its deadline again under Late deadlines/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
+  })
+
+  test('pages the top-ups oldest first after the mark of the page before and back to the oldest', async () => {
+    const mark = '1764982800000000.r-1'
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...remittances,
+      [listRoute]: { body: { reviews: [review], nextAfter: mark, total: 2 } },
+      [`${listRoute}&after=${encodeURIComponent(mark)}`]: {
+        body: { reviews: [{ ...review, requestId: 'r-2' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const topUps = within(await screen.findByRole('region', { name: 'Top-ups' }))
+    expect(await topUps.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
+    expect(topUps.getByText('2 top-ups wait for review, the oldest first.')).toBeInTheDocument()
+    const pages = topUps.getByRole('navigation', { name: 'Pages of the top-ups to review' })
+    await user.click(within(pages).getByRole('button', { name: 'Next' }))
+    expect(await topUps.findByRole('row', { name: /r-2/ })).toBeInTheDocument()
+    expect(topUps.queryByRole('row', { name: /r-1/ })).not.toBeInTheDocument()
+    await user.click(within(pages).getByRole('button', { name: 'Oldest' }))
+    expect(await topUps.findByRole('row', { name: /r-1/ })).toBeInTheDocument()
+  })
+
+  test('the open direct top-ups page oldest first with a mark and say how many are open', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...remittances,
+      [listRoute]: { body: queued([]) },
+      [directRoute]: { body: { directTopUps: [directTopUp], nextAfter: 'mark-1', total: 2 } },
+      [`${directRoute}&after=mark-1`]: {
+        body: { directTopUps: [{ ...directTopUp, requestId: 't-10' }], nextAfter: null, total: 2 },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const direct = await region('Direct top-ups')
+    expect(await direct.findByText('2 open direct top-ups, the oldest first.')).toBeInTheDocument()
+    await user.click(
+      within(direct.getByRole('navigation', { name: 'Pages of the direct top-ups' })).getByRole('button', { name: 'Next' }),
+    )
+    expect(await direct.findByRole('row', { name: /t-10/ })).toBeInTheDocument()
+    expect(direct.queryByRole('row', { name: /t-9/ })).not.toBeInTheDocument()
   })
 })

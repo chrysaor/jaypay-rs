@@ -1,18 +1,15 @@
+import { evidenceReasonCodes, type EvidenceReasonCode } from '@jaypay/ui/words'
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
 import { approvalSchema } from './approval'
 
-export const reasonCodes = {
-  SYSTEM_FAULT: 'System fault',
-  CONFIRMED_WITH_THE_OTHER_SIDE: 'Confirmed with the other side',
-  CUSTOMER_REQUEST: 'Customer request',
-  OTHER: 'Other',
-}
+export const reasonCodes = evidenceReasonCodes
 
-export type ReasonCode = keyof typeof reasonCodes
+export type ReasonCode = EvidenceReasonCode
 
 const unpaidPaymentSchema = z.object({
   paymentId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   franchiseId: z.string(),
   amount: z.number(),
@@ -25,6 +22,7 @@ const unpaidPaymentSchema = z.object({
 
 const payoutSchema = z.object({
   payoutId: z.number(),
+  publicId: z.string().nullish(),
   requestId: z.string(),
   paymentId: z.number(),
   attempt: z.number(),
@@ -91,6 +89,7 @@ const reconcileScheduleChangeSchema = z.object({
 })
 
 const payoutStopSchema = z.object({
+  stopId: z.number().nullable(),
   stopped: z.boolean(),
   stoppedAt: z.string().nullable(),
   reason: z.string().nullable(),
@@ -150,12 +149,28 @@ function bodyOf({ reasonCode, reason, reference }: Evidence) {
   return reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
 }
 
-export function findUnpaidPayments() {
-  return call('payment', '/settlement/unpaid-payments', z.array(unpaidPaymentSchema))
+const unpaidQueueSchema = z.object({
+  payments: z.array(unpaidPaymentSchema),
+  nextAfter: z.string().nullable(),
+  total: z.number(),
+  byReason: z.array(z.object({ reason: z.string(), payments: z.number() })),
+})
+
+export function findUnpaidPayments(reason: string, after: string | null) {
+  const query = new URLSearchParams({ size: '50' })
+  if (reason) query.set('reason', reason)
+  if (after !== null) query.set('after', after)
+  return call('payment', `/settlement/unpaid-payments?${query.toString()}`, unpaidQueueSchema)
 }
 
-export function findPayouts(status: PayoutStatus) {
-  return call('payment', `/settlement/payouts?status=${status}`, z.array(payoutSchema))
+const payoutPageSchema = z.union([
+  z.object({ payouts: z.array(payoutSchema), nextBefore: z.number().nullable() }),
+  z.array(payoutSchema).transform((payouts) => ({ payouts, nextBefore: null })),
+])
+
+export function findPayouts(status: PayoutStatus, before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
+  return call('payment', `/settlement/payouts?status=${status}&size=50${page}`, payoutPageSchema)
 }
 
 export function actOnPayout({ payoutId, action, ...evidence }: PayoutAct) {
@@ -193,8 +208,14 @@ export function findReconcileSchedule() {
   return call('payment', reconcileSchedulePath, reconcileScheduleSchema)
 }
 
-export function findReconcileScheduleChanges() {
-  return call('payment', `${reconcileSchedulePath}/changes`, z.array(reconcileScheduleChangeSchema))
+const reconcileScheduleChangesSchema = z.object({
+  changes: z.array(reconcileScheduleChangeSchema),
+  nextBefore: z.string().nullable(),
+})
+
+export function findReconcileScheduleChanges(before: string | null) {
+  const page = before === null ? '' : `&before=${encodeURIComponent(before)}`
+  return call('payment', `${reconcileSchedulePath}/changes?size=50${page}`, reconcileScheduleChangesSchema)
 }
 
 export function changeReconcileSchedule({ everySeconds, ...evidence }: ReconcileScheduleRequest) {
@@ -206,8 +227,11 @@ export function findPayoutStop() {
   return call('payment', '/settlement/payout-stop', payoutStopSchema)
 }
 
-export function findMerchantPayoutStops() {
-  return call('payment', '/settlement/payout-stop/merchants', z.array(payoutStopSchema))
+const merchantPayoutStopsSchema = z.object({ stops: z.array(payoutStopSchema), nextBefore: z.number().nullable() })
+
+export function findMerchantPayoutStops(before: number | null) {
+  const page = before === null ? '' : `&before=${String(before)}`
+  return call('payment', `/settlement/payout-stop/merchants?size=50${page}`, merchantPayoutStopsSchema)
 }
 
 export type StopPayouts = Evidence & { merchantId?: string }

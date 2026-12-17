@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
@@ -610,6 +611,7 @@ pub fn unpaid_by_reason(unpaid: &[UnpaidPayment], now: OffsetDateTime) -> Vec<Un
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payout {
     pub id: i64,
+    pub public_id: Option<PayoutPublicId>,
     pub attempt: PayoutAttempt,
     pub merchant: MembershipId,
     pub amount: i64,
@@ -699,6 +701,7 @@ pub struct ReceivedFilter {
     pub period: Period,
     pub status: Option<PaymentStatus>,
     pub order_id: Option<OrderId>,
+    pub public_id: Option<PaymentPublicId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -796,6 +799,7 @@ pub struct Statistics {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MerchantPayout {
     pub id: i64,
+    pub public_id: Option<PayoutPublicId>,
     pub request_id: String,
     pub amount: i64,
     pub account: BankAccount,
@@ -803,7 +807,14 @@ pub struct MerchantPayout {
     pub refusal_code: Option<String>,
     pub requested_at: OffsetDateTime,
     pub answered_at: Option<OffsetDateTime>,
-    pub payments: Vec<(i64, i32)>,
+    pub payments: Vec<CoveredPayment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoveredPayment {
+    pub id: i64,
+    pub public_id: Option<PaymentPublicId>,
+    pub attempt: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -863,9 +874,13 @@ pub struct PaidTwice {
 
 pub const DEBIT_NOT_CONFIRMED: &str = "The debit of the payer is not confirmed";
 
+pub const CLOSE_NOT_FINISHED: &str =
+    "A staff member started to close the payment and the close did not finish";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     pub id: i64,
+    pub public_id: Option<PaymentPublicId>,
     pub request: NewPayment,
     pub fee_rate: FeeRate,
     pub charge: Charge,
@@ -875,6 +890,24 @@ pub struct Payment {
     pub refunded: Refunded,
     pub payout: Option<StartedPayout>,
     pub order_id: Option<OrderId>,
+    pub sweep_attempts: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation {
+    Confirming,
+    Retrying,
+    InReview,
+}
+
+impl Confirmation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirming => "CONFIRMING",
+            Self::Retrying => "RETRYING",
+            Self::InReview => "IN_REVIEW",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -904,6 +937,14 @@ pub struct Refunded {
 }
 
 impl Payment {
+    pub fn confirmation(&self, review_after_attempts: i32) -> Option<Confirmation> {
+        (self.status == PaymentStatus::Requested).then_some(match self.sweep_attempts {
+            0 => Confirmation::Confirming,
+            attempts if attempts < review_after_attempts => Confirmation::Retrying,
+            _ => Confirmation::InReview,
+        })
+    }
+
     pub fn refundable(&self) -> i64 {
         self.request.price.amount() - self.refunded.amount
     }
@@ -1395,7 +1436,9 @@ impl AskedRefund {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refund {
     pub id: i64,
+    pub public_id: Option<RefundPublicId>,
     pub payment_id: i64,
+    pub payment_public_id: Option<PaymentPublicId>,
     pub merchant: MembershipId,
     pub payer: MembershipId,
     pub idempotency_key: String,
@@ -1992,6 +2035,7 @@ pub struct StoppedBy {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutStop {
+    pub id: i64,
     pub reason: String,
     pub stopped_at: OffsetDateTime,
     pub lift: Option<Lift>,
@@ -2021,17 +2065,28 @@ pub struct Reconciliation {
     pub difference: i64,
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
+    pub gating_found: bool,
 }
 
 impl Reconciliation {
     pub fn balanced(&self) -> bool {
-        self.difference == 0 && self.unbalanced_entries == 0 && self.mismatched_wallet_count == 0
+        self.difference == 0
+            && self.unbalanced_entries == 0
+            && self.mismatched_wallet_count == 0
+            && !self.gating_found
     }
 
     pub fn problem(&self) -> String {
         format!(
-            "the ledger does not reconcile: difference {}, unbalancedEntries {}, mismatchedWalletCount {}",
-            self.difference, self.unbalanced_entries, self.mismatched_wallet_count
+            "the ledger does not reconcile: difference {}, unbalancedEntries {}, mismatchedWalletCount {}{}",
+            self.difference,
+            self.unbalanced_entries,
+            self.mismatched_wallet_count,
+            if self.gating_found {
+                ", result MISMATCH"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -2375,6 +2430,7 @@ impl ReconcileSchedule {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleChange {
+    pub change_id: i64,
     pub every_before: i64,
     pub every_after: i64,
     pub reason_code: String,
@@ -2736,6 +2792,7 @@ mod tests {
     fn taken(session: &CheckoutSession, status: PaymentStatus) -> Payment {
         Payment {
             id: 1,
+            public_id: None,
             request: session.payment_by(MembershipId::parse("7").unwrap()),
             fee_rate: FeeRate::new(300).unwrap(),
             charge: Charge {
@@ -2748,6 +2805,7 @@ mod tests {
             refunded: Refunded::default(),
             payout: None,
             order_id: Some(session.order.order_id.clone()),
+            sweep_attempts: 0,
         }
     }
 
@@ -2971,8 +3029,18 @@ mod tests {
                 difference,
                 unbalanced_entries,
                 mismatched_wallet_count,
+                gating_found: false,
             };
         assert!(reconciliation(0, 0, 0).balanced());
+        let found = Reconciliation {
+            gating_found: true,
+            ..reconciliation(0, 0, 0)
+        };
+        assert!(!found.balanced());
+        assert_eq!(
+            found.problem(),
+            "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 0, result MISMATCH"
+        );
         for off in [
             reconciliation(-500, 0, 0),
             reconciliation(0, 1, 0),
@@ -3263,9 +3331,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_requested_payment_is_confirming_then_retrying_then_in_review_and_a_concluded_one_has_no_confirmation()
+     {
+        let requested = |sweep_attempts| Payment {
+            status: PaymentStatus::Requested,
+            sweep_attempts,
+            ..paid_for(3000, 90, Refunded::default())
+        };
+        assert_eq!(
+            [0, 1, 4, 5, 6].map(|attempts| requested(attempts).confirmation(5)),
+            [
+                Some(Confirmation::Confirming),
+                Some(Confirmation::Retrying),
+                Some(Confirmation::Retrying),
+                Some(Confirmation::InReview),
+                Some(Confirmation::InReview),
+            ]
+        );
+        for status in [
+            PaymentStatus::Paid,
+            PaymentStatus::Failed,
+            PaymentStatus::Settled,
+        ] {
+            let concluded = Payment {
+                status,
+                sweep_attempts: 5,
+                ..paid_for(3000, 90, Refunded::default())
+            };
+            assert_eq!(concluded.confirmation(5), None);
+        }
+    }
+
     fn paid_for(price: i64, fee: i64, refunded: Refunded) -> Payment {
         Payment {
             id: 1,
+            public_id: None,
             request: NewPayment {
                 request_id: RequestId::parse("r").unwrap(),
                 payer: MembershipId::parse("7").unwrap(),
@@ -3283,6 +3384,7 @@ mod tests {
             refunded,
             payout: None,
             order_id: None,
+            sweep_attempts: 0,
         }
     }
 

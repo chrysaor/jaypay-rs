@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{Arc, Mutex},
 };
@@ -7,10 +8,59 @@ use jaypay_common::metrics::Metrics;
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
-    metrics::{MetricType, gauge::ConstGauge},
+    metrics::{MetricType, counter::ConstCounter, gauge::ConstGauge},
 };
 
-use crate::domain::{PayoutsToHandle, ReconciliationGauges, UnpaidOfReason};
+use crate::{
+    application::SettlementRun,
+    domain::{PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
+};
+
+pub const SETTLEMENT_RUNS: &str = "jaypay_settlement_runs";
+pub const SETTLEMENT_RUNS_HELP: &str = "Settlement runs since the start, by how each ended: PAID_OUT it reached every payable payment, ACCOUNTS_UNANSWERED it did but banking-service did not answer about the account of a merchant whose payments wait, or the lookups it did not get an answer to took their time and it did not ask, NOTHING_TO_PAY, PAYOUTS_STOPPED a payout stop is in force, LEDGER_NOT_RECONCILED it stopped the payouts, LEDGER_UNREAD and MERCHANT_LEDGERS_UNREAD money-service did not answer the reconciliation or the ledger of each merchant so it paid nothing, STORE_FAILED the payment store failed and the run ended there";
+
+#[derive(Clone, Debug, Default)]
+pub struct SettlementRuns(Arc<Mutex<BTreeMap<SettlementRun, u64>>>);
+
+impl SettlementRuns {
+    pub fn new(metrics: &Metrics) -> Self {
+        let runs = Self::default();
+        metrics.collect(runs.clone());
+        runs
+    }
+
+    pub fn count(&self, run: SettlementRun) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(run)
+            .or_default() += 1;
+    }
+}
+
+impl Collector for SettlementRuns {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let runs = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let mut family = encoder.encode_descriptor(
+            SETTLEMENT_RUNS,
+            SETTLEMENT_RUNS_HELP,
+            None,
+            MetricType::Counter,
+        )?;
+        for (run, count) in runs.iter() {
+            ConstCounter::new(*count)
+                .encode(family.encode_family(&[("outcome", run.as_str())])?)?;
+        }
+        Ok(())
+    }
+}
 
 pub const UNPAID_PAYMENTS: &str = "jaypay_settlement_unpaid_payments";
 pub const UNPAID_PAYMENTS_HELP: &str =
@@ -178,6 +228,53 @@ impl Collector for MerchantReconciliationGauges {
                 None,
                 MetricType::Gauge,
             )?)?;
+        }
+        Ok(())
+    }
+}
+
+pub const PUBLIC_IDS_MISSING: &str = "jaypay_payment_public_ids_missing";
+pub const PUBLIC_IDS_MISSING_HELP: &str = "Rows without a public id, by table, counted each time the fill reaches the key that was last when its pass started";
+
+#[derive(Clone, Debug, Default)]
+pub struct PublicIdGauges(Arc<Mutex<Vec<(&'static str, i64)>>>);
+
+impl PublicIdGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    pub fn report(&self, table: &'static str, missing: i64) {
+        let mut counted = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match counted.iter_mut().find(|(of, _)| *of == table) {
+            Some((_, rows)) => *rows = missing,
+            None => counted.push((table, missing)),
+        }
+    }
+}
+
+impl Collector for PublicIdGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let counted = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if counted.is_empty() {
+            return Ok(());
+        }
+        let mut missing = encoder.encode_descriptor(
+            PUBLIC_IDS_MISSING,
+            PUBLIC_IDS_MISSING_HELP,
+            None,
+            MetricType::Gauge,
+        )?;
+        for (table, rows) in counted.iter() {
+            ConstGauge::new(*rows).encode(missing.encode_family(&[("table", *table)])?)?;
         }
         Ok(())
     }

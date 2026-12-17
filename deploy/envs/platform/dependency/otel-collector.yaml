@@ -1,4 +1,4 @@
-image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
 user: 10001
 group: 10001
 secretEnv:
@@ -12,7 +12,7 @@ resources:
 waitFor:
   - host: clickhouse
     port: 9000
-    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
     resources:
       requests:
         cpu: 10m

@@ -292,6 +292,86 @@ async fn lists_the_newest_flows_first_and_filters_them_by_status() {
 }
 
 #[tokio::test]
+async fn pages_the_flows_a_search_finds_newest_first_before_a_mark_that_tells_flows_of_the_same_start()
+ {
+    let flows = EventFlow::start().await;
+    let search = flow_id();
+    let ids = ["a", "b", "c"].map(|suffix| format!("{search}-{suffix}"));
+    for (id, millis) in [(&ids[0], 300_000), (&ids[1], 300_000), (&ids[2], 100_000)] {
+        flows
+            .send(&recharge(
+                id,
+                "RECHARGE_REQUESTED",
+                "money-service",
+                "SUCCEEDED",
+                None,
+                millis,
+            ))
+            .await;
+    }
+    let mut member = serde_json::from_str::<serde_json::Value>(&recharge(
+        &flow_id(),
+        "RECHARGE_REQUESTED",
+        "money-service",
+        "SUCCEEDED",
+        None,
+        200_000,
+    ))
+    .unwrap();
+    let member_id = format!("{}", 900_000_000 + (rand_suffix(&search) % 99_999_999));
+    member["membershipId"] = serde_json::Value::String(member_id.clone());
+    flows.send(&member.to_string()).await;
+
+    let (code, first) = flows.get(&format!("/flows?size=2&q={search}")).await;
+    assert_eq!(code, StatusCode::OK, "{first}");
+    let page_ids = |body: &serde_json::Value| {
+        body["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flow| flow["flowId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        page_ids(&first),
+        [ids[0].clone(), ids[1].clone()],
+        "{first}"
+    );
+    let mark = first["nextBefore"].as_str().unwrap().to_owned();
+    let (_, second) = flows
+        .get(&format!("/flows?size=2&q={search}&before={mark}"))
+        .await;
+    assert_eq!(page_ids(&second), [ids[2].clone()], "{second}");
+    assert_eq!(second["nextBefore"], serde_json::Value::Null, "{second}");
+    let upper = search.to_uppercase();
+    let (_, shouted) = flows.get(&format!("/flows?size=50&q={upper}")).await;
+    assert_eq!(page_ids(&shouted), ids, "{shouted}");
+    let (_, by_member) = flows.get(&format!("/flows?size=50&q={member_id}")).await;
+    assert_eq!(page_ids(&by_member).len(), 1, "{by_member}");
+    let (_, whole) = flows.get("/flows").await;
+    assert!(whole.is_array(), "{whole}");
+    let (_, searched) = flows.get(&format!("/flows?q={search}")).await;
+    let searched_ids: Vec<&str> = searched
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flow| flow["flowId"].as_str().unwrap())
+        .collect();
+    assert_eq!(searched_ids, ids, "{searched}");
+    for refused in ["?size=0", "?before=x", "?size=2&size=3", "?after=1"] {
+        let (code, body) = flows.get(&format!("/flows{refused}")).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
+        assert_eq!(body["error"], "INVALID_PAGE", "{refused} {body}");
+    }
+}
+
+fn rand_suffix(text: &str) -> u64 {
+    text.bytes().fold(0_u64, |sum, byte| {
+        sum.wrapping_mul(31).wrapping_add(u64::from(byte))
+    })
+}
+
+#[tokio::test]
 async fn answers_not_found_for_a_flow_it_never_saw() {
     let flows = EventFlow::start().await;
 

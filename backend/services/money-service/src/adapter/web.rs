@@ -1,8 +1,5 @@
 use jaypay_common::instant::text;
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{sync::Arc, time::SystemTime};
 use time::OffsetDateTime;
 
 use axum::{
@@ -17,12 +14,12 @@ use jaypay_common::{
     approval::{Needed, Why},
     approval_book::{
         ALONE_ROUTE, APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, NewApproval,
-        Opened, gate, waiting_answer,
+        Opened, gate, open_in, waiting_answer,
     },
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::Page,
+    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
@@ -40,21 +37,26 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
-        persistence::PgMoney,
+        persistence::{PgMoney, retired_until_the_commit},
+        reconciliation::PgReconciliations,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, Held,
-        LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
+        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
+        DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
+        MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
+        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
+        RequestIdUsed, Retirement, RetirementAsked, RetirementFailed, RetirementState,
+        ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
+        WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
-        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch,
-        LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, Reason,
-        ReasonCode, Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp,
-        Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
+        KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, LegacyNotices,
+        MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee,
+        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
+        SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_digest,
+        well_formed_number, well_formed_request_id,
     },
 };
 
@@ -65,6 +67,10 @@ pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 type Service = State<Arc<Money>>;
 
 pub type Balances = BankBalances<PgBalances, BankingService>;
+
+pub type Reconciliations = LedgerReconciliations<PgReconciliations>;
+
+type ReconciliationService = State<Arc<Reconciliations>>;
 
 type BalanceService = State<Arc<Balances>>;
 
@@ -82,8 +88,17 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
+        .route(OLD_TOP_UPS_ROUTE, get(old_top_ups))
+        .route(
+            RETIREMENT_ROUTE,
+            get(top_up_retirement).post(retire_top_ups),
+        )
+        .route(RETIREMENT_NOTICES_ROUTE, get(legacy_notices))
         .route("/money/reviews", get(reviews))
         .route("/money/late-work", get(late_work))
+        .route("/money/late-work/deadlines", get(late_deadlines))
+        .route("/money/late-work/messages", get(late_messages))
+        .route("/money/late-work/set-aside", get(set_aside_messages))
         .route(
             "/money/late-work/deadlines/{deadlineId}/run-again",
             post(run_deadline_again),
@@ -100,13 +115,15 @@ pub fn routes(money: Arc<Money>) -> Router {
             "/money/late-work/set-aside/{messageId}/send-again",
             post(send_message_again),
         )
+        .route("/money/reviews/{requestId}", get(review_evidence))
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
-        .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
+        .route(REQUEST_IDS_ROUTE, get(request_id_used))
+        .route(LEGACY_TOP_UPS_ROUTE, get(legacy_top_ups))
         .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
@@ -254,6 +271,10 @@ impl From<ChangeFailed> for Refused {
                 "REQUEST_ID_REUSED",
                 "This requestId was already used for a different change.",
             )),
+            ChangeFailed::TopUpsMoved => Self::Conflict(Rejection::new(
+                "TOP_UPS_MOVED",
+                "wallet-service starts the top-ups now. money-service only finishes the ones it started, and nothing changed.",
+            )),
             ChangeFailed::NotRefundable(why) => Self::Answered(Box::new(
                 (
                     StatusCode::CONFLICT,
@@ -296,6 +317,52 @@ impl From<VoidFailed> for Refused {
     }
 }
 
+fn refused_by_the_evidence(refusal: jaypay_top_up_review::Refusal) -> Rejection {
+    use jaypay_top_up_review::Refusal as R;
+    match refusal {
+        R::NotOwnedHere => Rejection::new(
+            "TOP_UP_OWNED_ELSEWHERE",
+            "Another service opened this top-up and settles it, so nothing changed here.",
+        ),
+        R::NotInReview => Rejection::new(
+            "NOT_IN_REVIEW",
+            "No top-up with this requestId waits for review, so nothing changed.",
+        ),
+        R::AnotherActionPending => Rejection::new(
+            "REVIEW_ACTION_NOT_FINISHED",
+            "Another action on this top-up has not finished, so nothing changed.",
+        ),
+        R::ApprovalMissing => Rejection::new(
+            "APPROVAL_MISSING",
+            "This action needs an approval it does not have, so nothing changed.",
+        ),
+        R::EvidenceConflicts => Rejection::new(
+            "REFUND_EVIDENCE_CONFLICTS",
+            "The bank said both that the refund finished and that it was refused, so nothing changed and no action settles this top-up.",
+        ),
+        R::RefundedByTheBank => Rejection::new(
+            "REFUNDED_BY_THE_BANK",
+            "The bank refunded this top-up, so it cannot be settled as charged and nothing changed.",
+        ),
+        R::RefundNotSettled => Rejection::new(
+            "REFUND_NOT_SETTLED",
+            "The bank has not said for good what became of the refund, so nothing changed. Ask the bank again.",
+        ),
+        R::ChargeNotConfirmed => Rejection::new(
+            "CHARGE_NOT_CONFIRMED",
+            "The bank did not confirm that the charge moved the money, so nothing changed.",
+        ),
+        R::ChargeOfAnotherAmount => Rejection::new(
+            "CHARGE_OF_ANOTHER_AMOUNT",
+            "The bank moved another amount than this top-up asks for, so nothing changed.",
+        ),
+        R::NotHeldOnTheLedger => Rejection::new(
+            "NOT_HELD_ON_THE_LEDGER",
+            "The ledger does not hold the amount of this top-up, so nothing changed.",
+        ),
+    }
+}
+
 impl From<ReviewFailed> for Refused {
     fn from(failed: ReviewFailed) -> Self {
         match failed {
@@ -303,10 +370,19 @@ impl From<ReviewFailed> for Refused {
                 "NOT_IN_REVIEW",
                 "No top-up with this requestId waits for review, so nothing changed.",
             )),
+            ReviewFailed::Refused(refusal) => Self::Conflict(refused_by_the_evidence(refusal)),
             ReviewFailed::NotPosted(defect) => Self::Defect(defect),
+            ReviewFailed::TopUpsRetired => Self::Conflict(top_ups_retired()),
             ReviewFailed::StoreFailed => Self::Failed,
         }
     }
+}
+
+fn top_ups_retired() -> Rejection {
+    Rejection::new(
+        approvals::TOP_UPS_RETIRED,
+        "The old top-ups of money-service were retired, so no action of staff starts their work again. Nothing changed.",
+    )
 }
 
 impl From<LateWorkFailed> for Refused {
@@ -344,6 +420,7 @@ impl From<LateWorkFailed> for Refused {
                 "TOP_UP_HAS_NO_DEADLINE",
                 "The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed.",
             ),
+            LateWorkFailed::TopUpsRetired => return Self::Conflict(top_ups_retired()),
             LateWorkFailed::StoreFailed => return Self::Failed,
         };
         Self::Conflict(Rejection::new(error, message))
@@ -832,22 +909,401 @@ impl From<TopUp> for TopUpDetail {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpHistory {
+    top_ups: Vec<TopUpDetail>,
+    next_before: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TopUpsAnswer {
+    Whole(Vec<TopUpDetail>),
+    Paged(TopUpHistory),
+}
+
 async fn top_ups(
     State(money): Service,
     uri: Uri,
     headers: HeaderMap,
     Path(membership_id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
         may_act_for(&headers, Some(&membership_id))?;
         let membership_id = member_number(Some(membership_id), "membershipId")?;
-        let top_ups = money.top_ups(&membership_id).await?;
-        Ok(top_ups
-            .into_iter()
-            .map(TopUpDetail::from)
-            .collect::<Vec<_>>())
+        if sends_no_page(&pairs) {
+            let top_ups = money.top_ups(&membership_id).await?;
+            return Ok(TopUpsAnswer::Whole(
+                top_ups.into_iter().map(TopUpDetail::from).collect(),
+            ));
+        }
+        let page = HistoryPage::<String>::asked(&pairs).map_err(Refused::Answered)?;
+        let before = page.before.clone().map(|mark| (mark.since, mark.id));
+        let found = money
+            .top_up_page(&membership_id, before, page.one_more())
+            .await?;
+        let listed = page.cut(found, |top_up: &TopUp| Mark {
+            since: OffsetDateTime::from(top_up.requested_at),
+            id: top_up.request_id.clone(),
+        });
+        Ok(TopUpsAnswer::Paged(TopUpHistory {
+            top_ups: listed.items.into_iter().map(TopUpDetail::from).collect(),
+            next_before: listed.next_before,
+        }))
     };
     answered(uri.path(), answer.await)
+}
+
+pub const OLD_TOP_UPS_ROUTE: &str = "/money/old-top-ups";
+pub const OLD_TOP_UPS_PAGE: i64 = 500;
+pub const LARGEST_OLD_TOP_UPS_PAGE: i64 = 1000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldTopUpDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    requested_at: String,
+    running: bool,
+    in_review: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldTopUpsPage {
+    top_ups: Vec<OldTopUpDetail>,
+    next: Option<String>,
+    starts_top_ups: bool,
+    request_id_taken: bool,
+    drain: Option<Drain>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Drain {
+    version: u32,
+    running: i64,
+    in_review: i64,
+    unsettled: i64,
+    held: i64,
+    refunds: i64,
+    messages: i64,
+    deadlines: i64,
+    approvals: i64,
+    set_aside: i64,
+    notices: i64,
+    unknown: i64,
+    starts_top_ups: bool,
+    drained: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retirement_id: Option<String>,
+}
+
+impl From<TopUpDrain> for Drain {
+    fn from(left: TopUpDrain) -> Self {
+        Self {
+            version: DRAIN_VERSION,
+            running: left.running,
+            in_review: left.in_review,
+            unsettled: left.unsettled,
+            held: left.held,
+            refunds: left.refunds,
+            messages: left.messages,
+            deadlines: left.deadlines,
+            approvals: left.approvals,
+            set_aside: left.set_aside,
+            notices: left.notices,
+            unknown: left.unknown,
+            starts_top_ups: left.starts_top_ups,
+            drained: left.drained(),
+            retirement_id: None,
+        }
+    }
+}
+
+fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
+    let (mut after, mut only, mut size, mut member) = (None, None, None, None);
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "after" => &mut after,
+            "requestId" => &mut only,
+            "membershipId" => &mut member,
+            "size" => &mut size,
+            _ => continue,
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    let size = match size {
+        None => OLD_TOP_UPS_PAGE,
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
+    };
+    let named = |id: &str| well_formed_request_id(id).then(|| id.to_owned());
+    let after = match after {
+        Some(after) => Some(named(after)?),
+        None => None,
+    };
+    let asked = match (only, member) {
+        (Some(_), Some(_)) => return None,
+        (Some(_), None) if after.is_some() => return None,
+        (Some(only), None) => OldTopUpsAsked::Only(named(only)?),
+        (None, Some(member)) => OldTopUpsAsked::OfMember {
+            member: member
+                .parse()
+                .ok()
+                .filter(|_| member.bytes().all(|byte| byte.is_ascii_digit()))?,
+            after,
+        },
+        (None, None) => OldTopUpsAsked::After(after),
+    };
+    Some((asked, size))
+}
+
+async fn old_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /money/old-top-ups")?;
+        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(|| {
+            Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)))
+        })?;
+        let request_id_taken = match &asked {
+            OldTopUpsAsked::Only(request_id) => money.request_id_taken(request_id, caller).await?,
+            _ => false,
+        };
+        let mut found = money.old_top_ups(&asked, size + 1).await?;
+        let more = found.len() > usize::try_from(size).unwrap_or(usize::MAX);
+        found.truncate(usize::try_from(size).unwrap_or(usize::MAX));
+        let next = more
+            .then(|| found.last().map(|last| last.request_id.clone()))
+            .flatten();
+        let ends_a_walk_of_every_top_up = match &asked {
+            OldTopUpsAsked::After(after) => after.is_none() || next.is_none(),
+            OldTopUpsAsked::Only(_) | OldTopUpsAsked::OfMember { .. } => false,
+        };
+        let retirement = if ends_a_walk_of_every_top_up {
+            Some(money.retirement().await?)
+        } else {
+            None
+        };
+        let starts_top_ups = match &retirement {
+            Some(retirement) => retirement.drain.starts_top_ups,
+            None => money.starts_top_ups().await?,
+        };
+        let drain = retirement.map(|retirement| Drain {
+            retirement_id: retirement
+                .record
+                .map(|record| record.retirement_id.to_string()),
+            ..Drain::from(retirement.drain)
+        });
+        Ok(OldTopUpsPage {
+            top_ups: found
+                .into_iter()
+                .map(|top_up| OldTopUpDetail {
+                    request_id: top_up.request_id,
+                    membership_id: top_up.membership_id,
+                    amount: top_up.amount,
+                    status: top_up.status.name(),
+                    requested_at: instant(top_up.requested_at),
+                    running: top_up.running,
+                    in_review: top_up.in_review,
+                })
+                .collect(),
+            next,
+            starts_top_ups,
+            request_id_taken,
+            drain,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub const REQUEST_IDS_ROUTE: &str = "/ledger/request-ids/{requestId}";
+pub const LEGACY_TOP_UPS_ROUTE: &str = "/ledger/legacy-top-ups";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandUsed {
+    scope: String,
+    operation: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestIdDetail {
+    request_id: String,
+    #[serde(rename = "use")]
+    used_as: &'static str,
+    registered_in: Option<&'static str>,
+    opened_by: Option<String>,
+    operation: Option<String>,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    status: Option<String>,
+    change_type: Option<String>,
+    requested_at: Option<String>,
+    in_review: bool,
+    running: bool,
+    commands: Vec<CommandUsed>,
+    problems: Vec<&'static str>,
+}
+
+impl From<RequestIdUsed> for RequestIdDetail {
+    fn from(used: RequestIdUsed) -> Self {
+        let (in_review, running) = (used.in_review(), used.running());
+        let registered_in = match used.used_as {
+            RequestIdUse::LegacyTopUp(record) => Some(record.name()),
+            _ => None,
+        };
+        let records = used.records;
+        let change_type = records
+            .change
+            .as_ref()
+            .map(|change| change.change_type.clone());
+        let shown = match used.used_as {
+            RequestIdUse::None | RequestIdUse::OtherChange => None,
+            _ => records.change,
+        };
+        Self {
+            request_id: records.request_id,
+            used_as: used.used_as.name(),
+            registered_in,
+            opened_by: records.opened_by,
+            operation: used.operation,
+            membership_id: shown.as_ref().map(|change| change.membership_id.clone()),
+            amount: shown.as_ref().map(|change| change.amount),
+            status: shown.as_ref().map(|change| change.status.clone()),
+            change_type,
+            requested_at: shown.as_ref().map(|change| instant(change.requested_at)),
+            in_review,
+            running,
+            commands: records
+                .commands
+                .into_iter()
+                .map(|command| CommandUsed {
+                    scope: command.scope,
+                    operation: command.operation,
+                })
+                .collect(),
+            problems: used.problems.iter().map(|problem| problem.name()).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTopUpsPage {
+    top_ups: Vec<RequestIdDetail>,
+    next: Option<String>,
+}
+
+async fn request_id_used(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/request-ids/{requestId}")?;
+        let request_id = self::request_id(Some(request_id))?;
+        Ok(RequestIdDetail::from(
+            money.request_id_used(&request_id).await?,
+        ))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn legacy_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/legacy-top-ups")?;
+        let Some((after, size)) = legacy_top_ups_asked(&pairs) else {
+            return Err(Refused::Answered(Box::new(
+                INVALID_PAGE.answer(StatusCode::BAD_REQUEST),
+            )));
+        };
+        let found = money
+            .legacy_top_ups(
+                after.as_deref(),
+                usize::try_from(size).unwrap_or(usize::MAX),
+            )
+            .await?;
+        Ok(LegacyTopUpsPage {
+            top_ups: found
+                .top_ups
+                .into_iter()
+                .map(RequestIdDetail::from)
+                .collect(),
+            next: found.next.as_deref().map(cursor_of),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn legacy_top_ups_asked(pairs: &[(String, String)]) -> Option<(Option<String>, i64)> {
+    let (mut after, mut size) = (None, None);
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "after" => &mut after,
+            "size" => &mut size,
+            "requestId" | "membershipId" => return None,
+            _ => continue,
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    let size = match size {
+        None => OLD_TOP_UPS_PAGE,
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
+    };
+    let after = match after {
+        Some(after) => Some(id_of_cursor(after)?),
+        None => None,
+    };
+    Some((after, size))
+}
+
+fn cursor_of(request_id: &str) -> String {
+    request_id
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn id_of_cursor(cursor: &str) -> Option<String> {
+    let digits = cursor.as_bytes();
+    if digits.is_empty()
+        || !digits.len().is_multiple_of(2)
+        || !digits
+            .iter()
+            .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return None;
+    }
+    let bytes = digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
 #[derive(Serialize)]
@@ -884,14 +1340,53 @@ impl From<Review> for ReviewDetail {
     }
 }
 
-async fn reviews(State(money): Service, uri: Uri) -> Response {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewQueue {
+    reviews: Vec<ReviewDetail>,
+    next_after: Option<String>,
+    total: i64,
+}
+
+fn review_mark(review: &Review) -> Mark<String> {
+    Mark {
+        since: OffsetDateTime::from(review.review_needed_at),
+        id: review
+            .deadline_id
+            .clone()
+            .unwrap_or_else(|| review.request_id.clone()),
+    }
+}
+
+async fn reviews(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if sends_no_page(&pairs) {
+        let answer = async {
+            Ok(money
+                .reviews()
+                .await?
+                .into_iter()
+                .map(ReviewDetail::from)
+                .collect::<Vec<_>>())
+        };
+        return answered(uri.path(), answer.await);
+    }
+    let page: QueuePage<String> = match QueuePage::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.clone().map(|mark| (mark.since, mark.id));
     let answer = async {
-        Ok(money
-            .reviews()
-            .await?
-            .into_iter()
-            .map(ReviewDetail::from)
-            .collect::<Vec<_>>())
+        let (found, total) = money.review_page(after, page.one_more()).await?;
+        let queued = page.cut(found, review_mark);
+        Ok(ReviewQueue {
+            reviews: queued.items.into_iter().map(ReviewDetail::from).collect(),
+            next_after: queued.next_after,
+            total,
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -941,7 +1436,7 @@ impl From<SetAsideMessage> for SetAsideDetail {
             membership_id: message.membership_id,
             attempts: message.attempts,
             last_error: message.last_error,
-            set_aside_at: ago(message.set_aside),
+            set_aside_at: text(message.since),
             age_seconds: message.set_aside.as_secs(),
         }
     }
@@ -955,11 +1450,6 @@ struct LateWorkDetail {
     set_aside: Vec<SetAsideDetail>,
 }
 
-fn ago(age: Duration) -> String {
-    let now = SystemTime::now();
-    instant(now.checked_sub(age).unwrap_or(now))
-}
-
 impl From<LateDeadline> for LateDeadlineDetail {
     fn from(deadline: LateDeadline) -> Self {
         Self {
@@ -968,7 +1458,7 @@ impl From<LateDeadline> for LateDeadlineDetail {
             kind: deadline.kind,
             attempts: deadline.attempts,
             last_error: deadline.last_error,
-            due_at: ago(deadline.late),
+            due_at: text(deadline.since),
             age_seconds: deadline.late.as_secs(),
             failed: deadline.failed,
         }
@@ -983,7 +1473,7 @@ impl From<LateMessage> for LateMessageDetail {
             kind: message.kind,
             attempts: message.attempts,
             last_error: message.last_error,
-            published_at: ago(message.waited),
+            published_at: text(message.since),
             age_seconds: message.waited.as_secs(),
         }
     }
@@ -1002,6 +1492,83 @@ impl From<LateWork> for LateWorkDetail {
 async fn late_work(State(money): Service, uri: Uri) -> Response {
     let answer = async { Ok(LateWorkDetail::from(money.late_work().await?)) };
     answered(uri.path(), answer.await)
+}
+
+fn late_mark(since: OffsetDateTime, id: &str) -> Mark<Uuid> {
+    Mark {
+        since,
+        id: Uuid::parse_str(id).unwrap_or_default(),
+    }
+}
+
+async fn late_queue<T, D, Load>(
+    pairs: &[(String, String)],
+    uri: &Uri,
+    field: &str,
+    mark: impl Fn(&T) -> Mark<Uuid>,
+    load: impl FnOnce(Option<(OffsetDateTime, Uuid)>, i64) -> Load,
+) -> Response
+where
+    D: Serialize + From<T>,
+    Load: Future<Output = Result<(Vec<T>, i64), StoreFailed>>,
+{
+    let page: QueuePage<Uuid> = match QueuePage::asked(pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let after = page.after.map(|mark| (mark.since, mark.id));
+    let answer = async {
+        let (found, total) = load(after, page.one_more()).await?;
+        let queued = page.cut(found, mark);
+        let rows: Vec<D> = queued.items.into_iter().map(D::from).collect();
+        Ok(json!({ field: rows, "nextAfter": queued.next_after, "total": total }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn late_deadlines(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, LateDeadlineDetail, _>(
+        &pairs,
+        &uri,
+        "deadlines",
+        |deadline: &LateDeadline| late_mark(deadline.since, &deadline.deadline_id),
+        |after, limit| money.late_deadlines(after, limit),
+    )
+    .await
+}
+
+async fn late_messages(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, LateMessageDetail, _>(
+        &pairs,
+        &uri,
+        "messages",
+        |message: &LateMessage| late_mark(message.since, &message.message_id),
+        |after, limit| money.late_messages(after, limit),
+    )
+    .await
+}
+
+async fn set_aside_messages(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    late_queue::<_, SetAsideDetail, _>(
+        &pairs,
+        &uri,
+        "setAside",
+        |message: &SetAsideMessage| late_mark(message.since, &message.message_id),
+        |after, limit| money.set_aside_messages(after, limit),
+    )
+    .await
 }
 
 #[derive(Serialize)]
@@ -1147,6 +1714,93 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
         },
         sent,
     })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewEvidenceDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    in_review: bool,
+    review_needed_at: Option<String>,
+    attempts: i32,
+    last_error: Option<String>,
+    owner: String,
+    refund_safety: &'static str,
+    actions: Vec<ReviewActionDetail>,
+    ledger_entries: Vec<LedgerEntryDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewActionDetail {
+    action: String,
+    outcome: String,
+    observed: Option<String>,
+    staff: String,
+    reason_code: Option<String>,
+    reference: Option<String>,
+    reason: String,
+    acted_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerEntryDetail {
+    entry_key: String,
+    recorded_at: String,
+}
+
+async fn review_evidence(
+    State(money): Service,
+    uri: Uri,
+    Path(request_id): Path<String>,
+) -> Response {
+    let answer = async {
+        let (evidence, safety) = money
+            .review_evidence(&request_id)
+            .await?
+            .ok_or_else(top_up_not_found)?;
+        Ok(ReviewEvidenceDetail {
+            in_review: evidence.in_review(),
+            request_id: evidence.change.request_id,
+            membership_id: evidence.change.membership_id,
+            amount: evidence.change.amount,
+            status: evidence.change.status.name(),
+            review_needed_at: evidence.review_needed_at.map(instant),
+            attempts: evidence.attempts,
+            last_error: evidence.last_error,
+            owner: evidence
+                .opened_by
+                .unwrap_or_else(|| "money-service".to_owned()),
+            refund_safety: safety.name(),
+            actions: evidence
+                .actions
+                .into_iter()
+                .map(|kept| ReviewActionDetail {
+                    action: kept.action,
+                    outcome: kept.outcome,
+                    observed: kept.observed,
+                    staff: kept.staff,
+                    reason_code: kept.reason_code,
+                    reference: kept.reference,
+                    reason: kept.reason,
+                    acted_at: instant(kept.acted_at),
+                })
+                .collect(),
+            ledger_entries: evidence
+                .entries
+                .into_iter()
+                .map(|(entry_key, recorded_at)| LedgerEntryDetail {
+                    entry_key,
+                    recorded_at: instant(recorded_at),
+                })
+                .collect(),
+        })
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn ask_again(
@@ -1463,6 +2117,28 @@ async fn gated(
     action: AloneAction<'_>,
     new: impl FnOnce(Needed, Why) -> NewApproval,
 ) -> Option<Response> {
+    gated_on(staff, action, new, false).await
+}
+
+async fn opened_while_top_ups_kept(
+    staff: &StaffActions,
+    new: &NewApproval,
+) -> Result<Option<Opened>, sqlx::Error> {
+    let mut transaction = staff.money.store().pool().begin().await?;
+    if retired_until_the_commit(&mut transaction).await? {
+        return Ok(None);
+    }
+    let opened = open_in(&mut transaction, new).await?;
+    transaction.commit().await?;
+    Ok(Some(opened))
+}
+
+async fn gated_on(
+    staff: &StaffActions,
+    action: AloneAction<'_>,
+    new: impl FnOnce(Needed, Why) -> NewApproval,
+    of_an_old_top_up: bool,
+) -> Option<Response> {
     match staff.approvals.book.open_on(action.subject).await {
         Ok(None) => {}
         Ok(Some(_)) => return Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT)),
@@ -1476,9 +2152,16 @@ async fn gated(
     let Gate::NeedsApproval(needed, why) = gate(staff.tiers, &staff.alone, &action).await else {
         return None;
     };
-    Some(match staff.approvals.book.open(&new(needed, why)).await {
-        Ok(Opened::Waiting(request)) => waiting_answer(&request),
-        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+    let new = new(needed, why);
+    let opened = if of_an_old_top_up {
+        opened_while_top_ups_kept(staff, &new).await
+    } else {
+        staff.approvals.book.open(&new).await.map(Some)
+    };
+    Some(match opened {
+        Ok(Some(Opened::Waiting(request))) => waiting_answer(&request),
+        Ok(Some(Opened::AlreadyOpen(_))) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Ok(None) => (StatusCode::CONFLICT, Json(top_ups_retired())).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
     })
 }
@@ -1542,9 +2225,29 @@ async fn open_items(
                 ))
             })?;
         let older_than = older_than(&pairs)?;
-        approvals::open_items(staff.money.store().pool(), account, older_than)
+        let pool = staff.money.store().pool();
+        if sends_no_page(&pairs) {
+            let items = approvals::open_items(pool, account, older_than)
+                .await
+                .map_err(store_failed)?;
+            return Ok(json!(items));
+        }
+        let page: QueuePage<approvals::OpenItemKey> =
+            QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let found = approvals::open_items_after(
+            pool,
+            account,
+            older_than,
+            page.after.as_ref(),
+            page.one_more(),
+        )
+        .await
+        .map_err(store_failed)?;
+        let total = approvals::count_open_items(pool, account, older_than)
             .await
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        let queued = page.cut(found, approvals::open_item_mark);
+        Ok(json!({ "openItems": queued.items, "nextAfter": queued.next_after, "total": total }))
     };
     answered(uri.path(), answer.await)
 }
@@ -1569,7 +2272,7 @@ async fn open_holds(
             .and_then(|kind| match kind {
                 None => Some(None),
                 Some(kind) => AccountType::named(kind)
-                    .filter(|kind| NewHold::HELD.contains(kind))
+                    .filter(|kind| kind.reserves_holds())
                     .map(Some),
             })
             .ok_or_else(|| {
@@ -1755,9 +2458,27 @@ async fn open_direct_top_ups(
 ) -> Response {
     let answer = async {
         let older_than = older_than(&pairs)?;
-        approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
+        let pool = staff.money.store().pool();
+        if sends_no_page(&pairs) {
+            let items = approvals::open_direct_top_ups(pool, older_than)
+                .await
+                .map_err(store_failed)?;
+            return Ok(json!(items));
+        }
+        let page: QueuePage<String> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let found = approvals::open_direct_top_ups_after(
+            pool,
+            older_than,
+            page.after.as_ref(),
+            page.one_more(),
+        )
+        .await
+        .map_err(store_failed)?;
+        let total = approvals::count_open_direct_top_ups(pool, older_than)
             .await
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        let queued = page.cut(found, approvals::open_direct_top_up_mark);
+        Ok(json!({ "directTopUps": queued.items, "nextAfter": queued.next_after, "total": total }))
     };
     answered(uri.path(), answer.await)
 }
@@ -1782,7 +2503,7 @@ async fn recount_balance_row(
         let account = kind
             .as_deref()
             .and_then(AccountType::named)
-            .filter(|kind| AccountType::WITH_A_BALANCE_ROW.contains(kind))
+            .filter(|kind| kind.keeps_a_balance_row())
             .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
         let (Some(account), Some(currency)) = (account, currency) else {
             return Err(Refused::Rejected(Rejection::new(
@@ -2202,8 +2923,9 @@ async fn resolve_review(
         if acting.reason.reference.is_none() {
             return Ok(Err(evidence_required()));
         }
-        let Some(change) = money.in_review(&request_id).await? else {
-            return Err(Refused::from(ReviewFailed::NotInReview));
+        let change = match money.may_resolve(&request_id, resolution).await {
+            Ok(change) => change,
+            Err(failed) => return Err(Refused::from(failed)),
         };
         let by = staff_reason_of(&acting.reason);
         let subject = format!("money:review:{request_id}");
@@ -2214,15 +2936,20 @@ async fn resolve_review(
             action: approvals::RESOLVE_REVIEW,
             subject: &subject,
         };
-        if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
-            action: approvals::RESOLVE_REVIEW,
-            subject: subject.clone(),
-            amount: change.amount,
-            needed,
-            why,
-            reason: by.clone(),
-            detail: json!({"requestId": request_id, "outcome": resolution.name()}),
-        })
+        if let Some(waiting) = gated_on(
+            &staff,
+            action,
+            |needed, why| NewApproval {
+                action: approvals::RESOLVE_REVIEW,
+                subject: subject.clone(),
+                amount: change.amount,
+                needed,
+                why,
+                reason: by.clone(),
+                detail: json!({"requestId": request_id, "outcome": resolution.name()}),
+            },
+            true,
+        )
         .await
         {
             return Ok(Err(waiting));
@@ -2602,6 +3329,7 @@ pub struct TopUps {
 
 pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
     Router::new()
+        .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
         .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
         .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
@@ -2638,12 +3366,6 @@ async fn carried(
             return Err(Refused::Conflict(Rejection::new(
                 "TOP_UP_OPENED_ELSEWHERE",
                 "Another flow of money-service recorded this requestId, so only that flow moves it, and the ledger is unchanged.",
-            )));
-        }
-        WalletStep::InReview => {
-            return Err(Refused::Conflict(Rejection::new(
-                "TOP_UP_IN_REVIEW",
-                "The top-up waits for a person to settle its review, so only a person credits or releases it, and the ledger is unchanged.",
             )));
         }
     };
@@ -2729,6 +3451,67 @@ async fn top_up_of(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct OpenedTopUpDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: &'static str,
+    credited: i64,
+    held: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedTopUpsPage {
+    top_ups: Vec<OpenedTopUpDetail>,
+    next: Option<String>,
+}
+
+async fn top_ups_opened_by_the_caller(
+    State(top_ups): State<Arc<TopUps>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /ledger/top-ups")?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(invalid)?;
+        let (after, only) = match &asked {
+            OldTopUpsAsked::After(after) => (after.as_deref(), None),
+            OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
+            OldTopUpsAsked::OfMember { .. } => return Err(invalid()),
+        };
+        let shown = usize::try_from(size).unwrap_or(usize::MAX);
+        let mut found = top_ups
+            .money
+            .top_ups_opened_by(caller, after, only, size + 1)
+            .await?;
+        let more = found.len() > shown;
+        found.truncate(shown);
+        let next = more
+            .then(|| found.last().map(|last| last.change.request_id.clone()))
+            .flatten();
+        Ok(OpenedTopUpsPage {
+            top_ups: found
+                .into_iter()
+                .map(|top_up| OpenedTopUpDetail {
+                    request_id: top_up.change.request_id,
+                    membership_id: top_up.change.membership_id,
+                    amount: top_up.change.amount,
+                    status: top_up.change.status.name(),
+                    credited: top_up.credited,
+                    held: top_up.held,
+                })
+                .collect(),
+            next,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PayoutConfirmation {
     payment_id: Option<String>,
 }
@@ -2796,7 +3579,7 @@ impl From<Clearing> for ClearingDetail {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccountBalanceDetail {
-    account_type: &'static str,
+    account_type: String,
     account_owner: String,
     currency: String,
     booked: i64,
@@ -2808,7 +3591,7 @@ struct AccountBalanceDetail {
 impl From<AccountBalanceMismatch> for AccountBalanceDetail {
     fn from(mismatch: AccountBalanceMismatch) -> Self {
         Self {
-            account_type: mismatch.account_type.name(),
+            account_type: mismatch.account_type,
             account_owner: mismatch.account_owner,
             currency: mismatch.currency,
             booked: mismatch.booked,
@@ -2823,6 +3606,7 @@ impl From<AccountBalanceMismatch> for AccountBalanceDetail {
 #[serde(rename_all = "camelCase")]
 struct MismatchDetail {
     membership_id: String,
+    currency: String,
     wallet_balance: i64,
     ledger_balance: i64,
 }
@@ -2831,6 +3615,7 @@ impl From<WalletMismatch> for MismatchDetail {
     fn from(mismatch: WalletMismatch) -> Self {
         Self {
             membership_id: mismatch.membership_id,
+            currency: mismatch.currency,
             wallet_balance: mismatch.wallet_balance,
             ledger_balance: mismatch.ledger_balance,
         }
@@ -2861,19 +3646,29 @@ struct ReconciliationDetail {
     mismatched_account_balances: Vec<AccountBalanceDetail>,
     mismatched_reserved_count: i64,
     mismatched_reserved: Vec<ReservedDetail>,
+    run_id: i64,
+    result: &'static str,
+    read_at: String,
+    findings: Vec<FindingView>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReservedDetail {
     membership_id: String,
+    currency: String,
     reserved: i64,
     open_holds: i64,
 }
 
-impl From<Reconciliation> for ReconciliationDetail {
-    fn from(reconciliation: Reconciliation) -> Self {
+impl From<OnDemand> for ReconciliationDetail {
+    fn from(read: OnDemand) -> Self {
+        let reconciliation: Reconciliation = read.reconciliation;
         Self {
+            run_id: read.run_id,
+            result: read.result.name(),
+            read_at: text(read.read_at),
+            findings: read.findings.into_iter().map(Into::into).collect(),
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
@@ -2907,6 +3702,7 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .into_iter()
                 .map(|wallet| ReservedDetail {
                     membership_id: wallet.membership_id,
+                    currency: wallet.currency,
                     reserved: wallet.reserved,
                     open_holds: wallet.open_holds,
                 })
@@ -2921,6 +3717,8 @@ struct WalletEventMismatchesAnswer {
     mismatched_wallet_count: i64,
     wallets_not_matching_the_journal_count: i64,
     wallets_not_matching_the_journal: Vec<EventsAndJournalAnswer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_after: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -2931,14 +3729,41 @@ struct EventsAndJournalAnswer {
     journal_balance: i64,
 }
 
-async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
+async fn wallet_event_mismatches(
+    State(money): Service,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = if sends_no_page(&pairs) {
+        None
+    } else {
+        match KeyPage::<i64>::asked(&pairs) {
+            Ok(page) => Some(page),
+            Err(refused) => return *refused,
+        }
+    };
     let answer = async {
-        let found = money.wallets_not_matching_events().await?;
+        let found = match page {
+            None => money.wallets_not_matching_events().await?,
+            Some(page) => {
+                money
+                    .wallets_not_matching_events_after(page.after, page.one_more())
+                    .await?
+            }
+        };
+        let (wallets, next_after) = match page {
+            None => (found.not_matching_the_journal, None),
+            Some(page) => {
+                let queued = page.cut(found.not_matching_the_journal, |wallet| {
+                    wallet.membership_id.parse().unwrap_or_default()
+                });
+                (queued.items, Some(queued.next_after))
+            }
+        };
         Ok(WalletEventMismatchesAnswer {
             mismatched_wallet_count: found.not_matching_the_wallet,
             wallets_not_matching_the_journal_count: found.not_matching_the_journal_count,
-            wallets_not_matching_the_journal: found
-                .not_matching_the_journal
+            wallets_not_matching_the_journal: wallets
                 .into_iter()
                 .map(|wallet| EventsAndJournalAnswer {
                     membership_id: wallet.membership_id,
@@ -2946,6 +3771,7 @@ async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
                     journal_balance: wallet.journal_balance,
                 })
                 .collect(),
+            next_after,
         })
     };
     answered(uri.path(), answer.await)
@@ -3123,10 +3949,156 @@ async fn command_of(
     answered(uri.path(), answer.await)
 }
 
-async fn reconcile(State(money): Service, uri: Uri) -> Response {
+pub fn reconciliation_routes(reconciliations: Arc<Reconciliations>) -> Router {
+    Router::new()
+        .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/reconciliation/runs", get(reconciliation_runs))
+        .route(
+            "/ledger/reconciliation/runs/{runId}",
+            get(reconciliation_run),
+        )
+        .with_state(reconciliations)
+}
+
+impl From<ReadRefused> for Refused {
+    fn from(refused: ReadRefused) -> Self {
+        match refused {
+            ReadRefused::Busy => Self::Unavailable(Rejection::new(
+                "LEDGER_RECONCILIATION_BUSY",
+                "Every connection kept for the reconciliation of the ledger is in use, so the ledger was not read. Ask again shortly.",
+            )),
+            ReadRefused::TimedOut => Self::Unavailable(Rejection::new(
+                "LEDGER_RECONCILIATION_TIMED_OUT",
+                "The reconciliation of the ledger did not end within its budget, so it gives no result. Ask again shortly.",
+            )),
+            ReadRefused::Failed => Self::Failed,
+        }
+    }
+}
+
+async fn reconcile(State(reconciliations): ReconciliationService, uri: Uri) -> Response {
     let answer = async {
-        let reconciliation = money.reconcile().await?;
-        Ok(ReconciliationDetail::from(reconciliation))
+        let read = reconciliations.read_now().await?;
+        Ok::<_, Refused>(ReconciliationDetail::from(read))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindingView {
+    invariant: &'static str,
+    currency: Option<String>,
+    gating: bool,
+    counted: i64,
+    amount: Option<i64>,
+    sample: Vec<String>,
+}
+
+impl From<Finding> for FindingView {
+    fn from(finding: Finding) -> Self {
+        Self {
+            invariant: finding.invariant.name(),
+            currency: Some(finding.currency).filter(|currency| !currency.is_empty()),
+            gating: finding.invariant.gating(),
+            counted: finding.counted,
+            amount: finding.amount,
+            sample: finding.sample,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunView {
+    run_id: i64,
+    reason: &'static str,
+    slot: Option<String>,
+    algorithm_version: i32,
+    instance: String,
+    outcome: &'static str,
+    result: Option<&'static str>,
+    started_at: String,
+    deadline_at: String,
+    read_at: Option<String>,
+    snapshot_xmin: Option<i64>,
+    ended_at: Option<String>,
+    entries_counted: Option<i64>,
+    lines_counted: Option<i64>,
+    failure: Option<String>,
+    findings: Vec<FindingView>,
+}
+
+impl From<KeptRun> for RunView {
+    fn from(run: KeptRun) -> Self {
+        Self {
+            run_id: run.run_id,
+            reason: run.reason.name(),
+            slot: run.slot.map(text),
+            algorithm_version: run.algorithm_version,
+            instance: run.instance,
+            outcome: run.outcome.name(),
+            result: run.result.map(|result| result.name()),
+            started_at: text(run.started_at),
+            deadline_at: text(run.deadline_at),
+            read_at: run.read_at.map(text),
+            snapshot_xmin: run.snapshot_xmin,
+            ended_at: run.ended_at.map(text),
+            entries_counted: run.entries_counted,
+            lines_counted: run.lines_counted,
+            failure: run.failure,
+            findings: run.findings.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunList {
+    runs: Vec<RunView>,
+    next_before: Option<i64>,
+}
+
+fn run_not_found() -> Refused {
+    Refused::NotFound(Rejection::new(
+        "RECONCILIATION_RUN_NOT_FOUND",
+        "No reconciliation of the ledger has this id.",
+    ))
+}
+
+async fn reconciliation_runs(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            reconciliations.kept(page.before, page.one_more()).await?,
+            |run| run.run_id,
+        );
+        Ok::<_, Refused>(RunList {
+            runs: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn reconciliation_run(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    Path(sent): Path<String>,
+) -> Response {
+    let answer = async {
+        let run_id = sent
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or_else(run_not_found)?;
+        let kept: Option<KeptRun> = reconciliations.kept_run(run_id).await?;
+        let run = kept.ok_or_else(run_not_found)?;
+        Ok::<_, Refused>(RunView::from(run))
     };
     answered(uri.path(), answer.await)
 }
@@ -3225,6 +4197,9 @@ struct ComparisonView {
     first_tried_at: String,
     last_tried_at: String,
     compared_at: Option<String>,
+    built_on_comparison_id: Option<i64>,
+    built_on_sums_state: Option<&'static str>,
+    built_on_verification_id: Option<i64>,
 }
 
 impl From<ComparedDay> for ComparisonView {
@@ -3249,6 +4224,9 @@ impl From<ComparedDay> for ComparisonView {
             first_tried_at: text(compared.first_tried_at),
             last_tried_at: text(compared.last_tried_at),
             compared_at: compared.compared_at.map(text),
+            built_on_comparison_id: compared.built_on.map(|on| on.comparison_id),
+            built_on_sums_state: compared.built_on.map(|on| on.sums.name()),
+            built_on_verification_id: compared.built_on.and_then(|on| on.verification_id),
         }
     }
 }
@@ -3444,5 +4422,265 @@ async fn resolve_balance_difference(
         &body,
         BalanceDifferenceAction::Resolve,
     );
+    answered(uri.path(), answer.await)
+}
+
+pub const RETIREMENT_ROUTE: &str = "/money/top-up-retirement";
+pub const RETIREMENT_NOTICES_ROUTE: &str = "/money/top-up-retirement/notices";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementDetail {
+    retirement_id: String,
+    method: &'static str,
+    drain_version: i32,
+    admission_closed_at: String,
+    certified_at: String,
+    certified_by: String,
+    reason_code: String,
+    reason: String,
+    reference: Option<String>,
+    legacy_top_ups: i64,
+    notices_expected: i64,
+    notice_set_digest: String,
+    notice_evidence_digest: String,
+    notice_evidence_reference: String,
+}
+
+impl From<Retirement> for RetirementDetail {
+    fn from(kept: Retirement) -> Self {
+        Self {
+            retirement_id: kept.retirement_id.to_string(),
+            method: kept.method.name(),
+            drain_version: kept.drain_version,
+            admission_closed_at: text(kept.admission_closed_at),
+            certified_at: text(kept.certified_at),
+            certified_by: kept.certified_by,
+            reason_code: kept.reason_code,
+            reason: kept.reason_note,
+            reference: kept.reason_reference,
+            legacy_top_ups: kept.legacy_top_ups,
+            notices_expected: kept.notices_expected,
+            notice_set_digest: kept.notice_set_digest,
+            notice_evidence_digest: kept.notice_evidence_digest,
+            notice_evidence_reference: kept.notice_evidence_reference,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementStateDetail {
+    retired: bool,
+    safe_now: bool,
+    admission_closed_at: Option<String>,
+    record: Option<RetirementDetail>,
+    drain: Drain,
+}
+
+impl From<RetirementState> for RetirementStateDetail {
+    fn from(state: RetirementState) -> Self {
+        let safe_now = state.safe_now();
+        Self {
+            retired: state.record.is_some(),
+            safe_now,
+            admission_closed_at: state.admission_closed_at.map(text),
+            drain: state.drain.into(),
+            record: state.record.map(RetirementDetail::from),
+        }
+    }
+}
+
+async fn top_up_retirement(State(money): Service) -> Response {
+    match money.retirement().await {
+        Ok(state) => Json(RetirementStateDetail::from(state)).into_response(),
+        Err(StoreFailed) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(Rejection::new(
+                "RETIREMENT_UNREADABLE",
+                "The retirement of the old top-ups and what is left of them could not be read. Nothing is known about them until they are.",
+            )),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyNoticeDetail {
+    message_id: String,
+    request_id: String,
+    membership_id: String,
+    amount: String,
+    recharged_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyNoticesDetail {
+    count: i64,
+    digest: String,
+    notices: Vec<LegacyNoticeDetail>,
+}
+
+impl From<LegacyNotices> for LegacyNoticesDetail {
+    fn from(set: LegacyNotices) -> Self {
+        Self {
+            count: set.count(),
+            digest: set.digest,
+            notices: set
+                .notices
+                .into_iter()
+                .map(|notice| LegacyNoticeDetail {
+                    message_id: notice.message_id,
+                    request_id: notice.request_id,
+                    membership_id: notice.membership_id,
+                    amount: notice.amount,
+                    recharged_at: notice.recharged_at,
+                })
+                .collect(),
+        }
+    }
+}
+
+async fn legacy_notices(State(money): Service, uri: Uri) -> Response {
+    let answer = async { Ok(LegacyNoticesDetail::from(money.legacy_notices().await?)) };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementSent {
+    #[serde(flatten)]
+    reason: ReasonSent,
+    #[serde(default)]
+    notices_expected: Sent<Whole>,
+    #[serde(default)]
+    notice_set_digest: Sent<String>,
+    #[serde(default)]
+    notice_evidence_digest: Sent<String>,
+    #[serde(default)]
+    notice_evidence_reference: Sent<String>,
+}
+
+fn invalid_retirement() -> Refused {
+    Refused::Rejected(Rejection::new(
+        "INVALID_RETIREMENT",
+        "Send noticesExpected as a count of 0 or more, noticeSetDigest and noticeEvidenceDigest as 64 small hex digits, and noticeEvidenceReference naming where the evidence is kept.",
+    ))
+}
+
+fn retirement_asked(headers: &HeaderMap, body: &Bytes) -> Result<RetirementAsked, Refused> {
+    let sent: RetirementSent = body::read(headers, body)?;
+    let reason = staff_reason(sent.reason, headers).map_err(Refused::Answered)?;
+    if reason.reference.is_none() {
+        return Err(Refused::Answered(Box::new(evidence_required())));
+    }
+    let code = ReasonCode::named(reason.code).ok_or(Refused::Failed)?;
+    let digest = |sent: Sent<String>| {
+        sent.read()
+            .ok()
+            .flatten()
+            .filter(|digest| well_formed_digest(digest))
+    };
+    let notices_expected = sent
+        .notices_expected
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|count| count.within(0, i64::MAX))
+        .ok_or_else(invalid_retirement)?;
+    let notice_set_digest = digest(sent.notice_set_digest).ok_or_else(invalid_retirement)?;
+    let notice_evidence_digest =
+        digest(sent.notice_evidence_digest).ok_or_else(invalid_retirement)?;
+    let notice_evidence_reference = sent
+        .notice_evidence_reference
+        .read()
+        .ok()
+        .flatten()
+        .map(|reference| reference.trim().to_owned())
+        .filter(|reference| !reference.is_empty() && reference.chars().count() <= 500)
+        .ok_or_else(invalid_retirement)?;
+    Ok(RetirementAsked {
+        reason: Reason {
+            code,
+            note: reason.note,
+            reference: reason.reference,
+            staff: reason.staff,
+        },
+        notices_expected,
+        notice_set_digest,
+        notice_evidence_digest,
+        notice_evidence_reference,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetirementRefused {
+    error: &'static str,
+    message: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drain: Option<Drain>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notices: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_set_digest: Option<String>,
+}
+
+impl From<RetirementFailed> for Refused {
+    fn from(failed: RetirementFailed) -> Self {
+        let refused = |error, message, drain, notices: Option<(i64, String)>| {
+            let (notices, notice_set_digest) = notices.unzip();
+            Self::Answered(Box::new(
+                (
+                    StatusCode::CONFLICT,
+                    Json(RetirementRefused {
+                        error,
+                        message,
+                        drain,
+                        notices,
+                        notice_set_digest,
+                    }),
+                )
+                    .into_response(),
+            ))
+        };
+        match failed {
+            RetirementFailed::NotClosed => refused(
+                "TOP_UPS_NOT_CLOSED",
+                "money-service still starts top-ups, so its old top-ups are not retired. Close the admission first. Nothing changed.",
+                None,
+                None,
+            ),
+            RetirementFailed::NotDrained(drain) => refused(
+                "TOP_UPS_NOT_DRAINED",
+                "Work of the old top-ups is left, as drain says, so they are not retired. Nothing changed.",
+                Some(drain.into()),
+                None,
+            ),
+            RetirementFailed::NoticesChanged { count, digest } => refused(
+                "NOTICES_CHANGED",
+                "The notices sent again are not the set the evidence was checked against. Read them again, check them again and send the new count and digest. Nothing changed.",
+                None,
+                Some((count, digest)),
+            ),
+            RetirementFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+async fn retire_top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let asked = retirement_asked(&headers, &body)?;
+        Ok(RetirementStateDetail::from(
+            money.retire_top_ups(&asked).await?,
+        ))
+    };
     answered(uri.path(), answer.await)
 }

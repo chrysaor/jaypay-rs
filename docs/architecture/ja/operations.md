@@ -21,7 +21,7 @@ flowchart LR
 
 - **シグナル**: JSON のログと trace は ClickHouse に 72 時間、メトリクスは Prometheus に 3 日保持します。ログの一行には、そのリクエストの trace id が入っています。
 - **アラート**: すべてのルールに重大度があります。`critical` はお金が誤って動いたか、全員に対して止まったという意味で、人がすぐ動きます。`warning` は人の対応を待つ仕事があるという意味です。Alertmanager はアラートをまとめ、別のアラートで説明できるものは抑え、Slack と Discord へ送ります。
-- **人を待つ仕事**: 自分では終わらないフローはすべて、状態、画面の一覧、そして誰がなぜどの証拠で処理したかを残す操作を持ちます。[運用手順](../../runbooks/README.md)は、精算、支払いの停止、加盟店の照合、返金の統制、金額別の承認を扱います。
+- **人を待つ仕事**: 自分では終わらないフローはすべて、状態、画面の一覧、そして誰がなぜどの証拠で処理したかを残す操作を持ちます。[運用手順](../../runbooks/README.md)は、精算、支払いの停止、元帳の照合、加盟店の照合、返金の統制、金額別の承認を扱います。
 - **ヘルスチェック**: readiness は PostgreSQL に従い、liveness は従いません。そのためデータベースが止まると、pod は再起動せずにトラフィックから外れるだけです。
 - **保護**: サービスは同時に 64 を超えるリクエストを断り、接続やロックを得られなかったリクエストには、もう一度来るよう答えます。
 - **トラフィック**: 本番を除くすべての環境で、生成器がチャージ、送金、決済を作り続けるので、ダッシュボードとアラートに見せるものがあります。
@@ -59,9 +59,9 @@ flowchart LR
 | 0.10.0 | stdout の JSON ログ、OTLP の trace、コンテナのログファイルを読む Collector | [0003](../../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md)、[0004](../../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
 | 0.12.0 | readiness は PostgreSQL に従い、liveness は従わない | [0026](../../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
 | 0.12.0 | 本番を除くすべての環境でトラフィック生成器が動く | [0031](../../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | worker が panic の後も生き残り、その回数を数える | [0059](../../decisions/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | アラートが Alertmanager を通って重大度別に Slack と Discord へ届く | [0081](../../decisions/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | 接続プール 10、ロック待ち 1 秒 | [0098](../../decisions/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)、[0100](../../decisions/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.14.0 | worker が panic の後も生き残り、その回数を数える | [0059](../../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | アラートが Alertmanager を通って重大度別に Slack と Discord へ届く | [0081](../../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | 接続プール 10、ロック待ち 1 秒 | [0098](../../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)、[0100](../../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
 | 0.17.0 | サービスが同時に 64 リクエストを処理し、文は長くても 10 秒実行 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md)、[0123](../../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## 次のステップ

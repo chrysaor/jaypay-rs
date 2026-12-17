@@ -1,15 +1,28 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { member, region, renderApp, signedInAs } from '../test/render'
+
+function topUpPage(rows: unknown[], nextBefore: string | null = null) {
+  return { topUps: rows, nextBefore }
+}
+
+function remittancePage(rows: unknown[], nextBefore: string | null = null) {
+  return { remittances: rows, nextBefore }
+}
+
+function paymentPage(rows: unknown[], nextBefore: string | null = null) {
+  return { payments: rows, nextBefore }
+}
 
 const findRoute = 'GET /api/membership/memberships/1'
 const modifyRoute = 'PUT /api/membership/memberships/1'
 const walletRoute = 'POST /api/money/money/member-money'
 const accountRoute = 'GET /api/banking/banking/account/1'
-const topUpsRoute = 'GET /api/money/money/top-ups/1'
-const remittancesRoute = 'GET /api/remittance/remittance/1'
-const paymentsRoute = 'GET /api/payment/payment/history/1'
+const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
+const remittancesRoute = 'GET /api/remittance/remittance/1?size=50'
+const paymentsRoute = 'GET /api/payment/payment/history/1?size=50'
 const merchantRoute = 'GET /api/payment/merchants/1'
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
 const merchantChangesRoute = 'GET /api/payment/merchants/1/changes'
@@ -17,7 +30,7 @@ const membershipChangesRoute = 'GET /api/membership/memberships/1/changes'
 const accountChangesRoute = 'GET /api/banking/banking/account/1/changes'
 const keyChangesRoute = 'GET /api/payment/merchants/1/api-key-changes'
 
-const keysRoute = 'GET /api/payment/merchants/1/api-keys'
+const keysRoute = 'GET /api/payment/merchants/1/api-keys?size=50'
 const revokeKeyRoute = 'DELETE /api/payment/merchants/1/api-keys/4'
 
 const liveKey = { keyId: 4, prefix: 'jp_4a1b2c3d', scopes: ['CHECKOUT', 'READ'], createdAt: '2026-12-01T09:00:00.000Z', revokedAt: null }
@@ -30,7 +43,7 @@ const revokedKey = {
 }
 
 function merchantWithKeys(role: 'OPERATOR' | 'VIEWER', keys: object[]) {
-  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: keys } }
+  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: { keys, nextBefore: null } } }
 }
 
 function merchantChange(overrides: object) {
@@ -70,9 +83,9 @@ const memberRoutes = {
   [accountRoute]: {
     body: { registeredBankAccountId: '5', membershipId: '1', bankName: 'Jay Bank', bankAccountNumber: '9002-1', linkedStatusIsValid: true },
   },
-  [topUpsRoute]: { body: [{ requestId: 'top-up-1', amount: 10000, status: 'SUCCEEDED', requestedAt: '2026-11-24T09:00:00.000Z' }] },
+  [topUpsRoute]: { body: topUpPage([{ requestId: 'top-up-1', amount: 10000, status: 'SUCCEEDED', requestedAt: '2026-11-24T09:00:00.000Z' }]) },
   [remittancesRoute]: {
-    body: [
+    body: remittancePage([
       remittance({ requestId: 'remit-in', fromMembershipId: '3', toMembershipId: '1', amount: 2000, requestedAt: '2026-11-24T11:00:00.000Z' }),
       remittance({
         requestId: 'remit-bank',
@@ -84,10 +97,10 @@ const memberRoutes = {
         requestedAt: '2026-11-24T10:30:00.000Z',
       }),
       remittance({ requestId: 'remit-1' }),
-    ],
+    ]),
   },
   [paymentsRoute]: {
-    body: [
+    body: paymentPage([
       {
         paymentId: 10,
         requestId: 'pay-1',
@@ -101,7 +114,7 @@ const memberRoutes = {
         approvedAt: '2026-11-24T12:00:00.000Z',
         requestedAt: '2026-11-24T12:00:00.000Z',
       },
-    ],
+    ]),
   },
 }
 
@@ -263,6 +276,93 @@ describe('member detail', () => {
     expect(jsonBody(requests.find((r) => r.url === '/api/money/money/member-money'))).toEqual({ targetMembershipIds: ['1'] })
   })
 
+  test('pages the history older and newer from the list that ends first', async () => {
+    const topUp = (requestId: string, requestedAt: string) => ({ requestId, amount: 1000, status: 'SUCCEEDED', requestedAt })
+    const paid = {
+      paymentId: 10,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'PAID',
+      approvedAt: null,
+    }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [topUpsRoute]: { body: topUpPage([topUp('t-1', '2026-11-24T09:05:00.000Z'), topUp('t-3', '2026-11-24T09:03:00.000Z')], 'mark-3') },
+      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp('t-4', '2026-11-24T09:02:00.000Z')]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: {
+        body: paymentPage([
+          { ...paid, requestId: 'pay-2', requestedAt: '2026-11-24T09:04:00.000Z' },
+          { ...paid, requestId: 'pay-5', requestedAt: '2026-11-24T09:01:00.000Z' },
+        ]),
+      },
+    })
+    renderApp('/members/1')
+    const user = userEvent.setup()
+
+    const history = await region('History')
+    const requests = () => history.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[5]?.textContent)
+    expect(await history.findByRole('link', { name: 'pay-2' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
+    expect(history.getByRole('button', { name: 'Newer' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Older' }))
+    expect(await history.findByRole('link', { name: 'pay-5' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-3', 't-4', 'pay-5'])
+    expect(history.getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(history.getByRole('button', { name: 'Newer' }))
+    expect(await history.findByRole('link', { name: 't-1' })).toBeInTheDocument()
+    expect(requests()).toEqual(['t-1', 'pay-2'])
+  })
+
+  test('the history of another member opens on its newest page', async () => {
+    const topUp = (requestId: string, requestedAt: string) => ({ requestId, amount: 1000, status: 'SUCCEEDED', requestedAt })
+    const paid = {
+      paymentId: 10,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'PAID',
+      approvedAt: null,
+    }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [topUpsRoute]: { body: topUpPage([topUp('t-1', '2026-11-24T09:05:00.000Z'), topUp('t-3', '2026-11-24T09:03:00.000Z')], 'mark-3') },
+      [`${topUpsRoute}&before=mark-3`]: { body: topUpPage([topUp('t-4', '2026-11-24T09:02:00.000Z')]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([{ ...paid, requestId: 'pay-5', requestedAt: '2026-11-24T09:01:00.000Z' }]) },
+      'GET /api/membership/memberships/7': { body: { ...member, membershipId: '7', name: 'Jay Coffee', corp: true } },
+      'GET /api/money/money/top-ups/7?size=50': {
+        body: topUpPage([topUp('s-1', '2026-11-24T08:05:00.000Z'), topUp('s-0', '2026-11-24T08:03:00.000Z')], 'mark-7'),
+      },
+      'GET /api/money/money/top-ups/7?size=50&before=mark-7': { body: topUpPage([topUp('s-2', '2026-11-24T08:01:00.000Z')]) },
+      'GET /api/remittance/remittance/7?size=50': {
+        body: remittancePage([remittance({ toMembershipId: '7', requestedAt: '2026-11-24T08:04:00.000Z' })]),
+      },
+      'GET /api/payment/payment/history/7?size=50': { body: paymentPage([]) },
+    })
+    renderApp('/members/7')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('link', { name: 's-1' })).toBeInTheDocument()
+    await user.click(await (await region('History')).findByRole('link', { name: '1' }))
+    await user.click(await (await region('History')).findByRole('button', { name: 'Older' }))
+    await user.click(await (await region('History')).findByRole('link', { name: '7' }))
+
+    expect(await screen.findByRole('link', { name: 's-1' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 's-2' })).not.toBeInTheDocument()
+  })
+
   test('lists the top-ups, remittances and payments newest first, each with its flow and the other member', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), [findRoute]: { body: member }, ...memberRoutes })
     renderApp('/members/1')
@@ -300,15 +400,51 @@ describe('member detail', () => {
     expect(topUp.getByRole('link', { name: 'top-up-1' })).toHaveAttribute('href', '/event-flow?flowType=RECHARGE&flowId=top-up-1')
   })
 
+  test('a payment not confirmed yet says how far its confirmation got', async () => {
+    const requested = (requestId: string, confirmation: string, sweepAttempts: number) => ({
+      paymentId: sweepAttempts + 20,
+      requestId,
+      requestMembershipId: '1',
+      franchiseId: '7',
+      requestPrice: 12000,
+      feeRateBasisPoints: 300,
+      fee: 360,
+      payout: 11640,
+      paymentStatus: 'REQUESTED',
+      confirmation,
+      sweepAttempts,
+      approvedAt: null,
+      requestedAt: `2026-11-24T12:0${String(sweepAttempts)}:00.000Z`,
+    })
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: member },
+      ...memberRoutes,
+      [paymentsRoute]: {
+        body: paymentPage([requested('pay-in-review', 'IN_REVIEW', 5), requested('pay-retrying', 'RETRYING', 2), requested('pay-confirming', 'CONFIRMING', 0)]),
+      },
+    })
+    renderApp('/members/1')
+
+    const history = await region('History')
+    const outcomeOf = async (requestId: string) => {
+      const link = await history.findByRole('link', { name: requestId })
+      return within(link.closest('tr') as HTMLElement)
+    }
+    expect((await outcomeOf('pay-in-review')).getByText('In review after 5 attempts')).toBeInTheDocument()
+    expect((await outcomeOf('pay-retrying')).getByText('Retrying, 2 attempts')).toBeInTheDocument()
+    expect((await outcomeOf('pay-confirming')).getByText('Confirming')).toBeInTheDocument()
+  })
+
   test('a member without a wallet, a bank account or any history says so', async () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       [findRoute]: { body: member },
       [walletRoute]: { body: [] },
       [accountRoute]: { status: 404 },
-      [topUpsRoute]: { body: [] },
-      [remittancesRoute]: { body: [] },
-      [paymentsRoute]: { body: [] },
+      [topUpsRoute]: { body: topUpPage([]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([]) },
     })
     renderApp('/members/1')
 
@@ -463,6 +599,31 @@ describe('member detail', () => {
     ])
   })
 
+  test('pages the API keys of a merchant newest first', async () => {
+    fakeRoutes({
+      ...merchantWithKeys('VIEWER', []),
+      [keysRoute]: { body: { keys: [liveKey], nextBefore: 4 } },
+      [`${keysRoute}&before=4`]: { body: { keys: [revokedKey], nextBefore: null } },
+    })
+    const user = userEvent.setup()
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    expect(await card.findByRole('cell', { name: 'jp_4a1b2c3d...' })).toBeInTheDocument()
+    await user.click(within(card.getByRole('navigation', { name: 'Pages of the API keys' })).getByRole('button', { name: 'Older' }))
+    expect(await card.findByRole('cell', { name: 'jp_9f8e7d6c...' })).toBeInTheDocument()
+    expect(card.queryByRole('cell', { name: 'jp_4a1b2c3d...' })).not.toBeInTheDocument()
+  })
+
+  test('an older page of the API keys left empty does not say that the merchant has no key', async () => {
+    fakeRoutes({ ...merchantWithKeys('VIEWER', []), [`${keysRoute}&before=4`]: { body: { keys: [], nextBefore: null } } })
+    renderApp('/members/1?keysTrail=4')
+
+    const card = await region('API keys')
+    expect(await card.findByText('No API key is left on this page. Newer pages may still hold some.')).toBeInTheDocument()
+    expect(card.queryByText('No API key yet.')).not.toBeInTheDocument()
+  })
+
   test('a viewer sees the API keys without a way to revoke one', async () => {
     fakeRoutes(merchantWithKeys('VIEWER', [liveKey]))
     renderApp('/members/1')
@@ -502,7 +663,7 @@ describe('member detail', () => {
     await user.selectOptions(form.getByLabelText('Reason code'), 'OTHER')
     await user.type(form.getByLabelText('Reason'), 'The merchant reported the key as leaked')
     await user.type(form.getByLabelText('Reference'), 'CASE-7')
-    routes[keysRoute] = { body: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }] }
+    routes[keysRoute] = { body: { keys: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }], nextBefore: null } }
     await user.click(form.getByRole('button', { name: 'Revoke the key' }))
 
     await waitFor(() => {
@@ -537,5 +698,43 @@ describe('member detail', () => {
     await region('Profile')
     expect(screen.queryByRole('region', { name: 'API keys' })).not.toBeInTheDocument()
     expect(requests.filter((request) => request.url.includes('api-keys'))).toEqual([])
+  })
+  test('each history of a member pages on its own from a cursor kept in the address', async () => {
+    const recorded = { reference: null, staff: null, reasonCode: null, reason: null, service: null, changedBy: 'MEMBER', changedAt: '2026-11-24T09:00:00.000Z' }
+    const profile = (changeId: number, valueAfter: string) => ({ ...recorded, changeId, field: 'ADDRESS', valueBefore: null, valueAfter })
+    const account = (changeId: number, bankName: string) => ({
+      ...recorded,
+      changeId,
+      accountBefore: null,
+      accountAfter: { registeredBankAccountId: '5', bankName, bankAccountNumber: '****02-1', linkedStatusIsValid: true },
+    })
+    const key = (changeId: number, prefix: string) => ({ ...recorded, changeId, keyId: 8, prefix, action: 'ISSUED' })
+    const received = fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [membershipChangesRoute]: { body: { changes: [profile(9, 'Seoul')], nextBefore: 9 } },
+      [`${membershipChangesRoute}?before=9`]: { body: { changes: [profile(8, 'Busan')], nextBefore: null } },
+      [accountChangesRoute]: { body: { changes: [account(7, 'Jay Bank')], nextBefore: 7 } },
+      [`${accountChangesRoute}?before=7`]: { body: { changes: [account(6, 'Old Bank')], nextBefore: null } },
+      [keyChangesRoute]: { body: { changes: [key(5, 'jp_new')], nextBefore: 5 } },
+      [`${keyChangesRoute}?before=5`]: { body: { changes: [key(4, 'jp_old')], nextBefore: null } },
+    })
+    renderApp('/members/1')
+    const user = userEvent.setup()
+    const older = async (name: string) => {
+      await user.click(within(await screen.findByRole('navigation', { name })).getByRole('button', { name: 'Older' }))
+    }
+
+    const card = await region('Change history')
+    expect(await card.findByText('Seoul')).toBeInTheDocument()
+    await older('Pages of the history of the profile')
+    expect(await card.findByText('Busan')).toBeInTheDocument()
+    expect(card.getByText('Jay Bank ****02-1')).toBeInTheDocument()
+    await older('Pages of the history of the bank account')
+    expect(await card.findByText('Old Bank ****02-1')).toBeInTheDocument()
+    await older('Pages of the history of the API keys')
+    expect(await card.findByText('jp_old (#8)')).toBeInTheDocument()
+    expect(card.getByText('Busan')).toBeInTheDocument()
+    expect(received.filter((request) => request.url.includes('/changes?before=') || request.url.includes('-changes?before='))).toHaveLength(3)
   })
 })

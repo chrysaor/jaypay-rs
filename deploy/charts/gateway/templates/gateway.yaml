@@ -103,11 +103,22 @@ spec:
           [{{ $prefix | quote }}] = {{ $backend | quote }},
           {{- end }}
         }
+        local moved = {
+          {{- range $start, $backend := include "gateway.movedRoutes" . | fromJson }}
+          [{{ $start | quote }}] = {{ $backend | quote }},
+          {{- end }}
+        }
         function envoy_on_request(handle)
           local headers = handle:headers()
           headers:remove({{ .Values.serviceTokenHeader | lower | quote }})
-          local prefix = string.match(headers:get(":path") or "", "^/api/([%w%-]+)/")
+          local path = headers:get(":path") or ""
+          local prefix = string.match(path, "^/api/([%w%-]+)/")
           local audience = prefix and audiences[prefix]
+          for start, backend in pairs(moved) do
+            if string.sub(path, 1, string.len(start)) == start then
+              audience = backend
+            end
+          end
           if audience == nil then
             return
           end

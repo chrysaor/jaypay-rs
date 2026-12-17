@@ -137,6 +137,26 @@ async fn an_adjustment_without_evidence_or_that_does_not_balance_is_refused_and_
 }
 
 #[tokio::test]
+async fn an_adjustment_whose_debits_add_up_past_the_largest_amount_is_refused_and_writes_nothing() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(10_000).await;
+    let mut wrapping = moved(&member, 500);
+    wrapping["lines"] = json!([
+        {"accountType": "BANK", "accountOwner": "", "amount": i64::MAX},
+        {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -i64::MAX},
+        {"accountType": "BANK", "accountOwner": "", "amount": i64::MAX},
+        {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -i64::MAX},
+    ]);
+    let (status, answer) = by(&money, KIM, "/ledger/adjustments", wrapping).await;
+    assert_eq!(
+        (status, &answer["error"]),
+        (StatusCode::BAD_REQUEST, &json!("INVALID_ADJUSTMENT")),
+        "{answer}"
+    );
+    assert_eq!(adjustments(&money).await, 0);
+}
+
+#[tokio::test]
 async fn the_amount_of_an_adjustment_picks_who_must_approve_it_at_the_bounds_of_the_tiers() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;

@@ -1,4 +1,7 @@
+import { useRowIdShortcut } from '@jaypay/ui/ids'
+import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { bankRefusalOf } from '@jaypay/ui/words'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
@@ -9,6 +12,8 @@ import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { useTrail } from '@jaypay/ui/trail'
 
 const statusLabels: Record<PayoutStatus, string> = {
   CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',
@@ -115,9 +120,15 @@ export function Payouts() {
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const status = payoutStatusOf(params.get('status'))
-  const payouts = useQuery({ queryKey: ['payouts', status], queryFn: () => findPayouts(status) })
-  const rows = payouts.data ?? []
+  const trail = useTrail()
+  const payouts = useQuery({
+    queryKey: ['payouts', status, trail.before],
+    queryFn: () => findPayouts(status, trail.before),
+    placeholderData: (previous, query) => (query?.queryKey[1] === status ? previous : undefined),
+  })
+  const rows = payouts.data?.payouts ?? []
   const acts = mayAct && rows.some((payout) => actionsOf(payout).length > 0)
+  const said = useRowIdShortcut()
   return (
     <>
       <div className="heading-row">
@@ -132,7 +143,7 @@ export function Payouts() {
         </button>
       </div>
       <p className="summary">
-        The newest 200 payouts of a status. A payout is one transfer to the bank account of a merchant, under one request
+        The payouts of a status, newest first, fifty a page. A payout is one transfer to the bank account of a merchant, under one request
         id. Asking the bank again asks about that request id and sends nothing. A new attempt follows only a payout the
         bank never received or refused without moving the money. A payout that needs review is closed as paid or as not
         paid with the evidence in its reference, after the bank is asked once more. A refusal whose money moved stays
@@ -148,6 +159,7 @@ export function Payouts() {
             onChange={(event) => {
               const next = new URLSearchParams(params)
               next.set('status', event.target.value)
+              next.delete('trail')
               setParams(next)
             }}
           >
@@ -161,7 +173,7 @@ export function Payouts() {
       </div>
       <ExportMenu what="the payouts of this status" path={withFilter(exportPaths.payouts, { status })} />
       <ErrorNotice error={payouts.error} />
-      {payouts.data?.length === 0 ? <p className="empty">No payout has this status.</p> : null}
+      {payouts.data?.payouts.length === 0 ? <p className="empty">No payout has this status.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -182,7 +194,10 @@ export function Payouts() {
           <tbody>
             {rows.map((payout) => (
               <tr key={payout.payoutId}>
-                <td>{payout.requestId}</td>
+                <td>
+                  <PublicId id={payout.publicId ?? null} internal={payout.payoutId} />{' '}
+                  <span className="muted">{payout.requestId}</span>
+                </td>
                 <td>
                   #{payout.paymentId}, attempt {payout.attempt}
                 </td>
@@ -197,7 +212,7 @@ export function Payouts() {
                     ? `Not yet, ${formatWaiting(payout.waitingSeconds)}`
                     : formatDateTime(payout.answeredAt)}
                 </td>
-                <td>{payout.refusalCode === null ? 'None' : `${payout.refusalCode}: ${payout.refusalMessage ?? ''}`}</td>
+                <td>{payout.refusalCode === null ? 'None' : bankRefusalOf(payout.refusalCode, payout.refusalMessage)}</td>
                 <td>{payout.outcome === null ? '-' : (outcomes[payout.outcome] ?? payout.outcome)}</td>
                 <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
                 {acts ? (
@@ -211,6 +226,8 @@ export function Payouts() {
           </tbody>
         </table>
       ) : null}
+      <CursorPager trail={trail} nextBefore={payouts.data?.nextBefore} busy={payouts.isFetching} />
+      <CopiedNotice said={said} />
     </>
   )
 }

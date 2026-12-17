@@ -12,16 +12,17 @@ import { groups, opens, settlementRoles, views, type Group, type SettlementRole 
 
 const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'CASE-1' }
 
-const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001' }
+const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001', domain: 'PAYMENT' }
 
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
-    () => payout.findPayouts('PAID'),
+    () => payout.findPayouts('PAID', null),
+    () => payout.findPayouts('PAID', 9),
     () => exportCsv(withFilter(exportPaths.payouts, { status: 'PAID' })),
     ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],
   'unpaid-payments': [
-    () => payout.findUnpaidPayments(),
+    () => payout.findUnpaidPayments('', null),
     () => exportCsv(exportPaths.unpaidPayments),
     () => payout.settleAgain({ ...evidence, paymentId: 41 }),
   ],
@@ -32,31 +33,33 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   ],
   'reconciliation-schedule': [
     () => payout.findReconcileSchedule(),
-    () => payout.findReconcileScheduleChanges(),
+    () => payout.findReconcileScheduleChanges(null),
     () => exportCsv(exportPaths.scheduleChanges),
     () => payout.changeReconcileSchedule({ ...evidence, everySeconds: 600 }),
   ],
   'payout-stop': [
     () => payout.findPayoutStop(),
-    () => payout.findMerchantPayoutStops(),
+    () => payout.findMerchantPayoutStops(null),
     () => exportCsv(exportPaths.merchantPayoutStops),
     () => payout.stopPayouts({ ...evidence, merchantId: '1009001' }),
     () => payout.liftPayoutStop({ ...evidence, merchantId: '1009001' }),
   ],
   approvals: [
-    () => approval.findApprovals(),
+    () => approval.findApprovals(null),
     () => exportCsv(exportPaths.approvals),
     ...approval.approvalDecisions.map((decision) => () => approval.decideApproval({ ...evidence, approvalId: 3, decision })),
   ],
   refunds: [
-    () => refund.findRefunds('REQUESTED'),
+    () => refund.findRefunds('REQUESTED', null),
+    () => refund.findRefunds('REQUESTED', 9),
     () => refund.findNegativeBalances(),
     () => exportCsv(withFilter(exportPaths.refunds, { status: 'REQUESTED' })),
     () => exportCsv(exportPaths.negativeBalances),
     ...refund.refundActions.map((action) => () => refund.actOnRefund({ ...evidence, refundId: 31, action })),
   ],
   'webhook-deliveries': [
-    () => webhook.findFailedDeliveries(),
+    () => webhook.findFailedDeliveries(null),
+    () => webhook.findFailedDeliveries(8),
     () => exportCsv(exportPaths.webhookDeliveries),
     () => webhook.resendDelivery({ ...evidence, deliveryId: 8 }),
   ],
@@ -66,8 +69,9 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => report.findSettlementTimes(days),
     () => report.findPayables(days),
     () => report.findFailedPayments(days),
+    () => report.findByDomain(days),
   ],
-  exports: [() => findExports(), () => exportCsv(exportPaths.exports)],
+  exports: [() => findExports(null), () => findExports(12), () => exportCsv(exportPaths.exports)],
 }
 
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }

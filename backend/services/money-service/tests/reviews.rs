@@ -10,6 +10,7 @@ use support::{
 };
 
 const STAFF: &str = "operator-kim";
+const SETUP: &str = "The bank is asked once before the test";
 
 struct Stack {
     money: Money,
@@ -75,6 +76,17 @@ impl Stack {
         stack
     }
 
+    async fn with_a_recharge_whose_refund_the_bank_refused() -> Self {
+        let stack = Self::with_a_recharge_that_needs_review().await;
+        let (status, body) = stack
+            .act("ask-again", Some(STAFF), json!({"reason": SETUP}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["outcome"], "REFUSED");
+        stack.banking.inquiry(Inquiry::Applied);
+        stack
+    }
+
     async fn pass_time(&self) {
         self.money
             .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
@@ -130,9 +142,10 @@ impl Stack {
     async fn actions(&self) -> Vec<(String, String, String, String)> {
         sqlx::query_as(
             "SELECT action, outcome, reason, staff FROM review_action \
-             WHERE request_id = $1 ORDER BY action_id",
+             WHERE request_id = $1 AND outcome <> 'REQUESTED' AND reason <> $2 ORDER BY action_id",
         )
         .bind(&self.id)
+        .bind(SETUP)
         .fetch_all(self.money.database.pool())
         .await
         .unwrap()
@@ -141,9 +154,10 @@ impl Stack {
     async fn evidence(&self) -> Vec<(String, Option<String>)> {
         sqlx::query_as(
             "SELECT reason_code, reference FROM review_action \
-             WHERE request_id = $1 ORDER BY action_id",
+             WHERE request_id = $1 AND outcome <> 'REQUESTED' AND reason <> $2 ORDER BY action_id",
         )
         .bind(&self.id)
+        .bind(SETUP)
         .fetch_all(self.money.database.pool())
         .await
         .unwrap()
@@ -278,7 +292,7 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recharge_resolved_as_refunded_fails_leaves_the_suspense_and_the_list_and_keeps_who_resolved_it()
  {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
 
     let (status, body) = stack
         .act(
@@ -317,7 +331,7 @@ async fn a_recharge_resolved_as_refunded_fails_leaves_the_suspense_and_the_list_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledger_and_tells_it_once()
  {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
 
     let (status, body) = stack
         .act(
@@ -345,7 +359,7 @@ async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledg
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_audit_row_is_neither_changed_nor_deleted() {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
     stack
         .act(
             "resolve",
@@ -423,11 +437,11 @@ async fn asking_again_keeps_the_recharge_listed_while_the_bank_does_not_confirm_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resolution_whose_audit_row_cannot_be_written_changes_nothing() {
-    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let stack = Stack::with_a_recharge_whose_refund_the_bank_refused().await;
     stack
         .money
         .execute(
-            "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER')",
+            "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER') NOT VALID",
         )
         .await;
 
@@ -477,6 +491,7 @@ async fn settles_as_charged_once(stack: &Stack) {
     assert_eq!(stack.suspense().await, 700);
     assert_eq!(stack.money.balance_of(&stack.member).await, 0);
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
+    stack.banking.inquiry(Inquiry::RefusedButMoved);
 
     let resolution = json!({"outcome": "CHARGED", "reason": "The statement shows the charge"});
     let (first, body) = stack.act("resolve", Some(STAFF), resolution.clone()).await;
@@ -572,4 +587,171 @@ async fn a_charge_the_bank_still_processes_when_asked_fails_and_is_rolled_back_a
     assert_eq!(stack.status().await, "FAILED");
     assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
     assert_eq!(stack.reviews().await.len(), 0);
+}
+
+fn rows_of(listed: &Value) -> Vec<(String, String)> {
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|review| {
+            (
+                review["requestId"].as_str().unwrap().to_owned(),
+                review["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_top_ups_to_review_page_oldest_first_after_a_mark_that_tells_a_deadline_from_its_top_up()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let first = new_request_id();
+    let second = new_request_id();
+    let third = new_request_id();
+    for (request_id, status, minute) in [
+        (&first, "ROLLBACK_UNCONFIRMED", 0),
+        (&second, "ROLLBACK_UNCONFIRMED", 1),
+        (&third, "CHARGE_REFUSED_BUT_MOVED", 1),
+    ] {
+        money
+            .execute(&format!(
+                "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at, review_needed_at) \
+                 VALUES ('{request_id}', {member}, 'INCREASE', 700, '{status}', now(), \
+                 timestamptz '2026-12-06 00:00:00+00' + interval '{minute} minutes')"
+            ))
+            .await;
+    }
+    money
+        .execute(&format!(
+            "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
+             VALUES (gen_random_uuid(), 'durably-saga:recharge', '\"{first}\"', now(), now(), \
+             timestamptz '2026-12-06 00:01:00+00')"
+        ))
+        .await;
+
+    let (status, every) = money.get("/money/reviews").await;
+    assert_eq!(status, StatusCode::OK, "{every}");
+    let every = rows_of(&every);
+    assert_eq!(every.len(), 4, "{every:?}");
+    assert_eq!(every[0], (first.clone(), "ROLLBACK_UNCONFIRMED".to_owned()));
+
+    let (status, page) = money.get("/money/reviews?size=2").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 4, "{page}");
+    let mut paged = rows_of(&page["reviews"]);
+    let mark = page["nextAfter"]
+        .as_str()
+        .expect("a mark after a full page")
+        .to_owned();
+    let (_, rest) = money
+        .get(&format!(
+            "/money/reviews?size=2&after={}",
+            urlencoding(&mark)
+        ))
+        .await;
+    assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
+    assert_eq!(rest["total"], 4, "{rest}");
+    paged.extend(rows_of(&rest["reviews"]));
+    assert_eq!(paged, every);
+
+    for wrong in ["size=0", "size=201", "after=x", "after=1.", "before=5"] {
+        let (status, body) = money.get(&format!("/money/reviews?{wrong}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{wrong}: {body}");
+    }
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_the_bank_answers_after_the_old_top_ups_were_retired_is_kept_and_settles_nothing()
+{
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack.banking.refunds(&[], Refund::Finished);
+    stack.banking.hold_rollbacks();
+
+    let asked = stack.act(
+        "ask-again",
+        Some(STAFF),
+        json!({"reason": "Asked before the retirement"}),
+    );
+    let retired_meanwhile = async {
+        stack.banking.rollbacks_waiting(1).await;
+        stack
+            .money
+            .execute(
+                "INSERT INTO top_up_retirement (retirement_id, method, drain_version, admission_closed_at, certified_by, \
+                 reason_code, reason_note, drain, legacy_top_ups, notices_expected, notice_set_digest, \
+                 notice_evidence_digest, notice_evidence_reference) \
+                 VALUES (gen_random_uuid(), 'CERTIFIED', 2, now(), 'test', 'OTHER', 'retired by a test', '{}', 0, 0, \
+                 repeat('0', 64), repeat('0', 64), 'test')",
+            )
+            .await;
+        stack.banking.release_rollbacks();
+    };
+    let ((status, body), ()) = tokio::join!(asked, retired_meanwhile);
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "REFUNDED", "{body}");
+    assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
+    assert_eq!(stack.reviews().await.len(), 1);
+    assert_eq!(
+        stack.actions().await,
+        [action(
+            "ASK_AGAIN",
+            "REFUNDED",
+            "Asked before the retirement"
+        )]
+    );
+    let (status, body) = stack
+        .act("ask-again", Some(STAFF), json!({"reason": "Asked after"}))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "TOP_UPS_RETIRED", "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_asking_the_bank_again_at_once_settle_the_refund_once() {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack.banking.refunds(&[], Refund::Finished);
+    let asked_before = stack.banking.rollbacks_of(&stack.id);
+    stack.banking.hold_rollbacks();
+
+    let one = stack.act("ask-again", Some(STAFF), json!({"reason": "One"}));
+    let other = stack.act(
+        "ask-again",
+        Some("operator-lee"),
+        json!({"reason": "Other"}),
+    );
+    let both_wait = async {
+        stack.banking.rollbacks_waiting(2).await;
+        stack.banking.release_rollbacks();
+    };
+    let ((one, one_body), (other, other_body), ()) = tokio::join!(one, other, both_wait);
+
+    assert_eq!(one, StatusCode::OK, "{one_body}");
+    assert_eq!(other, StatusCode::OK, "{other_body}");
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), asked_before + 2);
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+    let outcomes: Vec<String> = stack
+        .actions()
+        .await
+        .into_iter()
+        .map(|(kind, outcome, ..)| format!("{kind} {outcome}"))
+        .collect();
+    assert_eq!(outcomes, ["ASK_AGAIN REFUNDED", "ASK_AGAIN REFUNDED"]);
 }

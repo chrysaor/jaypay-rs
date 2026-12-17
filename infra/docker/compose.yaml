@@ -128,7 +128,7 @@ services:
   postgres:
     labels:
       jaypay.logs: component
-    image: postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    image: postgres:18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df
     <<: *hardened
     user: "70:70"
     tmpfs:
@@ -144,6 +144,7 @@ services:
       POSTGRES_USER: jaypay
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/stack/init-env.py}
+      WALLET_DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -151,7 +152,7 @@ services:
     post_start:
       - command: ["sh", "/usr/local/bin/create-databases.sh"]
     healthcheck:
-      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1"]
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1 / (not has_database_privilege('public', 'wallet', 'CONNECT'))::int"]
       interval: 5s
       timeout: 5s
       start_period: 30s
@@ -259,7 +260,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -290,7 +291,7 @@ services:
   settlement-clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -484,7 +485,9 @@ services:
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      DATABASE_RECONCILIATION_POOL_SIZE: "2"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      LEDGER_TOP_UPS_OPEN: "true"
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       RECHARGE_DEADLINE_ATTEMPTS: "10"
@@ -615,10 +618,17 @@ services:
       service: wallet-service
     environment:
       <<: *service-env
-      DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
+      DATABASE_URL: postgres://wallet@postgres:5432/wallet
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SERVICE_BANKING_URL: http://banking-service:8080
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
-    depends_on: *database-depends-on
+      WALLET_TOP_UPS_OPEN: "true"
+      DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+    depends_on: *kafka-depends-on
 
   frontend-web:
     labels:

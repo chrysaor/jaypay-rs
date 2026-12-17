@@ -21,7 +21,7 @@ flowchart LR
 
 - **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다.
 - **알림**: 모든 규칙에 심각도가 있습니다. `critical`은 돈이 잘못 움직였거나 모두에게 멈췄다는 뜻이고 사람이 바로 움직입니다. `warning`은 사람의 처리를 기다리는 일이 있다는 뜻입니다. Alertmanager는 알림을 묶고, 다른 알림으로 설명되는 것은 누르고, Slack과 Discord로 보냅니다.
-- **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 가맹점 대사, 환불 통제, 금액별 승인을 다룹니다.
+- **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인을 다룹니다.
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
 - **보호**: 서비스는 동시에 64개를 넘는 요청을 거절하고, 연결이나 잠금을 얻지 못한 요청에는 다시 오라고 답합니다.
 - **트래픽**: 운영을 뺀 모든 환경에서 생성기가 충전, 송금, 결제를 계속 만들어서 대시보드와 알림이 보여 줄 것이 있습니다.
@@ -59,9 +59,9 @@ flowchart LR
 | 0.10.0 | stdout의 JSON 로그, OTLP trace, 컨테이너 로그 파일을 읽는 Collector | [0003](../../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md), [0004](../../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
 | 0.12.0 | readiness는 PostgreSQL을 따르고 liveness는 따르지 않음 | [0026](../../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
 | 0.12.0 | 운영을 뺀 모든 환경에서 트래픽 생성기가 돎 | [0031](../../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
 | 0.17.0 | 서비스가 동시에 64개 요청을 처리하고, 문장은 길어야 10초 실행 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## 다음 단계

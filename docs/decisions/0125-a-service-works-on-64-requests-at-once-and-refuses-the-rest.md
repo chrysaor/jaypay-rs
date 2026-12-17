@@ -49,4 +49,4 @@ Nothing limited how many requests a service held. The owner reviewed five plans 
 ## Links
 
 - [#468](https://github.com/chrysaor/jaypay-rs/issues/468)
-- [0098](0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)
+- [0098](archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md)

@@ -30,7 +30,7 @@ spec:
   rules:
     - matches:
         {{- range $console.routes }}
-        {{- if and (eq .role $group.role) (eq .service $group.service) }}
+        {{- if and (eq .role $group.role) (eq .service $group.service) (eq (default "" .moved) $group.moved) }}
         - method: {{ .method }}
           path:
             type: RegularExpression
@@ -44,7 +44,7 @@ spec:
             kind: HTTPRouteFilter
             name: admin-api-{{ $group.service }}
       backendRefs:
-        {{- include "gateway.backendRef" (get $console.services $group.service) | nindent 8 }}
+        {{- include "gateway.backendRef" (get $console.services (default $group.service $group.moved)) | nindent 8 }}
 ---
 {{- end }}
 {{- range $role, $allowed := .Values.staff.roles }}

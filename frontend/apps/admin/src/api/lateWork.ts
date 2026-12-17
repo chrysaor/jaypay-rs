@@ -33,17 +33,28 @@ const setAsideSchema = z.object({
   ageSeconds: z.number(),
 })
 
-const lateWorkSchema = z.object({
-  deadlines: z.array(lateDeadlineSchema),
-  messages: z.array(lateMessageSchema),
-  setAside: z.array(setAsideSchema),
-})
+const queue = { nextAfter: z.string().nullable(), total: z.number() }
+const lateDeadlinesSchema = z.object({ deadlines: z.array(lateDeadlineSchema), ...queue })
+const lateMessagesSchema = z.object({ messages: z.array(lateMessageSchema), ...queue })
+const setAsideQueueSchema = z.object({ setAside: z.array(setAsideSchema), ...queue })
 
 export type LateDeadline = z.output<typeof lateDeadlineSchema>
 export type LateMessage = z.output<typeof lateMessageSchema>
 
-export function findLateWork() {
-  return call('money', '/money/late-work', lateWorkSchema)
+function queuePath(path: string, after: string | null) {
+  return `${path}?size=50${after ? `&after=${encodeURIComponent(after)}` : ''}`
+}
+
+export function findLateDeadlines(after: string | null) {
+  return call('money', queuePath('/money/late-work/deadlines', after), lateDeadlinesSchema)
+}
+
+export function findLateMessages(after: string | null) {
+  return call('money', queuePath('/money/late-work/messages', after), lateMessagesSchema)
+}
+
+export function findSetAside(after: string | null) {
+  return call('money', queuePath('/money/late-work/set-aside', after), setAsideQueueSchema)
 }
 
 const actedSchema = z.object({ requestId: z.string(), outcome: z.string() })
