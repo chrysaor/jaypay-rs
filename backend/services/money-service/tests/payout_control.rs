@@ -176,6 +176,19 @@ async fn open_block_of(money: &Money, cause: &str) -> i64 {
     .unwrap()
 }
 
+const THE_STOP_AND_THE_END_OF_A_RUN: i64 = 2;
+
+async fn queued_for_the_control(connection: &mut PgConnection, lock: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+         AND position($1 in query) > 0 AND pid <> pg_backend_pid()",
+    )
+    .bind(lock)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap()
+}
+
 async fn waits_for_the_control(connection: &mut PgConnection) {
     loop {
         let waiting: i64 = sqlx::query_scalar(
@@ -383,6 +396,10 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
     let paid = paid(&money).await;
     let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))")
+        .execute(&mut paying)
+        .await
+        .unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
         .execute(&mut paying)
         .await
@@ -396,23 +413,19 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
         async move { request.send().await.unwrap() }
     });
     let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
-    waits_for_the_control(&mut watching).await;
+    while queued_for_the_control(&mut watching, "pg_advisory_xact_lock(").await
+        < THE_STOP_AND_THE_END_OF_A_RUN
+    {
+        yield_now().await;
+    }
 
     let arriving = tokio::spawn({
         let request = payout_of(&money, &paid, FEE);
         async move { request.send().await.unwrap() }
     });
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
-             AND query LIKE '%payout_control%' AND pid <> pg_backend_pid()",
-        )
-        .fetch_one(&mut watching)
-        .await
-        .unwrap();
-        if waiting == 2 || arriving.is_finished() {
-            break;
-        }
+    while queued_for_the_control(&mut watching, "pg_advisory_xact_lock_shared(").await == 0
+        && !arriving.is_finished()
+    {
         yield_now().await;
     }
     sqlx::query("COMMIT").execute(&mut paying).await.unwrap();

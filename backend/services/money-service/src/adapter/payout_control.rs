@@ -932,7 +932,7 @@ async fn gap_seen_by(
     sqlx::query_scalar(
         "SELECT block_id FROM payout_block \
          WHERE closed_at IS NULL AND scope = 'GLOBAL' AND cause = 'EVIDENCE_GAP' \
-           AND last_observed_incarnation = $1 AND last_observed_revision <= $2",
+           AND (last_observed_incarnation <> $1 OR last_observed_revision <= $2)",
     )
     .bind(seen.incarnation)
     .bind(seen.revision)

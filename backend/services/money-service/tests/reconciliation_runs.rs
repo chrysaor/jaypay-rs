@@ -2286,3 +2286,27 @@ async fn a_read_that_was_asked_for_and_failed_ends_without_the_control() {
     );
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evidence_gap_of_an_earlier_incarnation_is_closed_by_a_complete_read_of_the_new_one() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("after-restore", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
