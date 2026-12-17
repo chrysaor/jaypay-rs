@@ -687,3 +687,55 @@ async fn an_adjustment_that_waits_for_approval_is_not_opened_again_and_once_appr
     assert_eq!(done["approvalId"], waiting["approvalId"]);
     assert_eq!(adjustments(&money).await, 1);
 }
+
+#[tokio::test]
+async fn an_approved_adjustment_whose_request_id_was_recorded_meanwhile_ends_overtaken() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(10_000).await;
+    let request_id = new_request_id();
+
+    let (status, waiting) = by(
+        &money,
+        KIM,
+        "/ledger/adjustments",
+        keyed(&member, 200_000, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{waiting}");
+    sqlx::query("UPDATE approval_request SET subject = 'parked' WHERE approval_id = $1")
+        .bind(waiting["approvalId"].as_i64().unwrap())
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    let (status, recorded) = by(
+        &money,
+        LEE,
+        "/ledger/adjustments",
+        keyed(&member, 1_000, &request_id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{recorded}");
+    sqlx::query("UPDATE approval_request SET subject = $2 WHERE approval_id = $1")
+        .bind(waiting["approvalId"].as_i64().unwrap())
+        .bind(format!("money:adjustment:{request_id}"))
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+
+    let (status, approved) = decide(&money, LEE, &waiting["approvalId"], "approve").await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let ended: (String, Option<String>) =
+        sqlx::query_as("SELECT status, outcome FROM approval_request WHERE approval_id = $1")
+            .bind(waiting["approvalId"].as_i64().unwrap())
+            .fetch_one(money.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        ended,
+        (
+            "OVERTAKEN".to_owned(),
+            Some("ADJUSTMENT_ALREADY_RECORDED".to_owned())
+        )
+    );
+    assert_eq!(adjustments(&money).await, 1);
+}

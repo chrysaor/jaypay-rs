@@ -727,6 +727,12 @@ impl AloneBook for PgAloneBook {
     }
 }
 
+enum Approved {
+    Adjusted,
+    RecordedWithout,
+    Held,
+}
+
 impl MoneyCarry {
     async fn adjust_approved(&self, request: &ApprovalRequest) -> CarriedOut {
         let (Some(adjustment), Some(request_id)) = (
@@ -738,32 +744,40 @@ impl MoneyCarry {
         let written = async {
             let mut transaction = self.pool.begin().await?;
             hold_the_request_id(&mut transaction, request_id).await?;
-            let earlier: Option<i64> = sqlx::query_scalar(
-                "SELECT adjustment_id FROM ledger_adjustment WHERE approval_id = $1",
+            let earlier: Option<Option<i64>> = sqlx::query_scalar(
+                "SELECT approval_id FROM ledger_adjustment WHERE approval_id = $1 OR entry_key = $2 ORDER BY approval_id = $1 DESC LIMIT 1",
             )
             .bind(request.id)
+            .bind(adjustment_entry_key(request_id))
             .fetch_optional(&mut *transaction)
             .await?;
-            if earlier.is_none() {
-                if takes_held_money(&mut transaction, &adjustment).await? {
-                    return Ok(false);
+            match earlier {
+                Some(Some(approval)) if approval == request.id => {}
+                Some(_) => return Ok(Approved::RecordedWithout),
+                None => {
+                    if takes_held_money(&mut transaction, &adjustment).await? {
+                        return Ok(Approved::Held);
+                    }
+                    adjust(
+                        &mut transaction,
+                        &adjustment,
+                        &request.requester(),
+                        Some(request.id),
+                        request_id,
+                    )
+                    .await?;
                 }
-                adjust(
-                    &mut transaction,
-                    &adjustment,
-                    &request.requester(),
-                    Some(request.id),
-                    request_id,
-                )
-                .await?;
             }
             carried_out_in(&mut transaction, request.id, "ADJUSTED").await?;
             transaction.commit().await?;
-            Ok::<_, sqlx::Error>(true)
+            Ok::<_, sqlx::Error>(Approved::Adjusted)
         };
         match written.await {
-            Ok(true) => CarriedOut::Done("ADJUSTED".to_owned()),
-            Ok(false) => CarriedOut::NotYet(
+            Ok(Approved::Adjusted) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Ok(Approved::RecordedWithout) => {
+                CarriedOut::Overtaken("ADJUSTMENT_ALREADY_RECORDED".to_owned())
+            }
+            Ok(Approved::Held) => CarriedOut::NotYet(
                 "MERCHANT_MONEY_HELD: the adjustment takes what an open hold set aside of what a merchant is owed"
                     .to_owned(),
             ),
