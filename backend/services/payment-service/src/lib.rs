@@ -113,8 +113,6 @@ pub mod failpoints {
     ];
     pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
     pub const OF_AN_ASK: &[&str] = &[
-        SETTLEMENT_BEFORE_RECONCILIATION,
-        SETTLEMENT_AFTER_RECONCILIATION,
         ASK_BEFORE_NOTE,
         ASK_AFTER_NOTE,
         SETTLEMENT_BEFORE_INQUIRY,
@@ -127,12 +125,6 @@ pub mod failpoints {
         SETTLEMENT_AFTER_SETTLE,
     ];
     pub const OF_AN_INQUIRY: &[&str] = &[
-        SETTLEMENT_BEFORE_RECONCILIATION,
-        SETTLEMENT_AFTER_RECONCILIATION,
-        SETTLEMENT_BEFORE_ACCOUNT,
-        SETTLEMENT_AFTER_ACCOUNT,
-        SETTLEMENT_BEFORE_RECORD,
-        SETTLEMENT_AFTER_RECORD,
         SETTLEMENT_BEFORE_INQUIRY,
         SETTLEMENT_AFTER_INQUIRY,
         SETTLEMENT_BEFORE_ANSWER,
@@ -405,6 +397,8 @@ pub fn payout_policy(
             unset.review_after,
         )?,
         account_lookups: unset.account_lookups,
+        unanswered_inquiries: unset.unanswered_inquiries,
+        unanswered_confirmations: unset.unanswered_confirmations,
     })
 }
 

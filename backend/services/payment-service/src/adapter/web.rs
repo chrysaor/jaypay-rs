@@ -1480,12 +1480,12 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
         .answer(StatusCode::CONFLICT),
         ActionRefused::PayoutsStopped => Answer {
             error: "PAYOUTS_STOPPED",
-            message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so the bank was not asked.",
+            message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
         }
         .answer(StatusCode::CONFLICT),
         ActionRefused::LedgerNotRead => Answer {
             error: "LEDGER_NOT_READ",
-            message: "The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again.",
+            message: "The reconciliation of the ledger could not be read, so nothing was sent to the bank. Send the same request again.",
         }
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         ActionRefused::BankClaimNotRecovered => Answer {
@@ -2459,7 +2459,7 @@ impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
             bank_name: &payout.account.bank_name,
             bank_account_number: &payout.account.account_number,
             payout_status: payout.status.as_str(),
-            not_paid_reason: payout.status.unpaid_reason().map(|reason| reason.as_str()),
+            not_paid_reason: payout.not_paid_reason().map(|reason| reason.as_str()),
             refusal_code: payout.refusal_code.as_deref(),
             requested_at: instant(&payout.requested_at),
             answered_at: payout.answered_at.as_ref().map(instant),

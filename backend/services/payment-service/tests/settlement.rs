@@ -1391,8 +1391,11 @@ async fn each_settlement_run_counts_its_outcome_and_a_run_the_store_stops_says_s
     service.the_store_fails_the_next_status_change().await;
     let ((), output) = logged(settle_once()).await;
     settle_once().await;
-
     assert_eq!(service.status_of(one).await, "SETTLED");
+    let two = service.paid(&merchant, 9700).await;
+    settle_once().await;
+
+    assert_eq!(service.status_of(two).await, "SETTLED");
     assert!(
         output.lines().iter().any(|line| line.contains("ERROR")
             && line.contains("Settlement stopped this run, because the payment store failed")),
@@ -1405,7 +1408,7 @@ async fn each_settlement_run_counts_its_outcome_and_a_run_the_store_stops_says_s
             r#"jaypay_settlement_runs_total{outcome="ACCOUNTS_UNANSWERED"} 1"#,
             r#"jaypay_settlement_runs_total{outcome="LEDGER_UNREAD"} 1"#,
             r#"jaypay_settlement_runs_total{outcome="MERCHANT_LEDGERS_UNREAD"} 1"#,
-            r#"jaypay_settlement_runs_total{outcome="NOTHING_TO_PAY"} 1"#,
+            r#"jaypay_settlement_runs_total{outcome="NOTHING_TO_PAY"} 2"#,
             r#"jaypay_settlement_runs_total{outcome="PAID_OUT"} 1"#,
             r#"jaypay_settlement_runs_total{outcome="STORE_FAILED"} 1"#,
         ]
