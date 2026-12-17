@@ -21,9 +21,9 @@ use crate::domain::{
     MessageSetAside, NotPosted, NotRefundable, OldTopUp, OpenedTopUp, PaidTwice, Payee,
     PaymentRefund, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure, Reconciliation,
     RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
-    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, SetAsideMessage,
-    SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
-    debit_of_the_remittance, holds_the_recharge_of,
+    ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, Scoped,
+    SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent,
+    WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -3411,6 +3411,46 @@ pub struct ReconciliationTiming {
     pub scheduled_budget: Duration,
     pub on_demand_budget: Duration,
     pub abandoned_after: Duration,
+    pub asked: AskedReads,
+}
+
+impl ReconciliationTiming {
+    pub fn shortest_asked_wait(&self) -> Duration {
+        self.asked.headroom + self.on_demand_budget + self.asked.headroom
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AskedReads {
+    pub spacing: Duration,
+    pub callers: usize,
+    pub callers_not_a_service: usize,
+    pub caller_deadline: Duration,
+    pub headroom: Duration,
+}
+
+impl AskedReads {
+    pub fn deadline(&self, arrived: Instant, asked: Option<Duration>) -> Instant {
+        let waits = asked.map_or(self.caller_deadline, |asked| {
+            asked.min(self.caller_deadline)
+        });
+        arrived + waits.saturating_sub(self.headroom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Freshness {
+    Shared,
+    Strict,
+}
+
+impl Freshness {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Shared => "SHARED",
+            Self::Strict => "STRICT",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3460,6 +3500,8 @@ pub struct OnDemand {
     pub result: ControlResult,
     pub reconciliation: Reconciliation,
     pub findings: Vec<Finding>,
+    pub scoped: Scoped,
+    pub freshness: Freshness,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3467,6 +3509,7 @@ pub enum ReadRefused {
     Busy,
     TimedOut,
     Failed,
+    Overloaded(Duration),
 }
 
 pub trait ReconciliationBooks: Send + Sync + 'static {
@@ -3499,6 +3542,8 @@ pub trait ReconciliationBooks: Send + Sync + 'static {
 
     fn recount(&self, every: Duration) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn answered(&self, freshness: Freshness, refused: Option<ReadRefused>);
+
     fn kept(
         &self,
         before: Option<i64>,
@@ -3511,26 +3556,157 @@ pub trait ReconciliationBooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<KeptRun>, StoreFailed>> + Send;
 }
 
-type Answer = watch::Receiver<Option<Result<OnDemand, ReadRefused>>>;
+type Told = watch::Receiver<Option<Result<OnDemand, ReadRefused>>>;
+type Tell = watch::Sender<Option<Result<OnDemand, ReadRefused>>>;
+
+type Started = Arc<std::sync::OnceLock<Instant>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Spaced,
+    AtOnce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    Service,
+    NotAService,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Asked {
+    pub freshness: Freshness,
+    pub deadline: Instant,
+    pub pace: Pace,
+    pub caller: Caller,
+}
+
+struct Generation {
+    number: u64,
+    told: Told,
+    started: Started,
+    seats: Vec<(Instant, Caller)>,
+    at_once: bool,
+}
+
+impl Generation {
+    fn new(number: u64, told: Told, pace: Pace) -> Self {
+        Self {
+            number,
+            told,
+            started: Started::default(),
+            seats: Vec::new(),
+            at_once: pace == Pace::AtOnce,
+        }
+    }
+
+    fn joined(&mut self, asked: Asked) -> (u64, Told, Started) {
+        self.seats.push((asked.deadline, asked.caller));
+        self.at_once |= asked.pace == Pace::AtOnce;
+        (self.number, self.told.clone(), self.started.clone())
+    }
+
+    fn left(&mut self, seat: (Instant, Caller)) {
+        if let Some(place) = self.seats.iter().position(|kept| *kept == seat) {
+            self.seats.swap_remove(place);
+        }
+    }
+
+    fn latest_deadline(&self) -> Option<Instant> {
+        self.seats.iter().map(|(deadline, _)| *deadline).max()
+    }
+}
+
+#[derive(Default)]
+struct Generations {
+    made: u64,
+    active: Option<Generation>,
+    queued: Option<Generation>,
+    last_start: Option<Instant>,
+}
+
+impl Generations {
+    fn outstanding(&self, of: impl Fn(Caller) -> bool) -> usize {
+        [&self.active, &self.queued]
+            .into_iter()
+            .flatten()
+            .flat_map(|generation| &generation.seats)
+            .filter(|(_, caller)| of(*caller))
+            .count()
+    }
+
+    fn numbered(&mut self, number: u64) -> Option<&mut Generation> {
+        [&mut self.active, &mut self.queued]
+            .into_iter()
+            .flatten()
+            .find(|generation| generation.number == number)
+    }
+
+    fn earliest_start(&self, now: Instant, spacing: Duration, pace: Pace) -> Instant {
+        match (self.last_start, pace) {
+            (Some(last), Pace::Spaced) => (last + spacing).max(now),
+            _ => now,
+        }
+    }
+
+    fn queued_pace(&self) -> Pace {
+        if self.queued.as_ref().is_some_and(|queued| queued.at_once) {
+            Pace::AtOnce
+        } else {
+            Pace::Spaced
+        }
+    }
+}
+
+enum Turn {
+    AfterTheActive(Told),
+    At(Instant),
+}
 
 pub struct LedgerReconciliations<S> {
     store: S,
     timing: ReconciliationTiming,
-    reading: Mutex<Option<Answer>>,
+    generations: Mutex<Generations>,
+    hurried: tokio::sync::Notify,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
-struct ReadEnds<S: ReconciliationBooks>(Arc<LedgerReconciliations<S>>);
+struct Seat<S: ReconciliationBooks> {
+    reconciliations: Arc<LedgerReconciliations<S>>,
+    number: u64,
+    asked: Asked,
+}
 
-impl<S: ReconciliationBooks> Drop for ReadEnds<S> {
+impl<S: ReconciliationBooks> Drop for Seat<S> {
     fn drop(&mut self) {
-        *self
-            .0
-            .reading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(generation) = self.reconciliations.generations().numbered(self.number) {
+            generation.left((self.asked.deadline, self.asked.caller));
+        }
     }
+}
+
+struct ActiveEnds<S: ReconciliationBooks> {
+    reconciliations: Arc<LedgerReconciliations<S>>,
+    number: u64,
+}
+
+impl<S: ReconciliationBooks> Drop for ActiveEnds<S> {
+    fn drop(&mut self) {
+        let mut generations = self.reconciliations.generations();
+        if generations
+            .active
+            .as_ref()
+            .is_some_and(|active| active.number == self.number)
+        {
+            generations.active = None;
+        }
+    }
+}
+
+fn whole_seconds(wait: Duration) -> Duration {
+    Duration::from_secs(wait.as_secs() + u64::from(wait.subsec_nanos() > 0))
+        .max(Duration::from_secs(1))
 }
 
 impl<S: ReconciliationBooks> LedgerReconciliations<S> {
@@ -3538,7 +3714,8 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         Self {
             store,
             timing,
-            reading: Mutex::default(),
+            generations: Mutex::default(),
+            hurried: tokio::sync::Notify::new(),
             #[cfg(feature = "failpoints")]
             failpoints: std::sync::Arc::default(),
         }
@@ -3585,27 +3762,183 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         self.store.recount(self.timing.every).await
     }
 
-    pub async fn read_now(self: &Arc<Self>) -> Result<OnDemand, ReadRefused> {
-        let mut answer = {
-            let mut reading = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(answer) = reading.as_ref() {
-                answer.clone()
-            } else {
-                let (tell, answer) = watch::channel(None);
-                *reading = Some(answer.clone());
-                let ends = ReadEnds(self.clone());
-                tokio::spawn(async move {
-                    let read = ends.0.read_on_demand().await;
-                    drop(ends);
-                    let _ = tell.send(Some(read));
-                });
-                answer
+    fn generations(&self) -> std::sync::MutexGuard<'_, Generations> {
+        self.generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub async fn read_now(
+        self: &Arc<Self>,
+        freshness: Freshness,
+        deadline: Instant,
+    ) -> Result<OnDemand, ReadRefused> {
+        self.read(Asked {
+            freshness,
+            deadline,
+            pace: Pace::Spaced,
+            caller: Caller::Service,
+        })
+        .await
+    }
+
+    pub async fn read(self: &Arc<Self>, asked: Asked) -> Result<OnDemand, ReadRefused> {
+        let Asked {
+            freshness,
+            deadline,
+            ..
+        } = asked;
+        let (number, mut told, started) = match self.seated(asked) {
+            Ok(seated) => seated,
+            Err(refused) => {
+                self.store.answered(freshness, Some(refused));
+                return Err(refused);
             }
         };
-        match answer.wait_for(Option::is_some).await {
-            Ok(read) => read.clone().unwrap_or(Err(ReadRefused::Failed)),
-            Err(_) => Err(ReadRefused::Failed),
+        let seat = Seat {
+            reconciliations: self.clone(),
+            number,
+            asked,
+        };
+        let answer =
+            match tokio::time::timeout_at(deadline.into(), told.wait_for(Option::is_some)).await {
+                Ok(Ok(read)) => read.clone().unwrap_or(Err(ReadRefused::Failed)),
+                Ok(Err(_)) => Err(ReadRefused::Failed),
+                Err(_) => Err(self.too_late(&started, deadline)),
+            };
+        drop(seat);
+        self.store
+            .answered(freshness, answer.as_ref().err().copied());
+        answer.map(|read| OnDemand { freshness, ..read })
+    }
+
+    fn too_late(&self, started: &Started, deadline: Instant) -> ReadRefused {
+        match started.get() {
+            Some(start) if *start + self.timing.on_demand_budget <= deadline => {
+                ReadRefused::TimedOut
+            }
+            _ => ReadRefused::Overloaded(whole_seconds(self.timing.asked.spacing)),
         }
+    }
+
+    fn seated(self: &Arc<Self>, wanted: Asked) -> Result<(u64, Told, Started), ReadRefused> {
+        let Asked {
+            freshness,
+            deadline,
+            pace,
+            caller,
+        } = wanted;
+        let asked = self.timing.asked;
+        let budget = self.timing.on_demand_budget;
+        let now = Instant::now();
+        let mut generations = self.generations();
+        let full = generations.outstanding(|_| true) >= asked.callers
+            || (caller == Caller::NotAService
+                && generations.outstanding(|seated| seated == Caller::NotAService)
+                    >= asked.callers_not_a_service);
+        if full {
+            return Err(ReadRefused::Overloaded(whole_seconds(asked.spacing)));
+        }
+        if freshness == Freshness::Shared
+            && let Some(active) = generations.active.as_mut()
+        {
+            let ends = active.started.get().map_or(now, |start| *start + budget);
+            if ends > deadline {
+                return Err(ReadRefused::Overloaded(whole_seconds(
+                    ends.saturating_duration_since(now),
+                )));
+            }
+            return Ok(active.joined(wanted));
+        }
+        let start = generations.earliest_start(now, asked.spacing, pace);
+        if start + budget > deadline {
+            return Err(ReadRefused::Overloaded(whole_seconds(
+                start.saturating_duration_since(now),
+            )));
+        }
+        if let Some(queued) = generations.queued.as_mut() {
+            let hurries = pace == Pace::AtOnce && !queued.at_once;
+            let seated = queued.joined(wanted);
+            drop(generations);
+            if hurries {
+                self.hurried.notify_waiters();
+            }
+            return Ok(seated);
+        }
+        generations.made += 1;
+        let number = generations.made;
+        let (tell, told) = watch::channel(None);
+        let mut generation = Generation::new(number, told, pace);
+        let seated = generation.joined(wanted);
+        generations.queued = Some(generation);
+        drop(generations);
+        tokio::spawn(self.clone().drive(number, tell));
+        Ok(seated)
+    }
+
+    async fn drive(self: Arc<Self>, number: u64, tell: Tell) {
+        let spacing = self.timing.asked.spacing;
+        loop {
+            let hurried = self.hurried.notified();
+            tokio::pin!(hurried);
+            hurried.as_mut().enable();
+            let turn = {
+                let generations = self.generations();
+                match &generations.active {
+                    Some(active) => Turn::AfterTheActive(active.told.clone()),
+                    None => Turn::At(generations.earliest_start(
+                        Instant::now(),
+                        spacing,
+                        generations.queued_pace(),
+                    )),
+                }
+            };
+            match turn {
+                Turn::AfterTheActive(mut told) => {
+                    if told.wait_for(Option::is_some).await.is_err() {
+                        tokio::task::yield_now().await;
+                    }
+                }
+                Turn::At(start) => {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(start.into()) => {}
+                        () = &mut hurried => continue,
+                    }
+                    let now = Instant::now();
+                    let mut generations = self.generations();
+                    let pace = generations.queued_pace();
+                    if generations.active.is_some()
+                        || generations.earliest_start(now, spacing, pace) > now
+                    {
+                        continue;
+                    }
+                    let Some(queued) = generations.queued.take_if(|queued| queued.number == number)
+                    else {
+                        return;
+                    };
+                    let Some(latest) = queued.latest_deadline() else {
+                        return;
+                    };
+                    if latest <= now {
+                        drop(generations);
+                        let _ =
+                            tell.send(Some(Err(ReadRefused::Overloaded(whole_seconds(spacing)))));
+                        return;
+                    }
+                    generations.last_start = Some(now);
+                    let _ = queued.started.set(now);
+                    generations.active = Some(queued);
+                    break;
+                }
+            }
+        }
+        let ends = ActiveEnds {
+            reconciliations: self.clone(),
+            number,
+        };
+        let read = self.read_on_demand().await;
+        drop(ends);
+        let _ = tell.send(Some(read));
     }
 
     async fn read_on_demand(&self) -> Result<OnDemand, ReadRefused> {
@@ -3619,13 +3952,18 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
             .await
             .map_err(|StoreFailed| ReadRefused::Failed)?;
         match (ended, read) {
-            (Ended::Kept(RunOutcome::Completed, result), Ok(read)) => Ok(OnDemand {
-                run_id: claim.run_id,
-                read_at: read.read_at,
-                result,
-                reconciliation: read.ledger.reconciliation(),
-                findings: read.ledger.findings(),
-            }),
+            (Ended::Kept(RunOutcome::Completed, result), Ok(read)) => {
+                let findings = read.ledger.findings();
+                Ok(OnDemand {
+                    run_id: claim.run_id,
+                    read_at: read.read_at,
+                    result,
+                    reconciliation: read.ledger.reconciliation(),
+                    scoped: read.ledger.scoped(&findings),
+                    findings,
+                    freshness: Freshness::Strict,
+                })
+            }
             (_, Err(Unread::Busy(_))) => Err(ReadRefused::Busy),
             (_, Err(Unread::Failed(_))) => Err(ReadRefused::Failed),
             _ => Err(ReadRefused::TimedOut),

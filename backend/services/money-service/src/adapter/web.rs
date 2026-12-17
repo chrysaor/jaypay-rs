@@ -21,7 +21,10 @@ use jaypay_common::{
     error::{Refusal, default_error},
     paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
-    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
+    staff::{
+        ReasonSent, Requester, SERVICE_NOT_NAMED, StaffReason, reason_of, requester, service_named,
+        staff_reason,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,22 +44,22 @@ use crate::{
         reconciliation::PgReconciliations,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
-        MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, Retirement, RetirementAsked, RetirementFailed, RetirementState,
-        ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
-        WalletStep,
+        Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed,
+        DEADLINE_SCHEDULED, DRAIN_VERSION, Freshness, Held, LateWorkFailed, LedgerReconciliations,
+        MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked,
+        OnDemand, Pace, PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed,
+        RequestIdUse, RequestIdUsed, Retirement, RetirementAsked, RetirementFailed,
+        RetirementState, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
+        TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
         KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, LegacyNotices,
-        MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee,
-        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
-        SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_digest,
-        well_formed_number, well_formed_request_id,
+        MerchantDifference, MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold,
+        PaidTwice, Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch,
+        Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch,
+        well_formed_digest, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -172,6 +175,7 @@ enum Refused {
     Conflict(Rejection),
     NotFound(Rejection),
     Unavailable(Rejection),
+    Overloaded(Rejection, std::time::Duration),
     NotYours(NotYourMembership),
     Body(BodyRefused),
     Answered(Box<Response>),
@@ -188,6 +192,15 @@ impl Refused {
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
+            Self::Overloaded(rejection, retry_after) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    retry_after.as_secs().to_string(),
+                )],
+                Json(rejection),
+            )
+                .into_response(),
             Self::NotYours(refused) => refused.into_response(),
             Self::Body(BodyRefused::NotJson) => BodyRefused::NotJson.answer(path),
             Self::Body(BodyRefused::Unreadable) => (
@@ -3650,6 +3663,62 @@ struct ReconciliationDetail {
     result: &'static str,
     read_at: String,
     findings: Vec<FindingView>,
+    contract: u8,
+    freshness: &'static str,
+    #[serde(flatten)]
+    scoped: ScopedView,
+}
+
+const RECONCILIATION_CONTRACT: u8 = 2;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedView {
+    scope: &'static str,
+    merchant_overflow: bool,
+    merchant_difference_count: i64,
+    merchants_differing: Vec<String>,
+    merchant_differences: Vec<MerchantDifferenceView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantDifferenceView {
+    merchant_id: String,
+    currency: String,
+    booked: i64,
+    ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
+}
+
+impl From<MerchantDifference> for MerchantDifferenceView {
+    fn from(row: MerchantDifference) -> Self {
+        Self {
+            merchant_id: row.merchant_id.to_string(),
+            currency: row.currency,
+            booked: row.booked,
+            ledger_balance: row.ledger_balance,
+            reserved: row.reserved,
+            open_holds: row.open_holds,
+        }
+    }
+}
+
+impl From<Scoped> for ScopedView {
+    fn from(scoped: Scoped) -> Self {
+        Self {
+            scope: scoped.scope.name(),
+            merchant_overflow: scoped.overflow,
+            merchant_difference_count: scoped.differences,
+            merchants_differing: scoped
+                .merchants_differing()
+                .into_iter()
+                .map(|merchant| merchant.to_string())
+                .collect(),
+            merchant_differences: scoped.merchants.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3669,6 +3738,9 @@ impl From<OnDemand> for ReconciliationDetail {
             result: read.result.name(),
             read_at: text(read.read_at),
             findings: read.findings.into_iter().map(Into::into).collect(),
+            contract: RECONCILIATION_CONTRACT,
+            freshness: read.freshness.name(),
+            scoped: read.scoped.into(),
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
@@ -3972,13 +4044,83 @@ impl From<ReadRefused> for Refused {
                 "The reconciliation of the ledger did not end within its budget, so it gives no result. Ask again shortly.",
             )),
             ReadRefused::Failed => Self::Failed,
+            ReadRefused::Overloaded(retry_after) => Self::Overloaded(
+                Rejection::new(
+                    "RECONCILIATION_BUSY",
+                    "Too many reconciliations of the ledger are asked for, or none can start before the deadline of this request. Ask again after the seconds of Retry-After.",
+                ),
+                retry_after,
+            ),
         }
     }
 }
 
-async fn reconcile(State(reconciliations): ReconciliationService, uri: Uri) -> Response {
+const DEADLINE_HEADER: &str = "x-jaypay-deadline-ms";
+
+fn invalid_reconciliation_request() -> Refused {
+    Refused::Rejected(Rejection::new(
+        "INVALID_RECONCILIATION_REQUEST",
+        format!(
+            "Send freshness as strict or leave it out, at most once, and {DEADLINE_HEADER} as a whole number of milliseconds that leaves the time of a read of the ledger and two seconds more, or leave it out."
+        ),
+    ))
+}
+
+fn freshness(pairs: &[(String, String)]) -> Result<Freshness, Refused> {
+    match pairs {
+        [] => Ok(Freshness::Shared),
+        [(name, value)] if name == "freshness" && value == "strict" => Ok(Freshness::Strict),
+        _ => Err(invalid_reconciliation_request()),
+    }
+}
+
+fn asked_deadline(
+    headers: &HeaderMap,
+    shortest: std::time::Duration,
+) -> Result<Option<std::time::Duration>, Refused> {
+    let mut sent = headers.get_all(DEADLINE_HEADER).iter();
+    match (sent.next(), sent.next()) {
+        (None, _) => Ok(None),
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|text| text.parse::<u64>().ok())
+            .map(std::time::Duration::from_millis)
+            .filter(|asked| *asked >= shortest)
+            .map(Some)
+            .ok_or_else(invalid_reconciliation_request),
+        (Some(_), Some(_)) => Err(invalid_reconciliation_request()),
+    }
+}
+
+async fn reconcile(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let arrived = std::time::Instant::now();
     let answer = async {
-        let read = reconciliations.read_now().await?;
+        let freshness = freshness(&pairs)?;
+        let timing = reconciliations.timing();
+        let asked = asked_deadline(&headers, timing.shortest_asked_wait())?;
+        let caller = match (requester(&headers), service_named(&headers)) {
+            (Requester::Network, Some(_)) => Caller::Service,
+            _ => Caller::NotAService,
+        };
+        let pace = match (freshness, asked, caller) {
+            (Freshness::Shared, None, Caller::Service) => Pace::AtOnce,
+            _ => Pace::Spaced,
+        };
+        let read = reconciliations
+            .read(Asked {
+                freshness,
+                deadline: timing.asked.deadline(arrived, asked),
+                pace,
+                caller,
+            })
+            .await?;
         Ok::<_, Refused>(ReconciliationDetail::from(read))
     };
     answered(uri.path(), answer.await)
@@ -4027,6 +4169,8 @@ struct RunView {
     lines_counted: Option<i64>,
     failure: Option<String>,
     findings: Vec<FindingView>,
+    #[serde(flatten)]
+    scoped: Option<ScopedView>,
 }
 
 impl From<KeptRun> for RunView {
@@ -4048,6 +4192,7 @@ impl From<KeptRun> for RunView {
             lines_counted: run.lines_counted,
             failure: run.failure,
             findings: run.findings.into_iter().map(Into::into).collect(),
+            scoped: run.scoped.map(Into::into),
         }
     }
 }

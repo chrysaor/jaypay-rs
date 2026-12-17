@@ -34,6 +34,7 @@
         "balance": 0,
         "items": 0
       },
+      "contract": 2,
       "difference": 0,
       "directTopUpClearing": {
         "balance": 9000,
@@ -41,8 +42,13 @@
       },
       "feeRevenue": 90,
       "findings": [],
+      "freshness": "SHARED",
+      "merchantDifferenceCount": 0,
+      "merchantDifferences": [],
+      "merchantOverflow": false,
       "merchantPayables": 0,
       "merchantReceivables": 0,
+      "merchantsDiffering": [],
       "mismatchedAccountBalanceCount": 0,
       "mismatchedAccountBalances": [],
       "mismatchedReserved": [],
@@ -55,6 +61,7 @@
         "items": 0
       },
       "result": "PASS",
+      "scope": "CLEAN",
       "unbalancedEntries": 0,
       "walletBalances": 5000,
       "wallets": 5000

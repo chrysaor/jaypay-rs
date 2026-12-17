@@ -9,8 +9,11 @@ use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::web::reconciliation_routes,
-    application::{Ended, ReconciliationBooks, ReconciliationTiming, SlotRun, Unread},
-    domain::{ControlResult, RunOutcome},
+    application::{
+        Asked, AskedReads, Caller, Ended, Freshness, Pace, ReadRefused, ReconciliationBooks,
+        ReconciliationTiming, SlotRun, Unread,
+    },
+    domain::{ControlResult, RunOutcome, RunScope},
     failpoints::{
         FailPointRegistry, RECONCILE_AFTER_CLAIM, RECONCILE_AFTER_READ, RECONCILE_BEFORE_COMMIT,
     },
@@ -19,7 +22,7 @@ use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{
-    APPROVAL_WAITS_AT_MOST, Money, NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
+    APPROVAL_WAITS_AT_MOST, ASKED_AT_ONCE, Money, NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
     WarningsOnFailure, new_request_id, owner_tiers, serve,
 };
 use tokio::time::sleep;
@@ -30,12 +33,31 @@ const RECONCILIATION_CONNECTIONS: &str = "SELECT count(*) FROM pg_stat_activity 
 const OPEN_RECONCILIATION_TRANSACTIONS: &str = "SELECT count(*) FROM pg_stat_activity \
     WHERE application_name = 'money-service-reconciliation' AND state LIKE 'idle in transaction%'";
 
+const READS_WAITING_ON_A_LOCK: &str = "SELECT count(*) FROM pg_stat_activity \
+    WHERE application_name = 'money-service-reconciliation' AND wait_event_type = 'Lock'";
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(15)
+}
+
+fn spaced(spacing: Duration, callers: usize) -> ReconciliationTiming {
+    ReconciliationTiming {
+        asked: AskedReads {
+            spacing,
+            callers,
+            ..ASKED_AT_ONCE
+        },
+        ..timing(Duration::from_secs(5))
+    }
+}
+
 fn timing(budget: Duration) -> ReconciliationTiming {
     ReconciliationTiming {
         every: AN_HOUR,
         scheduled_budget: budget,
         on_demand_budget: budget,
         abandoned_after: Duration::from_millis(200),
+        asked: ASKED_AT_ONCE,
     }
 }
 
@@ -140,6 +162,22 @@ impl Bare {
         }
     }
 
+    async fn a_read_waits_on_the_ledger(&self) {
+        let waiting_until = Instant::now() + Duration::from_secs(5);
+        while self.scalar(READS_WAITING_ON_A_LOCK).await == 0 {
+            assert!(
+                Instant::now() < waiting_until,
+                "no read waits on the ledger"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn runs_asked(&self) -> i64 {
+        self.scalar("SELECT count(*) FROM ledger_reconciliation_run WHERE reason = 'ON_DEMAND'")
+            .await
+    }
+
     async fn lock_the_ledger(&self) -> PgConnection {
         let mut locker = PgConnection::connect(&self.postgres.url).await.unwrap();
         sqlx::raw_sql("BEGIN; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
@@ -157,7 +195,10 @@ fn value(text: &str, series: &str) -> Option<f64> {
 }
 
 async fn get(address: std::net::SocketAddr, path: &str) -> (StatusCode, Value) {
-    let response = reqwest::get(format!("http://{address}{path}"))
+    let response = reqwest::Client::new()
+        .get(format!("http://{address}{path}"))
+        .header("x-jaypay-service", "payment-service")
+        .send()
         .await
         .unwrap();
     let status = response.status();
@@ -761,4 +802,420 @@ async fn the_runs_are_listed_and_shown_with_their_findings() {
     assert!(listed["nextBefore"].is_i64(), "{listed}");
     assert_eq!(missing, StatusCode::NOT_FOUND);
     assert_eq!(refused["error"], "RECONCILIATION_RUN_NOT_FOUND");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strict_read_never_gets_a_snapshot_taken_before_it_was_asked_for() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("strict", timing(Duration::from_secs(5)));
+    let locker = bare.lock_the_ledger().await;
+    let read = |freshness| {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(freshness, soon()).await })
+    };
+
+    let first = read(Freshness::Shared);
+    bare.a_read_waits_on_the_ledger().await;
+    let sharing = read(Freshness::Shared);
+    sqlx::query(
+        "INSERT INTO account_balance (account_type, account_owner, currency, booked) \
+         VALUES ('MERCHANT_PAYABLES', '9', 'KRW', 300)",
+    )
+    .execute(bare.database.pool())
+    .await
+    .unwrap();
+    let strict = read(Freshness::Strict);
+    sleep(Duration::from_millis(200)).await;
+    locker.close().await.unwrap();
+    let first = first.await.unwrap().unwrap();
+    let sharing = sharing.await.unwrap().unwrap();
+    let strict = strict.await.unwrap().unwrap();
+
+    assert_eq!(sharing.run_id, first.run_id);
+    assert_eq!(first.scoped.scope, RunScope::Clean);
+    assert_ne!(strict.run_id, first.run_id);
+    assert_eq!(strict.freshness, Freshness::Strict);
+    assert_eq!(sharing.freshness, Freshness::Shared);
+    assert_eq!(strict.scoped.scope, RunScope::MerchantOnly);
+    assert_eq!(strict.scoped.merchants_differing(), vec![9]);
+    assert_eq!(bare.runs_asked().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_asked_for_one_after_another_start_at_least_the_spacing_apart() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("spaced", spaced(Duration::from_secs(1), 64));
+
+    let asked = Instant::now();
+    let first = reconciliations
+        .read_now(Freshness::Strict, soon())
+        .await
+        .unwrap();
+    let between = asked.elapsed();
+    let second = reconciliations
+        .read_now(Freshness::Strict, soon())
+        .await
+        .unwrap();
+
+    assert_ne!(second.run_id, first.run_id);
+    assert!(between < Duration::from_secs(1), "{between:?}");
+    assert!(
+        asked.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_caller_past_the_limit_is_told_to_come_back_and_the_others_are_served() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("crowded", spaced(Duration::ZERO, 64));
+    let locker = bare.lock_the_ledger().await;
+    let readers: Vec<_> = (0..64)
+        .map(|_| {
+            let reconciliations = reconciliations.clone();
+            tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+        })
+        .collect();
+    bare.a_read_waits_on_the_ledger().await;
+    sleep(Duration::from_millis(300)).await;
+
+    let shared = reconciliations.read_now(Freshness::Shared, soon()).await;
+    let strict = reconciliations.read_now(Freshness::Strict, soon()).await;
+    locker.close().await.unwrap();
+    let mut runs = Vec::new();
+    for reader in readers {
+        runs.push(reader.await.unwrap().unwrap().run_id);
+    }
+    runs.dedup();
+
+    assert_eq!(
+        shared.unwrap_err(),
+        ReadRefused::Overloaded(Duration::from_secs(1))
+    );
+    assert!(
+        matches!(strict, Err(ReadRefused::Overloaded(_))),
+        "{strict:?}"
+    );
+    assert_eq!(runs.len(), 1);
+    assert_eq!(bare.runs_asked().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_that_are_not_a_service_leave_the_other_places_to_the_services() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("staffed", spaced(Duration::ZERO, 64));
+    let locker = bare.lock_the_ledger().await;
+    let staff = |reconciliations: Arc<Reconciliations>| async move {
+        reconciliations
+            .read(Asked {
+                freshness: Freshness::Shared,
+                deadline: soon(),
+                pace: Pace::AtOnce,
+                caller: Caller::NotAService,
+            })
+            .await
+    };
+    let readers: Vec<_> = (0..ASKED_AT_ONCE.callers_not_a_service)
+        .map(|_| tokio::spawn(staff(reconciliations.clone())))
+        .collect();
+    bare.a_read_waits_on_the_ledger().await;
+    sleep(Duration::from_millis(300)).await;
+
+    let one_more_of_the_staff = staff(reconciliations.clone()).await;
+    let service = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+    };
+    sleep(Duration::from_millis(200)).await;
+    locker.close().await.unwrap();
+
+    assert!(
+        matches!(one_more_of_the_staff, Err(ReadRefused::Overloaded(_))),
+        "{one_more_of_the_staff:?}"
+    );
+    assert!(service.await.unwrap().is_ok());
+    for reader in readers {
+        assert!(reader.await.unwrap().is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strict_read_that_cannot_start_before_its_deadline_is_refused_at_once() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("hurried", spaced(Duration::from_secs(5), 64));
+    reconciliations
+        .read_now(Freshness::Strict, soon())
+        .await
+        .unwrap();
+    let asked = Instant::now();
+
+    let refused = reconciliations
+        .read_now(Freshness::Strict, asked + Duration::from_secs(6))
+        .await;
+
+    assert!(asked.elapsed() < Duration::from_millis(500));
+    let Err(ReadRefused::Overloaded(retry_after)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        (Duration::from_secs(4)..=Duration::from_secs(5)).contains(&retry_after),
+        "{retry_after:?}"
+    );
+    assert_eq!(bare.runs_asked().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strict_read_whose_read_cannot_start_in_time_is_answered_busy_and_not_timed_out() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("behind", timing(Duration::from_secs(5)));
+    let locker = bare.lock_the_ledger().await;
+    let running = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+    };
+    bare.a_read_waits_on_the_ledger().await;
+
+    let refused = reconciliations
+        .read_now(
+            Freshness::Strict,
+            Instant::now() + Duration::from_millis(5200),
+        )
+        .await;
+    locker.close().await.unwrap();
+    let _ = running.await;
+
+    assert!(
+        matches!(refused, Err(ReadRefused::Overloaded(_))),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_cannot_wait_for_the_running_read_to_end_is_refused_at_once_instead_of_sharing_it()
+ {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("sharing", timing(Duration::from_secs(5)));
+    let locker = bare.lock_the_ledger().await;
+    let running = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+    };
+    bare.a_read_waits_on_the_ledger().await;
+
+    let asked = Instant::now();
+    let refused = reconciliations
+        .read_now(Freshness::Shared, asked + Duration::from_secs(3))
+        .await;
+    let took = asked.elapsed();
+    locker.close().await.unwrap();
+
+    assert!(
+        matches!(refused, Err(ReadRefused::Overloaded(_))),
+        "{refused:?}"
+    );
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(running.await.unwrap().is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_asked_as_before_starts_the_spaced_read_waiting_for_its_turn_at_once() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance(
+        "hurried",
+        spaced(Duration::from_secs(10), ASKED_AT_ONCE.callers),
+    );
+    reconciliations
+        .read_now(Freshness::Strict, soon())
+        .await
+        .unwrap();
+    let waiting = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Strict, soon()).await })
+    };
+    sleep(Duration::from_millis(200)).await;
+
+    let asked = Instant::now();
+    let as_before = reconciliations
+        .read(Asked {
+            freshness: Freshness::Shared,
+            deadline: soon(),
+            pace: Pace::AtOnce,
+            caller: Caller::NotAService,
+        })
+        .await;
+    let took = asked.elapsed();
+
+    assert!(as_before.is_ok(), "{as_before:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(waiting.await.unwrap().is_ok());
+    assert_eq!(bare.runs_asked().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strict_read_asked_while_a_read_runs_waits_for_it_and_is_served_when_its_deadline_allows()
+{
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("after", timing(Duration::from_secs(5)));
+    let locker = bare.lock_the_ledger().await;
+    let running = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+    };
+    bare.a_read_waits_on_the_ledger().await;
+    let strict = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move {
+            reconciliations
+                .read_now(Freshness::Strict, Instant::now() + Duration::from_secs(9))
+                .await
+        })
+    };
+    sleep(Duration::from_millis(200)).await;
+    locker.close().await.unwrap();
+
+    let first = running.await.unwrap().unwrap();
+    let after = strict.await.unwrap().unwrap();
+    assert_ne!(after.run_id, first.run_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_that_leave_end_neither_the_read_of_the_others_nor_start_one_for_nobody() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("leaving", timing(Duration::from_secs(5)));
+    let locker = bare.lock_the_ledger().await;
+    let read = |freshness| {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(freshness, soon()).await })
+    };
+
+    let staying = read(Freshness::Shared);
+    bare.a_read_waits_on_the_ledger().await;
+    let leaving = read(Freshness::Shared);
+    let queued = read(Freshness::Strict);
+    sleep(Duration::from_millis(200)).await;
+    leaving.abort();
+    queued.abort();
+    locker.close().await.unwrap();
+
+    assert!(staying.await.unwrap().is_ok());
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(bare.runs_asked().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_says_when_to_come_back()
+ {
+    let bare = Bare::start().await;
+    let metrics = Metrics::default();
+    let reconciliations = bare.instance_measured(
+        "routed",
+        ReconciliationTiming {
+            asked: AskedReads {
+                spacing: Duration::from_secs(10),
+                ..ASKED_AT_ONCE
+            },
+            ..timing(Duration::from_secs(5))
+        },
+        &metrics,
+        Arc::default(),
+    );
+    let address = serve(reconciliation_routes(reconciliations)).await;
+    let client = reqwest::Client::new();
+    let ask = |path: &str, deadline: Option<&str>| {
+        let mut request = client
+            .get(format!("http://{address}{path}"))
+            .header("x-jaypay-service", "payment-service");
+        if let Some(deadline) = deadline {
+            request = request.header("x-jaypay-deadline-ms", deadline);
+        }
+        request.send()
+    };
+
+    let strict = ask("/ledger/reconciliation?freshness=strict", None)
+        .await
+        .unwrap();
+    let strict_status = strict.status();
+    let strict: Value = strict.json().await.unwrap();
+    let hurried = ask("/ledger/reconciliation?freshness=strict", None)
+        .await
+        .unwrap();
+    let asked_as_before = Instant::now();
+    let as_before = ask("/ledger/reconciliation", None).await.unwrap();
+    let as_before_took = asked_as_before.elapsed();
+    let viewer = client
+        .get(format!("http://{address}/ledger/reconciliation"))
+        .header("x-jaypay-staff", "kim")
+        .send()
+        .await
+        .unwrap();
+    let mut refused = Vec::new();
+    for (path, deadline) in [
+        ("/ledger/reconciliation?freshness=fresh", None),
+        (
+            "/ledger/reconciliation?freshness=strict&freshness=strict",
+            None,
+        ),
+        ("/ledger/reconciliation?fresh=strict", None),
+        ("/ledger/reconciliation", Some("0")),
+        ("/ledger/reconciliation", Some("soon")),
+        ("/ledger/reconciliation", Some("-5")),
+        ("/ledger/reconciliation", Some("6999")),
+    ] {
+        let answer = ask(path, deadline).await.unwrap();
+        refused.push((
+            answer.status(),
+            answer.json::<Value>().await.unwrap()["error"].clone(),
+        ));
+    }
+
+    assert_eq!(strict_status, StatusCode::OK, "{strict}");
+    assert_eq!(strict["freshness"], "STRICT");
+    assert_eq!(strict["contract"], 2);
+    assert_eq!(hurried.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = hurried.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((9..=10).contains(&retry_after), "{retry_after}");
+    assert_eq!(as_before.status(), StatusCode::OK);
+    assert_eq!(
+        as_before.json::<Value>().await.unwrap()["freshness"],
+        "SHARED"
+    );
+    assert!(
+        as_before_took < Duration::from_secs(5),
+        "{as_before_took:?}"
+    );
+    assert_eq!(
+        hurried.json::<Value>().await.unwrap()["error"],
+        "RECONCILIATION_BUSY"
+    );
+    assert_eq!(viewer.status(), StatusCode::TOO_MANY_REQUESTS);
+    for (status, error) in refused {
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error, "INVALID_RECONCILIATION_REQUEST");
+    }
+    let text = metrics.encode();
+    for (series, count) in [
+        (
+            r#"jaypay_ledger_reconciliation_asked_total{freshness="STRICT",answer="served"}"#,
+            1.0,
+        ),
+        (
+            r#"jaypay_ledger_reconciliation_asked_total{freshness="STRICT",answer="busy"}"#,
+            1.0,
+        ),
+        (
+            r#"jaypay_ledger_reconciliation_asked_total{freshness="SHARED",answer="served"}"#,
+            1.0,
+        ),
+        (
+            r#"jaypay_ledger_reconciliation_asked_total{freshness="SHARED",answer="busy"}"#,
+            1.0,
+        ),
+    ] {
+        assert_eq!(value(&text, series), Some(count), "{text}");
+    }
 }

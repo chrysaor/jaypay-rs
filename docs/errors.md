@@ -109,6 +109,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_QUEUE_PAGE` | 400 | event-flow-service, membership-service, money-query-service, money-service, payment-service, remittance-service | Send size as a whole number from 1 to 200 and after as the nextAfter of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_RANGE` | 400 | payment-service | from and to are days as YYYY-MM-DD in UTC, from not after to and at most 366 days apart. | Change the request. The same request gets the same answer. |
 | `INVALID_RECEIVER` | 400 | remittance-service | The receiving member does not exist or is not valid. | Change the request. The same request gets the same answer. |
+| `INVALID_RECONCILIATION_REQUEST` | 400 | money-service | Send freshness as strict or leave it out, at most once, and x-jaypay-deadline-ms as a whole number of milliseconds that leaves the time of a read of the ledger and two seconds more, or leave it out. | Change the request. The same request gets the same answer. |
 | `INVALID_REFERENCE` | 400 | payment-service | Send a reference of at most 200 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_CONTROLS` | 400 | payment-service | Send refundsEnabled as true or false, dailyAmountLimit as null or a whole number from 0 to …, and dailyCountLimit as null or a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_ID` | 400 | money-service | Send the refundId as the number of the refund. | Change the request. The same request gets the same answer. |
@@ -192,6 +193,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REASON_REQUIRED` | 400 | payment-service | Send the reason for this change, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_OUT_OF_RANGE` | 400 | payment-service | Send everySeconds as a whole number of seconds from … to …. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_UNCHANGED` | 409 | payment-service | The reconciliation of each merchant already runs on this schedule, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `RECONCILIATION_BUSY` | 429 | money-service | Too many reconciliations of the ledger are asked for, or none can start before the deadline of this request. Ask again after the seconds of Retry-After. | Send the same request again after the seconds of `Retry-After`. |
 | `RECONCILIATION_RUN_NOT_FOUND` | 404 | money-service | No reconciliation of the ledger has this id. | Check the id. |
 | `RECORD_NOT_OPEN` | 409 | money-query-service, event-flow-service | This parked record was processed again or closed before. | Do not send it again. |
 | `RECORD_NOT_PARKED` | 404 | money-query-service, event-flow-service | No record of this partition and offset was parked. | Do not send it again. Read the list for the topic, the partition and the offset. |

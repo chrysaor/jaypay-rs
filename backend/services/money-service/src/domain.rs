@@ -325,7 +325,13 @@ pub enum Owner {
 pub enum BalanceKept {
     InTheJournal,
     InTheWallet,
-    InABalanceRow,
+    InABalanceRow(DifferenceScope),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceScope {
+    Merchant,
+    Global,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,7 +404,7 @@ impl AccountType {
             Self::MerchantPayables => Control {
                 polarity: Polarity::Credit,
                 owner: Owner::Merchant,
-                balance: BalanceKept::InABalanceRow,
+                balance: BalanceKept::InABalanceRow(DifferenceScope::Merchant),
                 holds: HoldsReserved::InTheBalanceRow,
                 open_items: false,
                 reconciled_by: &[
@@ -429,7 +435,11 @@ impl AccountType {
     }
 
     pub fn keeps_a_balance_row(self) -> bool {
-        self.control().balance == BalanceKept::InABalanceRow
+        matches!(self.control().balance, BalanceKept::InABalanceRow(_))
+    }
+
+    pub fn differs_for_one_merchant(self) -> bool {
+        self.control().balance == BalanceKept::InABalanceRow(DifferenceScope::Merchant)
     }
 
     pub fn reserves_holds(self) -> bool {
@@ -2257,8 +2267,116 @@ pub enum SumsRun {
     Ended(SumsState),
 }
 
-pub const RECONCILIATION_ALGORITHM: i32 = 2;
+pub const RECONCILIATION_ALGORITHM: i32 = 3;
 pub const FINDING_SAMPLE: usize = 50;
+pub const MERCHANT_STOP_LIMIT: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunScope {
+    Clean,
+    MerchantOnly,
+    Global,
+}
+
+impl RunScope {
+    pub const ALL: [Self; 3] = [Self::Clean, Self::MerchantOnly, Self::Global];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clean => "CLEAN",
+            Self::MerchantOnly => "MERCHANT_ONLY",
+            Self::Global => "GLOBAL",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scope| scope.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantDifference {
+    pub merchant_id: i64,
+    pub currency: String,
+    pub booked: i64,
+    pub ledger_balance: i64,
+    pub reserved: i64,
+    pub open_holds: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BalanceDifferences {
+    pub of_merchants: i64,
+    pub elsewhere: i64,
+    pub first: Vec<MerchantDifference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scoped {
+    pub scope: RunScope,
+    pub overflow: bool,
+    pub differences: i64,
+    pub merchants: Vec<MerchantDifference>,
+}
+
+impl Scoped {
+    fn global(overflow: bool, differences: i64) -> Self {
+        Self {
+            scope: RunScope::Global,
+            overflow,
+            differences,
+            merchants: Vec::new(),
+        }
+    }
+
+    pub fn of(findings: &[Finding], balances: &BalanceDifferences, counted: i64) -> Self {
+        let differences = balances.of_merchants;
+        let overflow = usize::try_from(differences).map_or(true, |rows| rows > MERCHANT_STOP_LIMIT);
+        let gating = findings.iter().filter(|finding| finding.invariant.gating());
+        if gating.clone().next().is_none() {
+            return Self {
+                scope: RunScope::Clean,
+                overflow: false,
+                differences: 0,
+                merchants: Vec::new(),
+            };
+        }
+        if gating
+            .clone()
+            .any(|finding| finding.invariant != Invariant::AccountBalanceDiffers)
+            || balances.elsewhere != 0
+            || balances.of_merchants.checked_add(balances.elsewhere) != Some(counted)
+        {
+            return Self::global(overflow, differences);
+        }
+        if overflow {
+            return Self::global(true, differences);
+        }
+        let complete = usize::try_from(differences).is_ok_and(|rows| rows == balances.first.len())
+            && balances.first.iter().all(|row| row.merchant_id > 0);
+        if !complete {
+            return Self::global(false, differences);
+        }
+        match differences {
+            0 => Self::global(false, differences),
+            _ => Self {
+                scope: RunScope::MerchantOnly,
+                overflow: false,
+                differences,
+                merchants: balances.first.clone(),
+            },
+        }
+    }
+
+    pub fn merchants_differing(&self) -> Vec<i64> {
+        self.merchants
+            .iter()
+            .map(|row| row.merchant_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RunReason {
@@ -2568,9 +2686,18 @@ pub struct LedgerRead {
     pub mismatched_wallets: Mismatches<WalletMismatch>,
     pub mismatched_account_balances: Mismatches<AccountBalanceMismatch>,
     pub mismatched_reserved: Mismatches<ReservedMismatch>,
+    pub balance_differences: BalanceDifferences,
 }
 
 impl LedgerRead {
+    pub fn scoped(&self, findings: &[Finding]) -> Scoped {
+        Scoped::of(
+            findings,
+            &self.balance_differences,
+            self.mismatched_account_balances.count(),
+        )
+    }
+
     pub fn lines(&self) -> i64 {
         self.totals.iter().map(|total| total.lines).sum::<i64>()
             + self
@@ -2723,6 +2850,7 @@ pub struct KeptRun {
     pub lines_counted: Option<i64>,
     pub failure: Option<String>,
     pub findings: Vec<Finding>,
+    pub scoped: Option<Scoped>,
 }
 
 #[cfg(test)]
@@ -3550,6 +3678,181 @@ mod tests {
     }
 
     #[test]
+    fn only_the_payables_of_a_merchant_differ_for_one_merchant() {
+        for kind in AccountType::ALL {
+            assert_eq!(
+                kind.differs_for_one_merchant(),
+                kind == AccountType::MerchantPayables,
+                "{kind:?}"
+            );
+            assert!(
+                !kind.differs_for_one_merchant() || kind.control().owner == Owner::Merchant,
+                "{kind:?}"
+            );
+        }
+    }
+
+    fn differing(merchant_id: i64, currency: &str) -> MerchantDifference {
+        MerchantDifference {
+            merchant_id,
+            currency: currency.to_owned(),
+            booked: 300,
+            ledger_balance: 0,
+            reserved: 0,
+            open_holds: 0,
+        }
+    }
+
+    fn balances_found(rows: i64) -> Finding {
+        Finding {
+            invariant: Invariant::AccountBalanceDiffers,
+            currency: "KRW".to_owned(),
+            counted: rows,
+            amount: None,
+            sample: Vec::new(),
+        }
+    }
+
+    fn of_merchants(first: Vec<MerchantDifference>) -> BalanceDifferences {
+        BalanceDifferences {
+            of_merchants: i64::try_from(first.len()).unwrap(),
+            elsewhere: 0,
+            first,
+        }
+    }
+
+    #[test]
+    fn a_ledger_without_a_gating_finding_is_clean() {
+        let scoped = Scoped::of(&[], &BalanceDifferences::default(), 0);
+
+        assert_eq!(scoped.scope, RunScope::Clean);
+        assert!(!scoped.overflow);
+        assert!(scoped.merchants.is_empty());
+    }
+
+    #[test]
+    fn differences_only_in_the_payables_of_merchants_stop_only_those_merchants() {
+        let rows = vec![
+            differing(9, "KRW"),
+            differing(3, "USD"),
+            differing(9, "USD"),
+        ];
+
+        let scoped = Scoped::of(&[balances_found(3)], &of_merchants(rows.clone()), 3);
+
+        assert_eq!(scoped.scope, RunScope::MerchantOnly);
+        assert_eq!(scoped.differences, 3);
+        assert_eq!(scoped.merchants, rows);
+        assert_eq!(scoped.merchants_differing(), vec![3, 9]);
+    }
+
+    #[test]
+    fn a_hundred_rows_are_listed_and_one_more_is_global() {
+        let rows = |count: i64| {
+            (1..=count)
+                .map(|merchant| differing(merchant, "KRW"))
+                .collect()
+        };
+
+        let hundred = Scoped::of(&[balances_found(100)], &of_merchants(rows(100)), 100);
+        let more = Scoped::of(&[balances_found(101)], &of_merchants(rows(101)), 101);
+
+        assert_eq!(hundred.scope, RunScope::MerchantOnly);
+        assert_eq!(hundred.merchants.len(), 100);
+        assert_eq!(more.scope, RunScope::Global);
+        assert!(more.overflow);
+        assert_eq!(more.differences, 101);
+        assert!(more.merchants.is_empty());
+    }
+
+    #[test]
+    fn any_other_gating_finding_makes_the_run_global() {
+        for invariant in Invariant::ALL.into_iter().filter(|invariant| {
+            invariant.gating() && *invariant != Invariant::AccountBalanceDiffers
+        }) {
+            let findings = [
+                balances_found(1),
+                Finding {
+                    invariant,
+                    ..balances_found(1)
+                },
+            ];
+
+            let scoped = Scoped::of(&findings, &of_merchants(vec![differing(9, "KRW")]), 1);
+
+            assert_eq!(scoped.scope, RunScope::Global, "{invariant:?}");
+            assert!(scoped.merchants.is_empty(), "{invariant:?}");
+        }
+    }
+
+    #[test]
+    fn a_finding_that_does_not_gate_leaves_the_scope_alone() {
+        let watched = Finding {
+            invariant: Invariant::ReservedDiffers,
+            ..balances_found(1)
+        };
+
+        let scoped = Scoped::of(
+            &[watched, balances_found(1)],
+            &of_merchants(vec![differing(9, "KRW")]),
+            1,
+        );
+
+        assert_eq!(scoped.scope, RunScope::MerchantOnly);
+    }
+
+    #[test]
+    fn evidence_that_does_not_add_up_is_global() {
+        let one = || vec![differing(9, "KRW")];
+        let elsewhere = BalanceDifferences {
+            elsewhere: 1,
+            ..of_merchants(one())
+        };
+        let fewer_listed = BalanceDifferences {
+            of_merchants: 2,
+            ..of_merchants(one())
+        };
+        let not_a_merchant = of_merchants(vec![differing(0, "KRW")]);
+        let nothing_found = of_merchants(Vec::new());
+
+        for (findings, balances, counted) in [
+            (vec![balances_found(2)], elsewhere, 2),
+            (vec![balances_found(1)], of_merchants(one()), 2),
+            (vec![balances_found(2)], fewer_listed, 2),
+            (vec![balances_found(1)], not_a_merchant, 1),
+            (vec![balances_found(1)], nothing_found, 0),
+        ] {
+            let scoped = Scoped::of(&findings, &balances, counted);
+
+            assert_eq!(scoped.scope, RunScope::Global, "{balances:?} {counted}");
+            assert!(scoped.merchants.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_run_without_a_finding_that_gates_is_clean_whatever_its_rows_say() {
+        let rows = BalanceDifferences {
+            elsewhere: 1,
+            ..of_merchants(vec![differing(9, "KRW")])
+        };
+
+        let scoped = Scoped::of(&[], &rows, 7);
+
+        assert_eq!(scoped.scope, RunScope::Clean);
+        assert!(!scoped.overflow);
+        assert_eq!(scoped.differences, 0);
+        assert!(scoped.merchants.is_empty());
+    }
+
+    #[test]
+    fn every_scope_is_found_by_its_name_and_no_other_name_finds_one() {
+        for scope in RunScope::ALL {
+            assert_eq!(RunScope::named(scope.name()), Some(scope));
+        }
+        assert_eq!(RunScope::named("merchant_only"), None);
+    }
+
+    #[test]
     fn every_account_type_is_listed_and_states_a_control_that_holds_together() {
         let every: Vec<AccountType> =
             std::iter::successors(after(None), |kind| after(Some(*kind))).collect();
@@ -3575,12 +3878,12 @@ mod tests {
             );
             assert_eq!(
                 reconciled(Invariant::AccountBalanceDiffers),
-                control.balance == BalanceKept::InABalanceRow,
+                matches!(control.balance, BalanceKept::InABalanceRow(_)),
                 "{kind:?}"
             );
             assert_eq!(
                 control.holds == HoldsReserved::InTheBalanceRow,
-                control.balance == BalanceKept::InABalanceRow,
+                matches!(control.balance, BalanceKept::InABalanceRow(_)),
                 "{kind:?}"
             );
             assert_eq!(

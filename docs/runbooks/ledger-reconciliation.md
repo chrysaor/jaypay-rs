@@ -34,4 +34,6 @@ The run is `MISMATCH` while one of them is found.
 
 ## Ask for a run
 
-`GET /ledger/reconciliation` reads the ledger at once and keeps the read as a run with `reason` `ON_DEMAND`. It answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end within 8 seconds.
+`GET /ledger/reconciliation` reads the ledger at once and keeps the read as a run with `reason` `ON_DEMAND`. It answers 503 `LEDGER_RECONCILIATION_TIMED_OUT` when the read did not end within 8 seconds. Add `?freshness=strict` to get a read that starts after you asked. Reads asked of one instance start at least 5 seconds apart, so a 429 `RECONCILIATION_BUSY` says to ask again after the seconds of `Retry-After`. `jaypay_ledger_reconciliation_asked_total{answer="busy"}` counts those answers, and many of them mean that callers ask more often than the reads can start.
+
+The `scope` of a completed run says what its differences stop. `MERCHANT_ONLY` names in `merchantDifferences` each merchant whose payables differ, and `GLOBAL` means something else differs or more than 100 rows of merchants did, with `merchantOverflow` true. payment-service still stops every payout on a `MISMATCH` of either scope.
