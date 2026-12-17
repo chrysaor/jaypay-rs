@@ -455,6 +455,11 @@ impl PgReconciliations {
         &self.writes
     }
 
+    pub fn lift_answered(&self, outcome: &str) {
+        self.metrics
+            .lift_answered(payout_control::lift_outcome(outcome));
+    }
+
     #[must_use]
     pub fn showing(mut self, shown: i64) -> Self {
         self.shown = shown.clamp(0, MISMATCHES_SHOWN);
@@ -1113,6 +1118,7 @@ impl ReconciliationBooks for PgReconciliations {
                 .map_err(failed)?
         else {
             error!("The control of the payouts was not held to mark the runs past their deadline");
+            self.metrics.not_kept("sweep");
             return Err(StoreFailed);
         };
         let swept: Vec<(i64, String)> = sqlx::query_as(SWEPT)
@@ -1217,6 +1223,7 @@ impl ReconciliationBooks for PgReconciliations {
                     run_id = claim.run_id,
                     "The control of the payouts was not held to keep the result of a run"
                 );
+                self.metrics.not_kept("finish");
                 return Err(StoreFailed);
             }
             Err(failure) => {
@@ -1227,6 +1234,7 @@ impl ReconciliationBooks for PgReconciliations {
             }
         };
         if !self.past_its_deadline(claim).await? {
+            self.metrics.not_kept("finish");
             return Err(failed(failure));
         }
         jaypay_common::database::noted(&failure);
@@ -1253,6 +1261,7 @@ impl ReconciliationBooks for PgReconciliations {
                 run_id = claim.run_id,
                 "The control of the payouts was not held to end a run that was not read"
             );
+            self.metrics.not_kept("not_read");
             return Err(StoreFailed);
         };
         let ended = sqlx::query(ENDED_UNREAD)
@@ -1296,6 +1305,11 @@ impl ReconciliationBooks for PgReconciliations {
             slots_missed: state.slots_missed,
             running: state.running,
         });
+        self.metrics.control_counted(
+            payout_control::counted(&self.writes)
+                .await
+                .map_err(failed)?,
+        );
         Ok(())
     }
 

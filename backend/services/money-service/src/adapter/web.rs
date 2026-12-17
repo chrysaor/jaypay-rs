@@ -2356,6 +2356,9 @@ async fn ledger_lift_read(
     let mut transaction = reconciliations.store().writes().begin().await?;
     let ended = payout_control::ledger_lift_ended(&mut transaction, &key).await?;
     transaction.commit().await?;
+    if let Commanded::Answered(receipt) = &ended {
+        reconciliations.store().lift_answered(&receipt.outcome);
+    }
     Ok(ended)
 }
 

@@ -1,8 +1,23 @@
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use jaypay_common::staff::StaffReason;
+use prometheus_client::{
+    encoding::{DescriptorEncoder, EncodeMetric},
+    metrics::{
+        MetricType,
+        counter::ConstCounter,
+        histogram::{Histogram, exponential_buckets},
+    },
+};
 use serde_json::json;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -104,14 +119,78 @@ fn not_given<T>(answer: &Result<T, sqlx::Error>) -> bool {
     matches!(answer, Err(sqlx::Error::Database(refused)) if refused.code().as_deref() == Some(LOCK_NOT_GIVEN))
 }
 
+pub struct Gates {
+    answers: [AtomicU64; 6],
+    waits: Histogram,
+}
+
+pub static GATES: LazyLock<Gates> = LazyLock::new(|| Gates {
+    answers: Default::default(),
+    waits: Histogram::new(exponential_buckets(0.001, 2.0, 13)),
+});
+
+const GATE_ANSWERS: [&str; 6] = [
+    "open",
+    "not_enforced",
+    "block",
+    "run_past_its_deadline",
+    "evidence_too_old",
+    "not_read",
+];
+
+impl Gates {
+    fn answered(&self, gate: PayoutGate, waited: Duration) {
+        let answer = match gate {
+            PayoutGate::Open => 0,
+            PayoutGate::NotEnforced => 1,
+            PayoutGate::Blocked(PayoutBlockedBy::Block) => 2,
+            PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline) => 3,
+            PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld) => 4,
+            PayoutGate::NotRead => 5,
+        };
+        self.answers[answer].fetch_add(1, Ordering::Relaxed);
+        self.waits.observe(waited.as_secs_f64());
+    }
+
+    pub fn encode(&self, encoder: &mut DescriptorEncoder) -> Result<(), fmt::Error> {
+        let mut answers = encoder.encode_descriptor(
+            "jaypay_payout_gate_answers",
+            "New payout entries asked of this instance, by what the control of the payouts answered",
+            None,
+            MetricType::Counter,
+        )?;
+        for (answer, count) in GATE_ANSWERS.iter().zip(&self.answers) {
+            ConstCounter::new(count.load(Ordering::Relaxed))
+                .encode(answers.encode_family(&[("answer", *answer)])?)?;
+        }
+        self.waits.encode(encoder.encode_descriptor(
+            "jaypay_payout_gate_wait_seconds",
+            "Time a new payout entry waited on this instance for the control row of the payouts, given or not",
+            None,
+            MetricType::Histogram,
+        )?)
+    }
+}
+
 pub async fn gate_until_the_commit(
     connection: &mut PgConnection,
     merchant_id: &str,
 ) -> Result<PayoutGate, sqlx::Error> {
-    match held(connection, Lock::Shared, WAIT_OF_A_PAYOUT).await? {
-        Held::Row(_) => {}
-        Held::NoRow | Held::NotGiven => return Ok(PayoutGate::NotRead),
-    }
+    let asked = Instant::now();
+    let held = held(connection, Lock::Shared, WAIT_OF_A_PAYOUT).await?;
+    let waited = asked.elapsed();
+    let gate = match held {
+        Held::Row(_) => gate_read(connection, merchant_id).await?,
+        Held::NoRow | Held::NotGiven => PayoutGate::NotRead,
+    };
+    GATES.answered(gate, waited);
+    Ok(gate)
+}
+
+async fn gate_read(
+    connection: &mut PgConnection,
+    merchant_id: &str,
+) -> Result<PayoutGate, sqlx::Error> {
     let (enforced, blocked, past, fresh): (bool, bool, bool, bool) = sqlx::query_as(GATE)
         .bind(merchant_id)
         .fetch_one(&mut *connection)
@@ -123,6 +202,60 @@ pub async fn gate_until_the_commit(
         (true, false, false, false) => PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld),
         (true, false, false, true) => PayoutGate::Open,
     })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlCounted {
+    pub enforced: bool,
+    pub evidence_age_seconds: Option<f64>,
+    pub runs_past_their_deadline: i64,
+    pub blocks: Vec<(String, i64, f64)>,
+}
+
+pub async fn counted(pool: &PgPool) -> Result<Option<ControlCounted>, sqlx::Error> {
+    let control: Option<(bool, Option<f64>, i64)> = sqlx::query_as(
+        "SELECT control.enforced_since IS NOT NULL, \
+           (SELECT extract(epoch FROM clock_timestamp() - max(read_at))::float8 \
+              FROM ledger_reconciliation_run \
+              WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation \
+                AND algorithm_version = control.algorithm_version), \
+           (SELECT count(*) FROM ledger_reconciliation_run \
+              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) \
+         FROM payout_control control",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let Some((enforced, evidence_age_seconds, runs_past_their_deadline)) = control else {
+        return Ok(None);
+    };
+    let blocks = sqlx::query_as(
+        "SELECT cause, count(*), extract(epoch FROM clock_timestamp() - min(opened_at))::float8 \
+         FROM payout_block WHERE closed_at IS NULL GROUP BY cause ORDER BY cause",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(Some(ControlCounted {
+        enforced,
+        evidence_age_seconds,
+        runs_past_their_deadline,
+        blocks,
+    }))
+}
+
+pub fn lift_outcome(outcome: &str) -> &'static str {
+    [
+        LIFTED,
+        MISMATCH_FOUND,
+        NOT_PROOF,
+        ALGORITHM_NOT_SUPPORTED,
+        STALE_EVIDENCE,
+        BLOCK_NOT_OPEN,
+        NOT_READ,
+        REQUESTED,
+    ]
+    .into_iter()
+    .find(|known| *known == outcome)
+    .unwrap_or("OTHER")
 }
 
 const GATE: &str = "\

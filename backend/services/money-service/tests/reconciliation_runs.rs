@@ -2059,3 +2059,126 @@ async fn a_second_lift_while_one_reads_the_ledger_on_the_instance_is_told_to_com
     assert_eq!(kept, 0);
     drop(seat);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_metrics_show_the_open_blocks_the_age_of_the_evidence_and_how_a_lift_was_answered() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let metrics = Metrics::default();
+    let instance = bare.instance_measured(
+        "measured",
+        timing(Duration::from_secs(5)),
+        &metrics,
+        Arc::default(),
+    );
+    let address = serve(payout_ledger_lift_routes(instance.clone())).await;
+    let lifting = Lifting {
+        bare,
+        instance,
+        address,
+        client: reqwest::Client::new(),
+    };
+    lifting.reconciled().await;
+    let block = lifting.block_of("LEDGER").await;
+    let (status, _) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    lifting.instance.recount().await.unwrap();
+    let text = metrics.encode();
+
+    assert!(
+        text.contains("jaypay_payout_blocks_open{cause=\"LEDGER\"} 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_block_oldest_age_seconds{cause=\"LEDGER\"}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_ledger_lifts_total{outcome=\"MISMATCH_FOUND\"} 1"),
+        "{text}"
+    );
+    assert_eq!(value(&text, "jaypay_payout_control_enforced"), Some(0.0));
+    assert_eq!(
+        value(&text, "jaypay_payout_runs_past_their_deadline"),
+        Some(0.0)
+    );
+    assert!(value(&text, "jaypay_payout_evidence_age_seconds").is_some());
+    assert!(
+        text.contains("jaypay_payout_gate_answers_total{answer=\"not_read\"}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_gate_wait_seconds_bucket"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_kept_twice_is_one_observation_of_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("twice", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let claim = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&claim).await.unwrap();
+    store.finish(&claim, &read).await.unwrap();
+
+    let again = store.finish(&claim, &read).await;
+
+    assert!(again.is_err());
+    assert_eq!(
+        bare.block_events().await,
+        [("LEDGER".to_owned(), "OPENED".to_owned(), claim.run_id, 2)]
+    );
+    assert_eq!(bare.revision().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mismatch_read_before_a_newer_clean_run_still_opens_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("older", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let older = store.start(Duration::from_secs(5)).await.unwrap();
+    let found = store.read(&older).await.unwrap();
+    sqlx::raw_sql(BALANCED_AGAIN)
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    let newer = store.start(Duration::from_secs(5)).await.unwrap();
+    let clean = store.read(&newer).await.unwrap();
+    assert_eq!(
+        store.finish(&newer, &clean).await.unwrap(),
+        Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+    );
+
+    let ended = store.finish(&older, &found).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
+    );
+    assert_eq!(bare.open_blocks().await, ["LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("empty", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    let ended = store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::NotApplicable)
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
