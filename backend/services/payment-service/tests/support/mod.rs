@@ -64,6 +64,7 @@ pub fn test_policy() -> Policy {
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
+        strict_ledger_read_within: Duration::from_secs(3),
     }
 }
 

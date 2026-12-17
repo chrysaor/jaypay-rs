@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
@@ -2003,6 +2003,7 @@ pub struct Lift {
     pub lifted_at: OffsetDateTime,
     pub code: Option<ReasonCode>,
     pub reference: Option<String>,
+    pub run_id: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2041,6 +2042,7 @@ pub struct PayoutStop {
     pub lift: Option<Lift>,
     pub merchant: Option<MembershipId>,
     pub stopped_by: Option<StoppedBy>,
+    pub run_id: Option<i64>,
 }
 
 impl PayoutStop {
@@ -2061,27 +2063,44 @@ pub const RECONCILIATION_UNREAD: &str =
     "money-service did not answer the reconciliation of the ledger";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reconciliation {
+pub struct LedgerCounters {
     pub difference: i64,
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
-    pub gating_found: bool,
 }
 
-impl Reconciliation {
-    pub fn balanced(&self) -> bool {
-        self.difference == 0
-            && self.unbalanced_entries == 0
-            && self.mismatched_wallet_count == 0
-            && !self.gating_found
+impl LedgerCounters {
+    pub fn all_zero(&self) -> bool {
+        self.difference == 0 && self.unbalanced_entries == 0 && self.mismatched_wallet_count == 0
     }
+}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Freshness {
+    Shared,
+    Strict,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanRead {
+    Strict { run_id: i64 },
+    NotStrict,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedgerMismatch {
+    pub counters: LedgerCounters,
+    pub gating_found: bool,
+    pub run_id: Option<i64>,
+}
+
+impl LedgerMismatch {
     pub fn problem(&self) -> String {
         format!(
             "the ledger does not reconcile: difference {}, unbalancedEntries {}, mismatchedWalletCount {}{}",
-            self.difference,
-            self.unbalanced_entries,
-            self.mismatched_wallet_count,
+            self.counters.difference,
+            self.counters.unbalanced_entries,
+            self.counters.mismatched_wallet_count,
             if self.gating_found {
                 ", result MISMATCH"
             } else {
@@ -2089,6 +2108,97 @@ impl Reconciliation {
             }
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LedgerUnread {
+    Unread,
+    Busy,
+    NotStrict,
+    InvalidContract,
+}
+
+impl LedgerUnread {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unread => "unread",
+            Self::Busy => "busy",
+            Self::NotStrict => "not_strict",
+            Self::InvalidContract => "invalid_contract",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LedgerRead {
+    Clean(CleanRead),
+    MerchantMismatch {
+        found: LedgerMismatch,
+        merchants: Vec<MembershipId>,
+    },
+    GlobalMismatch(LedgerMismatch),
+    Unread(LedgerUnread),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LedgerGate {
+    Open,
+    Closed(LedgerMismatch),
+    Unread,
+}
+
+impl LedgerRead {
+    pub fn gate(self) -> LedgerGate {
+        match self {
+            Self::Clean(_) => LedgerGate::Open,
+            Self::MerchantMismatch { found, .. } | Self::GlobalMismatch(found) => {
+                LedgerGate::Closed(found)
+            }
+            Self::Unread(_) => LedgerGate::Unread,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiftProof {
+    pub run_id: i64,
+    pub asked_at: Instant,
+    pub holds_for: Duration,
+}
+
+impl LiftProof {
+    pub fn of(
+        stop: &PayoutStop,
+        read: &LedgerRead,
+        asked_at: Instant,
+        holds_for: Duration,
+    ) -> Result<Self, LiftWithoutProof> {
+        match read {
+            LedgerRead::Clean(CleanRead::Strict { run_id }) if stop.run_id != Some(*run_id) => {
+                Ok(Self {
+                    run_id: *run_id,
+                    asked_at,
+                    holds_for,
+                })
+            }
+            LedgerRead::Clean(_) | LedgerRead::Unread(_) => Err(LiftWithoutProof::NotRead),
+            LedgerRead::MerchantMismatch { found, .. } | LedgerRead::GlobalMismatch(found) => {
+                Err(LiftWithoutProof::NotReconciled {
+                    run_id: found.run_id,
+                })
+            }
+        }
+    }
+
+    pub fn holds(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.asked_at) < self.holds_for
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiftWithoutProof {
+    NotRead,
+    NotReconciled { run_id: Option<i64> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -3022,36 +3132,141 @@ mod tests {
         assert_eq!(attempt(2).request_id(), "settlement-7-2");
     }
 
-    #[test]
-    fn a_ledger_reconciles_only_when_every_count_is_zero() {
-        let reconciliation =
-            |difference, unbalanced_entries, mismatched_wallet_count| Reconciliation {
+    fn mismatch(difference: i64, gating_found: bool, run_id: Option<i64>) -> LedgerMismatch {
+        LedgerMismatch {
+            counters: LedgerCounters {
                 difference,
-                unbalanced_entries,
-                mismatched_wallet_count,
-                gating_found: false,
-            };
-        assert!(reconciliation(0, 0, 0).balanced());
-        let found = Reconciliation {
-            gating_found: true,
-            ..reconciliation(0, 0, 0)
-        };
-        assert!(!found.balanced());
+                unbalanced_entries: 0,
+                mismatched_wallet_count: 0,
+            },
+            gating_found,
+            run_id,
+        }
+    }
+
+    fn ledger_stop(run_id: Option<i64>) -> PayoutStop {
+        PayoutStop {
+            id: 1,
+            reason: "the ledger does not reconcile".to_owned(),
+            stopped_at: OffsetDateTime::UNIX_EPOCH,
+            lift: None,
+            merchant: None,
+            stopped_by: None,
+            run_id,
+        }
+    }
+
+    #[test]
+    fn a_mismatch_of_the_ledger_names_its_counters_and_the_result_that_gates() {
+        assert!(
+            LedgerCounters {
+                difference: 0,
+                unbalanced_entries: 0,
+                mismatched_wallet_count: 0
+            }
+            .all_zero()
+        );
+        assert!(!mismatch(-500, false, None).counters.all_zero());
         assert_eq!(
-            found.problem(),
+            mismatch(0, true, Some(7)).problem(),
             "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 0, result MISMATCH"
         );
-        for off in [
-            reconciliation(-500, 0, 0),
-            reconciliation(0, 1, 0),
-            reconciliation(0, 0, 2),
-        ] {
-            assert!(!off.balanced(), "{off:?}");
-        }
         assert_eq!(
-            reconciliation(-500, 0, 0).problem(),
+            mismatch(-500, false, None).problem(),
             "the ledger does not reconcile: difference -500, unbalancedEntries 0, mismatchedWalletCount 0"
         );
+    }
+
+    #[test]
+    fn a_mismatch_of_merchants_alone_closes_the_gate_for_every_payout() {
+        let merchants = vec![MembershipId::parse("7").unwrap()];
+        let found = mismatch(0, true, Some(9));
+
+        assert_eq!(
+            LedgerRead::MerchantMismatch {
+                found: found.clone(),
+                merchants
+            }
+            .gate(),
+            LedgerGate::Closed(found.clone())
+        );
+        assert_eq!(
+            LedgerRead::GlobalMismatch(found.clone()).gate(),
+            LedgerGate::Closed(found)
+        );
+        assert_eq!(
+            LedgerRead::Clean(CleanRead::NotStrict).gate(),
+            LedgerGate::Open
+        );
+        assert_eq!(
+            LedgerRead::Unread(LedgerUnread::Busy).gate(),
+            LedgerGate::Unread
+        );
+    }
+
+    #[test]
+    fn only_a_strict_clean_read_of_another_run_than_the_stop_is_proof_for_a_lift() {
+        let asked_at = Instant::now();
+        let holds_for = Duration::from_secs(15);
+        let proof = |stop: &PayoutStop, read: LedgerRead| {
+            LiftProof::of(stop, &read, asked_at, holds_for).map(|proof| proof.run_id)
+        };
+        let strict = LedgerRead::Clean(CleanRead::Strict { run_id: 12 });
+
+        assert_eq!(proof(&ledger_stop(Some(11)), strict.clone()), Ok(12));
+        assert_eq!(proof(&ledger_stop(None), strict.clone()), Ok(12));
+        assert_eq!(
+            proof(&ledger_stop(Some(12)), strict),
+            Err(LiftWithoutProof::NotRead)
+        );
+        assert_eq!(
+            proof(&ledger_stop(None), LedgerRead::Clean(CleanRead::NotStrict)),
+            Err(LiftWithoutProof::NotRead)
+        );
+        for unread in [
+            LedgerUnread::Unread,
+            LedgerUnread::Busy,
+            LedgerUnread::NotStrict,
+            LedgerUnread::InvalidContract,
+        ] {
+            assert_eq!(
+                proof(&ledger_stop(None), LedgerRead::Unread(unread)),
+                Err(LiftWithoutProof::NotRead),
+                "{unread:?}"
+            );
+        }
+        assert_eq!(
+            proof(
+                &ledger_stop(Some(11)),
+                LedgerRead::GlobalMismatch(mismatch(0, true, Some(13)))
+            ),
+            Err(LiftWithoutProof::NotReconciled { run_id: Some(13) })
+        );
+        assert_eq!(
+            proof(
+                &ledger_stop(Some(11)),
+                LedgerRead::MerchantMismatch {
+                    found: mismatch(0, true, Some(14)),
+                    merchants: vec![MembershipId::parse("7").unwrap()]
+                }
+            ),
+            Err(LiftWithoutProof::NotReconciled { run_id: Some(14) })
+        );
+    }
+
+    #[test]
+    fn a_proof_for_a_lift_holds_only_for_its_time_after_the_read_was_asked() {
+        let asked_at = Instant::now();
+        let proof = LiftProof {
+            run_id: 12,
+            asked_at,
+            holds_for: Duration::from_secs(15),
+        };
+
+        assert!(proof.holds(asked_at));
+        assert!(proof.holds(asked_at + Duration::from_millis(14_999)));
+        assert!(!proof.holds(asked_at + Duration::from_secs(15)));
+        assert!(!proof.holds(asked_at + Duration::from_secs(60)));
     }
 
     fn settled_books() -> (PaymentBooks, LedgerBooks) {

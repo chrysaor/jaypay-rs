@@ -1,6 +1,6 @@
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jaypay_common::{database::Database, metrics::Gauge};
 use payment_service::{
@@ -8,9 +8,9 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutStops, Payouts},
+    application::{Lifted, Payments, PayoutStops, Payouts, StoreFailed},
     domain::{
-        BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
+        BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, LiftProof, MembershipId, NewPayment,
         PaymentStatus, PayoutAttempt, PayoutStatus, Price, Reason, ReasonCode, RequestId,
     },
 };
@@ -471,49 +471,220 @@ fn lifted_by_jay(note: &str) -> Reason {
     }
 }
 
+fn proof_of_run(run_id: i64) -> LiftProof {
+    LiftProof {
+        run_id,
+        asked_at: Instant::now(),
+        holds_for: Duration::from_secs(15),
+    }
+}
+
 #[tokio::test]
-async fn keeps_one_stop_in_force_and_lifts_it_once() {
+async fn keeps_one_stop_in_force_and_lifts_only_the_stop_it_is_given_once_with_its_proof() {
     let postgres = Postgres::start().await;
     let (database, store, gauge) = store(&postgres).await;
 
     assert_eq!(store.latest().await.unwrap(), None);
-    assert_eq!(
-        store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
-        None
-    );
-    store.stop("first").await.unwrap();
-    store.stop("second").await.unwrap();
+    assert_eq!(store.in_force(None).await.unwrap(), None);
+    store.stop("first", Some(11)).await.unwrap();
+    store.stop("second", Some(12)).await.unwrap();
 
     assert_eq!(gauge.get(), 1);
-    let latest = store.latest().await.unwrap().unwrap();
-    assert!(latest.active());
-    assert_eq!(latest.reason, "first");
+    let first = store.in_force(None).await.unwrap().unwrap();
+    assert_eq!(store.latest().await.unwrap(), Some(first.clone()));
+    assert!(first.active());
+    assert_eq!((first.reason.as_str(), first.run_id), ("first", Some(11)));
 
-    let lifted = store
-        .lift(None, &lifted_by_jay("corrected"))
+    let too_old = LiftProof {
+        holds_for: Duration::ZERO,
+        ..proof_of_run(13)
+    };
+    assert_eq!(
+        store
+            .lift(&first, &lifted_by_jay("too late"), Some(&too_old))
+            .await,
+        Ok(Lifted::ProofExpired)
+    );
+    assert_eq!(
+        store.lift(&first, &lifted_by_jay("no proof"), None).await,
+        Err(StoreFailed)
+    );
+    assert_eq!(store.in_force(None).await.unwrap(), Some(first.clone()));
+    assert_eq!(gauge.get(), 1);
+
+    let Lifted::Lifted(lifted) = store
+        .lift(&first, &lifted_by_jay("corrected"), Some(&proof_of_run(13)))
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("the stop in force is lifted with a proof");
+    };
     assert_eq!(gauge.get(), 0);
     assert!(!lifted.active());
-    assert_eq!(lifted.reason, "first");
+    assert_eq!((lifted.id, lifted.run_id), (first.id, Some(11)));
     let lift = lifted.lift.as_ref().unwrap();
     assert_eq!(
-        (lift.lifted_by.as_str(), lift.reason.as_str()),
-        ("jay", "corrected")
+        (lift.lifted_by.as_str(), lift.reason.as_str(), lift.run_id),
+        ("jay", "corrected", Some(13))
     );
     assert_eq!(
-        store.lift(None, &lifted_by_jay("again")).await.unwrap(),
-        None
+        store
+            .lift(&first, &lifted_by_jay("again"), Some(&proof_of_run(14)))
+            .await,
+        Ok(Lifted::NotInForce)
     );
-    assert_eq!(store.latest().await.unwrap(), Some(lifted));
+    assert_eq!(store.latest().await.unwrap(), Some(*lifted));
 
-    store.stop("third").await.unwrap();
-    assert_eq!(store.latest().await.unwrap().unwrap().reason, "third");
+    store.stop("third", None).await.unwrap();
+    let third = store.in_force(None).await.unwrap().unwrap();
+    assert_eq!((third.reason.as_str(), third.run_id), ("third", None));
+    assert_eq!(
+        store
+            .lift(
+                &first,
+                &lifted_by_jay("the stop before"),
+                Some(&proof_of_run(15))
+            )
+            .await,
+        Ok(Lifted::NotInForce)
+    );
+    assert_eq!(store.in_force(None).await.unwrap(), Some(third));
+    assert_eq!(gauge.get(), 1);
     assert_eq!(
         scalar::<i64>(&database, "SELECT count(*) FROM payout_stop").await,
         2
     );
+}
+
+#[tokio::test]
+async fn a_stop_by_staff_is_lifted_without_a_run_and_a_stop_of_one_merchant_only_for_that_merchant()
+{
+    let postgres = Postgres::start().await;
+    let (_, store, gauge) = store(&postgres).await;
+    let merchant = MembershipId::parse("7").unwrap();
+    let other = MembershipId::parse("8").unwrap();
+    let whole = store
+        .stop_by_staff(None, &lifted_by_jay("a bank holiday"))
+        .await
+        .unwrap()
+        .unwrap();
+    let of_one = store
+        .stop_by_staff(Some(&merchant), &lifted_by_jay("a dispute"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(store.in_force(Some(&other)).await.unwrap(), None);
+    assert_eq!(
+        store.in_force(Some(&merchant)).await.unwrap(),
+        Some(of_one.clone())
+    );
+    let Lifted::Lifted(lifted) = store
+        .lift(&of_one, &lifted_by_jay("settled"), None)
+        .await
+        .unwrap()
+    else {
+        panic!("the stop of the merchant is lifted");
+    };
+    assert_eq!(lifted.lift.as_ref().unwrap().run_id, None);
+    assert_eq!(gauge.get(), 1);
+    assert_eq!(store.in_force(None).await.unwrap(), Some(whole.clone()));
+
+    assert!(matches!(
+        store.lift(&whole, &lifted_by_jay("over"), None).await,
+        Ok(Lifted::Lifted(_))
+    ));
+    assert_eq!(gauge.get(), 0);
+}
+
+async fn sql(database: &Database, statement: &str) -> Result<(), Error> {
+    sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+        .execute(database.pool())
+        .await
+        .map(|_| ())
+}
+
+fn kept_by_the_trigger(result: Result<(), Error>) {
+    match result {
+        Err(Error::Database(failure)) => assert!(
+            failure
+                .message()
+                .contains("A row of payout_stop only gets its lift, once"),
+            "{failure}"
+        ),
+        other => panic!("expected the trigger to keep the row, got {other:?}"),
+    }
+}
+
+const PLAIN_LIFT: &str =
+    "UPDATE payout_stop SET lifted_by = 'jay', lift_reason = 'corrected', lifted_at = now()";
+
+#[tokio::test]
+async fn the_schema_lifts_a_ledger_stop_only_with_the_run_of_its_lift_and_keeps_both_runs() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+
+    violates(
+        sql(
+            &database,
+            "INSERT INTO payout_stop (reason, stopped_at, run_id) VALUES ('r', now(), 0)",
+        )
+        .await,
+        "payout_stop_run_id_positive",
+    );
+    violates(
+        sql(
+            &database,
+            "INSERT INTO payout_stop (reason, stopped_at, lift_run_id) VALUES ('r', now(), 5)",
+        )
+        .await,
+        "payout_stop_in_force_has_no_lift_run",
+    );
+    store.stop("the ledger is off", Some(11)).await.unwrap();
+
+    violates(
+        sql(&database, PLAIN_LIFT).await,
+        "payout_stop_ledger_lift_requires_evidence",
+    );
+    for not_a_run in ["0", "-4"] {
+        let lift = format!("{PLAIN_LIFT}, lift_run_id = {not_a_run}");
+        match sql(&database, &lift).await {
+            Err(Error::Database(failure)) => assert!(
+                [
+                    "payout_stop_ledger_lift_requires_evidence",
+                    "payout_stop_lift_run_id_positive"
+                ]
+                .contains(&failure.constraint().unwrap_or_default()),
+                "{failure}"
+            ),
+            other => panic!("expected a check to refuse the run {not_a_run}, got {other:?}"),
+        }
+    }
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = 12").await);
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = NULL").await);
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = 13").await);
+    assert_eq!(
+        scalar::<i64>(
+            &database,
+            "SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL AND run_id = 11 AND lift_run_id IS NULL"
+        )
+        .await,
+        1
+    );
+
+    sql(&database, &format!("{PLAIN_LIFT}, lift_run_id = 13"))
+        .await
+        .unwrap();
+
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = 14").await);
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET lift_run_id = NULL").await);
+    kept_by_the_trigger(sql(&database, "UPDATE payout_stop SET run_id = 12").await);
+    let kept: (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT run_id, lift_run_id FROM payout_stop")
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(kept, (Some(11), Some(13)));
 }
 
 #[tokio::test]

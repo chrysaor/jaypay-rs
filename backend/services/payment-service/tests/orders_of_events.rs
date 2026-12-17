@@ -5,15 +5,15 @@ use std::{
     fmt::{self, Write as _},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicI64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{Path, Query, RawQuery, State},
+    http::{StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -40,7 +40,11 @@ use proptest::{
 use proptest_state_machine::ReferenceStateMachine;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Postgres, TEST_SWEEP, payment as payment_body, serve, test_policy, url};
+use support::{
+    Postgres, TEST_SWEEP,
+    jaypay::{STRICT_QUERY, differing, reconciled},
+    payment as payment_body, serve, test_policy, url,
+};
 use tokio::{runtime::Runtime, sync::watch, task::JoinError, time::timeout};
 use uuid::Uuid;
 
@@ -67,6 +71,7 @@ const SWITCHED_OFF_IS_NOT_PAID: &str =
     "no transfer goes out for a merchant that was switched off before the run read its list";
 const STATUS_AND_MONEY_AGREE: &str = "the status of a payment agrees with the money: a payout lands only after the ledger recorded it, SETTLED has one landed and confirmed payout, PAID has a debit and at most one landed payout, REQUESTED has no payout, FAILED has neither a debit nor a payout";
 const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debited and not refunded equals the payouts that landed, the fees and the payouts still owed, less what the merchants owe for refunds after their payouts";
+const A_LIFT_NEEDS_A_LEDGER_THAT_RECONCILES: &str = "a payout stop of the ledger is lifted only on a read made for the lift that says the ledger reconciles";
 const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
@@ -754,18 +759,21 @@ async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -
     })
 }
 
-async fn reconciliation(State(world): State<World>) -> Response {
-    let difference = match world.with(|books| books.reconciling) {
-        Reconciling::Balanced => 0,
-        Reconciling::Off => 5,
+static RECONCILIATION_RUNS: AtomicI64 = AtomicI64::new(0);
+
+async fn reconciliation(State(world): State<World>, RawQuery(query): RawQuery) -> Response {
+    let freshness = if query.as_deref() == Some(STRICT_QUERY) {
+        "STRICT"
+    } else {
+        "SHARED"
+    };
+    let run_id = RECONCILIATION_RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+    let body = match world.with(|books| books.reconciling) {
+        Reconciling::Balanced => reconciled(run_id, freshness),
+        Reconciling::Off => differing(run_id, freshness, "GLOBAL", &[]),
         Reconciling::DoesNotAnswer => return unavailable(),
     };
-    Json(json!({
-        "difference": difference,
-        "unbalancedEntries": 0,
-        "mismatchedWalletCount": 0,
-    }))
-    .into_response()
+    ([(CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 fn payment_of(key: &str) -> Option<i64> {
@@ -2397,11 +2405,24 @@ impl Run<'_> {
                 stack.world.with(|books| books.reconciling = reconciling);
             }
             Event::AdminLiftsTheStop => {
+                let reconciling = stack.world.with(|books| books.reconciling);
                 let answer = stack.lifts_the_stop().await;
                 holds(
                     ANSWERS_STAY_TRUE,
-                    matches!(answer, StatusCode::OK | StatusCode::CONFLICT),
+                    matches!(
+                        answer,
+                        StatusCode::OK | StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+                    ),
                     || format!("the lift of the payout stop was answered {answer}"),
+                )?;
+                holds(
+                    A_LIFT_NEEDS_A_LEDGER_THAT_RECONCILES,
+                    answer != StatusCode::OK || reconciling == Reconciling::Balanced,
+                    || {
+                        format!(
+                            "the lift was answered {answer} while the ledger was {reconciling:?}"
+                        )
+                    },
                 )?;
             }
             Event::MerchantChangesItsAccount { merchant } => {

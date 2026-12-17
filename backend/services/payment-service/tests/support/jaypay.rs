@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,6 +20,28 @@ use tokio::{sync::Notify, time::sleep};
 use super::{serve, url};
 
 pub const BALANCED: &str = r#"{"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0}"#;
+pub const STRICT_QUERY: &str = "freshness=strict";
+pub const DEADLINE_HEADER: &str = "x-jaypay-deadline-ms";
+
+pub fn reconciled(run_id: i64, freshness: &str) -> String {
+    json!({
+        "contract": 2, "runId": run_id, "result": "PASS", "scope": "CLEAN", "freshness": freshness,
+        "difference": 0, "unbalancedEntries": 0, "mismatchedWalletCount": 0,
+        "merchantOverflow": false, "merchantDifferenceCount": 0, "merchantDifferences": [],
+        "merchantsDiffering": [], "findings": [],
+    })
+    .to_string()
+}
+
+pub fn differing(run_id: i64, freshness: &str, scope: &str, merchants: &[&str]) -> String {
+    json!({
+        "contract": 2, "runId": run_id, "result": "MISMATCH", "scope": scope, "freshness": freshness,
+        "difference": 0, "unbalancedEntries": 0, "mismatchedWalletCount": 0,
+        "merchantOverflow": false, "merchantDifferenceCount": merchants.len(),
+        "merchantsDiffering": merchants,
+    })
+    .to_string()
+}
 
 #[derive(Default)]
 pub struct Ledger {
@@ -58,6 +80,9 @@ pub struct Ledger {
     pub reconciliation: Option<(u16, String)>,
     pub reconciliation_delay: Duration,
     pub reconciliation_reads: usize,
+    pub strict_reconciliation: Option<(u16, String)>,
+    pub strict_reads: Vec<Option<String>>,
+    pub reconciliation_runs: i64,
     pub accounts: HashMap<String, (String, String)>,
     pub account_failing: HashMap<String, u16>,
     pub account_unreadable: HashSet<String>,
@@ -185,6 +210,14 @@ impl JayPay {
 
     pub fn reconciliation_answers(&self, status: u16, body: &str) {
         self.with(|ledger| ledger.reconciliation = Some((status, body.to_owned())));
+    }
+
+    pub fn strict_reconciliation_answers(&self, status: u16, body: &str) {
+        self.with(|ledger| ledger.strict_reconciliation = Some((status, body.to_owned())));
+    }
+
+    pub fn strict_reads(&self) -> Vec<Option<String>> {
+        self.with(|ledger| ledger.strict_reads.clone())
     }
 
     pub fn already_paid(&self, request_id: &str, bank: &str, account: &str, amount: i64) {
@@ -631,14 +664,30 @@ async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     answer
 }
 
-async fn reconciliation(State(jaypay): State<JayPay>) -> Response {
+async fn reconciliation(
+    State(jaypay): State<JayPay>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let strict = query.as_deref() == Some(STRICT_QUERY);
     let (answer, delay) = jaypay.with(|ledger| {
-        ledger.reconciliation_reads += 1;
+        ledger.reconciliation_runs += 1;
+        let run_id = ledger.reconciliation_runs;
+        let configured = if strict {
+            ledger.strict_reads.push(
+                headers
+                    .get(DEADLINE_HEADER)
+                    .and_then(|deadline| deadline.to_str().ok())
+                    .map(str::to_owned),
+            );
+            ledger.strict_reconciliation.clone()
+        } else {
+            ledger.reconciliation_reads += 1;
+            ledger.reconciliation.clone()
+        };
+        let freshness = if strict { "STRICT" } else { "SHARED" };
         (
-            ledger
-                .reconciliation
-                .clone()
-                .unwrap_or((200, BALANCED.to_owned())),
+            configured.unwrap_or_else(|| (200, reconciled(run_id, freshness))),
             ledger.reconciliation_delay,
         )
     });

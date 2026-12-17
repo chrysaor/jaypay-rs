@@ -115,7 +115,8 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - The payout account is not part of the merchant record. The settlement pays the account the merchant registered in banking-service.
 - A payout the bank refuses keeps its payment `PAID` until the merchant registers another account. A refusal for a reason that passes, with the same account, is never sent again.
 - An unanswered payout is sent to the account it was first sent to, even after the merchant changes the account, until the bank answers.
-- The payout stop reads the reconciliation once, at the start of a run. A ledger that goes off during the run is found by the next run, and the payouts of that run are sent.
+- The payout stop reads the reconciliation once, at the start of a run. A ledger that goes off during the run is found by the next run, and the payouts of that run are sent. A stop of every payout that is stored during the run keeps the run from starting another payout, [#686](https://github.com/chrysaor/jaypay-rs/issues/686).
+- A stop of the reconciliation is lifted only by a payment-service of 0.21.0 and only against a money-service of 0.21.0. While one of the two is still 0.20.0, such a stop stays in force, see [the runbook](runbooks/payout-stop.md#rollout-and-rollback).
 - A difference in the payables of one merchant stops every payout until a settlement manager lifts the stop, although the reconciliation names the merchants in `scope` `MERCHANT_ONLY`, until [#686](https://github.com/chrysaor/jaypay-rs/issues/686) stops only the payouts of those merchants. A run with more than 100 rows of merchants is `GLOBAL`.
 - A money-service that does not answer, during a restart or a rollout, stops the payouts when a payment is due in that time.
 - The gauge keeps its last value while the `payment` database does not answer, and an instance learns of a stop or a lift that another instance stored only at its next settlement run.

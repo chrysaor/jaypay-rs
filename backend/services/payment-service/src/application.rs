@@ -20,17 +20,17 @@ pub use webhooks::{
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
     BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
-    Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LARGEST_PAGE, LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId,
-    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
-    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
-    PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
-    PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
-    RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
-    SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
-    UnpaidReason, mismatches, webhook::WebhookPolicy,
+    Debit, DebitVoiding, FeeRate, Freshness, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
+    LARGEST_PAGE, LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, LedgerGate, LedgerRead, LiftProof,
+    LiftWithoutProof, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
+    MerchantReconciliation, MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER,
+    NegativeBalance, NewPayment, NewSession, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks,
+    PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle, Period,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls,
+    RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES,
+    Sales, ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, StopCause,
+    TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -247,7 +247,23 @@ impl From<StoreFailed> for StopRefused {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LiftRefused {
     NotStopped,
+    LedgerNotReconciled { run_id: Option<i64> },
+    LedgerNotRead,
     StoreFailed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission<T> {
+    Admitted(T),
+    NotAdmitted,
+    PayoutsStopped,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lifted {
+    Lifted(Box<PayoutStop>),
+    NotInForce,
+    ProofExpired,
 }
 
 impl From<StoreFailed> for LiftRefused {
@@ -543,13 +559,13 @@ pub trait Payouts {
         &self,
         payout_id: i64,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<(PayoutAttempt, Payment)>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admission<(PayoutAttempt, Payment)>, StoreFailed>> + Send;
 
     fn note_new_attempt(
         &self,
         payout_id: i64,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<(i64, PayoutAttempt, Payment)>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admission<(i64, PayoutAttempt, Payment)>, StoreFailed>> + Send;
 
     fn acknowledge(
         &self,
@@ -593,7 +609,7 @@ pub trait Payouts {
         &self,
         payment_id: i64,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admission<Payment>, StoreFailed>> + Send;
 }
 
 pub trait MerchantReconciliations {
@@ -732,7 +748,7 @@ pub trait Refunds {
     fn start_payout(
         &self,
         payment_id: i64,
-    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admission<Payment>, StoreFailed>> + Send;
 
     fn refund_open(
         &self,
@@ -756,7 +772,16 @@ pub trait PayoutStops {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
 
-    fn stop(&self, reason: &str) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn in_force(
+        &self,
+        merchant: Option<&MembershipId>,
+    ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
+
+    fn stop(
+        &self,
+        reason: &str,
+        run_id: Option<i64>,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn stop_by_staff(
         &self,
@@ -766,9 +791,10 @@ pub trait PayoutStops {
 
     fn lift(
         &self,
-        merchant: Option<&MembershipId>,
+        stop: &PayoutStop,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
+        proof: Option<&LiftProof>,
+    ) -> impl Future<Output = Result<Lifted, StoreFailed>> + Send;
 }
 
 pub trait ApiKeys {
@@ -850,7 +876,7 @@ pub trait Wallet {
 
     fn record_refund(&self, refund: &Refund) -> impl Future<Output = RefundLedgerAnswer> + Send;
 
-    fn reconcile(&self) -> impl Future<Output = Option<Reconciliation>> + Send;
+    fn reconcile(&self, freshness: Freshness) -> impl Future<Output = LedgerRead> + Send;
 
     fn merchant_ledgers(
         &self,
@@ -1324,6 +1350,7 @@ pub struct Rules {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
     pub reconcile_every: ReconcileEvery,
+    pub lift_proof_holds_for: Duration,
 }
 
 pub trait Store:
@@ -1355,6 +1382,14 @@ impl<
 {
 }
 
+fn admitted<T>(admission: Admission<T>, otherwise: ActionRefused) -> Result<T, ActionRefused> {
+    match admission {
+        Admission::Admitted(admitted) => Ok(admitted),
+        Admission::NotAdmitted => Err(otherwise),
+        Admission::PayoutsStopped => Err(ActionRefused::PayoutsStopped),
+    }
+}
+
 fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("the operating system gives random bytes");
@@ -1376,6 +1411,7 @@ pub struct PaymentService<S, M, W, B, F, H, E> {
     negative_balance_overdue_after: Duration,
     payouts: PayoutPolicy,
     reconcile_every: ReconcileEvery,
+    lift_proof_holds_for: Duration,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -1413,6 +1449,7 @@ where
             fee_rate: rules.fee_rate,
             sweep: rules.sweep,
             reconcile_every: rules.reconcile_every,
+            lift_proof_holds_for: rules.lift_proof_holds_for,
             refund_policy: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             payouts: PayoutPolicy::default(),
@@ -1818,32 +1855,43 @@ where
 
     async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
-        let reconciliation = self.wallet.reconcile().await;
+        let read = self.wallet.reconcile(Freshness::Shared).await;
         failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
-        let Some(reconciliation) = reconciliation else {
-            return Ok(None);
+        let found = match read.gate() {
+            LedgerGate::Open => return Ok(Some(true)),
+            LedgerGate::Unread => return Ok(None),
+            LedgerGate::Closed(found) => found,
         };
-        if reconciliation.balanced() {
-            return Ok(Some(true));
-        }
-        let reason = reconciliation.problem();
+        let reason = found.problem();
         error!(
+            run_id = found.run_id,
             "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
         );
         failpoint!(self, SETTLEMENT_BEFORE_STOP);
-        self.store.stop(&reason).await?;
+        self.store.stop(&reason, found.run_id).await?;
         failpoint!(self, SETTLEMENT_AFTER_STOP);
         Ok(Some(false))
     }
 
     async fn settle(&self, payable: &Payment, account: &BankAccount) -> Result<(), StoreFailed> {
-        let Some(payment) = &self.store.start_payout(payable.id).await? else {
-            info!(
-                payment_id = payable.id,
-                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, it is refunded in full, or another run is starting a payout of its merchant",
-                payable.id
-            );
-            return Ok(());
+        let payment = &match self.store.start_payout(payable.id).await? {
+            Admission::Admitted(payment) => payment,
+            Admission::NotAdmitted => {
+                info!(
+                    payment_id = payable.id,
+                    "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, it is refunded in full, or another run is starting a payout of its merchant",
+                    payable.id
+                );
+                return Ok(());
+            }
+            Admission::PayoutsStopped => {
+                warn!(
+                    payment_id = payable.id,
+                    "Payment {} is not paid out in this run, because a stop of every payout came into force after the run read what to pay",
+                    payable.id
+                );
+                return Ok(());
+            }
         };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
@@ -2082,6 +2130,34 @@ where
             return Ok(PayoutStatus::Unconfirmed);
         }
         self.record(attempt, Some(payment), &answer).await
+    }
+
+    async fn proof_to_lift(&self, stop: &PayoutStop) -> Result<LiftProof, LiftRefused> {
+        let asked_at = Instant::now();
+        failpoint!(self, LIFT_BEFORE_PROOF);
+        let read = self.wallet.reconcile(Freshness::Strict).await;
+        failpoint!(self, LIFT_AFTER_PROOF);
+        LiftProof::of(stop, &read, asked_at, self.lift_proof_holds_for).map_err(|without| {
+            match without {
+                LiftWithoutProof::NotReconciled { run_id } => {
+                    warn!(
+                        stop_id = stop.id,
+                        run_id,
+                        "The payout stop {} stays in force, because a read of the ledger made for its lift still does not reconcile",
+                        stop.id
+                    );
+                    LiftRefused::LedgerNotReconciled { run_id }
+                }
+                LiftWithoutProof::NotRead => {
+                    warn!(
+                        stop_id = stop.id,
+                        "The payout stop {} stays in force, because no strict read of the ledger made after it answered that the ledger reconciles",
+                        stop.id
+                    );
+                    LiftRefused::LedgerNotRead
+                }
+            }
+        })
     }
 
     async fn payouts_may_move(&self) -> Result<(), ActionRefused> {
@@ -2405,7 +2481,7 @@ where
         failpoint!(self, ASK_BEFORE_NOTE);
         let noted = self.store.note_ask(payout_id, &reason).await?;
         failpoint!(self, ASK_AFTER_NOTE);
-        let (attempt, payment) = noted.ok_or(ActionRefused::NotWaiting)?;
+        let (attempt, payment) = admitted(noted, ActionRefused::NotWaiting)?;
         info!(
             payout_id,
             payment_id = payment.id,
@@ -2430,7 +2506,7 @@ where
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_new_attempt(payout_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
-        let (new_payout, attempt, payment) = noted.ok_or(ActionRefused::NotWaiting)?;
+        let (new_payout, attempt, payment) = admitted(noted, ActionRefused::NotWaiting)?;
         info!(
             payout_id,
             payment_id = payment.id,
@@ -2572,7 +2648,7 @@ where
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_settle_again(payment_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
-        let payment = noted.ok_or(ActionRefused::NotHeld)?;
+        let payment = admitted(noted, ActionRefused::NotHeld)?;
         info!(
             payment_id,
             staff = reason.staff,
@@ -3165,17 +3241,43 @@ where
         merchant: Option<MembershipId>,
         reason: Reason,
     ) -> Result<PayoutStop, LiftRefused> {
-        let lifted = self
+        let stop = self
             .store
-            .lift(merchant.as_ref(), &reason)
+            .in_force(merchant.as_ref())
             .await?
             .ok_or(LiftRefused::NotStopped)?;
+        let proof = match stop.cause() {
+            StopCause::Staff => None,
+            StopCause::LedgerDoesNotReconcile => Some(self.proof_to_lift(&stop).await?),
+        };
+        let lifted = match self.store.lift(&stop, &reason, proof.as_ref()).await? {
+            Lifted::Lifted(lifted) => *lifted,
+            Lifted::NotInForce => {
+                warn!(
+                    stop_id = stop.id,
+                    "The payout stop {} was lifted or replaced while its lift was asked for, so this lift changed nothing",
+                    stop.id
+                );
+                return Err(LiftRefused::NotStopped);
+            }
+            Lifted::ProofExpired => {
+                warn!(
+                    stop_id = stop.id,
+                    "The read of the ledger for the lift of the payout stop {} was asked more than {:?} ago, so the stop stays in force",
+                    stop.id,
+                    self.lift_proof_holds_for
+                );
+                return Err(LiftRefused::LedgerNotRead);
+            }
+        };
         let lifted_by = reason.staff.as_str();
         info!(
             lifted_by,
             reason_code = reason.code.as_str(),
             merchant_id = merchant.as_ref().map(MembershipId::as_str),
             cause = lifted.cause().as_str(),
+            stop_id = lifted.id,
+            lift_run_id = proof.map(|proof| proof.run_id),
             "{} lifted the payout stop of {}, so the next settlement run pays out",
             lifted_by,
             lifted.stopped_at.format(&Rfc3339).unwrap_or_default()

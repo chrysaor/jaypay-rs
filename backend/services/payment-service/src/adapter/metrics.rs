@@ -13,7 +13,7 @@ use prometheus_client::{
 
 use crate::{
     application::SettlementRun,
-    domain::{PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
+    domain::{LedgerUnread, PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
 };
 
 pub const SETTLEMENT_RUNS: &str = "jaypay_settlement_runs";
@@ -57,6 +57,52 @@ impl Collector for SettlementRuns {
         for (run, count) in runs.iter() {
             ConstCounter::new(*count)
                 .encode(family.encode_family(&[("outcome", run.as_str())])?)?;
+        }
+        Ok(())
+    }
+}
+
+pub const LEDGER_GATE_UNREAD: &str = "jaypay_ledger_gate_unread";
+pub const LEDGER_GATE_UNREAD_HELP: &str = "Reads of the reconciliation of the ledger that gave payment-service no evidence since the start, so no payout moved and no stop was lifted on them, by reason: unread money-service did not answer in time or answered an error, busy it answered 429 RECONCILIATION_BUSY, not_strict a lift asked for a strict read and the answer was not one, invalid_contract a field of the answer is missing, unknown or contradicts another";
+
+#[derive(Clone, Debug, Default)]
+pub struct LedgerGateUnread(Arc<Mutex<BTreeMap<LedgerUnread, u64>>>);
+
+impl LedgerGateUnread {
+    pub fn new(metrics: &Metrics) -> Self {
+        let unread = Self::default();
+        metrics.collect(unread.clone());
+        unread
+    }
+
+    pub fn count(&self, reason: LedgerUnread) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(reason)
+            .or_default() += 1;
+    }
+}
+
+impl Collector for LedgerGateUnread {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let unread = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if unread.is_empty() {
+            return Ok(());
+        }
+        let mut family = encoder.encode_descriptor(
+            LEDGER_GATE_UNREAD,
+            LEDGER_GATE_UNREAD_HELP,
+            None,
+            MetricType::Counter,
+        )?;
+        for (reason, count) in unread.iter() {
+            ConstCounter::new(*count)
+                .encode(family.encode_family(&[("reason", reason.as_str())])?)?;
         }
         Ok(())
     }

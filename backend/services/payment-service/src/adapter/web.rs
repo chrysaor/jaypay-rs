@@ -510,6 +510,8 @@ struct PayoutStopDetail<'a> {
     reference: Option<&'a str>,
     lift_reason_code: Option<&'static str>,
     lift_reference: Option<&'a str>,
+    run_id: Option<i64>,
+    lift_run_id: Option<i64>,
 }
 
 impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
@@ -531,6 +533,8 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
             reference: by.and_then(|by| by.reference.as_deref()),
             lift_reason_code: lift.and_then(|lift| lift.code.map(ReasonCode::as_str)),
             lift_reference: lift.and_then(|lift| lift.reference.as_deref()),
+            run_id: latest.and_then(|stop| stop.run_id),
+            lift_run_id: lift.and_then(|lift| lift.run_id),
         }
     }
 }
@@ -2892,6 +2896,14 @@ async fn stop_payouts<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiftWithoutACleanLedger {
+    error: &'static str,
+    message: &'static str,
+    run_id: Option<i64>,
+}
+
 async fn lift<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
@@ -2922,6 +2934,20 @@ async fn lift<S: PaymentUseCases>(
             },
         }
         .answer(StatusCode::CONFLICT),
+        Err(LiftRefused::LedgerNotReconciled { run_id }) => (
+            StatusCode::CONFLICT,
+            Json(LiftWithoutACleanLedger {
+                error: "LEDGER_NOT_RECONCILED",
+                message: "A read of the ledger made for this lift still does not reconcile, so the stop stays in force. Repair what the run names and lift again.",
+                run_id,
+            }),
+        )
+            .into_response(),
+        Err(LiftRefused::LedgerNotRead) => Answer {
+            error: "LEDGER_NOT_READ",
+            message: "No read of the ledger made after this request said that the ledger reconciles, so the stop stays in force. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(LiftRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
