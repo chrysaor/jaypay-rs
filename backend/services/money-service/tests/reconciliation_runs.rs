@@ -2240,3 +2240,24 @@ async fn a_lift_asked_again_while_another_holds_the_control_is_answered_from_wha
     assert_eq!(waiting["error"], "PAYOUT_LIFT_NOT_ENDED");
     assert_eq!(lifting.receipt("lift-1").await.0, "REQUESTED");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("sweeping", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let left = store.start(Duration::from_secs(5)).await.unwrap();
+    bare.overdue(left.run_id).await;
+    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let behind = store.sweep(Duration::from_millis(200)).await;
+    holder.close().await.unwrap();
+    let after = store.sweep(Duration::from_millis(200)).await;
+
+    assert_eq!(behind, Ok(0));
+    assert_eq!(after, Ok(1));
+}

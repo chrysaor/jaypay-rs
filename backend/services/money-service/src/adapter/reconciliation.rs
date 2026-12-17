@@ -945,10 +945,8 @@ async fn keep_within_the_deadline(
     findings: &[Finding],
     scoped: &Scoped,
 ) -> Result<Keeping, sqlx::Error> {
-    let Some(control) = payout_control::changing(transaction, claim.left())
-        .await?
-        .fenced()
-    else {
+    let wait = claim.left().min(payout_control::WAIT_OF_A_COMMAND);
+    let Some(control) = payout_control::changing(transaction, wait).await?.fenced() else {
         return Ok(Keeping::ControlNotHeld);
     };
     sqlx::query(WITHIN_THE_DEADLINE)
@@ -1111,6 +1109,68 @@ async fn keep_totals(
     Ok(())
 }
 
+impl PgReconciliations {
+    async fn finish_once(&self, claim: &Claim, read: &Read) -> Result<Option<Ended>, StoreFailed> {
+        let findings = read.ledger.findings();
+        let result = ControlResult::of(&findings, read.ledger.lines());
+        let scoped = read.ledger.scoped(&findings);
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let kept =
+            keep_within_the_deadline(&mut transaction, claim, read, result, &findings, &scoped)
+                .await;
+        let failure = match kept {
+            Ok(Keeping::Kept) => {
+                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
+                match transaction.commit().await {
+                    Ok(()) => return Ok(Some(self.ended(claim, RunOutcome::Completed, result))),
+                    Err(failure) => failure,
+                }
+            }
+            Ok(Keeping::Late) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                return self.not_read(claim, &late()).await.map(Some);
+            }
+            Ok(Keeping::ControlNotHeld) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                self.metrics.not_kept("finish");
+                if claim.left().is_zero() {
+                    error!(
+                        run_id = claim.run_id,
+                        "The control of the payouts was not held to keep the result of a run before its deadline"
+                    );
+                    return self.not_read(claim, &late()).await.map(Some);
+                }
+                warn!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to keep the result of a run, so it is tried again"
+                );
+                return Ok(None);
+            }
+            Err(failure) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                failure
+            }
+        };
+        if !self.past_its_deadline(claim).await? {
+            self.metrics.not_kept("finish");
+            return Err(failed(failure));
+        }
+        jaypay_common::database::noted(&failure);
+        warn!(
+            run_id = claim.run_id,
+            error = %failure,
+            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
+        );
+        self.not_read(claim, &late()).await.map(Some)
+    }
+}
+
 impl ReconciliationBooks for PgReconciliations {
     async fn sweep(&self, abandoned_after: Duration) -> Result<u64, StoreFailed> {
         let any: bool = sqlx::query_scalar(TO_SWEEP)
@@ -1128,9 +1188,9 @@ impl ReconciliationBooks for PgReconciliations {
                 .map_err(failed)?
                 .fenced()
         else {
-            error!("The control of the payouts was not held to mark the runs past their deadline");
+            warn!("The control of the payouts was not held to mark the runs past their deadline");
             self.metrics.not_kept("sweep");
-            return Err(StoreFailed);
+            return Ok(0);
         };
         let swept: Vec<(i64, String)> = sqlx::query_as(SWEPT)
             .bind(seconds(abandoned_after))
@@ -1212,56 +1272,11 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn finish(&self, claim: &Claim, read: &Read) -> Result<Ended, StoreFailed> {
-        let findings = read.ledger.findings();
-        let result = ControlResult::of(&findings, read.ledger.lines());
-        let scoped = read.ledger.scoped(&findings);
-        let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let kept =
-            keep_within_the_deadline(&mut transaction, claim, read, result, &findings, &scoped)
-                .await;
-        let failure = match kept {
-            Ok(Keeping::Kept) => {
-                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
-                match transaction.commit().await {
-                    Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
-                    Err(failure) => failure,
-                }
+        loop {
+            if let Some(ended) = self.finish_once(claim, read).await? {
+                return Ok(ended);
             }
-            Ok(Keeping::Late) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                return self.not_read(claim, &late()).await;
-            }
-            Ok(Keeping::ControlNotHeld) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                error!(
-                    run_id = claim.run_id,
-                    "The control of the payouts was not held to keep the result of a run"
-                );
-                self.metrics.not_kept("finish");
-                return Err(StoreFailed);
-            }
-            Err(failure) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                failure
-            }
-        };
-        if !self.past_its_deadline(claim).await? {
-            self.metrics.not_kept("finish");
-            return Err(failed(failure));
         }
-        jaypay_common::database::noted(&failure);
-        warn!(
-            run_id = claim.run_id,
-            error = %failure,
-            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
-        );
-        self.not_read(claim, &late()).await
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {

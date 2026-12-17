@@ -998,8 +998,21 @@ async fn event_of_a_run(
 pub async fn corrected(connection: &mut PgConnection) -> Result<i64, sqlx::Error> {
     match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
         Held::Row(_) => Ok(raised(connection).await?.revision),
-        Held::NoRow | Held::NotGiven => Err(sqlx::Error::Protocol(
-            "the control of the payouts was not held for a correction of the ledger".to_owned(),
-        )),
+        Held::NoRow | Held::NotGiven => Err(sqlx::Error::Configuration(Box::new(ControlNotHeld))),
     }
+}
+
+#[derive(Debug)]
+pub struct ControlNotHeld;
+
+impl std::fmt::Display for ControlNotHeld {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PAYOUT_CONTROL_NOT_READ: the control of the payouts was not held for a correction of the ledger")
+    }
+}
+
+impl std::error::Error for ControlNotHeld {}
+
+pub fn not_held(failure: &sqlx::Error) -> bool {
+    matches!(failure, sqlx::Error::Configuration(cause) if cause.is::<ControlNotHeld>())
 }

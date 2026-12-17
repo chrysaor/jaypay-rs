@@ -909,3 +909,21 @@ async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_record
     assert_eq!(adjusting.await.unwrap().status(), StatusCode::CREATED);
     assert_eq!(rows(&money, "ledger_adjustment").await, 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_changed() {
+    let money = Money::start().await;
+    let seen = revision(&money).await;
+    let mut holder = PgConnection::connect(&money.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let (status, refused) = adjusted(&money).await;
+    holder.close().await.unwrap();
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
+    assert_eq!(revision(&money).await, seen);
+}

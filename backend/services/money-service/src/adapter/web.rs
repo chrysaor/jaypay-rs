@@ -2652,6 +2652,20 @@ fn store_failed(failure: sqlx::Error) -> Refused {
     Refused::Failed
 }
 
+fn correction_failed(failure: sqlx::Error) -> Refused {
+    if payout_control::not_held(&failure) {
+        return Refused::Unavailable(control_not_held_for_a_correction());
+    }
+    store_failed(failure)
+}
+
+fn control_not_held_for_a_correction() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_NOT_READ",
+        "The control row of the payouts was not held, so nothing was changed. Send the same request again.",
+    )
+}
+
 fn older_than(pairs: &[(String, String)]) -> Result<i64, Refused> {
     match single(pairs, "olderThanSeconds") {
         Ok(None) => Ok(0),
@@ -2981,7 +2995,7 @@ async fn recount_balance_row(
             }
             Ok::<_, sqlx::Error>(recounted)
         };
-        written.await.map_err(store_failed)?.ok_or_else(|| {
+        written.await.map_err(correction_failed)?.ok_or_else(|| {
             Refused::Conflict(Rejection::new(
                 "ACCOUNT_BALANCE_NOT_DIFFERENT",
                 "The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed.",
@@ -3050,10 +3064,12 @@ async fn settle_direct_top_up(
             let settled =
                 approvals::settle_direct_top_up(&mut transaction, &request_id, outcome, &by, None)
                     .await?;
-            transaction.commit().await?;
+            if settled.is_some() {
+                transaction.commit().await?;
+            }
             Ok::<_, sqlx::Error>(settled)
         };
-        match written.await.map_err(store_failed)? {
+        match written.await.map_err(correction_failed)? {
             Some(settled) => Ok(Ok(settled)),
             None => Err(clearing_item_not_open()),
         }
@@ -3129,6 +3145,10 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
                 MERCHANT_MONEY_HELD,
                 "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             ))),
+        ),
+        Err(failure) if payout_control::not_held(&failure) => answered::<()>(
+            uri.path(),
+            Err(Refused::Unavailable(control_not_held_for_a_correction())),
         ),
         Err(failure) => {
             jaypay_common::database::noted(&failure);
