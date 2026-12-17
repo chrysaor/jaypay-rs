@@ -4263,6 +4263,12 @@ pub struct ControlSeen {
     pub revision: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiftOf {
+    pub key: String,
+    pub block_id: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,

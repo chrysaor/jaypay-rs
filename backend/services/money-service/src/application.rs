@@ -17,7 +17,7 @@ use crate::domain::{
     BalanceDifferenceChange, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf,
     ClaimStatus, ComparedDay, ControlResult, ControlSeen, DeadlineRunAgain, DebitMismatch, Entry,
     Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
-    MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+    LiftOf, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
     MessageSetAside, NotPosted, NotRefundable, OldTopUp, OpenedTopUp, PaidTwice, Payee,
     PaymentRefund, PayoutGate, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure,
     Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
@@ -3503,6 +3503,7 @@ pub struct Claim {
     pub reason: RunReason,
     pub started: Instant,
     pub budget: Duration,
+    pub lift: Option<LiftOf>,
 }
 
 impl Claim {
@@ -3713,6 +3714,7 @@ pub struct LedgerReconciliations<S> {
     timing: ReconciliationTiming,
     generations: Mutex<Generations>,
     hurried: tokio::sync::Notify,
+    lifting: Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -3761,6 +3763,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
             timing,
             generations: Mutex::default(),
             hurried: tokio::sync::Notify::new(),
+            lifting: Arc::new(tokio::sync::Semaphore::new(1)),
             #[cfg(feature = "failpoints")]
             failpoints: std::sync::Arc::default(),
         }
@@ -3805,6 +3808,18 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
 
     pub async fn recount(&self) -> Result<(), StoreFailed> {
         self.store.recount(self.timing.every).await
+    }
+
+    pub fn lift_seat(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.lifting.clone().try_acquire_owned().ok()
+    }
+
+    pub async fn read_for_a_lift(&self, lift: LiftOf) -> Result<Ended, StoreFailed> {
+        let claim = Claim {
+            lift: Some(lift),
+            ..self.store.start(self.timing.on_demand_budget).await?
+        };
+        Ok(self.read_and_keep(&claim).await?.0)
     }
 
     fn generations(&self) -> std::sync::MutexGuard<'_, Generations> {

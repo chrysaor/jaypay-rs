@@ -25,3 +25,27 @@ ALTER TABLE payout_control
 
 ALTER TABLE ledger_adjustment
     ADD COLUMN control_revision bigint;
+
+ALTER TABLE payout_control
+    ADD COLUMN algorithm_version integer;
+
+UPDATE payout_control SET algorithm_version = 3;
+
+ALTER TABLE payout_control
+    ALTER COLUMN algorithm_version SET NOT NULL,
+    ADD CONSTRAINT payout_control_algorithm_version_check CHECK (algorithm_version > 0);
+
+ALTER TABLE payout_control_command
+    ADD COLUMN run_id bigint REFERENCES ledger_reconciliation_run,
+    DROP CONSTRAINT payout_control_command_operation_check,
+    ADD CONSTRAINT payout_control_command_operation_check
+        CHECK (operation IN ('STOP', 'LIFT', 'LEDGER_LIFT')),
+    DROP CONSTRAINT payout_control_command_outcome_check,
+    ADD CONSTRAINT payout_control_command_outcome_check
+        CHECK (outcome IN (
+            'OPENED', 'OBSERVED', 'LIFTED', 'STALE_EVIDENCE', 'BLOCK_NOT_OPEN', 'BLOCK_NOT_OF_STAFF',
+            'BLOCK_NOT_FOUND', 'REQUESTED', 'MISMATCH_FOUND', 'NOT_PROOF', 'ALGORITHM_NOT_SUPPORTED',
+            'NOT_READ', 'BLOCK_NOT_OF_LEDGER'
+        )),
+    ADD CONSTRAINT payout_control_command_run_only_of_a_ledger_lift
+        CHECK (run_id IS NULL OR operation = 'LEDGER_LIFT');

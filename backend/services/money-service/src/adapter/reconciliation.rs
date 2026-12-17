@@ -11,7 +11,7 @@ use tracing::{error, warn};
 use crate::{
     adapter::{
         metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
-        payout_control::{self, Changing},
+        payout_control::{self, Changing, Completed},
     },
     application::{
         Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
@@ -449,6 +449,10 @@ impl PgReconciliations {
     ) -> Self {
         self.failpoints = failpoints;
         self
+    }
+
+    pub fn writes(&self) -> &PgPool {
+        &self.writes
     }
 
     #[must_use]
@@ -970,7 +974,13 @@ async fn keep_within_the_deadline(
     if completed != 1 {
         return Ok(Keeping::Late);
     }
-    payout_control::run_completed(transaction, control, claim.run_id, result, read.control).await?;
+    let completed = Completed {
+        run_id: claim.run_id,
+        result,
+        seen: read.control,
+        lift: claim.lift.as_ref(),
+    };
+    payout_control::run_completed(transaction, control, completed).await?;
     Ok(Keeping::Kept)
 }
 
@@ -1145,6 +1155,7 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::Scheduled,
             started,
             budget,
+            lift: None,
         }))
     }
 
@@ -1162,6 +1173,7 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::OnDemand,
             started,
             budget,
+            lift: None,
         })
     }
 

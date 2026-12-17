@@ -40,7 +40,9 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
-        payout_control::{self, Commanded, Control, Lift, OpenBlock, Receipt, Stop},
+        payout_control::{
+            self, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop,
+        },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
     },
@@ -2097,6 +2099,8 @@ pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
 const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
 const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
+const PAYOUT_LEDGER_LIFT_ROUTE: &str =
+    "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation";
 
 const PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     error: "PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE",
@@ -2119,6 +2123,15 @@ pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
             post(lift_payout_block),
         )
         .with_state(pool)
+}
+
+pub fn payout_ledger_lift_routes(reconciliations: Arc<Reconciliations>) -> Router {
+    Router::new()
+        .route(
+            "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
+            post(lift_ledger_block),
+        )
+        .with_state(reconciliations)
 }
 
 fn payout_control_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
@@ -2195,6 +2208,7 @@ struct PayoutCommandDetail {
     cause: Option<String>,
     incarnation: String,
     revision: i64,
+    run_id: Option<i64>,
 }
 
 fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Refused> {
@@ -2222,6 +2236,7 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
         scope,
         merchant_id,
         cause,
+        run_id,
         ..
     } = receipt;
     match (outcome.as_str(), block_id) {
@@ -2236,7 +2251,32 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
             cause,
             incarnation: incarnation.to_string(),
             revision,
+            run_id,
         }),
+        (payout_control::REQUESTED, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_LIFT_NOT_ENDED",
+            "The reconciliation of the ledger for this lift has not ended, so nothing is lifted yet. Send the same commandKey again shortly to read its answer.",
+        ))),
+        (payout_control::MISMATCH_FOUND, _) => Err(Refused::Conflict(Rejection::new(
+            "LEDGER_MISMATCH_FOUND",
+            "The reconciliation of the ledger for this lift found a mismatch, so the block stays. Read the run, correct the ledger and send a new command.",
+        ))),
+        (payout_control::NOT_PROOF, _) => Err(Refused::Conflict(Rejection::new(
+            "RECONCILIATION_NOT_A_PROOF",
+            "The reconciliation of the ledger for this lift read no ledger to pass, so it lifts nothing. The block stays.",
+        ))),
+        (payout_control::ALGORITHM_NOT_SUPPORTED, _) => Err(Refused::Conflict(Rejection::new(
+            "RECONCILIATION_ALGORITHM_NOT_SUPPORTED",
+            "This instance reconciles the ledger with an algorithm that the payout control does not accept, so nothing was lifted. Send a new command once every instance runs the same release.",
+        ))),
+        (payout_control::NOT_READ, _) => Err(Refused::Unavailable(Rejection::new(
+            "LEDGER_NOT_READ_FOR_THE_LIFT",
+            "The ledger was not read for this lift, so nothing was lifted. Send a new command under a new commandKey.",
+        ))),
+        (payout_control::BLOCK_NOT_OF_LEDGER, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OF_THE_LEDGER",
+            "A reconciliation of the ledger lifts only a block that a mismatch of the ledger opened. Nothing changed.",
+        ))),
         (payout_control::STALE_EVIDENCE, _) => Err(Refused::Conflict(Rejection::new(
             "STALE_EVIDENCE",
             "The payout control changed since it was read for this lift, so nothing was lifted. Read it again and send a new command.",
@@ -2289,6 +2329,87 @@ async fn stop_payouts(
     answered(uri.path(), answer.await)
 }
 
+fn block_id_of(sent: &str) -> Result<i64, Rejection> {
+    sent.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0 && well_formed_number(sent))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_BLOCK_ID",
+                "Send the blockId as the number of the block.",
+            )
+        })
+}
+
+async fn ledger_lift_read(
+    reconciliations: Arc<Reconciliations>,
+    seat: tokio::sync::OwnedSemaphorePermit,
+    lift: crate::domain::LiftOf,
+) -> Result<Commanded, sqlx::Error> {
+    let key = lift.key.clone();
+    if reconciliations.read_for_a_lift(lift).await.is_err() {
+        tracing::warn!(
+            "The reconciliation of the ledger for a lift of a block of the payouts was not kept"
+        );
+    }
+    drop(seat);
+    let mut transaction = reconciliations.store().writes().begin().await?;
+    let ended = payout_control::ledger_lift_ended(&mut transaction, &key).await?;
+    transaction.commit().await?;
+    Ok(ended)
+}
+
+async fn lift_ledger_block(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(block_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_LEDGER_LIFT_ROUTE)?;
+        let PayoutCommand { key, by, .. } = payout_command(&headers, &body)?;
+        let block_id = block_id_of(&block_id)?;
+        let seat = reconciliations.lift_seat();
+        let asked = async {
+            let mut transaction = reconciliations.store().writes().begin().await?;
+            let lift = LedgerLift {
+                key: &key,
+                block_id,
+                by: &by,
+            };
+            let asked = payout_control::ledger_lift_asked(&mut transaction, &lift).await?;
+            if asked == LiftAsked::ToRead && seat.is_none() {
+                transaction.rollback().await?;
+            } else {
+                transaction.commit().await?;
+            }
+            Ok::<_, sqlx::Error>(asked)
+        };
+        let lifted = match (asked.await.map_err(store_failed)?, seat) {
+            (LiftAsked::Answered(answer), _) => answer,
+            (LiftAsked::ToRead, None) => {
+                return Err(Refused::Overloaded(
+                    Rejection::new(
+                        "PAYOUT_LIFT_IN_PROGRESS",
+                        "Another lift of a block of the ledger reads the ledger on this instance, so this command was not recorded and nothing changed. Send it again after the seconds of Retry-After.",
+                    ),
+                    reconciliations.timing().on_demand_budget,
+                ));
+            }
+            (LiftAsked::ToRead, Some(seat)) => {
+                let lift = crate::domain::LiftOf { key, block_id };
+                tokio::spawn(ledger_lift_read(reconciliations.clone(), seat, lift))
+                    .await
+                    .map_err(|_| Refused::Failed)?
+                    .map_err(store_failed)?
+            }
+        };
+        payout_command_answer(lifted)
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn lift_payout_block(
     State(pool): State<sqlx::PgPool>,
     uri: Uri,
@@ -2299,16 +2420,7 @@ async fn lift_payout_block(
     let answer = async {
         payout_control_caller(&headers, PAYOUT_LIFT_ROUTE)?;
         let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
-        let block_id = block_id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0 && well_formed_number(&block_id))
-            .ok_or_else(|| {
-                Rejection::new(
-                    "INVALID_BLOCK_ID",
-                    "Send the blockId as the number of the block.",
-                )
-            })?;
+        let block_id = block_id_of(&block_id)?;
         let incarnation = sent
             .incarnation
             .read()?
@@ -2366,6 +2478,7 @@ struct PayoutBlockDetail {
 struct PayoutControlDetail {
     incarnation: String,
     revision: i64,
+    algorithm_version: i32,
     enforced_since: Option<String>,
     evidence_max_age_seconds: Option<i32>,
     evidence_read_at: Option<String>,
@@ -2391,6 +2504,7 @@ async fn payout_control_read(
         Ok(PayoutControlDetail {
             incarnation: control.incarnation.to_string(),
             revision: control.revision,
+            algorithm_version: control.algorithm_version,
             enforced_since: control.enforced_since.map(text),
             evidence_max_age_seconds: control.evidence_max_age_seconds,
             evidence_read_at: control.evidence_read_at.map(text),
