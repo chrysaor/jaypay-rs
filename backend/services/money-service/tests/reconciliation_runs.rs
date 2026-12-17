@@ -5,15 +5,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, staff::StaffReason};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
-    adapter::web::reconciliation_routes,
-    application::{
-        Asked, AskedReads, Caller, Ended, Freshness, Pace, ReadRefused, ReconciliationBooks,
-        ReconciliationTiming, SlotRun, Unread,
+    adapter::{
+        payout_control::{
+            LedgerLift, LiftAsked, corrected, gate_until_the_commit, ledger_lift_asked,
+        },
+        web::{payout_ledger_lift_routes, reconciliation_routes},
     },
-    domain::{ControlResult, RunOutcome, RunScope},
+    application::{
+        Asked, AskedReads, Caller, Claim, Ended, Freshness, Pace, Read, ReadRefused,
+        ReconciliationBooks, ReconciliationTiming, SlotRun, Unread,
+    },
+    domain::{
+        ControlResult, LiftOf, PayoutBlockedBy, PayoutGate, RECONCILIATION_ALGORITHM, RunOutcome,
+        RunScope,
+    },
     failpoints::{
         FailPointRegistry, RECONCILE_AFTER_CLAIM, RECONCILE_AFTER_READ, RECONCILE_BEFORE_COMMIT,
     },
@@ -1218,4 +1226,1087 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
     ] {
         assert_eq!(value(&text, series), Some(count), "{text}");
     }
+}
+
+const LOPSIDED: &str = "\
+INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('lopsided', now()); \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES \
+  ('lopsided', 'BANK', '', 1, 'KRW')";
+
+impl Bare {
+    async fn holding(sql: &'static str) -> Self {
+        let bare = Self::start().await;
+        sqlx::raw_sql(sql)
+            .execute(bare.database.pool())
+            .await
+            .unwrap();
+        bare
+    }
+
+    async fn open_blocks(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT cause FROM payout_block WHERE closed_at IS NULL AND scope = 'GLOBAL' ORDER BY cause",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn block_events(&self) -> Vec<(String, String, i64, i64)> {
+        sqlx::query_as(
+            "SELECT block.cause, event.kind, event.run_id, event.revision \
+             FROM payout_block_event event JOIN payout_block block USING (block_id) ORDER BY event.event_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn revision(&self) -> i64 {
+        self.scalar("SELECT revision FROM payout_control").await
+    }
+}
+
+fn unread() -> Unread {
+    Unread::Failed("The ledger was not read".to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mismatch_opens_the_block_of_the_ledger_and_the_next_one_is_an_observation_of_it() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("finding", timing(Duration::from_secs(5)));
+    let store = instance.store();
+
+    let first = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    let read = store.read(&first).await.unwrap();
+    let ended = store.finish(&first, &read).await.unwrap();
+    let second = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&second).await.unwrap();
+    store.finish(&second, &read).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
+    );
+    assert_eq!(bare.open_blocks().await, ["LEDGER"]);
+    assert_eq!(
+        bare.block_events().await,
+        [
+            ("LEDGER".to_owned(), "OPENED".to_owned(), first.run_id, 2),
+            ("LEDGER".to_owned(), "OBSERVED".to_owned(), second.run_id, 3),
+        ]
+    );
+    assert_eq!(bare.revision().await, 3);
+    let observed: Vec<Option<i64>> = sqlx::query_scalar(
+        "SELECT observed_revision FROM ledger_reconciliation_run ORDER BY run_id",
+    )
+    .fetch_all(bare.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(observed, [Some(1), Some(2)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_run_changes_nothing_of_the_control() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("clean", timing(Duration::from_secs(5)));
+
+    assert_eq!(
+        instance.run_slot().await.unwrap(),
+        SlotRun::Ended(Ended::Kept(
+            RunOutcome::Completed,
+            ControlResult::NotApplicable
+        ))
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(bare.block_events().await, []);
+    assert_eq!(bare.revision().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_for_does_not() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("failing", timing(Duration::from_secs(5)));
+    let store = instance.store();
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    store.not_read(&asked, &unread()).await.unwrap();
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(bare.revision().await, 1);
+
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    let again = store.not_read(&scheduled, &unread()).await.unwrap();
+
+    assert_eq!(again, Ended::Fenced);
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+    assert_eq!(
+        bare.block_events().await,
+        [(
+            "EVIDENCE_GAP".to_owned(),
+            "OPENED".to_owned(),
+            scheduled.run_id,
+            2
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_read_taken_after_an_evidence_gap_closes_it_and_one_taken_before_does_not() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("reading", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let before = store.start(Duration::from_secs(5)).await.unwrap();
+    let read_before = store.read(&before).await.unwrap();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+
+    store.finish(&before, &read_before).await.unwrap();
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+    assert_eq!(bare.revision().await, 2);
+
+    let after = store.start(Duration::from_secs(5)).await.unwrap();
+    let read_after = store.read(&after).await.unwrap();
+    let ended = store.finish(&after, &read_after).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::NotApplicable)
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(
+        bare.block_events().await[1],
+        (
+            "EVIDENCE_GAP".to_owned(),
+            "CLOSED".to_owned(),
+            after.run_id,
+            3
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mismatch_closes_an_evidence_gap_only_together_with_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("finding", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(bare.open_blocks().await, ["LEDGER"]);
+    assert_eq!(bare.revision().await, 3);
+    assert_eq!(
+        bare.block_events().await[1..],
+        [
+            ("LEDGER".to_owned(), "OPENED".to_owned(), asked.run_id, 3),
+            (
+                "EVIDENCE_GAP".to_owned(),
+                "CLOSED".to_owned(),
+                asked.run_id,
+                3
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_run_never_closes_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("finding", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let found = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&found).await.unwrap();
+    store.finish(&found, &read).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+         VALUES ('lopsided', 'FEE_REVENUE', '', -1, 'KRW')",
+    )
+    .execute(bare.database.pool())
+    .await
+    .unwrap();
+
+    let clean = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&clean).await.unwrap();
+    let ended = store.finish(&clean, &read).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+    );
+    assert_eq!(bare.open_blocks().await, ["LEDGER"]);
+    assert_eq!(bare.revision().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_another_incarnation_opens_the_block_of_the_ledger_and_closes_no_evidence_gap() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("restored", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+
+    store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP", "LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_adds_nothing() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("late", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let claim = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    let read = store.read(&claim).await.unwrap();
+    bare.overdue(claim.run_id).await;
+
+    store.sweep(Duration::from_millis(200)).await.unwrap();
+    let ended = store.finish(&claim, &read).await.unwrap();
+    let swept_again = store.sweep(Duration::from_millis(200)).await.unwrap();
+
+    assert_eq!(ended, Ended::Fenced);
+    assert_eq!(swept_again, 0);
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+    assert_eq!(
+        bare.block_events().await,
+        [(
+            "EVIDENCE_GAP".to_owned(),
+            "OPENED".to_owned(),
+            claim.run_id,
+            2
+        )]
+    );
+    assert_eq!(bare.revision().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_waits_for_the_control_past_its_deadline_is_not_kept_and_opens_no_block() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("waiting", timing(Duration::from_secs(1)));
+    let store = instance.store();
+    let claim = store.start(Duration::from_secs(1)).await.unwrap();
+    let read = store.read(&claim).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let kept = store.finish(&claim, &read).await;
+    holder.close().await.unwrap();
+
+    assert_eq!(
+        kept,
+        Ok(Ended::Kept(RunOutcome::TimedOut, ControlResult::Incomplete))
+    );
+    assert_eq!(bare.run(claim.run_id).await.0, "TIMED_OUT");
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+    assert_eq!(bare.revision().await, 1);
+}
+
+impl Bare {
+    async fn enforce(&self, evidence_max_age_seconds: i32) {
+        sqlx::query(
+            "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = $1",
+        )
+        .bind(evidence_max_age_seconds)
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn gate(&self) -> PayoutGate {
+        let mut transaction = self.database.pool().begin().await.unwrap();
+        gate_until_the_commit(&mut transaction, "1").await.unwrap()
+    }
+
+    async fn completed(&self) {
+        let instance = self.instance("evidence", timing(Duration::from_secs(5)));
+        let claim = instance
+            .store()
+            .start(Duration::from_secs(5))
+            .await
+            .unwrap();
+        let read = instance.store().read(&claim).await.unwrap();
+        instance.store().finish(&claim, &read).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_not_enforced_until_the_control_says_since_when() {
+    let bare = Bare::start().await;
+
+    assert_eq!(bare.gate().await, PayoutGate::NotEnforced);
+    bare.enforce(60).await;
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_open_only_while_a_complete_read_of_this_incarnation_is_young_enough()
+ {
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+
+    sqlx::query("UPDATE ledger_reconciliation_run SET read_at = read_at - interval '61 seconds'")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+
+    bare.completed().await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_closed_by_a_scheduled_run_past_its_deadline_that_nobody_ended() {
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    let instance = bare.instance("stopped", timing(Duration::from_secs(5)));
+    let asked = instance
+        .store()
+        .start(Duration::from_secs(5))
+        .await
+        .unwrap();
+    bare.overdue(asked.run_id).await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+
+    let scheduled = instance
+        .store()
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+    bare.overdue(scheduled.run_id).await;
+
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline)
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_closed_by_an_open_block_of_a_run_and_opens_when_the_gap_is_closed()
+{
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    let instance = bare.instance("failing", timing(Duration::from_secs(5)));
+    let scheduled = instance
+        .store()
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    instance
+        .store()
+        .not_read(&scheduled, &unread())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::Block)
+    );
+
+    bare.completed().await;
+
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+}
+
+const BALANCED_AGAIN: &str = "\
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+VALUES ('lopsided', 'FEE_REVENUE', '', -1, 'KRW')";
+
+struct Lifting {
+    bare: Bare,
+    instance: Arc<Reconciliations>,
+    address: std::net::SocketAddr,
+    client: reqwest::Client,
+}
+
+impl Lifting {
+    async fn of(bare: Bare) -> Self {
+        let instance = bare.instance("lifting", timing(Duration::from_secs(5)));
+        let address = serve(payout_ledger_lift_routes(instance.clone())).await;
+        Self {
+            bare,
+            instance,
+            address,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    async fn with_a_mismatch_found() -> (Self, i64) {
+        let lifting = Self::of(Bare::holding(LOPSIDED).await).await;
+        lifting.reconciled().await;
+        let block = lifting.block_of("LEDGER").await;
+        (lifting, block)
+    }
+
+    async fn reconciled(&self) -> Ended {
+        let store = self.instance.store();
+        let claim = store.start(Duration::from_secs(5)).await.unwrap();
+        let read = store.read(&claim).await.unwrap();
+        store.finish(&claim, &read).await.unwrap()
+    }
+
+    async fn block_of(&self, cause: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT block_id FROM payout_block WHERE closed_at IS NULL AND cause = $1",
+        )
+        .bind(cause)
+        .fetch_one(self.bare.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn sql(&self, sql: &'static str) {
+        sqlx::raw_sql(sql)
+            .execute(self.bare.database.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn lift_as(&self, block: i64, key: &str, staff: &str) -> (StatusCode, Value) {
+        let answer = self
+            .client
+            .post(format!(
+                "http://{}/ledger/payout-blocks/{block}/lift-by-reconciliation",
+                self.address
+            ))
+            .header("content-type", "application/json")
+            .header("x-jaypay-service", "payment-service")
+            .body(
+                serde_json::json!({
+                    "commandKey": key,
+                    "staff": staff,
+                    "reasonCode": "OTHER",
+                    "reason": "The ledger was corrected.",
+                    "reference": "CASE-7",
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        (answer.status(), answer.json().await.unwrap())
+    }
+
+    async fn lift(&self, block: i64, key: &str) -> (StatusCode, Value) {
+        self.lift_as(block, key, "lee").await
+    }
+
+    async fn asked(&self, block: i64, key: &str) -> LiftAsked {
+        let by = StaffReason {
+            code: "OTHER",
+            note: "The ledger was corrected.".to_owned(),
+            reference: Some("CASE-7".to_owned()),
+            staff: "lee".to_owned(),
+        };
+        let mut transaction = self.bare.database.pool().begin().await.unwrap();
+        let asked = ledger_lift_asked(
+            &mut transaction,
+            &LedgerLift {
+                key,
+                block_id: block,
+                by: &by,
+            },
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+        asked
+    }
+
+    async fn read_for(&self, block: i64, key: &str) -> (Claim, Read) {
+        let store = self.instance.store();
+        let claim = Claim {
+            lift: Some(LiftOf {
+                key: key.to_owned(),
+                block_id: block,
+            }),
+            ..store.start(Duration::from_secs(5)).await.unwrap()
+        };
+        let read = store.read(&claim).await.unwrap();
+        (claim, read)
+    }
+
+    async fn receipt(&self, key: &str) -> (String, Option<i64>) {
+        sqlx::query_as("SELECT outcome, run_id FROM payout_control_command WHERE command_key = $1")
+            .bind(key)
+            .fetch_one(self.bare.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn runs(&self) -> i64 {
+        self.bare
+            .scalar("SELECT count(*) FROM ledger_reconciliation_run")
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_by_reconciliation_closes_the_named_block_once_the_ledger_passes_and_a_repeat_reads_nothing_again()
+ {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    lifting.sql(BALANCED_AGAIN).await;
+
+    let (status, lifted) = lifting.lift(block, "lift-1").await;
+
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["outcome"], "LIFTED");
+    assert_eq!(lifted["cause"], "LEDGER");
+    assert_eq!(lifted["revision"], 3);
+    assert_eq!(lifted["runId"], 2);
+    assert_eq!(lifting.bare.open_blocks().await, [] as [String; 0]);
+    let runs = lifting.runs().await;
+    let (status, again) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, lifted);
+    assert_eq!(lifting.runs().await, runs);
+    assert_eq!(lifting.bare.revision().await, 3);
+    let (status, other) = lifting.lift_as(block, "lift-1", "park").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(other["error"], "COMMAND_KEY_REUSED");
+    let lifts: i64 = lifting
+        .bare
+        .scalar("SELECT count(*) FROM payout_block_event WHERE kind = 'LIFTED' AND command_key = 'lift-1'")
+        .await;
+    assert_eq!(lifts, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_by_reconciliation_that_finds_the_mismatch_again_keeps_the_block_and_its_answer() {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+
+    let (status, refused) = lifting.lift(block, "lift-1").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "LEDGER_MISMATCH_FOUND");
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+    assert_eq!(
+        lifting.receipt("lift-1").await,
+        ("MISMATCH_FOUND".to_owned(), Some(2))
+    );
+    lifting.sql(BALANCED_AGAIN).await;
+    let (status, again) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(again["error"], "LEDGER_MISMATCH_FOUND");
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+    let (status, lifted) = lifting.lift(block, "lift-2").await;
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_by_reconciliation_closes_only_the_block_it_names_and_leaves_an_evidence_gap_open() {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    let store = lifting.instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    lifting.sql(BALANCED_AGAIN).await;
+
+    let (status, lifted) = lifting.lift(block, "lift-1").await;
+
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifting.bare.open_blocks().await, ["EVIDENCE_GAP"]);
+    assert_eq!(
+        lifting.reconciled().await,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+    );
+    assert_eq!(lifting.bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_read_for_a_lift_lifts_nothing_once_a_correction_of_the_ledger_raised_the_revision()
+{
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    lifting.sql(BALANCED_AGAIN).await;
+    assert_eq!(lifting.asked(block, "lift-1").await, LiftAsked::ToRead);
+    let (claim, read) = lifting.read_for(block, "lift-1").await;
+    let mut correcting = lifting.bare.database.pool().begin().await.unwrap();
+    corrected(&mut correcting).await.unwrap();
+    correcting.commit().await.unwrap();
+
+    let ended = lifting
+        .instance
+        .store()
+        .finish(&claim, &read)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+    );
+    assert_eq!(
+        lifting.receipt("lift-1").await,
+        ("STALE_EVIDENCE".to_owned(), Some(claim.run_id))
+    );
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+    let (status, refused) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"], "STALE_EVIDENCE");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_read_for_a_lift_lifts_nothing_in_another_incarnation_even_at_the_same_revision() {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    lifting.sql(BALANCED_AGAIN).await;
+    assert_eq!(lifting.asked(block, "lift-1").await, LiftAsked::ToRead);
+    let (claim, read) = lifting.read_for(block, "lift-1").await;
+    lifting
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    lifting
+        .instance
+        .store()
+        .finish(&claim, &read)
+        .await
+        .unwrap();
+
+    assert_eq!(lifting.receipt("lift-1").await.0, "STALE_EVIDENCE");
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_an_algorithm_the_control_does_not_accept_neither_lifts_nor_closes_a_gap_nor_opens_the_gate()
+ {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    let store = lifting.instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    lifting.sql(BALANCED_AGAIN).await;
+    lifting
+        .sql("UPDATE payout_control SET algorithm_version = algorithm_version + 1")
+        .await;
+
+    let (status, refused) = lifting.lift(block, "lift-1").await;
+    lifting.reconciled().await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "RECONCILIATION_ALGORITHM_NOT_SUPPORTED");
+    assert_eq!(lifting.bare.open_blocks().await, ["EVIDENCE_GAP", "LEDGER"]);
+    lifting
+        .sql("UPDATE payout_block SET closed_at = now(), closed_incarnation = opened_incarnation, closed_revision = 1000 WHERE closed_at IS NULL")
+        .await;
+    lifting.bare.enforce(60).await;
+    assert_eq!(
+        lifting.bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_accepts_the_algorithm_this_release_reconciles_with() {
+    let bare = Bare::start().await;
+
+    let accepted = bare
+        .scalar("SELECT algorithm_version::bigint FROM payout_control")
+        .await;
+
+    assert_eq!(accepted, i64::from(RECONCILIATION_ALGORITHM));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_by_reconciliation_is_refused_for_a_block_that_is_not_of_the_ledger_or_does_not_exist_and_reads_nothing()
+ {
+    let lifting = Lifting::of(Bare::start().await).await;
+    let store = lifting.instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    let gap = lifting.block_of("EVIDENCE_GAP").await;
+    let runs = lifting.runs().await;
+
+    let (status, not_of_the_ledger) = lifting.lift(gap, "lift-1").await;
+    let (missing, not_found) = lifting.lift(gap + 100, "lift-2").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{not_of_the_ledger}");
+    assert_eq!(not_of_the_ledger["error"], "PAYOUT_BLOCK_NOT_OF_THE_LEDGER");
+    assert_eq!(missing, StatusCode::NOT_FOUND, "{not_found}");
+    assert_eq!(not_found["error"], "PAYOUT_BLOCK_NOT_FOUND");
+    assert_eq!(lifting.runs().await, runs);
+    assert_eq!(lifting.bare.open_blocks().await, ["EVIDENCE_GAP"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_an_empty_ledger_is_no_proof_that_lifts_a_block_of_the_ledger() {
+    let lifting = Lifting::of(Bare::start().await).await;
+    lifting
+        .sql(
+            "INSERT INTO payout_block (scope, cause, opened_incarnation, opened_at, opened_revision, \
+               last_observed_incarnation, last_observed_revision) \
+             SELECT 'GLOBAL', 'LEDGER', incarnation, now(), revision, incarnation, revision FROM payout_control",
+        )
+        .await;
+    let block = lifting.block_of("LEDGER").await;
+
+    let (status, refused) = lifting.lift(block, "lift-1").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "RECONCILIATION_NOT_A_PROOF");
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_whose_read_never_ended_is_answered_as_not_ended_then_given_up_and_its_late_read_lifts_nothing()
+ {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    lifting.sql(BALANCED_AGAIN).await;
+    assert_eq!(lifting.asked(block, "lift-1").await, LiftAsked::ToRead);
+    let (claim, read) = lifting.read_for(block, "lift-1").await;
+
+    let (status, waiting) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{waiting}");
+    assert_eq!(waiting["error"], "PAYOUT_LIFT_NOT_ENDED");
+    lifting
+        .sql("UPDATE payout_control_command SET answered_at = answered_at - interval '2 minutes'")
+        .await;
+    let (status, given_up) = lifting.lift(block, "lift-1").await;
+    lifting
+        .instance
+        .store()
+        .finish(&claim, &read)
+        .await
+        .unwrap();
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{given_up}");
+    assert_eq!(given_up["error"], "LEDGER_NOT_READ_FOR_THE_LIFT");
+    assert_eq!(
+        lifting.receipt("lift-1").await,
+        ("NOT_READ".to_owned(), None)
+    );
+    assert_eq!(lifting.bare.open_blocks().await, ["LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_lift_while_one_reads_the_ledger_on_the_instance_is_told_to_come_back_and_leaves_no_record()
+ {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    let seat = lifting.instance.lift_seat().unwrap();
+    let runs = lifting.runs().await;
+
+    let (status, refused) = lifting.lift(block, "lift-1").await;
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_LIFT_IN_PROGRESS");
+    assert_eq!(lifting.runs().await, runs);
+    let kept: i64 = lifting
+        .bare
+        .scalar("SELECT count(*) FROM payout_control_command")
+        .await;
+    assert_eq!(kept, 0);
+    drop(seat);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_metrics_show_the_open_blocks_the_age_of_the_evidence_and_how_a_lift_was_answered() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let metrics = Metrics::default();
+    let instance = bare.instance_measured(
+        "measured",
+        timing(Duration::from_secs(5)),
+        &metrics,
+        Arc::default(),
+    );
+    let address = serve(payout_ledger_lift_routes(instance.clone())).await;
+    let lifting = Lifting {
+        bare,
+        instance,
+        address,
+        client: reqwest::Client::new(),
+    };
+    lifting.reconciled().await;
+    let block = lifting.block_of("LEDGER").await;
+    let (status, _) = lifting.lift(block, "lift-1").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    lifting.instance.recount().await.unwrap();
+    let text = metrics.encode();
+
+    assert!(
+        text.contains("jaypay_payout_blocks_open{cause=\"LEDGER\"} 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_block_oldest_age_seconds{cause=\"LEDGER\"}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_ledger_lifts_total{outcome=\"MISMATCH_FOUND\"} 1"),
+        "{text}"
+    );
+    assert_eq!(value(&text, "jaypay_payout_control_enforced"), Some(0.0));
+    assert_eq!(
+        value(&text, "jaypay_payout_runs_past_their_deadline"),
+        Some(0.0)
+    );
+    assert!(value(&text, "jaypay_payout_evidence_age_seconds").is_some());
+    assert!(
+        text.contains("jaypay_payout_gate_answers_total{answer=\"not_read\"}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("jaypay_payout_gate_wait_seconds_bucket"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_kept_twice_is_one_observation_of_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("twice", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let claim = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&claim).await.unwrap();
+    store.finish(&claim, &read).await.unwrap();
+
+    let again = store.finish(&claim, &read).await;
+
+    assert!(again.is_err());
+    assert_eq!(
+        bare.block_events().await,
+        [("LEDGER".to_owned(), "OPENED".to_owned(), claim.run_id, 2)]
+    );
+    assert_eq!(bare.revision().await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mismatch_read_before_a_newer_clean_run_still_opens_the_block_of_the_ledger() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("older", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let older = store.start(Duration::from_secs(5)).await.unwrap();
+    let found = store.read(&older).await.unwrap();
+    sqlx::raw_sql(BALANCED_AGAIN)
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    let newer = store.start(Duration::from_secs(5)).await.unwrap();
+    let clean = store.read(&newer).await.unwrap();
+    assert_eq!(
+        store.finish(&newer, &clean).await.unwrap(),
+        Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+    );
+
+    let ended = store.finish(&older, &found).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
+    );
+    assert_eq!(bare.open_blocks().await, ["LEDGER"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("empty", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    let ended = store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::NotApplicable)
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_block() {
+    let bare = Bare::holding(LOPSIDED).await;
+    sqlx::raw_sql("DELETE FROM payout_control")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    let instance = bare.instance("no-row", timing(Duration::from_secs(5)));
+    let store = instance.store();
+
+    let found = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&found).await.unwrap();
+    let ended = store.finish(&found, &read).await.unwrap();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    let failed = store.not_read(&scheduled, &unread()).await.unwrap();
+    let left = store.start(Duration::from_secs(5)).await.unwrap();
+    bare.overdue(left.run_id).await;
+    let swept = store.sweep(Duration::from_millis(200)).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
+    );
+    assert_eq!(
+        failed,
+        Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)
+    );
+    assert_eq!(swept, 1);
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_asked_again_while_another_holds_the_control_is_answered_from_what_is_kept() {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    assert_eq!(lifting.asked(block, "lift-1").await, LiftAsked::ToRead);
+    lifting
+        .sql("UPDATE payout_control_command SET answered_at = answered_at - interval '2 minutes'")
+        .await;
+    let mut holder = PgConnection::connect(&lifting.bare.postgres.url)
+        .await
+        .unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let (status, waiting) = lifting.lift(block, "lift-1").await;
+    holder.close().await.unwrap();
+
+    assert_eq!(status, StatusCode::CONFLICT, "{waiting}");
+    assert_eq!(waiting["error"], "PAYOUT_LIFT_NOT_ENDED");
+    assert_eq!(lifting.receipt("lift-1").await.0, "REQUESTED");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("sweeping", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let left = store.start(Duration::from_secs(5)).await.unwrap();
+    bare.overdue(left.run_id).await;
+    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let behind = store.sweep(Duration::from_millis(200)).await;
+    holder.close().await.unwrap();
+    let after = store.sweep(Duration::from_millis(200)).await;
+
+    assert_eq!(behind, Ok(0));
+    assert_eq!(after, Ok(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_was_asked_for_and_failed_ends_without_the_control() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("asked", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let claim = store.start(Duration::from_secs(5)).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let ended = store.not_read(&claim, &unread()).await;
+    holder.close().await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ok(Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete))
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evidence_gap_of_an_earlier_incarnation_is_closed_by_a_complete_read_of_the_new_one() {
+    let bare = Bare::start().await;
+    let instance = bare.instance("after-restore", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    store.not_read(&scheduled, &unread()).await.unwrap();
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
+
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&asked).await.unwrap();
+    store.finish(&asked, &read).await.unwrap();
+
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
 }

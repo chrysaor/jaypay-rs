@@ -28,6 +28,7 @@
     "GET /ledger/payout-control": ["payment-service"],
     "POST /ledger/payout-blocks": ["payment-service"],
     "POST /ledger/payout-blocks/{blockId}/lift": ["payment-service"],
+    "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation": ["payment-service"],
     "GET /ledger/reconciliation": ["payment-service"],
     "GET /ledger/commands/{scope}/{businessId}": ["payment-service", "remittance-service"],
     "GET /ledger/merchants": ["payment-service"],

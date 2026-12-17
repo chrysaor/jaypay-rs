@@ -50,6 +50,19 @@ fn payout_of(money: &Money, paid: &Paid, fee: i64) -> reqwest::RequestBuilder {
         )
 }
 
+async fn enforcing() -> Money {
+    let money = Money::start().await;
+    let (status, read) = money.get("/ledger/reconciliation").await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    sqlx::query(
+        "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = 3600",
+    )
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+    money
+}
+
 async fn payout(money: &Money, paid: &Paid) -> (StatusCode, Value) {
     money.send_once(payout_of(money, paid, FEE)).await
 }
@@ -141,11 +154,23 @@ async fn rows(money: &Money, table: &'static str) -> i64 {
         "payout_control" => "SELECT count(*) FROM payout_control",
         "payout_block" => "SELECT count(*) FROM payout_block",
         "payout_block_event" => "SELECT count(*) FROM payout_block_event",
+        "ledger_adjustment" => "SELECT count(*) FROM ledger_adjustment",
         _ => "SELECT count(*) FROM payout_control_command",
     })
     .fetch_one(money.database.pool())
     .await
     .unwrap()
+}
+
+async fn observed_after_every_run_of_the_test(money: &Money, block_id: i64) {
+    sqlx::query(
+        "UPDATE payout_block SET last_observed_revision = last_observed_revision + 1000000 \
+         WHERE block_id = $1",
+    )
+    .bind(block_id)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
 }
 
 async fn open_block_of(money: &Money, cause: &str) -> i64 {
@@ -158,6 +183,19 @@ async fn open_block_of(money: &Money, cause: &str) -> i64 {
     )
     .bind(cause)
     .fetch_one(money.database.pool())
+    .await
+    .unwrap()
+}
+
+const THE_STOP_AND_THE_END_OF_A_RUN: i64 = 2;
+
+async fn queued_for_the_control(connection: &mut PgConnection, lock: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+         AND position($1 in query) > 0 AND pid <> pg_backend_pid()",
+    )
+    .bind(lock)
+    .fetch_one(&mut *connection)
     .await
     .unwrap()
 }
@@ -180,7 +218,7 @@ async fn waits_for_the_control(connection: &mut PgConnection) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clean_database_holds_one_control_row_and_takes_no_second_one() {
-    let money = Money::start().await;
+    let money = enforcing().await;
 
     assert_eq!(rows(&money, "payout_control").await, 1);
     assert_eq!(revision(&money).await, 1);
@@ -198,7 +236,7 @@ async fn a_clean_database_holds_one_control_row_and_takes_no_second_one() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_is_recorded_while_no_block_is_open() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
 
     let (status, answer) = payout(&money, &paid).await;
@@ -210,7 +248,7 @@ async fn a_payout_is_recorded_while_no_block_is_open() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_payout_is_refused_under_a_stop_of_every_payout_and_recorded_after_its_lift() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let stopped = stop(&money, &generated(12), None).await;
     assert_eq!(stopped["outcome"], "OPENED", "{stopped}");
@@ -233,7 +271,7 @@ async fn a_new_payout_is_refused_under_a_stop_of_every_payout_and_recorded_after
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_of_one_merchant_refuses_its_payouts_and_no_payout_of_another_merchant() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let (stopped, other) = (paid(&money).await, paid(&money).await);
     stop(&money, &generated(12), Some(&stopped.merchant)).await;
 
@@ -251,7 +289,7 @@ async fn a_stop_of_one_merchant_refuses_its_payouts_and_no_payout_of_another_mer
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recorded_payout_is_answered_under_a_stop_and_another_content_of_it_is_refused() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let (status, answer) = payout(&money, &paid).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -267,7 +305,7 @@ async fn a_recorded_payout_is_answered_under_a_stop_and_another_content_of_it_is
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_is_refused_when_the_control_row_is_gone() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     money.execute("DELETE FROM payout_control").await;
 
@@ -280,7 +318,7 @@ async fn a_payout_is_refused_when_the_control_row_is_gone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let mut stopping = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut stopping).await.unwrap();
@@ -311,7 +349,7 @@ async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_is_refused_when_a_stop_holds_the_control_row_longer_than_it_waits() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let mut stopping = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut stopping).await.unwrap();
@@ -335,7 +373,7 @@ async fn a_payout_is_refused_when_a_stop_holds_the_control_row_longer_than_it_wa
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_once_it_commits() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
@@ -365,10 +403,14 @@ async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_on
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_reads_it() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))")
+        .execute(&mut paying)
+        .await
+        .unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
         .execute(&mut paying)
         .await
@@ -382,23 +424,19 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
         async move { request.send().await.unwrap() }
     });
     let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
-    waits_for_the_control(&mut watching).await;
+    while queued_for_the_control(&mut watching, "pg_advisory_xact_lock(").await
+        < THE_STOP_AND_THE_END_OF_A_RUN
+    {
+        yield_now().await;
+    }
 
     let arriving = tokio::spawn({
         let request = payout_of(&money, &paid, FEE);
         async move { request.send().await.unwrap() }
     });
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
-             AND query LIKE '%payout_control%' AND pid <> pg_backend_pid()",
-        )
-        .fetch_one(&mut watching)
-        .await
-        .unwrap();
-        if waiting == 2 || arriving.is_finished() {
-            break;
-        }
+    while queued_for_the_control(&mut watching, "pg_advisory_xact_lock_shared(").await == 0
+        && !arriving.is_finished()
+    {
         yield_now().await;
     }
     sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
@@ -413,7 +451,7 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_is_not_given_the_control_row_says_it_was_not_committed() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
@@ -445,7 +483,7 @@ async fn a_stop_that_is_not_given_the_control_row_says_it_was_not_committed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_stop_sent_again_answers_its_receipt_and_another_content_under_its_key_is_refused()
 {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let key = generated(12);
     let first = stop(&money, &key, None).await;
 
@@ -467,7 +505,7 @@ async fn the_same_stop_sent_again_answers_its_receipt_and_another_content_under_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_stop_of_the_same_scope_is_kept_as_an_observation_of_the_one_open_block() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let first = stop(&money, &generated(12), None).await;
 
     let second = stop(&money, &generated(12), None).await;
@@ -485,7 +523,7 @@ async fn a_second_stop_of_the_same_scope_is_kept_as_an_observation_of_the_one_op
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lift_that_was_refused_as_stale_stays_refused_under_its_key_and_lifts_nothing_later() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let old = stop(&money, &generated(12), None).await;
     let key = generated(12);
@@ -508,7 +546,7 @@ async fn a_lift_that_was_refused_as_stale_stays_refused_under_its_key_and_lifts_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_lift_sent_again_answers_its_receipt_and_closes_nothing_that_opened_since() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let old = stop(&money, &generated(12), None).await;
     let key = generated(12);
     let (status, lifted) = lift(&money, &key, &old, &old).await;
@@ -526,11 +564,12 @@ async fn the_same_lift_sent_again_answers_its_receipt_and_closes_nothing_that_op
 
 #[tokio::test(flavor = "multi_thread")]
 async fn staff_lift_their_own_stop_and_never_a_block_of_the_ledger_or_of_missing_evidence() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     let staff = stop(&money, &generated(12), None).await;
     let ledger = open_block_of(&money, "LEDGER").await;
     let gap = open_block_of(&money, "EVIDENCE_GAP").await;
+    observed_after_every_run_of_the_test(&money, gap).await;
     let seen = control(&money).await;
     assert_eq!(seen["blocks"].as_array().unwrap().len(), 3, "{seen}");
 
@@ -558,7 +597,7 @@ async fn staff_lift_their_own_stop_and_never_a_block_of_the_ledger_or_of_missing
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lift_is_refused_for_another_incarnation_and_for_a_block_that_does_not_exist() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let stopped = stop(&money, &generated(12), None).await;
     let other = json!({
         "revision": stopped["revision"],
@@ -582,7 +621,7 @@ async fn a_lift_is_refused_for_another_incarnation_and_for_a_block_that_does_not
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_names_its_service_and_its_staff_member_and_a_stop_takes_no_cause() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let key = generated(12);
 
     let (status, unnamed) = money
@@ -613,7 +652,7 @@ async fn a_command_names_its_service_and_its_staff_member_and_a_stop_takes_no_ca
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let (sent, refunded) = (paid(&money).await, paid(&money).await);
     let (status, answer) = payout(&money, &sent).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -647,7 +686,7 @@ async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_payout_sent_many_times_at_once_is_recorded_once_and_answered_to_each() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
 
     let answers = concurrently(8, || {
@@ -676,7 +715,7 @@ async fn the_same_payout_sent_many_times_at_once_is_recorded_once_and_answered_t
 #[tokio::test(flavor = "multi_thread")]
 async fn payouts_sent_at_once_with_a_stop_are_each_recorded_or_refused_and_none_is_recorded_later()
 {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let mut all = Vec::new();
     for _ in 0..6 {
         all.push(paid(&money).await);
@@ -716,7 +755,7 @@ async fn payouts_sent_at_once_with_a_stop_are_each_recorded_or_refused_and_none_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_open_cause_blocks_and_each_is_lifted_alone() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let (stopped, other) = (paid(&money).await, paid(&money).await);
     let of_all = stop(&money, &generated(12), None).await;
     let of_one = stop(&money, &generated(12), Some(&stopped.merchant)).await;
@@ -757,7 +796,7 @@ async fn every_open_cause_blocks_and_each_is_lifted_alone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_service_that_does_not_pay_merchants_out_neither_reads_nor_commands_the_control() {
-    let money = Money::start().await;
+    let money = enforcing().await;
     let body = stop_body(&generated(12), None, "kim").to_string();
     let as_another = |request: reqwest::RequestBuilder| {
         request
@@ -793,4 +832,130 @@ async fn a_service_that_does_not_pay_merchants_out_neither_reads_nor_commands_th
     }
     assert_eq!(rows(&money, "payout_block").await, 0);
     assert_eq!(revision(&money).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+
+    let stopped = stop(&money, &generated(12), None).await;
+    let (status, answer) = payout(&money, &paid).await;
+
+    assert_eq!(stopped["outcome"], "OPENED");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(entries_of(&money, &paid).await, 1);
+    let (_, control) = money
+        .send_once(
+            money
+                .client()
+                .get(format!("{}/ledger/payout-control", money.service))
+                .header("x-jaypay-service", "payment-service"),
+        )
+        .await;
+    assert_eq!(control["enforcedSince"], Value::Null, "{control}");
+    assert_eq!(control["blocks"].as_array().unwrap().len(), 1, "{control}");
+}
+
+fn correction() -> Value {
+    json!({
+        "reasonCode": "SYSTEM_FAULT",
+        "reason": "The fee of a day was booked twice",
+        "reference": "ticket 729",
+        "incident": "INC-729",
+        "lines": [
+            {"accountType": "BANK", "accountOwner": "", "amount": 1},
+            {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -1}
+        ]
+    })
+}
+
+async fn adjusted(money: &Money) -> (StatusCode, Value) {
+    money
+        .send_once(
+            money
+                .client()
+                .post(format!("{}/ledger/adjustments", money.service))
+                .header("x-jaypay-staff", "kim")
+                .json(&correction()),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_of_the_ledger_raises_the_revision_and_makes_a_lift_read_before_it_stale() {
+    let money = enforcing().await;
+    let stopped = stop(&money, &generated(12), None).await;
+    let read = control(&money).await;
+    let seen = revision(&money).await;
+
+    let (status, adjustment) = adjusted(&money).await;
+    assert_eq!(status, StatusCode::CREATED, "{adjustment}");
+
+    assert_eq!(revision(&money).await, seen + 1);
+    let kept: Option<i64> = sqlx::query_scalar("SELECT control_revision FROM ledger_adjustment")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(seen + 1));
+    let (status, refused) = lift(&money, &generated(12), &stopped, &read).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "STALE_EVIDENCE", "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_recorded_under_a_stop() {
+    let money = enforcing().await;
+    stop(&money, &generated(12), None).await;
+    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
+    sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
+        .execute(&mut paying)
+        .await
+        .unwrap();
+    let adjusting = tokio::spawn({
+        let money_service = money.service.clone();
+        let client = money.client().clone();
+        async move {
+            client
+                .post(format!("{money_service}/ledger/adjustments"))
+                .header("x-jaypay-staff", "kim")
+                .json(&correction())
+                .send()
+                .await
+                .unwrap()
+        }
+    });
+    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    waits_for_the_control(&mut watching).await;
+    assert_eq!(rows(&money, "ledger_adjustment").await, 0);
+    sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
+
+    assert_eq!(adjusting.await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(rows(&money, "ledger_adjustment").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_changed() {
+    let money = Money::start().await;
+    let seen = revision(&money).await;
+    let mut holder = PgConnection::connect(&money.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let (status, refused) = adjusted(&money).await;
+    holder.close().await.unwrap();
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
+    assert_eq!(revision(&money).await, seen);
+    let mut reading = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let alone: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_alone_action")
+        .fetch_one(&mut reading)
+        .await
+        .unwrap();
+    reading.close().await.unwrap();
+    assert_eq!(alone, 0);
 }

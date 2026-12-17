@@ -25,6 +25,7 @@ use sqlx::PgPool;
 use crate::{
     adapter::{
         notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+        payout_control::{self, ControlCounted},
         persistence::legacy_top_up_work,
     },
     application::{Freshness, ReadRefused, TopUpDrain},
@@ -464,6 +465,9 @@ struct Runs {
     state: Option<RunsState>,
     found: Vec<(&'static str, String, i64)>,
     asked: BTreeMap<(&'static str, &'static str), u64>,
+    not_kept: BTreeMap<&'static str, u64>,
+    lifts: BTreeMap<&'static str, u64>,
+    control: Option<ControlCounted>,
 }
 
 #[derive(Clone, Debug)]
@@ -546,6 +550,18 @@ impl ReconciliationMetrics {
         self.runs().state = Some(state);
     }
 
+    pub fn not_kept(&self, step: &'static str) {
+        *self.runs().not_kept.entry(step).or_default() += 1;
+    }
+
+    pub fn lift_answered(&self, outcome: &'static str) {
+        *self.runs().lifts.entry(outcome).or_default() += 1;
+    }
+
+    pub fn control_counted(&self, control: Option<ControlCounted>) {
+        self.runs().control = control;
+    }
+
     pub fn found(&self, findings: &[Finding]) {
         self.runs().found = findings
             .iter()
@@ -592,6 +608,67 @@ impl Collector for ReconciliationMetrics {
             None,
             MetricType::Counter,
         )?)?;
+        let mut not_kept = encoder.encode_descriptor(
+            "jaypay_ledger_reconciliation_not_kept",
+            "Ends of a reconciliation of the ledger this instance could not commit, by the step that failed, so the run waits for the sweep",
+            None,
+            MetricType::Counter,
+        )?;
+        for (step, count) in &runs.not_kept {
+            ConstCounter::new(*count).encode(not_kept.encode_family(&[("step", *step)])?)?;
+        }
+        let mut lifts = encoder.encode_descriptor(
+            "jaypay_payout_ledger_lifts",
+            "Lifts of a block of the ledger for which this instance read the ledger, by their answer",
+            None,
+            MetricType::Counter,
+        )?;
+        for (outcome, count) in &runs.lifts {
+            ConstCounter::new(*count).encode(lifts.encode_family(&[("outcome", *outcome)])?)?;
+        }
+        payout_control::GATES.encode(&mut encoder)?;
+        if let Some(control) = &runs.control {
+            gauge(
+                &mut encoder,
+                "jaypay_payout_control_enforced",
+                "1 once the control of the payouts refuses a new payout entry for a block, a run past its deadline or evidence too old, 0 while it only records",
+                f64::from(u8::from(control.enforced)),
+            )?;
+            let mut open = encoder.encode_descriptor(
+                "jaypay_payout_blocks_open",
+                "Open blocks of the payouts, by cause",
+                None,
+                MetricType::Gauge,
+            )?;
+            for (cause, count, _) in &control.blocks {
+                ConstGauge::new(*count)
+                    .encode(open.encode_family(&[("cause", cause.as_str())])?)?;
+            }
+            let mut oldest = encoder.encode_descriptor(
+                "jaypay_payout_block_oldest_age_seconds",
+                "Seconds since the oldest open block of the payouts was opened, by cause, absent for a cause with none open",
+                None,
+                MetricType::Gauge,
+            )?;
+            for (cause, _, age) in &control.blocks {
+                ConstGauge::new(*age)
+                    .encode(oldest.encode_family(&[("cause", cause.as_str())])?)?;
+            }
+            if let Some(age) = control.evidence_age_seconds {
+                gauge(
+                    &mut encoder,
+                    "jaypay_payout_evidence_age_seconds",
+                    "Seconds since the read of the latest completed reconciliation of the ledger that saw this incarnation of the control with the algorithm it accepts, absent while there is none",
+                    age,
+                )?;
+            }
+            gauge(
+                &mut encoder,
+                "jaypay_payout_runs_past_their_deadline",
+                "Scheduled reconciliations of the ledger still running past their deadline, each of which closes the gate of the payouts once it is enforced",
+                control.runs_past_their_deadline as f64,
+            )?;
+        }
         let mut durations = encoder.encode_descriptor(
             "jaypay_ledger_reconciliation_duration_seconds",
             "Time from the start of a reconciliation of the ledger to its end on this instance, by reason",

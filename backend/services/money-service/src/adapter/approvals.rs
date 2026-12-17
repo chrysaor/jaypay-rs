@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     Money,
+    adapter::payout_control,
     application::{Books, ReviewFailed},
     domain::{Account, AccountType, Entry, Line, Reason, ReasonCode, Resolution},
     ledger::{Command, staff_named},
@@ -149,6 +150,7 @@ pub async fn adjust(
     adjustment: &Adjustment,
     by: &StaffReason,
     approval_id: Option<i64>,
+    control_revision: i64,
 ) -> Result<Adjusted, sqlx::Error> {
     let key = format!("adjustment:{}", Uuid::new_v4());
     adjust_under(
@@ -156,10 +158,19 @@ pub async fn adjust(
         Command::adjustment,
         key,
         adjustment,
-        by,
-        approval_id,
+        Corrected {
+            by,
+            approval_id,
+            control_revision,
+        },
     )
     .await
+}
+
+struct Corrected<'a> {
+    by: &'a StaffReason,
+    approval_id: Option<i64>,
+    control_revision: i64,
 }
 
 type CommandOfAnAdjustment = fn(Option<&str>, &str, i64, &str, &str) -> Command;
@@ -169,9 +180,13 @@ async fn adjust_under(
     command: CommandOfAnAdjustment,
     key: String,
     adjustment: &Adjustment,
-    by: &StaffReason,
-    approval_id: Option<i64>,
+    corrected: Corrected<'_>,
 ) -> Result<Adjusted, sqlx::Error> {
+    let Corrected {
+        by,
+        approval_id,
+        control_revision,
+    } = corrected;
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
@@ -200,8 +215,8 @@ async fn adjust_under(
     .await
     .map_err(|_| sqlx::Error::Protocol("the ledger did not record the command".to_owned()))?;
     let adjustment_id: i64 = sqlx::query_scalar(
-        "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING adjustment_id",
+        "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id, control_revision) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING adjustment_id",
     )
     .bind(&key)
     .bind(adjustment.amount)
@@ -211,6 +226,7 @@ async fn adjust_under(
     .bind(&by.note)
     .bind(by.reference.as_deref().unwrap_or_default())
     .bind(approval_id)
+    .bind(control_revision)
     .fetch_one(&mut *connection)
     .await?;
     info!(
@@ -487,6 +503,7 @@ pub async fn settle_direct_top_up(
     by: &StaffReason,
     approval_id: Option<i64>,
 ) -> Result<Option<SettledDirectTopUp>, sqlx::Error> {
+    let control_revision = payout_control::corrected(connection).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("direct-top-up:{request_id}"))
         .execute(&mut *connection)
@@ -520,8 +537,11 @@ pub async fn settle_direct_top_up(
         Command::direct_top_up_settlement,
         key,
         &adjustment,
-        by,
-        approval_id,
+        Corrected {
+            by,
+            approval_id,
+            control_revision,
+        },
     )
     .await?;
     Ok(Some(SettledDirectTopUp {
@@ -654,6 +674,7 @@ impl MoneyCarry {
             .fetch_optional(&mut *transaction)
             .await?;
             if earlier.is_none() {
+                let control_revision = payout_control::corrected(&mut transaction).await?;
                 if takes_held_money(&mut transaction, &adjustment).await? {
                     return Ok(false);
                 }
@@ -662,6 +683,7 @@ impl MoneyCarry {
                     &adjustment,
                     &request.requester(),
                     Some(request.id),
+                    control_revision,
                 )
                 .await?;
             }

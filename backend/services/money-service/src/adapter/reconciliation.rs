@@ -9,7 +9,10 @@ use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use crate::{
-    adapter::metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
+    adapter::{
+        metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
+        payout_control::{self, Completed},
+    },
     application::{
         Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
         StoreFailed, Unread,
@@ -26,15 +29,19 @@ const STATEMENT_ENDED: &str = "57014";
 const LONGEST_FAILURE: usize = 1000;
 const READ_GRACE: Duration = Duration::from_secs(1);
 const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(60 * 60);
-pub const RECONCILIATION_POOL: u32 = 2;
+pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
 const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
+
+const TO_SWEEP: &str = "\
+SELECT EXISTS (SELECT 1 FROM ledger_reconciliation_run \
+WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp())";
 
 const SWEPT: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE', \
   ended_at = greatest(clock_timestamp(), started_at), failure = 'The run did not end by its deadline' \
 WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp() \
-RETURNING reason";
+RETURNING run_id, reason";
 
 const SLOT_CLAIMED: &str = "\
 INSERT INTO ledger_reconciliation_run (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
@@ -51,7 +58,8 @@ RETURNING run_id";
 const COMPLETED: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at = $3, snapshot_xmin = $4, \
   ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8, \
-  scope = $9, merchant_overflow = $10, merchant_differences = $11 \
+  scope = $9, merchant_overflow = $10, merchant_differences = $11, \
+  observed_incarnation = $12, observed_revision = $13 \
 WHERE run_id = $1 AND outcome = 'RUNNING' AND clock_timestamp() <= deadline_at";
 
 const WITHIN_THE_DEADLINE: &str = "\
@@ -443,6 +451,15 @@ impl PgReconciliations {
         self
     }
 
+    pub fn writes(&self) -> &PgPool {
+        &self.writes
+    }
+
+    pub fn lift_answered(&self, outcome: &str) {
+        self.metrics
+            .lift_answered(payout_control::lift_outcome(outcome));
+    }
+
     #[must_use]
     pub fn showing(mut self, shown: i64) -> Self {
         self.shown = shown.clamp(0, MISMATCHES_SHOWN);
@@ -668,6 +685,7 @@ async fn read_ledger(
         .fetch_one(&mut **transaction)
         .await
         .map_err(unread)?;
+    let control = payout_control::seen(transaction).await.map_err(unread)?;
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
         .await
@@ -784,6 +802,7 @@ async fn read_ledger(
         ledger,
         read_at,
         snapshot_xmin,
+        control,
     })
 }
 
@@ -912,6 +931,12 @@ fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
+enum Keeping {
+    Kept,
+    Late,
+    ControlNotHeld,
+}
+
 async fn keep_within_the_deadline(
     transaction: &mut Transaction<'static, Postgres>,
     claim: &Claim,
@@ -919,7 +944,11 @@ async fn keep_within_the_deadline(
     result: ControlResult,
     findings: &[Finding],
     scoped: &Scoped,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Keeping, sqlx::Error> {
+    let wait = claim.left().min(payout_control::WAIT_OF_A_COMMAND);
+    let Some(control) = payout_control::changing(transaction, wait).await?.fenced() else {
+        return Ok(Keeping::ControlNotHeld);
+    };
     sqlx::query(WITHIN_THE_DEADLINE)
         .bind(claim.run_id)
         .execute(&mut **transaction)
@@ -943,10 +972,29 @@ async fn keep_within_the_deadline(
         .bind(scoped.scope.name())
         .bind(scoped.overflow)
         .bind(scoped.differences)
+        .bind(read.control.map(|seen| seen.incarnation))
+        .bind(read.control.map(|seen| seen.revision))
         .execute(&mut **transaction)
         .await?
         .rows_affected();
-    Ok(completed == 1)
+    if completed != 1 {
+        return Ok(Keeping::Late);
+    }
+    let completed = Completed {
+        run_id: claim.run_id,
+        result,
+        clean: scoped.scope == RunScope::Clean,
+        seen: read.control,
+        lift: claim.lift.as_ref(),
+    };
+    match control {
+        Some(control) => payout_control::run_completed(transaction, control, completed).await?,
+        None => error!(
+            run_id = claim.run_id,
+            "The row of the control of the payouts is missing, so the result of a run is kept without a block"
+        ),
+    }
+    Ok(Keeping::Kept)
 }
 
 fn late() -> Unread {
@@ -1061,17 +1109,113 @@ async fn keep_totals(
     Ok(())
 }
 
+impl PgReconciliations {
+    async fn finish_once(&self, claim: &Claim, read: &Read) -> Result<Option<Ended>, StoreFailed> {
+        let findings = read.ledger.findings();
+        let result = ControlResult::of(&findings, read.ledger.lines());
+        let scoped = read.ledger.scoped(&findings);
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let kept =
+            keep_within_the_deadline(&mut transaction, claim, read, result, &findings, &scoped)
+                .await;
+        let failure = match kept {
+            Ok(Keeping::Kept) => {
+                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
+                match transaction.commit().await {
+                    Ok(()) => return Ok(Some(self.ended(claim, RunOutcome::Completed, result))),
+                    Err(failure) => failure,
+                }
+            }
+            Ok(Keeping::Late) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                return self.not_read(claim, &late()).await.map(Some);
+            }
+            Ok(Keeping::ControlNotHeld) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                self.metrics.not_kept("finish");
+                if claim.left().is_zero() {
+                    error!(
+                        run_id = claim.run_id,
+                        "The control of the payouts was not held to keep the result of a run before its deadline"
+                    );
+                    return self.not_read(claim, &late()).await.map(Some);
+                }
+                warn!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to keep the result of a run, so it is tried again"
+                );
+                return Ok(None);
+            }
+            Err(failure) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                failure
+            }
+        };
+        if !self.past_its_deadline(claim).await? {
+            self.metrics.not_kept("finish");
+            return Err(failed(failure));
+        }
+        jaypay_common::database::noted(&failure);
+        warn!(
+            run_id = claim.run_id,
+            error = %failure,
+            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
+        );
+        self.not_read(claim, &late()).await.map(Some)
+    }
+}
+
 impl ReconciliationBooks for PgReconciliations {
     async fn sweep(&self, abandoned_after: Duration) -> Result<u64, StoreFailed> {
-        let swept: Vec<String> = sqlx::query_scalar(SWEPT)
+        let any: bool = sqlx::query_scalar(TO_SWEEP)
             .bind(seconds(abandoned_after))
-            .fetch_all(&self.writes)
+            .fetch_one(&self.writes)
             .await
             .map_err(failed)?;
-        for reason in &swept {
-            if let Some(reason) = RunReason::named(reason) {
-                self.metrics.abandoned(reason);
+        if !any {
+            return Ok(0);
+        }
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let Some(control) =
+            payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+                .await
+                .map_err(failed)?
+                .fenced()
+        else {
+            warn!("The control of the payouts was not held to mark the runs past their deadline");
+            self.metrics.not_kept("sweep");
+            return Ok(0);
+        };
+        let swept: Vec<(i64, String)> = sqlx::query_as(SWEPT)
+            .bind(seconds(abandoned_after))
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let reasons: Vec<RunReason> = swept
+            .iter()
+            .filter_map(|(_, reason)| RunReason::named(reason))
+            .collect();
+        if control.is_none() && !swept.is_empty() {
+            error!(
+                "The row of the control of the payouts is missing, so the runs past their deadline are marked without a block"
+            );
+        }
+        for ((run_id, _), reason) in swept.iter().zip(&reasons) {
+            if control.is_some() {
+                payout_control::run_not_read(&mut transaction, *run_id, *reason)
+                    .await
+                    .map_err(failed)?;
             }
+        }
+        transaction.commit().await.map_err(failed)?;
+        for reason in reasons {
+            self.metrics.abandoned(reason);
         }
         Ok(swept.len() as u64)
     }
@@ -1095,6 +1239,7 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::Scheduled,
             started,
             budget,
+            lift: None,
         }))
     }
 
@@ -1112,6 +1257,7 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::OnDemand,
             started,
             budget,
+            lift: None,
         })
     }
 
@@ -1126,44 +1272,11 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn finish(&self, claim: &Claim, read: &Read) -> Result<Ended, StoreFailed> {
-        let findings = read.ledger.findings();
-        let result = ControlResult::of(&findings, read.ledger.lines());
-        let scoped = read.ledger.scoped(&findings);
-        let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let kept =
-            keep_within_the_deadline(&mut transaction, claim, read, result, &findings, &scoped)
-                .await;
-        let failure = match kept {
-            Ok(true) => {
-                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
-                match transaction.commit().await {
-                    Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
-                    Err(failure) => failure,
-                }
+        loop {
+            if let Some(ended) = self.finish_once(claim, read).await? {
+                return Ok(ended);
             }
-            Ok(false) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                return self.not_read(claim, &late()).await;
-            }
-            Err(failure) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                failure
-            }
-        };
-        if !self.past_its_deadline(claim).await? {
-            return Err(failed(failure));
         }
-        jaypay_common::database::noted(&failure);
-        warn!(
-            run_id = claim.run_id,
-            error = %failure,
-            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
-        );
-        self.not_read(claim, &late()).await
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {
@@ -1171,14 +1284,39 @@ impl ReconciliationBooks for PgReconciliations {
             Unread::TimedOut(reason) => (RunOutcome::TimedOut, reason),
             Unread::Busy(reason) | Unread::Failed(reason) => (RunOutcome::Failed, reason),
         };
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let control = if claim.reason == RunReason::Scheduled {
+            let Some(control) =
+                payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+                    .await
+                    .map_err(failed)?
+                    .fenced()
+            else {
+                error!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to end a run that was not read"
+                );
+                self.metrics.not_kept("not_read");
+                return Err(StoreFailed);
+            };
+            control
+        } else {
+            None
+        };
         let ended = sqlx::query(ENDED_UNREAD)
             .bind(claim.run_id)
             .bind(outcome.name())
             .bind(reason.chars().take(LONGEST_FAILURE).collect::<String>())
-            .execute(&self.writes)
+            .execute(&mut *transaction)
             .await
             .map_err(failed)?
             .rows_affected();
+        if ended == 1 && control.is_some() {
+            payout_control::run_not_read(&mut transaction, claim.run_id, claim.reason)
+                .await
+                .map_err(failed)?;
+        }
+        transaction.commit().await.map_err(failed)?;
         if ended == 1 {
             Ok(self.ended(claim, outcome, ControlResult::Incomplete))
         } else {
@@ -1206,6 +1344,11 @@ impl ReconciliationBooks for PgReconciliations {
             slots_missed: state.slots_missed,
             running: state.running,
         });
+        self.metrics.control_counted(
+            payout_control::counted(&self.writes)
+                .await
+                .map_err(failed)?,
+        );
         Ok(())
     }
 

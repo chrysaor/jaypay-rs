@@ -10,7 +10,7 @@ money-service keeps every reconciliation of the ledger as a run, see [flow-state
 ## No run completes, `LedgerNotReconciled`
 
 1. When the newest runs are `TIMED_OUT`, the read takes longer than its 25 seconds. Look for a statement that holds a lock on `ledger_line`, `ledger_entry`, `wallet`, `ledger_hold` or `account_balance` in `pg_stat_activity`, and for a load that slows the database. `jaypay_ledger_reconciliation_duration_seconds` shows how long the reads take.
-2. When they are `FAILED`, `failure` holds the error of the database. A failure that names a pool timeout means the 2 connections of `DATABASE_RECONCILIATION_POOL_SIZE` were in use, which an instance cannot reach by itself: look for connections of `application_name` `money-service-reconciliation` that stay open.
+2. When they are `FAILED`, `failure` holds the error of the database. A failure that names a pool timeout means the 3 connections of `DATABASE_RECONCILIATION_POOL_SIZE` were in use, which an instance cannot reach by itself: look for connections of `application_name` `money-service-reconciliation` that stay open.
 3. When they are `ABANDONED`, the instance named in `instance` stopped during the run. Check its restarts and its memory.
 4. When there are no new runs at all, follow the next section.
 

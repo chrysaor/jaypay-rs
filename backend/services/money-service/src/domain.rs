@@ -4258,8 +4258,38 @@ mod legacy_notices {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlSeen {
+    pub incarnation: uuid::Uuid,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiftOf {
+    pub key: String,
+    pub block_id: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,
-    Blocked,
+    NotEnforced,
+    Blocked(PayoutBlockedBy),
     NotRead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutBlockedBy {
+    Block,
+    RunPastItsDeadline,
+    EvidenceTooOld,
+}
+
+impl PayoutBlockedBy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Block => "BLOCK",
+            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
+            Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
 }
