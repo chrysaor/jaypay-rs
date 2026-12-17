@@ -125,9 +125,6 @@ processors:
     check_interval: 1s
     limit_percentage: 80
     spike_limit_percentage: 20
-  batch:
-    timeout: 2s
-    send_batch_size: 2048
 
 exporters:
   clickhouse:
@@ -145,6 +142,13 @@ exporters:
       initial_interval: 2s
       max_interval: 30s
       max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      sizer: items
+      queue_size: 50000
+      batch:
+        flush_timeout: 2s
+        min_size: 2048
 
 extensions:
   health_check:
@@ -160,9 +164,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter]
       exporters: [clickhouse]
     logs:
       receivers: [otlp, file_log, file_log/components]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter]
       exporters: [clickhouse]
