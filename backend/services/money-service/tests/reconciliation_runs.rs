@@ -8,12 +8,12 @@ use std::{
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
-    adapter::web::reconciliation_routes,
+    adapter::{payout_control::gate_until_the_commit, web::reconciliation_routes},
     application::{
         Asked, AskedReads, Caller, Ended, Freshness, Pace, ReadRefused, ReconciliationBooks,
         ReconciliationTiming, SlotRun, Unread,
     },
-    domain::{ControlResult, RunOutcome, RunScope},
+    domain::{ControlResult, PayoutBlockedBy, PayoutGate, RunOutcome, RunScope},
     failpoints::{
         FailPointRegistry, RECONCILE_AFTER_CLAIM, RECONCILE_AFTER_READ, RECONCILE_BEFORE_COMMIT,
     },
@@ -1524,4 +1524,131 @@ async fn a_result_is_not_kept_while_the_control_of_the_payouts_is_held_by_anothe
     assert_eq!(bare.run(claim.run_id).await.0, "RUNNING");
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
     assert_eq!(bare.revision().await, 1);
+}
+
+impl Bare {
+    async fn enforce(&self, evidence_max_age_seconds: i32) {
+        sqlx::query(
+            "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = $1",
+        )
+        .bind(evidence_max_age_seconds)
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn gate(&self) -> PayoutGate {
+        let mut transaction = self.database.pool().begin().await.unwrap();
+        gate_until_the_commit(&mut transaction, "1").await.unwrap()
+    }
+
+    async fn completed(&self) {
+        let instance = self.instance("evidence", timing(Duration::from_secs(5)));
+        let claim = instance
+            .store()
+            .start(Duration::from_secs(5))
+            .await
+            .unwrap();
+        let read = instance.store().read(&claim).await.unwrap();
+        instance.store().finish(&claim, &read).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_not_enforced_until_the_control_says_since_when() {
+    let bare = Bare::start().await;
+
+    assert_eq!(bare.gate().await, PayoutGate::NotEnforced);
+    bare.enforce(60).await;
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_open_only_while_a_complete_read_of_this_incarnation_is_young_enough()
+ {
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+
+    sqlx::query("UPDATE ledger_reconciliation_run SET read_at = read_at - interval '61 seconds'")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+
+    bare.completed().await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_closed_by_a_scheduled_run_past_its_deadline_that_nobody_ended() {
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    let instance = bare.instance("stopped", timing(Duration::from_secs(5)));
+    let asked = instance
+        .store()
+        .start(Duration::from_secs(5))
+        .await
+        .unwrap();
+    bare.overdue(asked.run_id).await;
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+
+    let scheduled = instance
+        .store()
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bare.gate().await, PayoutGate::Open);
+    bare.overdue(scheduled.run_id).await;
+
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline)
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_of_a_payout_is_closed_by_an_open_block_of_a_run_and_opens_when_the_gap_is_closed()
+{
+    let bare = Bare::start().await;
+    bare.enforce(60).await;
+    bare.completed().await;
+    let instance = bare.instance("failing", timing(Duration::from_secs(5)));
+    let scheduled = instance
+        .store()
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    instance
+        .store()
+        .not_read(&scheduled, &unread())
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::Block)
+    );
+
+    bare.completed().await;
+
+    assert_eq!(bare.gate().await, PayoutGate::Open);
 }

@@ -4266,6 +4266,24 @@ pub struct ControlSeen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,
-    Blocked,
+    NotEnforced,
+    Blocked(PayoutBlockedBy),
     NotRead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutBlockedBy {
+    Block,
+    RunPastItsDeadline,
+    EvidenceTooOld,
+}
+
+impl PayoutBlockedBy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Block => "BLOCK",
+            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
+            Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
 }

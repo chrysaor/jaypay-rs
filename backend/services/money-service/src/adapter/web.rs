@@ -2366,6 +2366,10 @@ struct PayoutBlockDetail {
 struct PayoutControlDetail {
     incarnation: String,
     revision: i64,
+    enforced_since: Option<String>,
+    evidence_max_age_seconds: Option<i32>,
+    evidence_read_at: Option<String>,
+    runs_past_their_deadline: i64,
     blocks: Vec<PayoutBlockDetail>,
 }
 
@@ -2387,6 +2391,10 @@ async fn payout_control_read(
         Ok(PayoutControlDetail {
             incarnation: control.incarnation.to_string(),
             revision: control.revision,
+            enforced_since: control.enforced_since.map(text),
+            evidence_max_age_seconds: control.evidence_max_age_seconds,
+            evidence_read_at: control.evidence_read_at.map(text),
+            runs_past_their_deadline: control.runs_past_their_deadline,
             blocks: blocks
                 .into_iter()
                 .map(|block: OpenBlock| PayoutBlockDetail {

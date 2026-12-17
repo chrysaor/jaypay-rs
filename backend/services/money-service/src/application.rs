@@ -2013,11 +2013,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         if let Some(recorded) = books.find_entry(payout.key()).await? {
             return self.recorded_payout(recorded_as(books, &recorded, &payout, &command).await?);
         }
-        if gate == PayoutGate::Blocked {
+        if let PayoutGate::Blocked(by) = gate {
             info!(
                 payment_id = asked.payment_id,
                 merchant_id = asked.merchant_id,
-                "The payout of payment {} is refused, because a block of the payouts of merchant {} or of every payout is open",
+                blocked_by = by.name(),
+                "The payout of payment {} is refused, because the payouts of merchant {} or every payout are blocked",
                 asked.payment_id,
                 asked.merchant_id
             );

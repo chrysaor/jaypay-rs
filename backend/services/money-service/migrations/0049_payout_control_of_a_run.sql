@@ -14,3 +14,11 @@ ALTER TABLE payout_block_event
     DROP CONSTRAINT payout_block_event_kind_check,
     ADD CONSTRAINT payout_block_event_kind_check
         CHECK (kind IN ('OPENED', 'OBSERVED', 'LIFTED', 'CLOSED'));
+
+ALTER TABLE payout_control
+    ADD COLUMN enforced_since timestamptz,
+    ADD COLUMN evidence_max_age_seconds integer,
+    ADD CONSTRAINT payout_control_enforced_with_an_age_of_its_evidence CHECK (
+        (enforced_since IS NULL) = (evidence_max_age_seconds IS NULL)
+        AND (evidence_max_age_seconds IS NULL OR evidence_max_age_seconds > 0)
+    );

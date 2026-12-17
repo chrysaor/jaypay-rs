@@ -6,7 +6,7 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::domain::{ControlResult, ControlSeen, PayoutGate, RunReason};
+use crate::domain::{ControlResult, ControlSeen, PayoutBlockedBy, PayoutGate, RunReason};
 
 const LOCK_NOT_GIVEN: &str = "55P03";
 pub const WAIT_OF_A_PAYOUT: Duration = Duration::from_secs(2);
@@ -101,19 +101,29 @@ pub async fn gate_until_the_commit(
         Held::Row(_) => {}
         Held::NoRow | Held::NotGiven => return Ok(PayoutGate::NotRead),
     }
-    let blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM payout_block \
-         WHERE closed_at IS NULL AND (scope = 'GLOBAL' OR merchant_id = $1))",
-    )
-    .bind(merchant_id)
-    .fetch_one(&mut *connection)
-    .await?;
-    Ok(if blocked {
-        PayoutGate::Blocked
-    } else {
-        PayoutGate::Open
+    let (enforced, blocked, past, fresh): (bool, bool, bool, bool) = sqlx::query_as(GATE)
+        .bind(merchant_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    Ok(match (enforced, blocked, past, fresh) {
+        (false, ..) => PayoutGate::NotEnforced,
+        (true, true, ..) => PayoutGate::Blocked(PayoutBlockedBy::Block),
+        (true, false, true, _) => PayoutGate::Blocked(PayoutBlockedBy::RunPastItsDeadline),
+        (true, false, false, false) => PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld),
+        (true, false, false, true) => PayoutGate::Open,
     })
 }
+
+const GATE: &str = "\
+SELECT control.enforced_since IS NOT NULL, \
+  EXISTS (SELECT 1 FROM payout_block \
+    WHERE closed_at IS NULL AND (scope = 'GLOBAL' OR merchant_id = $1)), \
+  EXISTS (SELECT 1 FROM ledger_reconciliation_run \
+    WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()), \
+  COALESCE((SELECT max(read_at) FROM ledger_reconciliation_run \
+    WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation) \
+    >= clock_timestamp() - make_interval(secs => control.evidence_max_age_seconds), false) \
+FROM payout_control control";
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct Receipt {
@@ -406,16 +416,32 @@ pub struct OpenBlock {
     pub reference: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, FromRow)]
+pub struct ControlRead {
+    pub incarnation: Uuid,
+    pub revision: i64,
+    pub enforced_since: Option<OffsetDateTime>,
+    pub evidence_max_age_seconds: Option<i32>,
+    pub evidence_read_at: Option<OffsetDateTime>,
+    pub runs_past_their_deadline: i64,
+}
+
 pub async fn read(
     connection: &mut PgConnection,
-) -> Result<Option<(Control, Vec<OpenBlock>)>, sqlx::Error> {
+) -> Result<Option<(ControlRead, Vec<OpenBlock>)>, sqlx::Error> {
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *connection)
         .await?;
-    let Some(control) =
-        sqlx::query_as::<_, Control>("SELECT incarnation, revision FROM payout_control")
-            .fetch_optional(&mut *connection)
-            .await?
+    let Some(control) = sqlx::query_as::<_, ControlRead>(
+        "SELECT control.incarnation, control.revision, control.enforced_since, control.evidence_max_age_seconds, \
+           (SELECT max(read_at) FROM ledger_reconciliation_run \
+              WHERE outcome = 'COMPLETED' AND observed_incarnation = control.incarnation) AS evidence_read_at, \
+           (SELECT count(*) FROM ledger_reconciliation_run \
+              WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()) AS runs_past_their_deadline \
+         FROM payout_control control",
+    )
+    .fetch_optional(&mut *connection)
+    .await?
     else {
         return Ok(None);
     };
