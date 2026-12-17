@@ -2,3 +2,11 @@ ALTER TABLE ledger_reconciliation_run
     VALIDATE CONSTRAINT ledger_reconciliation_run_observed_the_whole_control;
 ALTER TABLE ledger_reconciliation_run
     VALIDATE CONSTRAINT ledger_reconciliation_run_observed_only_when_completed;
+ALTER TABLE payout_block_event
+    VALIDATE CONSTRAINT payout_block_event_kind_check;
+ALTER TABLE payout_control_command
+    VALIDATE CONSTRAINT payout_control_command_operation_check;
+ALTER TABLE payout_control_command
+    VALIDATE CONSTRAINT payout_control_command_outcome_check;
+ALTER TABLE payout_control_command
+    VALIDATE CONSTRAINT payout_control_command_run_only_of_a_ledger_lift;

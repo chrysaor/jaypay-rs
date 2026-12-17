@@ -13,7 +13,7 @@ ALTER TABLE ledger_reconciliation_run
 ALTER TABLE payout_block_event
     DROP CONSTRAINT payout_block_event_kind_check,
     ADD CONSTRAINT payout_block_event_kind_check
-        CHECK (kind IN ('OPENED', 'OBSERVED', 'LIFTED', 'CLOSED'));
+        CHECK (kind IN ('OPENED', 'OBSERVED', 'LIFTED', 'CLOSED')) NOT VALID;
 
 ALTER TABLE payout_control
     ADD COLUMN enforced_since timestamptz,
@@ -39,13 +39,13 @@ ALTER TABLE payout_control_command
     ADD COLUMN run_id bigint REFERENCES ledger_reconciliation_run,
     DROP CONSTRAINT payout_control_command_operation_check,
     ADD CONSTRAINT payout_control_command_operation_check
-        CHECK (operation IN ('STOP', 'LIFT', 'LEDGER_LIFT')),
+        CHECK (operation IN ('STOP', 'LIFT', 'LEDGER_LIFT')) NOT VALID,
     DROP CONSTRAINT payout_control_command_outcome_check,
     ADD CONSTRAINT payout_control_command_outcome_check
         CHECK (outcome IN (
             'OPENED', 'OBSERVED', 'LIFTED', 'STALE_EVIDENCE', 'BLOCK_NOT_OPEN', 'BLOCK_NOT_OF_STAFF',
             'BLOCK_NOT_FOUND', 'REQUESTED', 'MISMATCH_FOUND', 'NOT_PROOF', 'ALGORITHM_NOT_SUPPORTED',
             'NOT_READ', 'BLOCK_NOT_OF_LEDGER'
-        )),
+        )) NOT VALID,
     ADD CONSTRAINT payout_control_command_run_only_of_a_ledger_lift
-        CHECK (run_id IS NULL OR operation = 'LEDGER_LIFT');
+        CHECK (run_id IS NULL OR operation = 'LEDGER_LIFT') NOT VALID;
