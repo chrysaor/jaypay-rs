@@ -162,6 +162,17 @@ async fn rows(money: &Money, table: &'static str) -> i64 {
     .unwrap()
 }
 
+async fn observed_after_every_run_of_the_test(money: &Money, block_id: i64) {
+    sqlx::query(
+        "UPDATE payout_block SET last_observed_revision = last_observed_revision + 1000000 \
+         WHERE block_id = $1",
+    )
+    .bind(block_id)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+}
+
 async fn open_block_of(money: &Money, cause: &str) -> i64 {
     sqlx::query_scalar(
         "WITH control AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
@@ -558,6 +569,7 @@ async fn staff_lift_their_own_stop_and_never_a_block_of_the_ledger_or_of_missing
     let staff = stop(&money, &generated(12), None).await;
     let ledger = open_block_of(&money, "LEDGER").await;
     let gap = open_block_of(&money, "EVIDENCE_GAP").await;
+    observed_after_every_run_of_the_test(&money, gap).await;
     let seen = control(&money).await;
     assert_eq!(seen["blocks"].as_array().unwrap().len(), 3, "{seen}");
 
