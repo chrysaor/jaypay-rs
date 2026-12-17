@@ -478,8 +478,8 @@ expect_run "dependency-images writes the image of compose.yaml" pass "" python3 
 expect_run "dependency-images leaves the checked-in values" pass "" diff -r deploy/envs "$dir/deploy/envs"
 
 dir=$(copy_repo charts-built-dependency)
-perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.165\.0/FROM otel\/opentelemetry-collector-contrib:0.164.0/' "$dir/infra/docker/otel-collector/Dockerfile"
-expect_later charts fail "$dir" "differs from otel/opentelemetry-collector-contrib:0.164.0"
+perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.167\.0/FROM otel\/opentelemetry-collector-contrib:0.166.0/' "$dir/infra/docker/otel-collector/Dockerfile"
+expect_later charts fail "$dir" "differs from otel/opentelemetry-collector-contrib:0.166.0"
 
 dir=$(copy_repo charts-alert-misses-first-failure)
 perl -ni -e 'print unless /^\s*or \(envoy_cluster_ratelimit_failure_mode_allowed unless/' "$dir/infra/docker/prometheus/alerts.yml"

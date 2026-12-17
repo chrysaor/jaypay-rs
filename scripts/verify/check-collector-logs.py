@@ -129,7 +129,7 @@ def received(path):
     records = []
     if not os.path.exists(path):
         return records
-    for batch in read(path).splitlines():
+    for batch in read(path).split("\n")[:-1]:
         for resource_logs in json.loads(batch).get("resourceLogs", []):
             resource = {item["key"]: plain(item["value"]) for item in resource_logs.get("resource", {}).get("attributes", [])}
             for scope_logs in resource_logs["scopeLogs"]:
