@@ -442,3 +442,60 @@ async fn holds_and_a_payout_at_the_same_time_never_set_aside_or_take_more_than_t
     }
     nothing_differs(&money).await;
 }
+
+#[tokio::test]
+async fn an_adjustment_sent_again_under_its_request_id_with_a_larger_amount_counts_that_amount_toward_the_day()
+ {
+    let money = Money::start().await;
+    let paid = paid(&money, 10000, 300).await;
+    let request_id = new_request_id();
+    let adjustment = |line: Value, amount: i64| {
+        json!({
+            "requestId": request_id,
+            "lines": [line, {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -amount}],
+            "incident": "INC-714",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "A line was written twice",
+            "reference": "ticket 714",
+        })
+    };
+
+    let (opened, hold) = held(&money, &hold_of(&new_request_id(), &paid.merchant, 5000)).await;
+    assert_eq!(opened, StatusCode::OK, "{hold}");
+    let (refused, held_money) = by_staff(
+        &money,
+        "/ledger/adjustments",
+        adjustment(
+            json!({"accountType": "MERCHANT_PAYABLES", "accountOwner": paid.merchant, "amount": 4701}),
+            4701,
+        ),
+    )
+    .await;
+    assert_eq!(refused, StatusCode::CONFLICT, "{held_money}");
+    assert_eq!(held_money["error"], "MERCHANT_MONEY_HELD");
+    let (recorded, adjusted) = by_staff(
+        &money,
+        "/ledger/adjustments",
+        json!({
+            "requestId": request_id,
+            "lines": [
+                {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": 90000},
+                {"accountType": "MERCHANT_PAYABLES", "accountOwner": paid.merchant, "amount": -90000},
+            ],
+            "incident": "INC-714",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "A line was written twice",
+            "reference": "ticket 714",
+        }),
+    )
+    .await;
+    assert_eq!(recorded, StatusCode::CREATED, "{adjusted}");
+
+    let counted: i64 =
+        sqlx::query_scalar("SELECT sum(amount)::bigint FROM staff_alone_action WHERE subject = $1")
+            .bind(format!("money:adjustment:{request_id}"))
+            .fetch_one(money.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(counted, 90000);
+}

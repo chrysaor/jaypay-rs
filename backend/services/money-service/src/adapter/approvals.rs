@@ -671,12 +671,19 @@ impl PgAloneBook {
                 .bind(&key)
                 .fetch_optional(&mut *transaction)
                 .await?;
-        let recorded = if earlier.is_some() {
-            true
-        } else if total_before > limit {
-            false
-        } else {
-            sqlx::query(
+        let recorded = match earlier {
+            Some(counted) if counted >= action.amount => true,
+            _ if total_before > limit => false,
+            Some(_) => {
+                sqlx::query("UPDATE staff_alone_action SET amount = $2 WHERE action_key = $1")
+                    .bind(&key)
+                    .bind(action.amount)
+                    .execute(&mut *transaction)
+                    .await?;
+                true
+            }
+            None => {
+                sqlx::query(
                 "INSERT INTO staff_alone_action (action_key, staff, business_day, service, action, subject, amount) \
                  VALUES ($1, $2, $3::date, $4, $5, $6, $7)",
             )
@@ -689,7 +696,8 @@ impl PgAloneBook {
             .bind(action.amount)
             .execute(&mut *transaction)
             .await?;
-            true
+                true
+            }
         };
         transaction.commit().await?;
         info!(
