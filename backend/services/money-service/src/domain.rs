@@ -749,7 +749,11 @@ impl Entry {
     }
 
     pub fn posting(&self) -> Result<Posting<'_>, NotPostable> {
-        self.postable().map(|()| Posting(self))
+        self.postable()?;
+        if self.debits().is_none() {
+            return Err(NotPostable::ALineOutOfRange);
+        }
+        Ok(Posting(self))
     }
 
     pub fn postable(&self) -> Result<(), NotPostable> {
@@ -778,9 +782,6 @@ impl Entry {
             .try_fold(0_i64, |sum, line| sum.checked_add(line.amount));
         if sum != Some(0) {
             return Err(NotPostable::NotBalanced);
-        }
-        if self.debits().is_none() {
-            return Err(NotPostable::ALineOutOfRange);
         }
         Ok(())
     }
@@ -1187,7 +1188,7 @@ impl Entry {
     }
 
     pub fn adjustment(key: &str, lines: Vec<Line>) -> Option<Self> {
-        Self::found(key, lines)
+        Self::found(key, lines).filter(|entry| entry.debits().is_some())
     }
 
     pub fn reversed_as(&self, request_id: &str) -> Self {
@@ -3317,18 +3318,30 @@ mod tests {
             .postable(),
             Err(NotPostable::NotBalanced)
         );
+    }
+
+    #[test]
+    fn an_entry_whose_debits_do_not_fit_is_not_posted_or_adjusted_but_one_stored_still_loads() {
+        let line = |account: Account, amount: i64| Line { account, amount };
+        let entry = |key: &str, lines: Vec<Line>| Entry {
+            key: key.to_owned(),
+            lines,
+        };
+        let lines = vec![
+            line(Account::bank(), i64::MAX),
+            line(Account::of(AccountType::Adjustments, ""), -i64::MAX),
+            line(Account::bank(), i64::MAX),
+            line(Account::of(AccountType::Adjustments, ""), -i64::MAX),
+        ];
+
         assert_eq!(
-            entry(
-                "k",
-                vec![
-                    line(Account::bank(), i64::MAX),
-                    line(Account::of(AccountType::Adjustments, ""), -i64::MAX),
-                    line(Account::bank(), i64::MAX),
-                    line(Account::of(AccountType::Adjustments, ""), -i64::MAX)
-                ]
-            )
-            .postable(),
-            Err(NotPostable::ALineOutOfRange)
+            entry("k", lines.clone()).posting().err(),
+            Some(NotPostable::ALineOutOfRange)
+        );
+        assert!(Entry::adjustment("k", lines.clone()).is_none());
+        assert_eq!(
+            Entry::found("k", lines).map(|stored| stored.debits()),
+            Some(None)
         );
     }
 

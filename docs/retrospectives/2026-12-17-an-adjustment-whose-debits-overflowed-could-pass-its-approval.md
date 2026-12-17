@@ -10,7 +10,7 @@ The approval of an adjustment is picked by its amount, the sum of its debits, wh
 
 ## Fix
 
-`Entry::debits` adds with `checked_add` and answers nothing when the debits do not fit, and `postable` refuses such an entry as `A_LINE_OUT_OF_RANGE`. An adjustment of such lines answers 400 `INVALID_ADJUSTMENT` and records nothing. `an_adjustment_whose_debits_add_up_past_the_largest_amount_is_refused_and_writes_nothing` and the case added to the test of `postable` failed before the change, the first with the panic of the sum, and pass after it; the test of the approvals passed five runs after it.
+`Entry::debits` adds with `checked_add` and answers nothing when the debits do not fit. `Entry::posting` refuses such an entry as `A_LINE_OUT_OF_RANGE` and `Entry::adjustment` does not build one, while `Entry::found` still loads an entry that is stored, so one written by an earlier release stays readable. An adjustment of such lines answers 400 `INVALID_ADJUSTMENT` and records nothing. `an_adjustment_whose_debits_add_up_past_the_largest_amount_is_refused_and_writes_nothing` and the test of `posting` and `adjustment` failed before the change, the first with the panic of the sum, and pass after it; the test of the approvals passed five runs after it.
 
 ## Why the checks missed it
 
