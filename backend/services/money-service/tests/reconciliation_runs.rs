@@ -10,8 +10,8 @@ use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::web::reconciliation_routes,
     application::{
-        AskedReads, Ended, Freshness, Pace, ReadRefused, ReconciliationBooks, ReconciliationTiming,
-        SlotRun, Unread,
+        Asked, AskedReads, Caller, Ended, Freshness, Pace, ReadRefused, ReconciliationBooks,
+        ReconciliationTiming, SlotRun, Unread,
     },
     domain::{ControlResult, RunOutcome, RunScope},
     failpoints::{
@@ -195,7 +195,10 @@ fn value(text: &str, series: &str) -> Option<f64> {
 }
 
 async fn get(address: std::net::SocketAddr, path: &str) -> (StatusCode, Value) {
-    let response = reqwest::get(format!("http://{address}{path}"))
+    let response = reqwest::Client::new()
+        .get(format!("http://{address}{path}"))
+        .header("x-jaypay-service", "payment-service")
+        .send()
         .await
         .unwrap();
     let status = response.status();
@@ -899,6 +902,45 @@ async fn the_caller_past_the_limit_is_told_to_come_back_and_the_others_are_serve
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn callers_that_are_not_a_service_leave_the_other_places_to_the_services() {
+    let bare = Bare::start().await;
+    let reconciliations = bare.instance("staffed", spaced(Duration::ZERO, 64));
+    let locker = bare.lock_the_ledger().await;
+    let staff = |reconciliations: Arc<Reconciliations>| async move {
+        reconciliations
+            .read(Asked {
+                freshness: Freshness::Shared,
+                deadline: soon(),
+                pace: Pace::AtOnce,
+                caller: Caller::NotAService,
+            })
+            .await
+    };
+    let readers: Vec<_> = (0..ASKED_AT_ONCE.callers_not_a_service)
+        .map(|_| tokio::spawn(staff(reconciliations.clone())))
+        .collect();
+    bare.a_read_waits_on_the_ledger().await;
+    sleep(Duration::from_millis(300)).await;
+
+    let one_more_of_the_staff = staff(reconciliations.clone()).await;
+    let service = {
+        let reconciliations = reconciliations.clone();
+        tokio::spawn(async move { reconciliations.read_now(Freshness::Shared, soon()).await })
+    };
+    sleep(Duration::from_millis(200)).await;
+    locker.close().await.unwrap();
+
+    assert!(
+        matches!(one_more_of_the_staff, Err(ReadRefused::Overloaded(_))),
+        "{one_more_of_the_staff:?}"
+    );
+    assert!(service.await.unwrap().is_ok());
+    for reader in readers {
+        assert!(reader.await.unwrap().is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_strict_read_that_cannot_start_before_its_deadline_is_refused_at_once() {
     let bare = Bare::start().await;
     let reconciliations = bare.instance("hurried", spaced(Duration::from_secs(5), 64));
@@ -995,7 +1037,12 @@ async fn a_read_asked_as_before_starts_the_spaced_read_waiting_for_its_turn_at_o
 
     let asked = Instant::now();
     let as_before = reconciliations
-        .read(Freshness::Shared, soon(), Pace::AtOnce)
+        .read(Asked {
+            freshness: Freshness::Shared,
+            deadline: soon(),
+            pace: Pace::AtOnce,
+            caller: Caller::NotAService,
+        })
         .await;
     let took = asked.elapsed();
 
@@ -1076,7 +1123,9 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
     let address = serve(reconciliation_routes(reconciliations)).await;
     let client = reqwest::Client::new();
     let ask = |path: &str, deadline: Option<&str>| {
-        let mut request = client.get(format!("http://{address}{path}"));
+        let mut request = client
+            .get(format!("http://{address}{path}"))
+            .header("x-jaypay-service", "payment-service");
         if let Some(deadline) = deadline {
             request = request.header("x-jaypay-deadline-ms", deadline);
         }
@@ -1094,6 +1143,12 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
     let asked_as_before = Instant::now();
     let as_before = ask("/ledger/reconciliation", None).await.unwrap();
     let as_before_took = asked_as_before.elapsed();
+    let viewer = client
+        .get(format!("http://{address}/ledger/reconciliation"))
+        .header("x-jaypay-staff", "kim")
+        .send()
+        .await
+        .unwrap();
     let mut refused = Vec::new();
     for (path, deadline) in [
         ("/ledger/reconciliation?freshness=fresh", None),
@@ -1137,6 +1192,7 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
         hurried.json::<Value>().await.unwrap()["error"],
         "RECONCILIATION_BUSY"
     );
+    assert_eq!(viewer.status(), StatusCode::TOO_MANY_REQUESTS);
     for (status, error) in refused {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(error, "INVALID_RECONCILIATION_REQUEST");
@@ -1153,6 +1209,10 @@ async fn the_reconciliation_route_answers_strict_reads_refuses_bad_requests_and_
         ),
         (
             r#"jaypay_ledger_reconciliation_asked_total{freshness="SHARED",answer="served"}"#,
+            1.0,
+        ),
+        (
+            r#"jaypay_ledger_reconciliation_asked_total{freshness="SHARED",answer="busy"}"#,
             1.0,
         ),
     ] {

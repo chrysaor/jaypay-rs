@@ -21,7 +21,10 @@ use jaypay_common::{
     error::{Refusal, default_error},
     paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
-    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
+    staff::{
+        ReasonSent, Requester, SERVICE_NOT_NAMED, StaffReason, reason_of, requester, service_named,
+        staff_reason,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,13 +44,13 @@ use crate::{
         reconciliation::PgReconciliations,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        DRAIN_VERSION, Freshness, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
-        MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand, Pace,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, Retirement, RetirementAsked, RetirementFailed, RetirementState,
-        ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
-        WalletStep,
+        Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed,
+        DEADLINE_SCHEDULED, DRAIN_VERSION, Freshness, Held, LateWorkFailed, LedgerReconciliations,
+        MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked,
+        OnDemand, Pace, PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed,
+        RequestIdUse, RequestIdUsed, Retirement, RetirementAsked, RetirementFailed,
+        RetirementState, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
+        TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -4102,12 +4105,22 @@ async fn reconcile(
         let freshness = freshness(&pairs)?;
         let timing = reconciliations.timing();
         let asked = asked_deadline(&headers, timing.shortest_asked_wait())?;
-        let pace = match (freshness, asked) {
-            (Freshness::Shared, None) => Pace::AtOnce,
+        let caller = match (requester(&headers), service_named(&headers)) {
+            (Requester::Network, Some(_)) => Caller::Service,
+            _ => Caller::NotAService,
+        };
+        let pace = match (freshness, asked, caller) {
+            (Freshness::Shared, None, Caller::Service) => Pace::AtOnce,
             _ => Pace::Spaced,
         };
-        let deadline = timing.asked.deadline(arrived, asked);
-        let read = reconciliations.read(freshness, deadline, pace).await?;
+        let read = reconciliations
+            .read(Asked {
+                freshness,
+                deadline: timing.asked.deadline(arrived, asked),
+                pace,
+                caller,
+            })
+            .await?;
         Ok::<_, Refused>(ReconciliationDetail::from(read))
     };
     answered(uri.path(), answer.await)

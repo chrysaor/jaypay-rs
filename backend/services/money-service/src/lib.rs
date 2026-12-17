@@ -135,6 +135,7 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
 pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
     spacing: Duration::from_secs(5),
     callers: 64,
+    callers_not_a_service: 32,
     caller_deadline: Duration::from_secs(15),
     headroom: Duration::from_secs(1),
 };
