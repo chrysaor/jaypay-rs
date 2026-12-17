@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - The reconciliation of the ledger names the scope of what differs: `GET /ledger/reconciliation` answers `contract` 2 with `scope`, `CLEAN`, `MERCHANT_ONLY` or `GLOBAL`, and the merchants whose payables differ, up to 100 rows kept with the run in `ledger_reconciliation_merchant_difference`, money migrations `0046` and `0047`, and `GLOBAL` past them. `?freshness=strict` answers only a read that starts after the request, the header `x-jaypay-deadline-ms` bounds the wait to at most 15 seconds, reads asked for with either of them start at least 5 seconds apart on each instance, while a request of a service with neither is read at once as before, and a request past 64 waiting callers, or past 32 for callers that name no service, such as a viewer of the admin console, or a strict read that cannot end in time, answers 429 `RECONCILIATION_BUSY` with `Retry-After`. payment-service still stops every payout on a mismatch. ([#686](https://github.com/chrysaor/jaypay-rs/issues/686))
+- The gate checks the models of the settlement gate: `make verify STEPS=models` runs 23 cases of four TLA+ modules in `docs/models/settlement-gate/`, and fails when a rule that was refused stops failing or a rule that was chosen breaks. Decision 0172 records who permits a payout from here on: money-service, at the payout entry and again at the permission to send, and a payout the bank did not answer for is not sent again ([#727](https://github.com/chrysaor/jaypay-rs/issues/727))
 
 ### Fixed
 

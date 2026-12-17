@@ -49,6 +49,7 @@ flowchart LR
 | 한 서비스의 인스턴스 여러 개가 동시에 돈다 | Implemented | 코드의 lease, advisory lock, `SKIP LOCKED`, 그리고 worker를 동시에 돌리는 테스트. 부하 측정은 모두 인스턴스 하나로 했습니다 |
 | 서비스 내부의 의존 방향 | Implemented | 이것을 잡는 검사는 없습니다. [#506](https://github.com/chrysaor/jaypay-rs/issues/506)에서 점검합니다 |
 | 실패하는 서비스를 호출자가 그만 부른다 | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
+| 지급 정지가 지급을 기록하는 곳과 보내는 곳에서 지켜진다 | Planned | payment-service가 판단하고 money-service가 기록하므로, 둘 사이에 커밋된 정지는 아무것도 막지 못합니다. [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 판단을 money-service로 옮깁니다 |
 | payment-service가 결제, 가맹점, 정산을 한 서비스에 담고 있다 | Partial | 동작하지만 큽니다. 무엇을 떼어낼지는 [#483](https://github.com/chrysaor/jaypay-rs/issues/483)에서 정합니다 |
 
 ## 목표 구조
@@ -58,6 +59,7 @@ flowchart LR
 - money-service는 원장 서비스가 되고, 충전 saga는 지갑 서비스로 옮깁니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 원장에 쓰는 길은 서비스의 기록 함수 하나뿐이고, 이 함수는 검사를 거친 항목만 받습니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold가 돈을 확정하거나 풀기 전에 따로 잡아 둡니다. [#358](https://github.com/chrysaor/jaypay-rs/issues/358)
+- money-service는 원장의 지급 기록에서 한 번, 송신 허가에서 다시 한 번 지급을 허가합니다. banking-service는 그 허가가 있을 때만 보내고, 은행이 답하지 않은 지급은 다시 보내지 않습니다. [0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
 - 제안 단계이고 결정되지 않은 것: payment-service에서 무엇을 떼어낼지([#483](https://github.com/chrysaor/jaypay-rs/issues/483)), 읽기 서비스 둘을 보고 서비스 하나로 합칠지([#25](https://github.com/chrysaor/jaypay-rs/issues/25)).
 
 ## 변화 이력
@@ -77,4 +79,5 @@ flowchart LR
 - [#275](https://github.com/chrysaor/jaypay-rs/issues/275): 결제, 송금, 은행 이체도 충전 saga와 같은 라이브러리 위에서 돕니다.
 - [#220](https://github.com/chrysaor/jaypay-rs/issues/220): circuit breaker와 진행 중인 호출 수의 한도.
 - [#506](https://github.com/chrysaor/jaypay-rs/issues/506): 0.19.0의 리팩토링. 서비스 내부의 층도 점검합니다.
+- 0.21.0의 [#728](https://github.com/chrysaor/jaypay-rs/issues/728), [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), 이어서 0.22.0의 [#731](https://github.com/chrysaor/jaypay-rs/issues/731)부터 [#735](https://github.com/chrysaor/jaypay-rs/issues/735)까지: 결정 0172의 정산 관문.
 - [#483](https://github.com/chrysaor/jaypay-rs/issues/483): payment-service에 대한 결정.

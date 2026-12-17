@@ -1,0 +1,72 @@
+# Models of the settlement gate
+
+Small models of the rules that [decision 0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose, and of the weaker rules it refused. `make verify STEPS=models` checks them with TLC. A rule that was refused has to keep failing, and a rule that was chosen has to keep passing.
+
+The models are not the code. Each action of a model stands for a transaction or a promise of the bank that the code has to name. They hold no proof of the services together and no proof that nothing deadlocks.
+
+## The cases
+
+[`cases.json`](cases.json) lists every case: its module, its constants, the invariants it checks and what is expected of it.
+
+| Expected | Meaning |
+|---|---|
+| `PASS` | TLC visits every state and no invariant breaks. The case pins the count of distinct states, so a model that shrank does not pass unseen. |
+| `FAIL` | A rule that was refused. TLC has to find the counterexample. |
+| `WITNESS` | The invariant says that something useful never happens, and TLC has to break it. It shows that the rule that was chosen still lets a payout, a lift or a second attempt through. |
+
+A case that changes sides fails the step: a counterexample that is no longer found, or a rule that was chosen and now breaks.
+
+## The modules
+
+| Module | What it models | Rules |
+|---|---|---|
+| [`ReviewGate`](ReviewGate.tla) | A stop that waits for a clean reconciliation, four runs, two of them at once, and a ledger that breaks and is repaired twice. A run gets its number, reads its snapshot, finishes and is used at four different moments. | `Id` lifts on a larger run number. `Visible` lifts when the snapshot of the run saw every finding. `Epoch` lifts when the run read the revision the gate still has, and every finding raises the revision. `Once` is `Epoch` without the raise for a finding under a stop. |
+| [`Admission`](Admission.tla) | The second payout of a settlement run that passed its check: admitted by payment-service, recorded in the ledger, permitted to be sent, carried out by the bank. One reconciliation read before the damage and one after it, and a stop of a staff member. | `AB` checks at the admission only. `D3` checks at the entry of the ledger too. `Both` checks again at the permission to send. `Batch` also holds new decisions while a reconciliation runs. |
+| [`Scope`](Scope.tla) | Two merchants, three causes for everyone and three for one merchant, and one proof that waits to be applied. | `Separate` keeps every cause and lifts each by its own proof. `Shadow` drops a cause when another of its scope is open. `Ignore` applies a proof that is out of date. |
+| [`Retry`](Retry.tla) | One obligation and two request keys at the bank. A key the bank holds can still be carried out after a timeout or a close by a staff member. | `Optimistic` issues a new key after a close by a staff member. `WeakProof` issues one after an inquiry found no transfer. `Safe` issues one only after a fence: the bank moved nothing for the earlier key and never will. |
+
+[`dispatch_policy.py`](dispatch_policy.py) is the table of what may follow each set of facts about one obligation: a first send, a next send, an inquiry only, a hold or a case. It decides all 131,072 inputs and 720 orders of six facts, and fails when a send is permitted without a fence or a movement is answered with anything but its evidence or a case. It decides a new send only, never a refund or an entry of the ledger.
+
+## What the models showed
+
+- `id_order`: a clean run with the larger number can have read the older snapshot, so a lift on run numbers lifts over a finding it never saw. `revision` and `visible` refuse it.
+- `skip_increment`: a finding under a stop that does not raise the revision is lost the same way.
+- `ab_post`, `ab_detect`: a check at the admission lets the entry and the send through after a stop.
+- `d3_send`: a check at the entry of the ledger still lets a payout that is already recorded reach the bank after a stop. `two_gates` refuses it.
+- `old_completion`, `damage_window`, `physical_time`: three things no gate prevents. A clean read from before the damage can finish first after it, a payout can be permitted between the damage and its finding, and a payout that was permitted can arrive after a stop. A limit on what is paid between two verifications bounds the first two, and only a contract with the bank can stop the third.
+- `shadow_loss`, `stale_resolution`: one cause that hides another, and a proof that is out of date, both let a payout through under an open cause.
+- `closed_retry`, `absence_retry`: a second key after a close by a staff member, or after an inquiry that found nothing, pays one obligation twice though the bank applies each key once.
+
+## What the code has to reproduce
+
+The review that came with the models ran 19 checks on a throwaway PostgreSQL 18 schema with two connections. They are not in the gate, because their tables are not the tables of the services. Each becomes a test on the real schema in the issue that builds its part.
+
+| Check | Issue |
+|---|---|
+| A run with the larger number and the older snapshot is refused as a proof | [#729](https://github.com/chrysaor/jaypay-rs/issues/729) |
+| A proof lifts the cause it names and no other, and cannot be used twice | #729 |
+| A fresh proof after the repair lifts the last cause | #729 |
+| A lock on rows that do not exist protects nothing, so the control row always exists | #729 |
+| A payout that holds the shared lock makes a stop wait or time out, and the stop holds once it commits | #729 |
+| A stop that holds the exclusive lock makes a payout fail closed, and another merchant stays payable under a stop of one | #729, [#735](https://github.com/chrysaor/jaypay-rs/issues/735) |
+| A lift by a staff member does not remove a finding of the same merchant | #729 |
+| A stop and its lift between a proof and its use make the proof out of date | #729 |
+| A process that dies before it publishes rolls back the result and the block together, and the run it registered still blocks | #729 |
+| A run that was abandoned cannot be finished by a late writer | #729 |
+| An admission window that ran out, and a missing control row, both refuse | #729 |
+| A payout larger than the payable is refused even without a hold, and a repeat does not debit twice | [#730](https://github.com/chrysaor/jaypay-rs/issues/730) |
+| One debit funds one obligation, and the refusal rolls back the balance and the outbox | #730 |
+| A stop after the entry of the ledger refuses the permission to send, as do an old revision and a changed request | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
+| Two requests for one permission get one grant and one answer to inquire, and a second key is refused | #731 |
+| The limit refuses the next permission in the same transaction | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
+| Protecting the held amount alone is weaker than checking that the payable covers the payout | #730 |
+| A payout that waited behind a stop reads the new revision once the stop commits | #729 |
+| A grant that did not commit leaves nothing, and a lost answer after the commit allows an inquiry only | #731 |
+
+## Running one case
+
+`make verify STEPS=models` writes the configuration and the log of each case to `build/models/settlement-gate/<case>/`. The trace of a counterexample is in its `log.txt`.
+
+## Adding a case
+
+A counterexample found in a review, in a test or in production is added here first: the action that allows it, a case that fails on the weak rule and a case that passes on the fix. Then the test of the code follows.

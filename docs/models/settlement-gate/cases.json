@@ -1,0 +1,287 @@
+[
+  {
+    "case": "shadow_loss",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Shadow"
+    },
+    "invariants": [
+      "Safe"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "scope_release",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Separate"
+    },
+    "invariants": [
+      "Retained",
+      "Safe"
+    ],
+    "expected": "PASS",
+    "properties": [
+      "EventuallyClear"
+    ],
+    "distinct": 7938
+  },
+  {
+    "case": "stale_resolution",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Ignore"
+    },
+    "invariants": [
+      "Safe"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "isolation_possible",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Separate"
+    },
+    "invariants": [
+      "NeverPaidOther"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "id_order",
+    "module": "ReviewGate",
+    "constants": {
+      "Rule": "Id",
+      "N": 4,
+      "Changes": 4,
+      "Capacity": 2
+    },
+    "invariants": [
+      "Covers"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "visible",
+    "module": "ReviewGate",
+    "constants": {
+      "Rule": "Visible",
+      "N": 4,
+      "Changes": 4,
+      "Capacity": 2
+    },
+    "invariants": [
+      "Covers"
+    ],
+    "expected": "PASS",
+    "distinct": 4622
+  },
+  {
+    "case": "revision",
+    "module": "ReviewGate",
+    "constants": {
+      "Rule": "Epoch",
+      "N": 4,
+      "Changes": 4,
+      "Capacity": 2
+    },
+    "invariants": [
+      "Covers"
+    ],
+    "expected": "PASS",
+    "distinct": 4622
+  },
+  {
+    "case": "skip_increment",
+    "module": "ReviewGate",
+    "constants": {
+      "Rule": "Once",
+      "N": 4,
+      "Changes": 4,
+      "Capacity": 2
+    },
+    "invariants": [
+      "Covers"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "lift_possible",
+    "module": "ReviewGate",
+    "constants": {
+      "Rule": "Epoch",
+      "N": 4,
+      "Changes": 4,
+      "Capacity": 2
+    },
+    "invariants": [
+      "NoRepairLift"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "ab_post",
+    "module": "Admission",
+    "constants": {
+      "Rule": "AB"
+    },
+    "invariants": [
+      "NoRecordWhenClosed"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "ab_detect",
+    "module": "Admission",
+    "constants": {
+      "Rule": "AB"
+    },
+    "invariants": [
+      "NoSendAfterFinding"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "d3_post",
+    "module": "Admission",
+    "constants": {
+      "Rule": "D3"
+    },
+    "invariants": [
+      "NoRecordWhenClosed"
+    ],
+    "expected": "PASS",
+    "distinct": 429
+  },
+  {
+    "case": "d3_send",
+    "module": "Admission",
+    "constants": {
+      "Rule": "D3"
+    },
+    "invariants": [
+      "NoSendAfterFinding"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "two_gates",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Both"
+    },
+    "invariants": [
+      "NoRecordWhenClosed",
+      "NoSendWhenClosed",
+      "NoSendAfterFinding"
+    ],
+    "expected": "PASS",
+    "distinct": 290
+  },
+  {
+    "case": "old_completion",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "FirstCompletionProtects"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "damage_window",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoBlindWindow"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_guard",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoRecordWhenClosed",
+      "NoSendWhenClosed",
+      "NoSendAfterFinding"
+    ],
+    "expected": "PASS",
+    "distinct": 240
+  },
+  {
+    "case": "physical_time",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoLateEffect"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "normal_possible",
+    "module": "Admission",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoEffect"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "closed_retry",
+    "module": "Retry",
+    "constants": {
+      "Rule": "Optimistic"
+    },
+    "invariants": [
+      "AtMostOnePaid"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "absence_retry",
+    "module": "Retry",
+    "constants": {
+      "Rule": "WeakProof"
+    },
+    "invariants": [
+      "AtMostOnePaid"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fenced",
+    "module": "Retry",
+    "constants": {
+      "Rule": "Safe"
+    },
+    "invariants": [
+      "AtMostOnePaid",
+      "OnePossibleEffect",
+      "NoNewWhileStopped"
+    ],
+    "expected": "PASS",
+    "distinct": 51
+  },
+  {
+    "case": "replacement_possible",
+    "module": "Retry",
+    "constants": {
+      "Rule": "Safe"
+    },
+    "invariants": [
+      "NoSecondSuccess"
+    ],
+    "expected": "WITNESS"
+  }
+]
