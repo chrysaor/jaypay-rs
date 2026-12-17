@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jaypay_common::staff::StaffReason;
 use serde_json::json;
@@ -45,28 +45,48 @@ async fn held(
     lock: Lock,
     wait: Duration,
 ) -> Result<Held, sqlx::Error> {
-    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
-        .bind(format!("{}ms", wait.as_millis()))
-        .execute(&mut *connection)
-        .await?;
+    let asked = Instant::now();
+    wait_at_most(connection, wait).await?;
+    let queued = sqlx::query(match lock {
+        Lock::Shared => "SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))",
+        Lock::Exclusive => "SELECT pg_advisory_xact_lock(hashtext('payout_control'))",
+    })
+    .execute(&mut *connection)
+    .await;
+    if not_given(&queued) {
+        return Ok(Held::NotGiven);
+    }
+    queued?;
+    let left = wait
+        .saturating_sub(asked.elapsed())
+        .max(Duration::from_millis(1));
+    wait_at_most(connection, left).await?;
     let row = sqlx::query_as::<_, Control>(match lock {
         Lock::Shared => "SELECT incarnation, revision FROM payout_control FOR SHARE",
         Lock::Exclusive => "SELECT incarnation, revision FROM payout_control FOR UPDATE",
     })
     .fetch_optional(&mut *connection)
     .await;
-    let row = match row {
-        Err(sqlx::Error::Database(refused))
-            if refused.code().as_deref() == Some(LOCK_NOT_GIVEN) =>
-        {
-            return Ok(Held::NotGiven);
-        }
-        row => row?,
-    };
+    if not_given(&row) {
+        return Ok(Held::NotGiven);
+    }
+    let row = row?;
     sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
         .execute(&mut *connection)
         .await?;
     Ok(row.map_or(Held::NoRow, Held::Row))
+}
+
+async fn wait_at_most(connection: &mut PgConnection, wait: Duration) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(format!("{}ms", wait.as_millis()))
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+fn not_given<T>(answer: &Result<T, sqlx::Error>) -> bool {
+    matches!(answer, Err(sqlx::Error::Database(refused)) if refused.code().as_deref() == Some(LOCK_NOT_GIVEN))
 }
 
 pub async fn gate_until_the_commit(

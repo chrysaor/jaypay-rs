@@ -364,6 +364,54 @@ async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_reads_it() {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
+    sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
+        .execute(&mut paying)
+        .await
+        .unwrap();
+    let stopping = tokio::spawn({
+        let request = command(
+            &money,
+            "/ledger/payout-blocks",
+            stop_body(&generated(12), None, "kim"),
+        );
+        async move { request.send().await.unwrap() }
+    });
+    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    waits_for_the_control(&mut watching).await;
+
+    let arriving = tokio::spawn({
+        let request = payout_of(&money, &paid, FEE);
+        async move { request.send().await.unwrap() }
+    });
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+             AND query LIKE '%payout_control%' AND pid <> pg_backend_pid()",
+        )
+        .fetch_one(&mut watching)
+        .await
+        .unwrap();
+        if waiting == 2 || arriving.is_finished() {
+            break;
+        }
+        yield_now().await;
+    }
+    sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
+
+    assert_eq!(stopping.await.unwrap().status(), StatusCode::OK);
+    let answered = arriving.await.unwrap();
+    assert_eq!(answered.status(), StatusCode::CONFLICT);
+    let refused: Value = answered.json().await.unwrap();
+    assert_eq!(refused["error"], "PAYOUTS_BLOCKED", "{refused}");
+    assert_eq!(entries_of(&money, &paid).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_is_not_given_the_control_row_says_it_was_not_committed() {
     let money = Money::start().await;
     let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();

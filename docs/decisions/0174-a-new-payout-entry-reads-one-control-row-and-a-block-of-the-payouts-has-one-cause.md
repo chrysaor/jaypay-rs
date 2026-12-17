@@ -66,7 +66,7 @@ The work is three pull requests: the schema, P1 and the commands of staff; the r
 
 ## What we gave up
 
-- Every new payout entry passes one row. Shared locks do not wait for each other, but a stop waits for every entry in flight, and an entry behind a stop waits up to 2 seconds. Throughput, lock waits and MultiXact use are measured in [#734](https://github.com/chrysaor/jaypay-rs/issues/734) before a row for each merchant is considered.
+- Every new payout entry passes one row. Shared locks do not wait for each other, but a stop waits for every entry in flight, and an entry behind a stop waits up to 2 seconds. PostgreSQL lets a new `FOR SHARE` join the holders of a row past a waiting `FOR UPDATE`, so overlapping payouts alone could keep a stop waiting until it gives up. Each of them therefore takes a transaction advisory lock of the control before the row, shared for a payout and exclusive for whatever changes the control, whose queue is in the order of arrival: a payout that arrives behind a waiting stop waits for it and reads it. Throughput, lock waits and MultiXact use are measured in [#734](https://github.com/chrysaor/jaypay-rs/issues/734) before a row for each merchant is considered.
 - A change that has nothing to do with a lift, such as a stop of another merchant, makes its evidence stale, and the lift is asked again.
 - A reconciliation that fails stops every payout until one completes.
 - A block of the ledger cannot be lifted while no reconciliation completes clean. The cause is repaired first.
