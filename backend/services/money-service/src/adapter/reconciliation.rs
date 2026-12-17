@@ -982,6 +982,7 @@ async fn keep_within_the_deadline(
     let completed = Completed {
         run_id: claim.run_id,
         result,
+        clean: scoped.scope == RunScope::Clean,
         seen: read.control,
         lift: claim.lift.as_ref(),
     };

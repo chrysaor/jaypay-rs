@@ -751,6 +751,7 @@ pub async fn run_completed(
     let Completed {
         run_id,
         result,
+        clean,
         seen,
         lift,
     } = completed;
@@ -769,6 +770,7 @@ pub async fn run_completed(
         Some(lift) if still_asked(connection, &lift.key).await? => {
             let proof = Proof {
                 result,
+                clean,
                 seen,
                 supported,
             };
@@ -814,12 +816,14 @@ pub async fn run_completed(
 pub struct Completed<'a> {
     pub run_id: i64,
     pub result: ControlResult,
+    pub clean: bool,
     pub seen: Option<ControlSeen>,
     pub lift: Option<&'a LiftOf>,
 }
 
 struct Proof {
     result: ControlResult,
+    clean: bool,
     seen: Option<ControlSeen>,
     supported: bool,
 }
@@ -846,6 +850,7 @@ async fn lift_decided(
     Ok(match proof.result {
         ControlResult::Mismatch => MISMATCH_FOUND,
         ControlResult::Incomplete | ControlResult::NotApplicable => NOT_PROOF,
+        ControlResult::Pass if !proof.clean => NOT_PROOF,
         ControlResult::Pass if !proof.supported => ALGORITHM_NOT_SUPPORTED,
         ControlResult::Pass if proof.seen != Some(current) => STALE_EVIDENCE,
         ControlResult::Pass => {

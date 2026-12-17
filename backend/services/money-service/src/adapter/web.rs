@@ -2263,7 +2263,7 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
         ))),
         (payout_control::NOT_PROOF, _) => Err(Refused::Conflict(Rejection::new(
             "RECONCILIATION_NOT_A_PROOF",
-            "The reconciliation of the ledger for this lift read no ledger to pass, so it lifts nothing. The block stays.",
+            "The reconciliation of the ledger for this lift did not both pass and find nothing, so it lifts nothing. The block stays.",
         ))),
         (payout_control::ALGORITHM_NOT_SUPPORTED, _) => Err(Refused::Conflict(Rejection::new(
             "RECONCILIATION_ALGORITHM_NOT_SUPPORTED",

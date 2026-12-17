@@ -111,6 +111,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payout-blocks` |
 | money-service | POST | `/ledger/payout-blocks/{blockId}/lift` |
+| money-service | POST | `/ledger/payout-blocks/{blockId}/lift-by-reconciliation` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
@@ -1561,7 +1562,7 @@ Response body: `object`
 
 ### GET `/ledger/payout-control`
 
-`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. A new entry of `POST /ledger/payouts` is refused while a block of every payout or of its merchant is open. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
+`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. `enforcedSince` is null until the control is activated: before it, blocks are kept and no new entry of `POST /ledger/payouts` is refused for them. Once it is set, a new entry is refused while a block of every payout or of its merchant is open, while a scheduled reconciliation runs past its deadline, counted in `runsPastTheirDeadline`, and while `evidenceReadAt` is older than `evidenceMaxAgeSeconds`. `evidenceReadAt` is the read of the latest completed reconciliation that saw this incarnation with the algorithm of `algorithmVersion`, null while there is none. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
 
 Response body: `object`
 
@@ -1569,6 +1570,11 @@ Response body: `object`
 | --- | --- | --- |
 | `incarnation` | string | yes |
 | `revision` | integer | yes |
+| `algorithmVersion` | integer | yes |
+| `enforcedSince` | instant | no |
+| `evidenceMaxAgeSeconds` | integer | no |
+| `evidenceReadAt` | instant | no |
+| `runsPastTheirDeadline` | integer | yes |
 | `blocks` | list of object | yes |
 | `blocks[].blockId` | integer | yes |
 | `blocks[].scope` | GLOBAL, MERCHANT | yes |
@@ -2557,10 +2563,11 @@ Response body: `object`
 | `cause` | STAFF | yes |
 | `incarnation` | string | yes |
 | `revision` | integer | yes |
+| `runId` | integer | no |
 
 ### POST `/ledger/payout-blocks/{blockId}/lift`
 
-`POST /ledger/payout-blocks/{blockId}/lift` lifts one block that staff opened. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, and with the `revision` and `incarnation` of the control as the staff member read them. It closes the block of the path and no other, raises the revision and answers `outcome` `LIFTED`. It answers 409 `STALE_EVIDENCE` when the control is at another revision or incarnation than the one sent, 409 `PAYOUT_BLOCK_NOT_OPEN` for a block lifted before, 409 `PAYOUT_BLOCK_NOT_OF_STAFF` for a block of the cause `LEDGER` or `EVIDENCE_GAP`, which no staff member lifts, 404 `PAYOUT_BLOCK_NOT_FOUND`, 400 `INVALID_BLOCK_ID` and 400 `INVALID_CONTROL_SEEN` when `revision` or `incarnation` is missing or unreadable. A refusal is kept under the `commandKey` like a lift: the same command sent again answers the same refusal and never lifts a block opened since, so a lift that was refused is sent again under a new key after the control was read again. 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
+`POST /ledger/payout-blocks/{blockId}/lift` lifts one block that staff opened. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, and with the `revision` and `incarnation` of the control as the staff member read them. It closes the block of the path and no other, raises the revision and answers `outcome` `LIFTED`. It answers 409 `STALE_EVIDENCE` when the control is at another revision or incarnation than the one sent, 409 `PAYOUT_BLOCK_NOT_OPEN` for a block lifted before, 409 `PAYOUT_BLOCK_NOT_OF_STAFF` for a block of the cause `LEDGER` or `EVIDENCE_GAP`, which no staff member lifts by this route, 404 `PAYOUT_BLOCK_NOT_FOUND`, 400 `INVALID_BLOCK_ID` and 400 `INVALID_CONTROL_SEEN` when `revision` or `incarnation` is missing or unreadable. A refusal is kept under the `commandKey` like a lift: the same command sent again answers the same refusal and never lifts a block opened since, so a lift that was refused is sent again under a new key after the control was read again. 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
 
 Request body: `object`
 
@@ -2585,6 +2592,34 @@ Response body: `object`
 | `cause` | STAFF | yes |
 | `incarnation` | string | yes |
 | `revision` | integer | yes |
+| `runId` | integer | no |
+
+### POST `/ledger/payout-blocks/{blockId}/lift-by-reconciliation`
+
+`POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation` lifts one block of the cause `LEDGER` by a reconciliation of the ledger that it starts. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`. The command is kept before the ledger is read, and the read starts after it and joins no read asked for before. The block of the path closes, with `outcome` `LIFTED` and the `runId` of the read, only when the read is complete, passes and finds nothing, saw the incarnation and the revision that the control still has when the result is kept, and ran the algorithm the control accepts. It closes no other block: an evidence gap waits for a run of its own. Every other end keeps the block and is kept under the `commandKey`: 409 `LEDGER_MISMATCH_FOUND`, 409 `RECONCILIATION_NOT_A_PROOF` for a read of an empty ledger, 409 `STALE_EVIDENCE` when a stop, a lift, a finding or a correction of the ledger raised the revision during the read, 409 `RECONCILIATION_ALGORITHM_NOT_SUPPORTED`, 503 `LEDGER_NOT_READ_FOR_THE_LIFT` when the read did not complete, 409 `PAYOUT_BLOCK_NOT_OF_THE_LEDGER` for a block of the cause `STAFF` or `EVIDENCE_GAP`, 409 `PAYOUT_BLOCK_NOT_OPEN` and 404 `PAYOUT_BLOCK_NOT_FOUND`. The same command sent again answers what was kept and starts no read, so a lift that was refused is asked again under a new key. While the read of a command has not ended, the same command answers 409 `PAYOUT_LIFT_NOT_ENDED`, and one whose read never ended is given up a minute after it was asked and then answers 503 `LEDGER_NOT_READ_FOR_THE_LIFT`. One instance reads for one lift at a time: a second command answers 429 `PAYOUT_LIFT_IN_PROGRESS` with `Retry-After`, is not kept and is sent again under the same key. The answer comes within the budget of a read asked for and the 5 seconds a command waits for the control row. 400 `INVALID_BLOCK_ID`, 400 `INVALID_COMMAND_KEY`, 409 `COMMAND_KEY_REUSED`, 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | LIFTED | yes |
+| `scope` | GLOBAL | yes |
+| `merchantId` | string | no |
+| `cause` | LEDGER | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | yes |
 
 ### POST `/ledger/payouts`
 

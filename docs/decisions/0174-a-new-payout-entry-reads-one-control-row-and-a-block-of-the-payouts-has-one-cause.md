@@ -62,6 +62,15 @@ The rules:
 - A block of the ledger is lifted only by a run registered for it after the request, complete, `PASS` and `CLEAN`, of the current incarnation and a supported algorithm, whose revision equals the revision of the locked row. An evidence gap is closed by a completed run that saw it. A mismatch of the current incarnation opens or observes the block of the ledger also when the revision it read is old.
 - The incarnation is changed by hand after a restore, under an outage of new payouts, and evidence of another incarnation never permits anything.
 
+The second pull request settles what the review left to a stated policy:
+
+- The control enforces nothing until `enforced_since` and `evidence_max_age_seconds` are set together, which the cutover does. No default stands in for the age: a control without one is not enforced, and an enforced control with no completed run of its incarnation young enough refuses a new payout entry, as does a scheduled run still running past its deadline.
+- A mismatch read under another incarnation opens or observes the block of the ledger too. It is a finding about the ledger, and treating it as a new incident stops more, never less. It closes no evidence gap.
+- Only a scheduled run that failed, timed out or was abandoned opens an evidence gap. A run that was asked for and did not complete opens none, so that no caller of a read stops the payouts by making it fail. A completed run is applied whatever asked for it.
+- The control row names the algorithm of the reconciliation it accepts, `algorithm_version`. A run of another algorithm closes no gap, lifts nothing and is no young evidence. A release that changes the algorithm changes the row in its migration and raises the revision.
+- The governed corrections that raise the revision are the adjustment of the ledger, approved or made alone, the settlement of the direct top-ups and the recount of a balance row. Each takes the control row before any other lock and stays possible under a stop.
+- The lift of a block of the ledger is a command of its own, kept as `REQUESTED` before its read starts. Its read closes the block it names and no other, also not an evidence gap that it could close. A command whose read never ended is given up when it is asked again a minute later, and a refused or given up command never lifts by a repeat: the lift is asked again under a new key.
+
 The work is three pull requests: the schema, P1 and the commands of staff; the reconciliation, the evidence that ran out, the revision of a correction and the lift; the cutover of payment-service with its pause, the import of the open stops under `payment-stop-<stopId>` and a record of the activation. A merge is not the activation: payment-service keeps its own stop until the cutover.
 
 ## What we gave up
