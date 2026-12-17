@@ -24,7 +24,10 @@ RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
-ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend)
+JAVA_IMAGE=eclipse-temurin:21.0.9_10-jre@sha256:d45e4719da1774b3abde398867f78a6d9b9afe4265f574f3d54062f6daeb00b3
+TLA_TOOLS_VERSION=v1.8.0
+TLA_TOOLS_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+ALL_STEPS=(changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
   python3 scripts/verify/changelog.py check CHANGELOG.md &&
@@ -54,6 +57,27 @@ step_scripts() {
     (cd "scripts/$folder" && python3 -m unittest discover --pattern 'test_*.py') || return 1
   done &&
     python3 scripts/verify/image_scan.py check image-exceptions.json
+}
+
+step_models() {
+  local cache jar work
+  cache=${INSTALL_CACHE:-$root/build/install}
+  jar=$cache/tla2tools-$TLA_TOOLS_VERSION.jar
+  work=$root/build/models
+  mkdir -p "$cache" || return
+  if [ ! -f "$jar" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o "$jar.part.$$" \
+      "https://github.com/tlaplus/tlaplus/releases/download/$TLA_TOOLS_VERSION/tla2tools.jar" && mv "$jar.part.$$" "$jar" || return
+  fi
+  echo "$TLA_TOOLS_SHA256  $jar" | shasum -a 256 -c --quiet - ||
+    { echo "models: the TLA+ tools of $TLA_TOOLS_VERSION do not match their pinned SHA-256" >&2; return 1; }
+  scripts/verify/pull-image.sh "$JAVA_IMAGE" || return
+  rm -rf "$work" && python3 scripts/verify/models.py prepare docs/models "$work" || return
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$jar:/tla2tools.jar:ro" -v "$work:/work" -w /work "$JAVA_IMAGE" \
+    sh -c 'for run in */*/; do (cd "$run" && java -XX:+UseParallelGC -Xmx960m -cp /tla2tools.jar tlc2.TLC -workers 1 -deadlock -metadir "/tmp/tlc/$run" "$(cat module)" >log.txt 2>&1); done; true' || return
+  python3 scripts/verify/models.py judge docs/models "$work" &&
+    python3 docs/models/settlement-gate/dispatch_policy.py
 }
 
 terraform_run() {
