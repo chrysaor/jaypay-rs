@@ -27,16 +27,25 @@ metadata:
 spec:
   parentRefs:
     - {{- toYaml $parent | nindent 6 }}
+  {{- $timeouts := dict }}
+  {{- range $site.routes }}
+  {{- if and (eq .view $group.view) (eq .role $group.role) (eq .service $group.service) }}
+  {{- $_ := set $timeouts (.timeout | default "") (append (get $timeouts (.timeout | default "") | default list) .) }}
+  {{- end }}
+  {{- end }}
   rules:
+    {{- range $timeout, $matched := $timeouts }}
     - matches:
-        {{- range $site.routes }}
-        {{- if and (eq .view $group.view) (eq .role $group.role) (eq .service $group.service) }}
+        {{- range $matched }}
         - method: {{ .method }}
           path:
             type: RegularExpression
             value: /api/{{ .service }}{{ .path }}
         {{- end }}
-        {{- end }}
+      {{- if $timeout }}
+      timeouts:
+        request: {{ $timeout }}
+      {{- end }}
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -45,6 +54,7 @@ spec:
             name: settlement-api-{{ $group.service }}
       backendRefs:
         {{- include "gateway.backendRef" (get $site.services $group.service) | nindent 8 }}
+    {{- end }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy

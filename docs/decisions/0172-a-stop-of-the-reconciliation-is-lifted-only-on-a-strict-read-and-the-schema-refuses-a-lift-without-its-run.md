@@ -42,7 +42,7 @@ A check of the schema, because D7 prefers it to a convention that depends on eve
 
 - During a rollout and after a rollback of payment-service, nobody lifts a stop of the reconciliation through an instance of 0.20.0.
 - Against a money-service of 0.20.0 no stop of the reconciliation is lifted at all.
-- A lift takes up to 15 seconds and is refused when money-service is busy, where it answered at once before.
+- A lift takes up to 15 seconds and is refused when money-service is busy, where it answered at once before. The route of the lift on the settlement site waits 20 seconds, where every other route waits the 15 of the gateway, so the gateway does not answer 504 for a lift that payment-service still writes.
 - The check proves that a run is named. Whether that run exists, is fresh and is clean stays with payment-service, as D7 says.
 - An instance of 0.20.0 takes no lock, so the fence holds only between instances of 0.21.0.
 - The check is never validated while the old rows exist.

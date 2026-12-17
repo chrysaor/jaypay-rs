@@ -2575,10 +2575,23 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-stop
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+    - matches:
         - method: POST
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-stop/lift
+      timeouts:
+        request: 20s
       filters:
         - type: ExtensionRef
           extensionRef:

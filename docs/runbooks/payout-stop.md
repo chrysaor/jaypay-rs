@@ -40,6 +40,8 @@ A settlement run, ask-again, new-attempt and settle-again take a shared lock of 
 
 ## Rollout and rollback
 
+Roll out money-service before payment-service. A lift of a stop of the reconciliation needs the strict read of money-service of 0.21.0, and is refused until money-service runs it.
+
 payment migration `0044` adds `run_id` and `lift_run_id` and the check `payout_stop_ledger_lift_requires_evidence`, which refuses a lift of a stop of the reconciliation without a `lift_run_id` above 0. It is `NOT VALID`, so the stops of the reconciliation that were lifted before the migration keep their rows as they are, and it holds for every row written after it. Do not validate it and do not drop it.
 
 - **While payment-service of 0.20.0 still runs, and after a rollback to it.** It stops the payouts as before, without a `run_id`, and lifts a stop by staff as before. Its lift of a stop of the reconciliation fails on the check and answers 500, and the stop stays in force. That is intended. Lift such a stop through an instance of 0.21.0. With no instance of 0.21.0 left, it stays in force until one runs again.
