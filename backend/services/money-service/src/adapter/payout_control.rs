@@ -625,23 +625,36 @@ async fn ledger_lift_given_up(
     key: &str,
     after: Duration,
 ) -> Result<Commanded, sqlx::Error> {
-    match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
-        Held::Row(_) => {
-            sqlx::query(
-                "UPDATE payout_control_command SET outcome = $2, answered_at = now() \
-                 WHERE command_key = $1 AND outcome = $3 \
-                   AND answered_at <= clock_timestamp() - make_interval(secs => $4)",
-            )
-            .bind(key)
-            .bind(NOT_READ)
-            .bind(REQUESTED)
-            .bind(after.as_secs_f64())
-            .execute(&mut *connection)
-            .await?;
-        }
-        Held::NoRow => return Ok(Commanded::NoControl),
-        Held::NotGiven => {}
+    let Some(receipt) = receipt_of(connection, key).await? else {
+        return Ok(Commanded::NotCommitted);
+    };
+    let due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_control_command \
+         WHERE command_key = $1 AND outcome = $2 \
+           AND answered_at <= clock_timestamp() - make_interval(secs => $3))",
+    )
+    .bind(key)
+    .bind(REQUESTED)
+    .bind(after.as_secs_f64())
+    .fetch_one(&mut *connection)
+    .await?;
+    if !due {
+        return Ok(Commanded::Answered(receipt));
     }
+    match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
+        Held::Row(_) => {}
+        Held::NoRow => return Ok(Commanded::NoControl),
+        Held::NotGiven => return Ok(Commanded::Answered(receipt)),
+    }
+    sqlx::query(
+        "UPDATE payout_control_command SET outcome = $2, answered_at = now() \
+         WHERE command_key = $1 AND outcome = $3",
+    )
+    .bind(key)
+    .bind(NOT_READ)
+    .bind(REQUESTED)
+    .execute(&mut *connection)
+    .await?;
     Ok(match receipt_of(connection, key).await? {
         Some(receipt) => Commanded::Answered(receipt),
         None => Commanded::NotCommitted,
@@ -720,7 +733,18 @@ pub async fn read(
 
 pub enum Changing {
     Held(Control),
+    NoRow,
     NotHeld,
+}
+
+impl Changing {
+    pub fn fenced(self) -> Option<Option<Control>> {
+        match self {
+            Self::Held(control) => Some(Some(control)),
+            Self::NoRow => Some(None),
+            Self::NotHeld => None,
+        }
+    }
 }
 
 pub async fn changing(
@@ -729,7 +753,8 @@ pub async fn changing(
 ) -> Result<Changing, sqlx::Error> {
     Ok(match held(connection, Lock::Exclusive, wait).await? {
         Held::Row(control) => Changing::Held(control),
-        Held::NoRow | Held::NotGiven => Changing::NotHeld,
+        Held::NoRow => Changing::NoRow,
+        Held::NotGiven => Changing::NotHeld,
     })
 }
 

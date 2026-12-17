@@ -2182,3 +2182,61 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
     );
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_block() {
+    let bare = Bare::holding(LOPSIDED).await;
+    sqlx::raw_sql("DELETE FROM payout_control")
+        .execute(bare.database.pool())
+        .await
+        .unwrap();
+    let instance = bare.instance("no-row", timing(Duration::from_secs(5)));
+    let store = instance.store();
+
+    let found = store.start(Duration::from_secs(5)).await.unwrap();
+    let read = store.read(&found).await.unwrap();
+    let ended = store.finish(&found, &read).await.unwrap();
+    let scheduled = store
+        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .await
+        .unwrap()
+        .unwrap();
+    let failed = store.not_read(&scheduled, &unread()).await.unwrap();
+    let left = store.start(Duration::from_secs(5)).await.unwrap();
+    bare.overdue(left.run_id).await;
+    let swept = store.sweep(Duration::from_millis(200)).await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
+    );
+    assert_eq!(
+        failed,
+        Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)
+    );
+    assert_eq!(swept, 1);
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_asked_again_while_another_holds_the_control_is_answered_from_what_is_kept() {
+    let (lifting, block) = Lifting::with_a_mismatch_found().await;
+    assert_eq!(lifting.asked(block, "lift-1").await, LiftAsked::ToRead);
+    lifting
+        .sql("UPDATE payout_control_command SET answered_at = answered_at - interval '2 minutes'")
+        .await;
+    let mut holder = PgConnection::connect(&lifting.bare.postgres.url)
+        .await
+        .unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let (status, waiting) = lifting.lift(block, "lift-1").await;
+    holder.close().await.unwrap();
+
+    assert_eq!(status, StatusCode::CONFLICT, "{waiting}");
+    assert_eq!(waiting["error"], "PAYOUT_LIFT_NOT_ENDED");
+    assert_eq!(lifting.receipt("lift-1").await.0, "REQUESTED");
+}

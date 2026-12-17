@@ -11,7 +11,7 @@ use tracing::{error, warn};
 use crate::{
     adapter::{
         metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
-        payout_control::{self, Changing, Completed},
+        payout_control::{self, Completed},
     },
     application::{
         Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
@@ -945,7 +945,10 @@ async fn keep_within_the_deadline(
     findings: &[Finding],
     scoped: &Scoped,
 ) -> Result<Keeping, sqlx::Error> {
-    let Changing::Held(control) = payout_control::changing(transaction, claim.left()).await? else {
+    let Some(control) = payout_control::changing(transaction, claim.left())
+        .await?
+        .fenced()
+    else {
         return Ok(Keeping::ControlNotHeld);
     };
     sqlx::query(WITHIN_THE_DEADLINE)
@@ -986,7 +989,13 @@ async fn keep_within_the_deadline(
         seen: read.control,
         lift: claim.lift.as_ref(),
     };
-    payout_control::run_completed(transaction, control, completed).await?;
+    match control {
+        Some(control) => payout_control::run_completed(transaction, control, completed).await?,
+        None => error!(
+            run_id = claim.run_id,
+            "The row of the control of the payouts is missing, so the result of a run is kept without a block"
+        ),
+    }
     Ok(Keeping::Kept)
 }
 
@@ -1113,10 +1122,11 @@ impl ReconciliationBooks for PgReconciliations {
             return Ok(0);
         }
         let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let Changing::Held(_) =
+        let Some(control) =
             payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
                 .await
                 .map_err(failed)?
+                .fenced()
         else {
             error!("The control of the payouts was not held to mark the runs past their deadline");
             self.metrics.not_kept("sweep");
@@ -1131,10 +1141,17 @@ impl ReconciliationBooks for PgReconciliations {
             .iter()
             .filter_map(|(_, reason)| RunReason::named(reason))
             .collect();
+        if control.is_none() && !swept.is_empty() {
+            error!(
+                "The row of the control of the payouts is missing, so the runs past their deadline are marked without a block"
+            );
+        }
         for ((run_id, _), reason) in swept.iter().zip(&reasons) {
-            payout_control::run_not_read(&mut transaction, *run_id, *reason)
-                .await
-                .map_err(failed)?;
+            if control.is_some() {
+                payout_control::run_not_read(&mut transaction, *run_id, *reason)
+                    .await
+                    .map_err(failed)?;
+            }
         }
         transaction.commit().await.map_err(failed)?;
         for reason in reasons {
@@ -1253,10 +1270,11 @@ impl ReconciliationBooks for PgReconciliations {
             Unread::Busy(reason) | Unread::Failed(reason) => (RunOutcome::Failed, reason),
         };
         let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let Changing::Held(_) =
+        let Some(control) =
             payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
                 .await
                 .map_err(failed)?
+                .fenced()
         else {
             error!(
                 run_id = claim.run_id,
@@ -1273,7 +1291,7 @@ impl ReconciliationBooks for PgReconciliations {
             .await
             .map_err(failed)?
             .rows_affected();
-        if ended == 1 {
+        if ended == 1 && control.is_some() {
             payout_control::run_not_read(&mut transaction, claim.run_id, claim.reason)
                 .await
                 .map_err(failed)?;
