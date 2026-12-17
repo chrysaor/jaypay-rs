@@ -34,6 +34,10 @@ What each fault is answered with, and the test that shows it. The sections below
 | PostgreSQL fails over or loses its volume | Recovery from a backup | nothing | no |
 | A whole availability zone or the cluster is lost | Recovery in another place | nothing | no |
 
+## Models
+
+`make verify STEPS=models` checks the models of the settlement gate with TLC: the rules that [decision 0172](decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose pass over every state, and the rules it refused still give their counterexample. [`docs/models/settlement-gate/`](models/settlement-gate/README.md) says what each module models, what each case showed and which test of the code has to reproduce it. A counterexample found later is added to a model before the code is changed.
+
 ## What the test files share
 
 - The tests of a service are in `backend/services/<service>/tests` and run against PostgreSQL in a container started by Testcontainers. Those of event-flow-service start Kafka the same way.

@@ -34,6 +34,7 @@ Current. Each layer costs more to run and runs less often than the one before it
 | Kafka delivers a record again or one that cannot be read | Verified | `tests/kafka.rs` of the two readers |
 | A whole stack under traffic with faults of the bank | Partial | `make traffic` checks the money. A person starts it, and no workflow does |
 | Two transactions deadlock | Partial | It is counted and answered. Nothing checks the order of the locks |
+| The steps of a stop, a lift and a second attempt at the bank arrive in any order | Partial | The `models` step checks 23 cases of four models, see [testing](../testing.md#models). The models are apart from the code, and [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) add the tests of the code |
 | The stack runs slow, with restarts and a stepping clock | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | The sites work in a browser | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL fails over or loses its volume | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) plans the drill |

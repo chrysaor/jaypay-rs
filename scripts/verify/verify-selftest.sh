@@ -773,6 +773,19 @@ dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
 expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
+dir=$(copy_repo models)
+expect models pass "$dir"
+perl -pi -e 's/CASE Rule = "Id" -> i > high/CASE Rule = "Id" -> genAt[i] = epoch/' "$dir/docs/models/settlement-gate/ReviewGate.tla"
+expect models fail "$dir" "id_order: was to violate one of Covers and passed"
+
+dir=$(copy_repo models-chosen-rule)
+perl -pi -e 's/\(Rule = "Optimistic" \/\\ status = "closed"\)/(status = "closed")/' "$dir/docs/models/settlement-gate/Retry.tla"
+expect models fail "$dir" "fenced: was to pass and did not: Invariant OnePossibleEffect is violated"
+
+dir=$(copy_repo models-tools)
+perl -pi -e 's/^(TLA_TOOLS_SHA256=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
+expect models fail "$dir" "do not match their pinned SHA-256"
+
 settle
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
 echo "verify.sh catches every planted failure: $ran of $cases cases ran in share $share"
