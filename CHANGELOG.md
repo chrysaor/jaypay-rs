@@ -65,6 +65,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- An adjustment of the ledger whose debits add up past the largest amount is refused with `INVALID_ADJUSTMENT`, where a release build added them up to a small amount and recorded it without the approval its amount asks for. ([#714](https://github.com/chrysaor/jaypay-rs/issues/714))
 - A change sent from a console whose answer broke off after it began now says that its outcome is unknown, as one whose answer never came does, instead of offering to send it again. ([#583](https://github.com/chrysaor/jaypay-rs/issues/583))
 - Settlement no longer holds a payment as without a bank account when banking-service answers an error about the account, and a merchant whose account is not answered, or whose payouts another run is starting, no longer keeps the merchants after it from being paid in that run. `jaypay_settlement_runs_total` counts each run by how it ended, a failed `make smoke` keeps the logs of the Compose stack in `build/stack-logs/`, and its memory check of PostgreSQL leaves out the cache of the files it read ([#547](https://github.com/chrysaor/jaypay-rs/issues/547))
 - A repeated payment request no longer pays a payment in review whose close a staff member started and that did not finish. It answers 409 `PAYMENT_BEING_CLOSED`, and the Reviews list says the close did not finish ([#656](https://github.com/chrysaor/jaypay-rs/issues/656))
