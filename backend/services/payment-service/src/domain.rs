@@ -228,6 +228,27 @@ impl PayoutStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastPayout {
+    pub status: PayoutStatus,
+    pub bank_silent_since_close: bool,
+}
+
+impl LastPayout {
+    pub fn allows_a_new_attempt(self) -> bool {
+        self.status.allows_a_new_attempt() && !self.bank_silent_since_close
+    }
+}
+
+impl From<PayoutStatus> for LastPayout {
+    fn from(status: PayoutStatus) -> Self {
+        Self {
+            status,
+            bank_silent_since_close: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankRefusal {
     pub code: String,
@@ -388,6 +409,7 @@ pub enum UnpaidReason {
     PayoutProcessing,
     PayoutNeedsReview,
     PayoutNotSent,
+    PayoutClosedWithoutTheBank,
     PayoutRefused,
     PayoutNotSettled,
     PayoutClosedButPaid,
@@ -406,7 +428,7 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 21] = [
+    pub const ALL: [UnpaidReason; 22] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
@@ -424,6 +446,7 @@ impl UnpaidReason {
         UnpaidReason::PayoutProcessing,
         UnpaidReason::PayoutNeedsReview,
         UnpaidReason::PayoutNotSent,
+        UnpaidReason::PayoutClosedWithoutTheBank,
         UnpaidReason::PayoutRefused,
         UnpaidReason::PayoutClosedButPaid,
         UnpaidReason::PayoutNotSettled,
@@ -445,6 +468,7 @@ impl UnpaidReason {
             Self::PayoutProcessing => "PAYOUT_PROCESSING",
             Self::PayoutNeedsReview => "PAYOUT_NEEDS_REVIEW",
             Self::PayoutNotSent => "PAYOUT_NOT_SENT",
+            Self::PayoutClosedWithoutTheBank => "PAYOUT_CLOSED_WITHOUT_THE_BANK",
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
             Self::PayoutClosedButPaid => "PAYOUT_CLOSED_BUT_PAID",
@@ -464,7 +488,7 @@ impl UnpaidReason {
 
     pub fn of(
         merchant_switched_on: bool,
-        last_payout: Option<PayoutStatus>,
+        last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
         Self::of_merchant(
@@ -478,7 +502,7 @@ impl UnpaidReason {
     pub fn of_merchant(
         merchant_switched_on: bool,
         merchant: MerchantPayouts,
-        last_payout: Option<PayoutStatus>,
+        last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
         if !merchant_switched_on {
@@ -489,7 +513,10 @@ impl UnpaidReason {
             MerchantPayouts::NotReconciled => return Self::MerchantNotReconciled,
             MerchantPayouts::Flow => {}
         }
-        match (last_payout, hold) {
+        if last_payout.is_some_and(|last| last.bank_silent_since_close) {
+            return Self::PayoutClosedWithoutTheBank;
+        }
+        match (last_payout.map(|last| last.status), hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
             (Some(PayoutStatus::Processing), _) => Self::PayoutProcessing,
             (Some(PayoutStatus::NeedsReview), _) => Self::PayoutNeedsReview,
@@ -804,10 +831,21 @@ pub struct MerchantPayout {
     pub amount: i64,
     pub account: BankAccount,
     pub status: PayoutStatus,
+    pub bank_silent_since_close: bool,
     pub refusal_code: Option<String>,
     pub requested_at: OffsetDateTime,
     pub answered_at: Option<OffsetDateTime>,
     pub payments: Vec<CoveredPayment>,
+}
+
+impl MerchantPayout {
+    pub fn not_paid_reason(&self) -> Option<UnpaidReason> {
+        if self.bank_silent_since_close {
+            Some(UnpaidReason::PayoutClosedWithoutTheBank)
+        } else {
+            self.status.unpaid_reason()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2571,10 +2609,33 @@ mod tests {
             (true, None, None, "NOT_TRIED"),
         ] {
             assert_eq!(
-                UnpaidReason::of(switched_on, last_payout, hold).as_str(),
+                UnpaidReason::of(switched_on, last_payout.map(LastPayout::from), hold).as_str(),
                 reason
             );
         }
+    }
+
+    #[test]
+    fn a_payout_closed_as_not_paid_makes_way_for_a_new_attempt_only_once_the_bank_answered_for_it()
+    {
+        let silent = LastPayout {
+            status: PayoutStatus::ClosedAsNotPaid,
+            bank_silent_since_close: true,
+        };
+        assert!(!silent.allows_a_new_attempt());
+        assert!(LastPayout::from(PayoutStatus::ClosedAsNotPaid).allows_a_new_attempt());
+        assert!(LastPayout::from(PayoutStatus::NotSent).allows_a_new_attempt());
+        assert!(!LastPayout::from(PayoutStatus::NeedsReview).allows_a_new_attempt());
+        for hold in [None, Some(SettlementHold::LedgerRefused)] {
+            assert_eq!(
+                UnpaidReason::of(true, Some(silent), hold).as_str(),
+                "PAYOUT_CLOSED_WITHOUT_THE_BANK"
+            );
+        }
+        assert_eq!(
+            UnpaidReason::of(false, Some(silent), None).as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
     }
 
     #[test]
@@ -3631,7 +3692,7 @@ mod tests {
             UnpaidReason::of_merchant(
                 true,
                 MerchantPayouts::Stopped,
-                Some(PayoutStatus::Refused),
+                Some(PayoutStatus::Refused.into()),
                 None
             )
             .as_str(),
@@ -3641,7 +3702,7 @@ mod tests {
             UnpaidReason::of_merchant(
                 true,
                 MerchantPayouts::NotReconciled,
-                Some(PayoutStatus::Paid),
+                Some(PayoutStatus::Paid.into()),
                 None
             )
             .as_str(),

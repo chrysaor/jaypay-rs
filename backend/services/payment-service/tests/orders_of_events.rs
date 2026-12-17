@@ -2653,7 +2653,7 @@ impl Run<'_> {
         }
         let twice = paid_twice_by_hand(&landed, &attempts, &books);
         for (payment, landings) in &landed {
-            holds(PAID_OUT_AT_MOST_ONCE, landings.len() <= 2, || {
+            holds(PAID_OUT_AT_MOST_ONCE, landings.len() <= 1, || {
                 format!(
                     "payment {payment} landed at the bank {} times: {landings:?}",
                     landings.len()
@@ -3209,7 +3209,7 @@ fn a_payout_closed_without_the_bank_that_the_bank_pays_before_a_new_attempt_is_s
 }
 
 #[test]
-fn a_payout_closed_without_the_bank_that_the_bank_pays_after_a_new_attempt_landed_is_named_and_holds_its_merchant()
+fn a_payout_closed_without_the_bank_gets_no_new_attempt_from_the_runs_before_the_bank_pays_it_and_lands_once()
  {
     let (attempts, landings, actions) = runs_in_order(&closed_without_the_bank_then(&[
         Event::BankTransfers(Transferring::Confirms),
@@ -3219,8 +3219,8 @@ fn a_payout_closed_without_the_bank_that_the_bank_pays_after_a_new_attempt_lande
         Event::Settles { runs: 1 },
     ]));
 
-    assert_eq!(attempts, ["1 CLOSED_BUT_PAID", "2 PAID"]);
-    assert_eq!(landings, 2);
+    assert_eq!(attempts, ["1 CLOSED_BUT_PAID"]);
+    assert_eq!(landings, 1);
     assert_eq!(
         actions,
         [

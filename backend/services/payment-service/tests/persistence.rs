@@ -437,7 +437,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     assert_eq!(current, second);
     assert_eq!(
         store.last_attempt(id).await.unwrap(),
-        Some((second.clone(), PayoutStatus::Unconfirmed))
+        Some((second.clone(), PayoutStatus::Unconfirmed.into()))
     );
     let payouts: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT request_id, bank_account_number, payout_status FROM payout ORDER BY payout_id",

@@ -130,6 +130,8 @@ export const unpaidReasons: Words = {
   PAYOUT_PROCESSING: 'The bank still processes the payout',
   PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
   PAYOUT_NOT_SENT: 'The bank never received the payout, and the next run sends a new attempt',
+  PAYOUT_CLOSED_WITHOUT_THE_BANK:
+    'A person closed the payout as not paid without the bank, and no new attempt is sent until the bank answers',
   PAYOUT_REFUSED: 'The bank refused the payout',
   PAYOUT_CLOSED_BUT_PAID: 'The bank paid a payout a person had closed as not paid without the bank',
   PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
@@ -156,6 +158,7 @@ export const merchantUnpaidReasons: Words = {
   PAYOUT_PROCESSING: 'The bank is processing the payout',
   PAYOUT_NEEDS_REVIEW: 'Our team reviews the payout',
   PAYOUT_NOT_SENT: 'The payout was not sent and is sent again',
+  PAYOUT_CLOSED_WITHOUT_THE_BANK: 'Our team reviews the payout',
   PAYOUT_REFUSED: 'The bank refused the payout',
   PAYOUT_NOT_SETTLED: 'The money moved and is not settled yet',
   PAYOUT_CLOSED_BUT_PAID: 'The bank paid after the payout was closed',
