@@ -607,3 +607,12 @@ async fn event_of_a_run(
     .await?;
     Ok(())
 }
+
+pub async fn corrected(connection: &mut PgConnection) -> Result<i64, sqlx::Error> {
+    match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
+        Held::Row(_) => Ok(raised(connection).await?.revision),
+        Held::NoRow | Held::NotGiven => Err(sqlx::Error::Protocol(
+            "the control of the payouts was not held for a correction of the ledger".to_owned(),
+        )),
+    }
+}

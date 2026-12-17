@@ -22,3 +22,6 @@ ALTER TABLE payout_control
         (enforced_since IS NULL) = (evidence_max_age_seconds IS NULL)
         AND (evidence_max_age_seconds IS NULL OR evidence_max_age_seconds > 0)
     );
+
+ALTER TABLE ledger_adjustment
+    ADD COLUMN control_revision bigint;

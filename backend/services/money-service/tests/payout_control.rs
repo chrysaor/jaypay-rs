@@ -154,6 +154,7 @@ async fn rows(money: &Money, table: &'static str) -> i64 {
         "payout_control" => "SELECT count(*) FROM payout_control",
         "payout_block" => "SELECT count(*) FROM payout_block",
         "payout_block_event" => "SELECT count(*) FROM payout_block_event",
+        "ledger_adjustment" => "SELECT count(*) FROM ledger_adjustment",
         _ => "SELECT count(*) FROM payout_control_command",
     })
     .fetch_one(money.database.pool())
@@ -829,4 +830,82 @@ async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
         .await;
     assert_eq!(control["enforcedSince"], Value::Null, "{control}");
     assert_eq!(control["blocks"].as_array().unwrap().len(), 1, "{control}");
+}
+
+fn correction() -> Value {
+    json!({
+        "reasonCode": "SYSTEM_FAULT",
+        "reason": "The fee of a day was booked twice",
+        "reference": "ticket 729",
+        "incident": "INC-729",
+        "lines": [
+            {"accountType": "BANK", "accountOwner": "", "amount": 1},
+            {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -1}
+        ]
+    })
+}
+
+async fn adjusted(money: &Money) -> (StatusCode, Value) {
+    money
+        .send_once(
+            money
+                .client()
+                .post(format!("{}/ledger/adjustments", money.service))
+                .header("x-jaypay-staff", "kim")
+                .json(&correction()),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_of_the_ledger_raises_the_revision_and_makes_a_lift_read_before_it_stale() {
+    let money = enforcing().await;
+    let stopped = stop(&money, &generated(12), None).await;
+    let read = control(&money).await;
+    let seen = revision(&money).await;
+
+    let (status, adjustment) = adjusted(&money).await;
+    assert_eq!(status, StatusCode::CREATED, "{adjustment}");
+
+    assert_eq!(revision(&money).await, seen + 1);
+    let kept: Option<i64> = sqlx::query_scalar("SELECT control_revision FROM ledger_adjustment")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(seen + 1));
+    let (status, refused) = lift(&money, &generated(12), &stopped, &read).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "STALE_EVIDENCE", "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_recorded_under_a_stop() {
+    let money = enforcing().await;
+    stop(&money, &generated(12), None).await;
+    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
+    sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
+        .execute(&mut paying)
+        .await
+        .unwrap();
+    let adjusting = tokio::spawn({
+        let money_service = money.service.clone();
+        let client = money.client().clone();
+        async move {
+            client
+                .post(format!("{money_service}/ledger/adjustments"))
+                .header("x-jaypay-staff", "kim")
+                .json(&correction())
+                .send()
+                .await
+                .unwrap()
+        }
+    });
+    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    waits_for_the_control(&mut watching).await;
+    assert_eq!(rows(&money, "ledger_adjustment").await, 0);
+    sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
+
+    assert_eq!(adjusting.await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(rows(&money, "ledger_adjustment").await, 1);
 }

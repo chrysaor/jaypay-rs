@@ -2856,6 +2856,7 @@ async fn recount_balance_row(
         let by = staff_reason_of(&acting.reason);
         let written = async {
             let mut transaction = pool.begin().await?;
+            payout_control::corrected(&mut transaction).await?;
             let recounted =
                 balance_rows::recount(&mut transaction, &account, &currency, &by).await?;
             if recounted.is_some() {
@@ -2994,10 +2995,12 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     }
     let written = async {
         let mut transaction = staff.money.store().pool().begin().await?;
+        let control_revision = payout_control::corrected(&mut transaction).await?;
         if approvals::takes_held_money(&mut transaction, &adjustment).await? {
             return Ok(None);
         }
-        let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
+        let adjusted =
+            approvals::adjust(&mut transaction, &adjustment, &by, None, control_revision).await?;
         transaction.commit().await?;
         Ok::<_, sqlx::Error>(Some(adjusted))
     };
