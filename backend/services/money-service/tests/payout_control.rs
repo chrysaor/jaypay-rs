@@ -926,4 +926,11 @@ async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_change
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
     assert_eq!(revision(&money).await, seen);
+    let mut reading = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let alone: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_alone_action")
+        .fetch_one(&mut reading)
+        .await
+        .unwrap();
+    reading.close().await.unwrap();
+    assert_eq!(alone, 0);
 }

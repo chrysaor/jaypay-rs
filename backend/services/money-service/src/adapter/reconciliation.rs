@@ -29,7 +29,7 @@ const STATEMENT_ENDED: &str = "57014";
 const LONGEST_FAILURE: usize = 1000;
 const READ_GRACE: Duration = Duration::from_secs(1);
 const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(60 * 60);
-pub const RECONCILIATION_POOL: u32 = 2;
+pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
 const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
 
@@ -1285,18 +1285,23 @@ impl ReconciliationBooks for PgReconciliations {
             Unread::Busy(reason) | Unread::Failed(reason) => (RunOutcome::Failed, reason),
         };
         let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let Some(control) =
-            payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
-                .await
-                .map_err(failed)?
-                .fenced()
-        else {
-            error!(
-                run_id = claim.run_id,
-                "The control of the payouts was not held to end a run that was not read"
-            );
-            self.metrics.not_kept("not_read");
-            return Err(StoreFailed);
+        let control = if claim.reason == RunReason::Scheduled {
+            let Some(control) =
+                payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+                    .await
+                    .map_err(failed)?
+                    .fenced()
+            else {
+                error!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to end a run that was not read"
+                );
+                self.metrics.not_kept("not_read");
+                return Err(StoreFailed);
+            };
+            control
+        } else {
+            None
         };
         let ended = sqlx::query(ENDED_UNREAD)
             .bind(claim.run_id)

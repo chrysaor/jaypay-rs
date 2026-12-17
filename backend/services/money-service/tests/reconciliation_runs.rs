@@ -1513,7 +1513,7 @@ async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_ad
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_result_is_not_kept_while_the_control_of_the_payouts_is_held_by_another() {
+async fn a_result_that_waits_for_the_control_past_its_deadline_is_not_kept_and_opens_no_block() {
     let bare = Bare::holding(LOPSIDED).await;
     let instance = bare.instance("waiting", timing(Duration::from_secs(1)));
     let store = instance.store();
@@ -1528,8 +1528,11 @@ async fn a_result_is_not_kept_while_the_control_of_the_payouts_is_held_by_anothe
     let kept = store.finish(&claim, &read).await;
     holder.close().await.unwrap();
 
-    assert!(kept.is_err());
-    assert_eq!(bare.run(claim.run_id).await.0, "RUNNING");
+    assert_eq!(
+        kept,
+        Ok(Ended::Kept(RunOutcome::TimedOut, ControlResult::Incomplete))
+    );
+    assert_eq!(bare.run(claim.run_id).await.0, "TIMED_OUT");
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
     assert_eq!(bare.revision().await, 1);
 }
@@ -2260,4 +2263,26 @@ async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail()
 
     assert_eq!(behind, Ok(0));
     assert_eq!(after, Ok(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_was_asked_for_and_failed_ends_without_the_control() {
+    let bare = Bare::holding(LOPSIDED).await;
+    let instance = bare.instance("asked", timing(Duration::from_secs(5)));
+    let store = instance.store();
+    let claim = store.start(Duration::from_secs(5)).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+
+    let ended = store.not_read(&claim, &unread()).await;
+    holder.close().await.unwrap();
+
+    assert_eq!(
+        ended,
+        Ok(Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete))
+    );
+    assert_eq!(bare.open_blocks().await, [] as [String; 0]);
 }

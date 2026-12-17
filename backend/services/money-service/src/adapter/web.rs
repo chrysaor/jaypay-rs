@@ -2659,6 +2659,17 @@ fn correction_failed(failure: sqlx::Error) -> Refused {
     store_failed(failure)
 }
 
+fn adjustment_failed(failure: sqlx::Error, path: &str) -> Response {
+    if payout_control::not_held(&failure) {
+        return answered::<()>(
+            path,
+            Err(Refused::Unavailable(control_not_held_for_a_correction())),
+        );
+    }
+    jaypay_common::database::noted(&failure);
+    default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}
+
 fn control_not_held_for_a_correction() -> Rejection {
     Rejection::new(
         "PAYOUT_CONTROL_NOT_READ",
@@ -3105,6 +3116,15 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
         .answer(uri.path());
     };
     let by = staff_reason_of(&acting.reason);
+    let held = async {
+        let mut transaction = staff.money.store().pool().begin().await?;
+        let control_revision = payout_control::corrected(&mut transaction).await?;
+        Ok::<_, sqlx::Error>((transaction, control_revision))
+    };
+    let (mut transaction, control_revision) = match held.await {
+        Ok(held) => held,
+        Err(failure) => return adjustment_failed(failure, uri.path()),
+    };
     let subject = format!("money:adjustment:{}", Uuid::new_v4());
     let action = AloneAction {
         staff: &by.staff,
@@ -3127,8 +3147,6 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
         return waiting;
     }
     let written = async {
-        let mut transaction = staff.money.store().pool().begin().await?;
-        let control_revision = payout_control::corrected(&mut transaction).await?;
         if approvals::takes_held_money(&mut transaction, &adjustment).await? {
             return Ok(None);
         }
@@ -3146,14 +3164,7 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
                 "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             ))),
         ),
-        Err(failure) if payout_control::not_held(&failure) => answered::<()>(
-            uri.path(),
-            Err(Refused::Unavailable(control_not_held_for_a_correction())),
-        ),
-        Err(failure) => {
-            jaypay_common::database::noted(&failure);
-            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
-        }
+        Err(failure) => adjustment_failed(failure, uri.path()),
     }
 }
 
