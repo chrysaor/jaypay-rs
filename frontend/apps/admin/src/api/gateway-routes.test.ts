@@ -162,6 +162,17 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: '',
     }),
+  recordAdjustment: () =>
+    ledger.recordAdjustment({
+      incident: 'INC-1',
+      lines: [
+        { accountType: 'BANK', accountOwner: '', amount: 1 },
+        { accountType: 'ADJUSTMENTS', accountOwner: '', amount: -1 },
+      ],
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: 'INC-1',
+    }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
@@ -169,7 +180,6 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'GET /money/reviews/[^/]+',
-  'POST /ledger/adjustments',
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',

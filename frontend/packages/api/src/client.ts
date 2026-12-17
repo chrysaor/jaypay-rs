@@ -87,6 +87,15 @@ async function send(service: Service, path: string, init: RequestInit, token: st
   }
 }
 
+async function bodyOf(response: Response, init: RequestInit) {
+  try {
+    return await response.text()
+  } catch {
+    if (changes(init)) throw new OutcomeUnknown()
+    throw new Error('The answer of the server broke off.')
+  }
+}
+
 async function answered(service: Service, path: string, init: RequestInit): Promise<Response> {
   const sent = credentials
   let response = await send(service, path, init, sent?.token)
@@ -98,7 +107,7 @@ async function answered(service: Service, path: string, init: RequestInit): Prom
     }
   }
   if (!response.ok) {
-    const text = await response.text()
+    const text = await bodyOf(response, init)
     if (changes(init) && (response.status === 502 || response.status === 504) && readProblem(text) === null) {
       throw new OutcomeUnknown()
     }
@@ -108,7 +117,7 @@ async function answered(service: Service, path: string, init: RequestInit): Prom
 }
 
 export async function request(service: Service, path: string, init: RequestInit = { method: 'GET' }): Promise<string> {
-  return (await answered(service, path, init)).text()
+  return bodyOf(await answered(service, path, init), init)
 }
 
 export type Download = { fileName: string | null; blob: Blob }
