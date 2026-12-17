@@ -4258,6 +4258,12 @@ mod legacy_notices {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlSeen {
+    pub incarnation: uuid::Uuid,
+    pub revision: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,
     Blocked,

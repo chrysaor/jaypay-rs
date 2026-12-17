@@ -1,0 +1,4 @@
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_observed_the_whole_control;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_observed_only_when_completed;

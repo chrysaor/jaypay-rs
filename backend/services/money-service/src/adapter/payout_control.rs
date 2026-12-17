@@ -6,12 +6,15 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::domain::PayoutGate;
+use crate::domain::{ControlResult, ControlSeen, PayoutGate, RunReason};
 
 const LOCK_NOT_GIVEN: &str = "55P03";
 pub const WAIT_OF_A_PAYOUT: Duration = Duration::from_secs(2);
 pub const WAIT_OF_A_COMMAND: Duration = Duration::from_secs(5);
 pub const STAFF: &str = "STAFF";
+const LEDGER: &str = "LEDGER";
+const EVIDENCE_GAP: &str = "EVIDENCE_GAP";
+const CLOSED: &str = "CLOSED";
 const STOP: &str = "STOP";
 const LIFT: &str = "LIFT";
 pub const OPENED: &str = "OPENED";
@@ -46,6 +49,7 @@ async fn held(
     wait: Duration,
 ) -> Result<Held, sqlx::Error> {
     let asked = Instant::now();
+    let wait = wait.max(Duration::from_millis(1));
     wait_at_most(connection, wait).await?;
     let queued = sqlx::query(match lock {
         Lock::Shared => "SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))",
@@ -429,4 +433,151 @@ pub async fn read(
     .fetch_all(&mut *connection)
     .await?;
     Ok(Some((control, blocks)))
+}
+
+pub enum Changing {
+    Held(Control),
+    NotHeld,
+}
+
+pub async fn changing(
+    connection: &mut PgConnection,
+    wait: Duration,
+) -> Result<Changing, sqlx::Error> {
+    Ok(match held(connection, Lock::Exclusive, wait).await? {
+        Held::Row(control) => Changing::Held(control),
+        Held::NoRow | Held::NotGiven => Changing::NotHeld,
+    })
+}
+
+pub async fn seen(connection: &mut PgConnection) -> Result<Option<ControlSeen>, sqlx::Error> {
+    let control = sqlx::query_as::<_, Control>("SELECT incarnation, revision FROM payout_control")
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(control.map(|control| ControlSeen {
+        incarnation: control.incarnation,
+        revision: control.revision,
+    }))
+}
+
+pub async fn run_completed(
+    connection: &mut PgConnection,
+    control: Control,
+    run_id: i64,
+    result: ControlResult,
+    seen: Option<ControlSeen>,
+) -> Result<(), sqlx::Error> {
+    let found = result == ControlResult::Mismatch;
+    let gap = match seen {
+        Some(seen) if result != ControlResult::Incomplete => {
+            gap_seen_by(connection, control, seen).await?
+        }
+        _ => None,
+    };
+    if !found && gap.is_none() {
+        return Ok(());
+    }
+    let control = raised(connection).await?;
+    if found {
+        observed_by_a_run(connection, control, LEDGER, run_id).await?;
+    }
+    if let Some(block_id) = gap {
+        sqlx::query(
+            "UPDATE payout_block SET closed_incarnation = $2, closed_revision = $3, closed_at = clock_timestamp() \
+             WHERE block_id = $1",
+        )
+        .bind(block_id)
+        .bind(control.incarnation)
+        .bind(control.revision)
+        .execute(&mut *connection)
+        .await?;
+        event_of_a_run(connection, block_id, CLOSED, control, run_id).await?;
+    }
+    Ok(())
+}
+
+pub async fn run_not_read(
+    connection: &mut PgConnection,
+    run_id: i64,
+    reason: RunReason,
+) -> Result<(), sqlx::Error> {
+    if reason != RunReason::Scheduled {
+        return Ok(());
+    }
+    let control = raised(connection).await?;
+    observed_by_a_run(connection, control, EVIDENCE_GAP, run_id).await
+}
+
+async fn gap_seen_by(
+    connection: &mut PgConnection,
+    control: Control,
+    seen: ControlSeen,
+) -> Result<Option<i64>, sqlx::Error> {
+    if seen.incarnation != control.incarnation {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT block_id FROM payout_block \
+         WHERE closed_at IS NULL AND scope = 'GLOBAL' AND cause = 'EVIDENCE_GAP' \
+           AND last_observed_incarnation = $1 AND last_observed_revision <= $2",
+    )
+    .bind(seen.incarnation)
+    .bind(seen.revision)
+    .fetch_optional(&mut *connection)
+    .await
+}
+
+async fn observed_by_a_run(
+    connection: &mut PgConnection,
+    control: Control,
+    cause: &str,
+    run_id: i64,
+) -> Result<(), sqlx::Error> {
+    let open: Option<i64> = sqlx::query_scalar(
+        "UPDATE payout_block SET last_observed_incarnation = $2, last_observed_revision = $3 \
+         WHERE closed_at IS NULL AND scope = 'GLOBAL' AND cause = $1 RETURNING block_id",
+    )
+    .bind(cause)
+    .bind(control.incarnation)
+    .bind(control.revision)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let (block_id, kind) = match open {
+        Some(block_id) => (block_id, OBSERVED),
+        None => {
+            let block_id: i64 = sqlx::query_scalar(
+                "INSERT INTO payout_block (scope, cause, opened_incarnation, opened_at, opened_revision, \
+                   last_observed_incarnation, last_observed_revision) \
+                 VALUES ('GLOBAL', $1, $2, clock_timestamp(), $3, $2, $3) RETURNING block_id",
+            )
+            .bind(cause)
+            .bind(control.incarnation)
+            .bind(control.revision)
+            .fetch_one(&mut *connection)
+            .await?;
+            (block_id, OPENED)
+        }
+    };
+    event_of_a_run(connection, block_id, kind, control, run_id).await
+}
+
+async fn event_of_a_run(
+    connection: &mut PgConnection,
+    block_id: i64,
+    kind: &str,
+    control: Control,
+    run_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO payout_block_event (block_id, kind, incarnation, revision, run_id, occurred_at) \
+         VALUES ($1, $2, $3, $4, $5, clock_timestamp())",
+    )
+    .bind(block_id)
+    .bind(kind)
+    .bind(control.incarnation)
+    .bind(control.revision)
+    .bind(run_id)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
 }

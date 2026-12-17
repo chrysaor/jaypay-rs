@@ -15,8 +15,8 @@ use uuid::Uuid;
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf,
-    ClaimStatus, ComparedDay, ControlResult, DeadlineRunAgain, DebitMismatch, Entry, Finding,
-    KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
+    ClaimStatus, ComparedDay, ControlResult, ControlSeen, DeadlineRunAgain, DebitMismatch, Entry,
+    Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
     MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
     MessageSetAside, NotPosted, NotRefundable, OldTopUp, OpenedTopUp, PaidTwice, Payee,
     PaymentRefund, PayoutGate, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure,
@@ -3515,6 +3515,7 @@ pub struct Read {
     pub ledger: LedgerRead,
     pub read_at: OffsetDateTime,
     pub snapshot_xmin: i64,
+    pub control: Option<ControlSeen>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
