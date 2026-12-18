@@ -918,6 +918,11 @@ pub trait PayoutAuthority {
 
     fn every_payout_stopped_by_money(&self, stopped: bool);
 
+    fn blocks_read(
+        &self,
+        control: &MoneyControl,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn open_permits(&self) -> impl Future<Output = Result<Vec<OpenPermit>, StoreFailed>> + Send;
 
     fn pause(&self, pause: &Pause<'_>) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
@@ -2843,6 +2848,14 @@ where
                 .as_ref()
                 .is_none_or(MoneyControl::stops_every_merchant),
         );
+        if let Some(read) = &control
+            && self.store.blocks_read(read).await.is_err()
+        {
+            warn!(
+                revision = read.revision,
+                "The blocks of the merchants that money-service answered were not kept, so the reason of an unpaid payment shows the blocks of the read before until the next one"
+            );
+        }
         control
     }
 

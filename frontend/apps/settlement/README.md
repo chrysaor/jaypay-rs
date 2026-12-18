@@ -4,7 +4,7 @@ The settlement site, a React app that nginx serves as static files, for the staf
 
 ## What it does
 
-The site signs staff in to the realm `staff` as the public client `jaypay-settlement-site` with PKCE. A person needs one of the roles `settlement-viewer`, `settlement-operator` and `settlement-manager` and at least one of the groups `finance`, `merchant-operations` and `risk`. Without them the site says what is missing and calls nothing. The roles of the admin console open nothing here.
+The site signs staff in to the realm `staff` as the public client `jaypay-settlement-site` with PKCE. A person needs one of the roles `settlement-viewer`, `settlement-operator`, `settlement-manager` and `settlement-admin` and at least one of the groups `finance`, `merchant-operations` and `risk`. Without them the site says what is missing and calls nothing. The roles of the admin console open nothing here.
 
 `src/views.ts` is the registry of the views. Each view names its screen, the lowest role that opens it and the groups that see it, and the menu shows the views that the role and the groups of the person open. A view that the person may not open says so and calls nothing. payment-service holds the same registry in `src/adapter/settlement_site.rs` and checks each request of a route under `/settlement/` itself, see the gateway below. `src/views.test.ts` fails when a screen is not in the registry, when a view, its groups, the role of a route or the order of the roles differ from `settlementSite` of the gateway, when a call of a view matches no route of that view or more than one, when a route is not used, or when a role of the admin console opens a route.
 

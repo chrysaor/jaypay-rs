@@ -133,7 +133,12 @@ describe('the payout stop', () => {
 
     expect(await screen.findByText('Payouts run again.')).toBeInTheDocument()
     const sent = received.find((request) => `${request.method} ${request.url}` === liftRoute)
-    expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'The entry was fixed', reference: 'CASE-36' })
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'OTHER',
+      reason: 'The entry was fixed',
+      reference: 'CASE-36',
+      commandKey: expect.any(String) as string,
+    })
   })
 
   test('a settlement manager stops every payout with a reason code, a reason and a reference', async () => {
@@ -156,13 +161,31 @@ describe('the payout stop', () => {
     await user.type(screen.getByLabelText('Reference for stopping every payout'), 'BANK-1')
     await user.click(stopEvery)
 
-    expect(await screen.findByText('Every payout is stopped.')).toBeInTheDocument()
+    expect(await screen.findByText('No new payout starts for any merchant.')).toBeInTheDocument()
     const sent = received.find((request) => `${request.method} ${request.url}` === stopPayoutsRoute)
     expect(jsonBody(sent)).toEqual({
       reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
       reason: 'The bank reported fraud',
       reference: 'BANK-1',
+      commandKey: expect.any(String) as string,
     })
+  })
+
+  test('a stop without an answer is not offered again while this service holds the stops', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['risk']),
+      [stopRoute]: { body: running },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+      [stopPayoutsRoute]: { status: 503, body: { error: 'UNAVAILABLE', message: 'The service did not answer.' } },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for stopping every payout'), 'The bank reported fraud')
+    await user.click(screen.getByRole('button', { name: 'Stop every payout' }))
+
+    expect(await screen.findByText('The service did not answer.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
   })
 
   test('a settlement manager stops the payouts of one merchant and lifts that stop alone', async () => {
@@ -182,13 +205,23 @@ describe('the payout stop', () => {
     await user.click(stopOne)
     expect(await screen.findByText('The payouts of merchant 1009001 are stopped.')).toBeInTheDocument()
     const stoppedOne = received.find((request) => `${request.method} ${request.url}` === stopPayoutsRoute)
-    expect(jsonBody(stoppedOne)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Under review', merchantId: '1009001' })
+    expect(jsonBody(stoppedOne)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'Under review',
+      merchantId: '1009001',
+      commandKey: expect.any(String) as string,
+    })
 
     const merchants = await screen.findByRole('table', { name: 'Merchants whose payouts are stopped' })
     await user.type(within(merchants).getByLabelText('Reason for lifting the stop of merchant 1009001'), 'Cleared')
     await user.click(within(merchants).getByRole('button', { name: 'Lift the stop of merchant 1009001' }))
     const lifted = received.find((request) => `${request.method} ${request.url}` === liftRoute)
-    expect(jsonBody(lifted)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Cleared', merchantId: '1009001' })
+    expect(jsonBody(lifted)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'Cleared',
+      merchantId: '1009001',
+      commandKey: expect.any(String) as string,
+    })
   })
 
   test('pages the stopped merchants newest first', async () => {
@@ -216,5 +249,281 @@ describe('the payout stop', () => {
     renderApp('/payout-stop?trail=4')
     expect(await screen.findByText('No merchant on this page has its payouts stopped any more. Newer pages may still hold some.')).toBeInTheDocument()
     expect(screen.queryByText('No merchant has its payouts stopped.')).not.toBeInTheDocument()
+  })
+})
+
+const control = {
+  read: true,
+  incarnation: '0195a1c0-0000-7000-8000-000000000001',
+  revision: 12,
+  evidenceReadAt: '2026-12-18T01:00:00.000Z',
+  evidenceMaxAgeSeconds: 300,
+  blocks: [
+    {
+      blockId: 7,
+      scope: 'GLOBAL',
+      merchantId: null,
+      cause: 'STAFF',
+      openedAt: '2026-12-18T00:30:00.000Z',
+      staff: 'manager-kim',
+      reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+      reason: 'The bank reported fraud',
+      reference: 'BANK-1',
+    },
+    {
+      blockId: 8,
+      scope: 'GLOBAL',
+      merchantId: null,
+      cause: 'LEDGER',
+      openedAt: '2026-12-18T00:40:00.000Z',
+      staff: null,
+      reasonCode: null,
+      reason: null,
+      reference: null,
+    },
+    {
+      blockId: 9,
+      scope: 'GLOBAL',
+      merchantId: null,
+      cause: 'EVIDENCE_GAP',
+      openedAt: '2026-12-18T00:50:00.000Z',
+      staff: null,
+      reasonCode: null,
+      reason: null,
+      reference: null,
+    },
+  ],
+}
+
+const underMoney = {
+  ...running,
+  authority: 'MONEY',
+  blockId: 7,
+  stopped: true,
+  cause: 'STAFF',
+  newPayoutsStart: false,
+  control,
+}
+
+const commanded = {
+  authority: 'MONEY',
+  commandKey: 'kept',
+  outcome: 'LIFTED',
+  stopped: false,
+  blockId: 7,
+  scope: 'GLOBAL',
+  merchantId: null,
+  cause: 'STAFF',
+  incarnation: control.incarnation,
+  revision: 13,
+}
+
+describe('the payout stop after the handover to money-service', () => {
+  test('shows every open cause, lifts a block of a person with what was read, and offers no lift for a gap', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: underMoney },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+      [liftRoute]: { body: commanded },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    const blocks = await screen.findByRole('table', { name: 'Open blocks of every merchant' })
+    expect(screen.getByText('Do not start')).toBeInTheDocument()
+    expect(within(blocks).getByText('Stopped by a person')).toBeInTheDocument()
+    expect(within(blocks).getByText('The ledger does not reconcile')).toBeInTheDocument()
+    expect(within(blocks).getByText('The record of the ledger reads has a gap')).toBeInTheDocument()
+    expect(within(blocks).getByText(/No staff member lifts this block/)).toBeInTheDocument()
+    expect(within(blocks).getByRole('button', { name: 'Lift block 8 of every merchant by a reconciliation' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Stop every payout' })).not.toBeInTheDocument()
+
+    await user.type(within(blocks).getByLabelText('Reason for lifting block 7 of every merchant'), 'The fraud was cleared')
+    await user.click(within(blocks).getByRole('button', { name: 'Lift block 7 of every merchant' }))
+
+    expect(await screen.findByText(/Block 7 is lifted/)).toBeInTheDocument()
+    const sent = received.find((request) => `${request.method} ${request.url}` === liftRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The fraud was cleared',
+      commandKey: expect.any(String) as string,
+      blockId: 7,
+      incarnation: control.incarnation,
+      revision: 12,
+    })
+  })
+
+  test('a block of the ledger is lifted by a reconciliation, without the revision that was read', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['risk']),
+      [stopRoute]: { body: underMoney },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+      [liftRoute]: { body: { ...commanded, blockId: 8, cause: 'LEDGER' } },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    const blocks = await screen.findByRole('table', { name: 'Open blocks of every merchant' })
+    await user.type(
+      within(blocks).getByLabelText('Reason for lifting block 8 of every merchant by a reconciliation'),
+      'The entry was fixed',
+    )
+    await user.click(within(blocks).getByRole('button', { name: 'Lift block 8 of every merchant by a reconciliation' }))
+
+    expect(await screen.findByText(/The ledger balanced, so block 8 is lifted/)).toBeInTheDocument()
+    const sent = received.find((request) => `${request.method} ${request.url}` === liftRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The entry was fixed',
+      commandKey: expect.any(String) as string,
+      blockId: 8,
+    })
+  })
+
+  test('a command without an answer is sent again under the same key, and a refused one is not', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: { ...underMoney, stopped: false, cause: null, blockId: null, newPayoutsStart: true, control: { ...control, blocks: [] } } },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+      [stopPayoutsRoute]: {
+        status: 503,
+        body: { error: 'PAYOUT_CONTROL_NOT_READ', message: 'money-service did not answer about the payout control.' },
+      },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    expect(await screen.findByText('Start for every merchant without a block of its own')).toBeInTheDocument()
+    expect(screen.getByText('No block of every merchant is open.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Reason for stopping every payout'), 'The bank reported fraud')
+    await user.click(screen.getByRole('button', { name: 'Stop every payout' }))
+    await user.click(await screen.findByRole('button', { name: 'Send the same command again' }))
+
+    const sent = received.filter((request) => `${request.method} ${request.url}` === stopPayoutsRoute).map(jsonBody)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+  })
+
+  test('a lift that money-service refused says why, and is not offered again under its key', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: underMoney },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+      [liftRoute]: {
+        status: 409,
+        body: {
+          error: 'PAYOUT_CONTROL_REFUSED',
+          message: 'money-service refused this command, so nothing changed here.',
+          answeredStatus: 409,
+          answeredError: 'STALE_EVIDENCE',
+          answeredMessage: 'The control moved.',
+        },
+      },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    const blocks = await screen.findByRole('table', { name: 'Open blocks of every merchant' })
+    await user.type(within(blocks).getByLabelText('Reason for lifting block 7 of every merchant'), 'The fraud was cleared')
+    await user.click(within(blocks).getByRole('button', { name: 'Lift block 7 of every merchant' }))
+
+    expect(await screen.findByText(/changed after this page read it, so nothing was lifted/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
+  })
+
+  test('says what keeps new payouts from starting when no block does', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-viewer', ['finance']),
+      [stopRoute]: {
+        body: {
+          ...underMoney,
+          stopped: false,
+          cause: null,
+          blockId: null,
+          newPayoutsStart: false,
+          newPayoutsHeldBy: 'EVIDENCE_TOO_OLD',
+          control: { ...control, blocks: [] },
+        },
+      },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+    })
+    renderApp('/payout-stop')
+
+    expect(await screen.findByText(/the last completed read of the ledger is older than it may be/)).toBeInTheDocument()
+    expect(screen.getByText('No block of every merchant is open.')).toBeInTheDocument()
+    expect(screen.queryByText('Start for every merchant without a block of its own')).not.toBeInTheDocument()
+  })
+
+  test('a control that was not read shows no state as clear and offers no lift', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: {
+        body: {
+          ...running,
+          authority: 'MONEY',
+          stopped: true,
+          newPayoutsStart: false,
+          control: { read: false, incarnation: null, revision: null, evidenceReadAt: null, evidenceMaxAgeSeconds: null, blocks: [] },
+        },
+      },
+      [merchantStopsRoute]: {
+        status: 503,
+        body: { error: 'PAYOUT_CONTROL_NOT_READ', message: 'money-service did not answer about the payout control.' },
+      },
+    })
+    renderApp('/payout-stop')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The payout control of money-service could not be read')
+    expect(screen.getByText('Do not start')).toBeInTheDocument()
+    expect(screen.queryByText('Running')).not.toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'Open blocks of every merchant' })).not.toBeInTheDocument()
+  })
+
+  test('a block of one merchant is lifted by its id, and the list names its cause', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: { ...underMoney, stopped: false, cause: null, blockId: null, newPayoutsStart: true, control: { ...control, blocks: [] } } },
+      [merchantStopsRoute]: {
+        body: { stops: [{ ...merchantStop, authority: 'MONEY', stopId: null, blockId: 21 }], nextBefore: null },
+      },
+      [liftRoute]: { body: { ...commanded, blockId: 21, scope: 'MERCHANT', merchantId: '1009001' } },
+    })
+    renderApp('/payout-stop')
+    const user = userEvent.setup()
+
+    const merchants = await screen.findByRole('table', { name: 'Merchants whose payouts are stopped' })
+    expect(within(merchants).getByText('Stopped by a person')).toBeInTheDocument()
+    await user.type(within(merchants).getByLabelText('Reason for lifting block 21 of merchant 1009001'), 'Cleared')
+    await user.click(within(merchants).getByRole('button', { name: 'Lift block 21 of merchant 1009001' }))
+
+    await screen.findByText(/Block 21 is lifted/)
+    const sent = received.find((request) => `${request.method} ${request.url}` === liftRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'Cleared',
+      commandKey: expect.any(String) as string,
+      merchantId: '1009001',
+      blockId: 21,
+      incarnation: control.incarnation,
+      revision: 12,
+    })
+  })
+})
+
+describe('the payout stop during the handover', () => {
+  test('says that no new payout starts and offers neither a stop nor a lift', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: { ...stopped, authority: 'CUTOVER', newPayoutsStart: false } },
+      [merchantStopsRoute]: { body: { stops: [merchantStop], nextBefore: null } },
+    })
+    renderApp('/payout-stop')
+
+    expect(await screen.findByText(/is being handed over to money-service/)).toBeInTheDocument()
+    expect(await screen.findByRole('table', { name: 'Merchants whose payouts are stopped' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Lift the stop' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop every payout' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop the payouts of this merchant' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Lift the stop of merchant/ })).not.toBeInTheDocument()
   })
 })

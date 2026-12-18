@@ -735,6 +735,8 @@ struct ControlAnswer {
     enforced_since: Option<String>,
     evidence_max_age_seconds: Option<i32>,
     evidence_read_at: Option<String>,
+    #[serde(default)]
+    runs_past_their_deadline: i64,
     blocks: Vec<BlockAnswer>,
     activation: Option<ActivationAnswer>,
 }
@@ -944,6 +946,7 @@ impl PayoutControl for MoneyService {
                     activation,
                     evidence_max_age_seconds: answer.evidence_max_age_seconds,
                     evidence_read_at: answer.evidence_read_at,
+                    runs_past_their_deadline: answer.runs_past_their_deadline,
                     blocks: answer
                         .blocks
                         .into_iter()

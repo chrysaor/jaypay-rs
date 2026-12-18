@@ -172,6 +172,20 @@ macro_rules! merchant_stopped {
     };
 }
 
+macro_rules! merchant_stop_named {
+    ($merchant:literal) => {
+        concat!(
+            "(",
+            merchant_stopped!($merchant),
+            " OR ((SELECT state FROM payout_authority) = 'MONEY' \
+               AND EXISTS (SELECT 1 FROM payout_block_read block \
+                           WHERE block.merchant_number = ",
+            $merchant,
+            ")))"
+        )
+    };
+}
+
 macro_rules! owed_by_merchant {
     ($merchant:literal, $statuses:literal) => {
         concat!(
@@ -397,7 +411,7 @@ impl PgStore {
                   WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
-                merchant_stopped!("payment.franchise_id"),
+                merchant_stop_named!("payment.franchise_id"),
                 " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",
@@ -1822,7 +1836,7 @@ impl Payments for PgStore {
                   WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
-                merchant_stopped!("payment.franchise_id"),
+                merchant_stop_named!("payment.franchise_id"),
                 " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",

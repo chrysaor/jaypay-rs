@@ -17,6 +17,8 @@ JayPay는 실제 돈으로 운영하기에 안전하지 않습니다. 은행은 
 | 비교 작업이 실행할 때마다 테이블 전체를 읽는다 | 원장이 커질수록 느려지고, 한 번은 outbox를 멈췄습니다 | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
 | 흐름 단계는 최선을 다해 보낼 뿐이다 | Kafka가 내려가 있는 동안 Event flow 화면에 단계가 빠집니다. 돈은 여기에 기대지 않습니다 | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | 가맹점이 받을 돈보다 줄 돈이 많다 | 새 매출을 기다릴 뿐, 받아내거나 손실 처리할 조치가 없습니다 | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| 지급 권한 이관은 되돌릴 수 없다 | 이관 뒤의 결함은 앞으로 고치고, 그 전 릴리스는 다시 배포하지 않습니다 | [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |
+| 중지 전에 검사를 통과한 지급은 은행까지 간다 | 중지는 새 지급의 시작만 막고, 이미 나간 것은 되돌리지 않습니다 | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | payment-service가 세 가지 일을 맡고 있다 | 하나를 바꾸면 수천 줄짜리 파일들을 건드립니다 | [#483](https://github.com/chrysaor/jaypay-rs/issues/483), [#506](https://github.com/chrysaor/jaypay-rs/issues/506) |
 | 릴리스 workflow가 릴리스 브랜치에서만 돈다 | 고친 내용이 다음 릴리스 때 처음 실행됩니다 | 아직 이슈가 없습니다 |
 | 외부 이미지에 열린 발견이 있다 | 매일의 스캔이 실패합니다 | [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |

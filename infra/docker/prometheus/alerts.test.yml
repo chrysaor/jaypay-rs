@@ -91,9 +91,175 @@ tests:
               job: jaypay
               service: payment-service
             exp_annotations:
-              summary: Settlement on payment-service:9080 pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
+              summary: Settlement on payment-service:9080 starts no new payout for any merchant, because a stop of every merchant is open or the payout control of money-service was not read, and the Payout stop page of the settlement site names which
       - eval_time: 16m
         alertname: SettlementPayoutsStopped
+        exp_alerts: []
+
+  - name: a block of the ledger raises the alert until a reconciliation lifts it, and a gap only after five minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x3 2x5 0x5'
+      - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-1:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x3 2x5 0x5'
+      - series: 'jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '60+60x9'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: 2 blocks of the ledger keep new payout entries from being recorded, and each is lifted only by a reconciliation that balances, which a settlement manager asks for on the Payout stop page of the settlement site
+      - eval_time: 10m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PayoutEvidenceGapOpen
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PayoutEvidenceGapOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for 7m 0s, until the next reconciliation completes
+
+  - name: a ledger read that gets old raises the alert only while the control is enforced
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_evidence_age_seconds{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '30 90 180 30 200 200'
+      - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '1 1 1 1 0 0'
+      - series: 'jaypay_payout_runs_past_their_deadline{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0 0 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: The last completed reconciliation of the ledger read it 3m 0s ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
+      - eval_time: 4m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PayoutReconciliationPastItsDeadline
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: 1 scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends
+      - eval_time: 3m
+        alertname: PayoutReconciliationPastItsDeadline
+        exp_alerts: []
+
+  - name: a control row that money-service could not read raises the alert for the entries it refused
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_gate_answers_total{answer="not_read", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x5 3x20'
+      - series: 'jaypay_payout_gate_answers_total{answer="open", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0+10x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayoutControlNotRead
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayoutControlNotRead
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: money-service could not read the control row of the payouts for 3 new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
+      - eval_time: 20m
+        alertname: PayoutControlNotRead
+        exp_alerts: []
+
+  - name: a handover that stays paused raises the alert after 30 minutes, and an authority money does not enforce at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payout_authority{state="CUTOVER", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x5 1x40 0x20'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x46 1x20'
+      - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x50 1x16'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
+      - eval_time: 48m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts: []
+      - eval_time: 48m
+        alertname: PayoutAuthorityWithoutEnforcement
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: payment-service handed the stops of the payouts over to money-service, and money-service does not enforce its payout control, so payment-service starts no new payout until the two agree again
+      - eval_time: 55m
+        alertname: PayoutAuthorityWithoutEnforcement
+        exp_alerts: []
+
+  - name: instances of payment-service that keep reading different states of the payout authority raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '1x2 0x30'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x2 1x30'
+      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '1x12 0x20'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x12 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PayoutAuthorityReadDifferently
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PayoutAuthorityReadDifferently
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: The instances of payment-service have read 2 different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
+      - eval_time: 15m
+        alertname: PayoutAuthorityReadDifferently
         exp_alerts: []
 
   - name: a wallet changed past the ledger raises the alert until the ledger reconciles again

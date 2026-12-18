@@ -21,6 +21,7 @@ use payment_service::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::Row;
 use support::{Payment, Postgres, test_policy};
 
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
@@ -142,7 +143,7 @@ impl Handover {
     async fn paused(&self) -> Value {
         let (status, cutover) = self
             .admin(
-                "/payout-authority/pause",
+                "/settlement/payout-authority/pause",
                 json!({"environment": "test", "evidence": {"instances": 1}}),
             )
             .await;
@@ -152,7 +153,7 @@ impl Handover {
 
     async fn activation(&self, empty_ledger_accepted: bool) -> (StatusCode, Value) {
         self.admin(
-            "/payout-authority/activation",
+            "/settlement/payout-authority/activation",
             json!({
                 "evidenceMaxAgeSeconds": 300,
                 "emptyLedgerAccepted": empty_ledger_accepted,
@@ -167,9 +168,13 @@ impl Handover {
             .service
             .send_once(
                 reqwest::Client::new()
-                    .get(format!("{}/payout-authority", self.service.service))
+                    .get(format!(
+                        "{}/settlement/payout-authority",
+                        self.service.service
+                    ))
                     .header("x-jaypay-staff", ADMIN)
-                    .header("x-jaypay-staff-roles", "settlement-admin"),
+                    .header("x-jaypay-staff-roles", "settlement-admin")
+                    .header("x-jaypay-staff-groups", "finance"),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{authority}");
@@ -451,7 +456,9 @@ async fn an_imported_block_that_was_closed_in_money_before_the_end_is_open_again
 async fn a_held_handover_does_not_go_on_until_an_admin_releases_the_hold() {
     let handover = Handover::beside_money_holding(BALANCED).await;
     handover.paused().await;
-    let (status, held) = handover.admin("/payout-authority/hold", json!({})).await;
+    let (status, held) = handover
+        .admin("/settlement/payout-authority/hold", json!({}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{held}");
     assert_eq!(held["heldBy"], ADMIN);
 
@@ -467,7 +474,7 @@ async fn a_held_handover_does_not_go_on_until_an_admin_releases_the_hold() {
     );
 
     let (status, released) = handover
-        .admin("/payout-authority/hold/release", json!({}))
+        .admin("/settlement/payout-authority/hold/release", json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "{released}");
     assert_eq!(released["heldBy"], Value::Null);
@@ -623,7 +630,7 @@ async fn a_permit_the_bank_knows_nothing_of_is_retired_only_by_an_admin_who_name
     .fetch_one(handover.service.database.pool())
     .await
     .unwrap();
-    let path = format!("/payout-authority/permits/{permit}/retirement");
+    let path = format!("/settlement/payout-authority/permits/{permit}/retirement");
     let before = handover.admin(&path, json!({})).await;
     assert_eq!(before.0, StatusCode::CONFLICT, "{}", before.1);
     assert_eq!(before.1["error"], "PERMIT_NOT_OPEN");
@@ -758,6 +765,14 @@ async fn after_the_handover_the_stop_is_the_block_of_money_and_a_lift_names_the_
         handover.service.payouts_stopped_gauge().await,
         "jaypay_settlement_payouts_stopped 1"
     );
+    let metrics = handover.service.metrics().await;
+    for state in [
+        r#"jaypay_settlement_payout_authority{state="LEGACY"} 0"#,
+        r#"jaypay_settlement_payout_authority{state="CUTOVER"} 0"#,
+        r#"jaypay_settlement_payout_authority{state="MONEY"} 1"#,
+    ] {
+        assert!(metrics.contains(state), "{state} is not in {metrics}");
+    }
 
     let unnamed = handover
         .manager("/settlement/payout-stop/lift", by_the_manager(json!({})))
@@ -901,6 +916,20 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
         handover.service.jaypay.asked_ids(),
         [format!("settlement-{free}")]
     );
+    let (status, unpaid) = handover.service.get("/settlement/unpaid-payments").await;
+    assert_eq!(status, StatusCode::OK, "{unpaid}");
+    let waiting: Vec<(i64, &str)> = unpaid
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|payment| {
+            (
+                payment["paymentId"].as_i64().unwrap(),
+                payment["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(waiting, [(held, "MERCHANT_PAYOUTS_STOPPED")]);
 
     let (status, lifted) = handover
         .manager(
@@ -923,6 +952,34 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
             .asked_ids()
             .contains(&format!("settlement-{held}"))
     );
+    let (_, unpaid) = handover.service.get("/settlement/unpaid-payments").await;
+    assert_eq!(unpaid, json!([]));
+
+    let history: Vec<(i64, String, Option<String>)> = sqlx::query(closed_blocks_of_the_runbook())
+        .fetch_all(handover.money.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get("block_id"), row.get("kind"), row.get("staff")))
+        .collect();
+    let block = opened["blockId"].as_i64().unwrap();
+    let staff = history[0].2.clone();
+    assert!(staff.is_some(), "{history:?}");
+    assert_eq!(
+        history,
+        [
+            (block, "OPENED".to_owned(), staff.clone()),
+            (block, "OBSERVED".to_owned(), staff.clone()),
+            (block, "LIFTED".to_owned(), staff)
+        ]
+    );
+}
+
+fn closed_blocks_of_the_runbook() -> &'static str {
+    let runbook = include_str!("../../../../docs/runbooks/payout-stop.md");
+    let (_, after) = runbook.split_once("```sql\n").unwrap();
+    let (statement, _) = after.split_once(";\n```").unwrap();
+    statement
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -956,6 +1013,74 @@ async fn after_the_handover_a_control_that_is_not_the_one_activated_starts_nothi
     assert_eq!(merchants["error"], "PAYOUT_CONTROL_NOT_READ");
 }
 
+const INCARNATION_OF_MONEY_REPLACED: &str = "\
+UPDATE payout_control SET incarnation = gen_random_uuid(), revision = revision + 1, changed_at = now()";
+
+const INCARNATION_ADOPTED: &str = "\
+WITH adopted AS ( \
+    UPDATE payout_authority \
+    SET activation = jsonb_set(activation, '{incarnation}', to_jsonb($2::text)) \
+    WHERE state = 'MONEY' AND activation ->> 'incarnation' = $1 \
+    RETURNING cutover_id) \
+INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+SELECT cutover_id, 'INCARNATION_ADOPTED', $3, \
+       jsonb_build_object('from', $1::text, 'to', $2::text, 'reference', $4::text) \
+FROM adopted";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_control_of_money_restored_under_a_new_incarnation_decides_again_once_it_is_adopted_by_hand()
+ {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    let activated = handover.handed_over().await["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    sqlx::raw_sql(INCARNATION_OF_MONEY_REPLACED)
+        .execute(handover.money.pool())
+        .await
+        .unwrap();
+    assert_eq!(handover.run().await, SettlementRun::ControlUnread);
+    let restored: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
+        .fetch_one(handover.money.pool())
+        .await
+        .unwrap();
+
+    let adopt = |from: String, to: String| {
+        let pool = handover.service.database.pool().clone();
+        async move {
+            sqlx::query(INCARNATION_ADOPTED)
+                .bind(from)
+                .bind(to)
+                .bind("kim")
+                .bind("INCIDENT-729")
+                .execute(&pool)
+                .await
+                .unwrap()
+                .rows_affected()
+        }
+    };
+    assert_eq!(adopt(restored.clone(), restored.clone()).await, 0);
+    assert_eq!(handover.run().await, SettlementRun::ControlUnread);
+    assert_eq!(adopt(activated.clone(), restored.clone()).await, 1);
+    assert_eq!(adopt(activated, restored.clone()).await, 0);
+
+    let now = handover.stop_now().await;
+    assert_eq!(now["control"]["read"], true);
+    assert_eq!(now["control"]["incarnation"], restored);
+    assert_eq!(now["newPayoutsStart"], false);
+    assert_eq!(now["newPayoutsHeldBy"], "EVIDENCE_TOO_OLD");
+    handover.run().await;
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
+    assert_eq!(
+        handover.changes().await.last().map(String::as_str),
+        Some("INCARNATION_ADOPTED")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_the_handover_a_block_of_the_ledger_is_lifted_only_by_a_reconciliation_of_money() {
     let handover = Handover::beside_money_holding(LOPSIDED).await;
@@ -984,4 +1109,76 @@ async fn after_the_handover_a_block_of_the_ledger_is_lifted_only_by_a_reconcilia
     assert_eq!(handover.stop_now().await["stopped"], true);
     assert_eq!(handover.run().await, SettlementRun::PayoutsStopped);
     assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_the_read_names_what_keeps_new_payouts_from_starting_without_a_block() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    handover.handed_over().await;
+    let now = handover.stop_now().await;
+    assert_eq!(now["newPayoutsStart"], true, "{now}");
+    assert_eq!(now.get("newPayoutsHeldBy"), None, "{now}");
+    assert_eq!(now["control"]["runsPastTheirDeadline"], 0);
+
+    sqlx::query(
+        "INSERT INTO ledger_reconciliation_run \
+           (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
+         VALUES ('SCHEDULED', now(), 3, 'late', 'RUNNING', now() - interval '2 minutes', \
+           now() - interval '1 minute')",
+    )
+    .execute(handover.money.pool())
+    .await
+    .unwrap();
+    let late = handover.stop_now().await;
+    assert_eq!(late["stopped"], false, "{late}");
+    assert_eq!(late["newPayoutsStart"], false, "{late}");
+    assert_eq!(late["newPayoutsHeldBy"], "RUN_PAST_ITS_DEADLINE");
+    assert_eq!(late["control"]["runsPastTheirDeadline"], 1);
+
+    sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
+        .execute(handover.money.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE ledger_reconciliation_run SET started_at = started_at - interval '1 hour', \
+           deadline_at = deadline_at - interval '1 hour', read_at = read_at - interval '1 hour', \
+           ended_at = ended_at - interval '1 hour' \
+         WHERE outcome = 'COMPLETED'",
+    )
+    .execute(handover.money.pool())
+    .await
+    .unwrap();
+    let old = handover.stop_now().await;
+    assert_eq!(old["stopped"], false, "{old}");
+    assert_eq!(old["newPayoutsStart"], false, "{old}");
+    assert_eq!(old["newPayoutsHeldBy"], "EVIDENCE_TOO_OLD");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_a_copy_of_a_block_that_money_lifted_names_a_reason_and_holds_no_payout()
+{
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let merchant = handover.merchant();
+    handover.handed_over().await;
+    handover.run().await;
+    let paid = handover.service.paid(&merchant, 9700).await;
+    sqlx::query(
+        "INSERT INTO payout_block_read (block_id, merchant_number, cause, opened_at) \
+         VALUES (99, $1::bigint, 'STAFF', now())",
+    )
+    .bind(&merchant)
+    .execute(handover.service.database.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE payout_control_read SET revision = 9223372036854775807")
+        .execute(handover.service.database.pool())
+        .await
+        .unwrap();
+
+    handover.run().await;
+
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
 }

@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up seed smoke zap e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up seed smoke zap e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -53,6 +53,7 @@ help:
 	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
+	@echo "make payout-handover           hand the stops of the payouts of the running local stack over to money-service, which is never turned back"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make zap [ZAP_SITES=...]       OWASP ZAP baseline scan of the sites of the running stack, fails on a finding zap-baseline.json does not accept, reports in $(ZAP_REPORTS)"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/stack/traffic.json, then check the money"
@@ -205,6 +206,9 @@ shop-key: infra/docker/.env
 	python3 scripts/stack/shop_key.py issue
 	cd infra/docker && docker compose up -d --wait shop-server
 	python3 scripts/stack/shop_key.py retire
+
+payout-handover: infra/docker/.env
+	python3 scripts/stack/payout_handover.py
 
 smoke:
 	scripts/stack/smoke.sh

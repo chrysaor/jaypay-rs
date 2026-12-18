@@ -6,7 +6,7 @@ use std::{
 
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub mod export;
 pub mod report;
@@ -4002,7 +4002,48 @@ pub struct MoneyControl {
     pub activation: Option<Activation>,
     pub evidence_max_age_seconds: Option<i32>,
     pub evidence_read_at: Option<String>,
+    pub runs_past_their_deadline: i64,
     pub blocks: Vec<ControlBlock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewPayoutsHeldBy {
+    ControlNotRead,
+    Block,
+    RunPastItsDeadline,
+    EvidenceTooOld,
+}
+
+impl NewPayoutsHeldBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ControlNotRead => "CONTROL_NOT_READ",
+            Self::Block => "BLOCK",
+            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
+            Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
+
+    pub fn of(control: Option<&MoneyControl>, now: OffsetDateTime) -> Option<Self> {
+        let Some(control) = control else {
+            return Some(Self::ControlNotRead);
+        };
+        if control.stops_every_merchant() {
+            return Some(Self::Block);
+        }
+        if control.runs_past_their_deadline > 0 {
+            return Some(Self::RunPastItsDeadline);
+        }
+        let young = control
+            .evidence_read_at
+            .as_deref()
+            .and_then(|read_at| OffsetDateTime::parse(read_at, &Rfc3339).ok())
+            .zip(control.evidence_max_age_seconds)
+            .is_some_and(|(read_at, max_age)| {
+                now - read_at <= time::Duration::seconds(i64::from(max_age))
+            });
+        (!young).then_some(Self::EvidenceTooOld)
+    }
 }
 
 impl MoneyControl {

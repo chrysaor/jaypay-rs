@@ -31,16 +31,18 @@ pub enum SettlementRole {
     Viewer,
     Operator,
     Manager,
+    Admin,
 }
 
 impl SettlementRole {
-    pub const ALL: [Self; 3] = [Self::Viewer, Self::Operator, Self::Manager];
+    pub const ALL: [Self; 4] = [Self::Viewer, Self::Operator, Self::Manager, Self::Admin];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Viewer => "settlement-viewer",
             Self::Operator => "settlement-operator",
             Self::Manager => "settlement-manager",
+            Self::Admin => "settlement-admin",
         }
     }
 
@@ -122,9 +124,9 @@ const fn route(
     }
 }
 
-use SettlementRole::{Manager, Operator, Viewer};
+use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 48] = [
+pub const ROUTES: [SiteRoute; 54] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -338,6 +340,37 @@ pub const ROUTES: [SiteRoute; 48] = [
     ),
     route("GET", "/settlement/exports", "exports", Manager),
     route("GET", "/settlement/exports/export", "exports", Manager),
+    route("GET", "/settlement/payout-authority", "payout-stop", Admin),
+    route(
+        "POST",
+        "/settlement/payout-authority/pause",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/activation",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/hold",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/hold/release",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/permits/{permitId}/retirement",
+        "payout-stop",
+        Admin,
+    ),
 ];
 
 pub const VIEW_NOT_REGISTERED: Refusal = Refusal {
@@ -358,7 +391,10 @@ pub enum Reader {
 
 impl Reader {
     pub fn sees_member_ids(self) -> bool {
-        matches!(self, Self::Service | Self::Staff(SettlementRole::Manager))
+        match self {
+            Self::Service => true,
+            Self::Staff(role) => role >= SettlementRole::Manager,
+        }
     }
 }
 

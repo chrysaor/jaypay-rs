@@ -516,6 +516,9 @@ spec:
       name: settlement-merchant-reconciliation-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: settlement-payout-stop-admin
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: settlement-payout-stop-manager
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -2560,6 +2563,56 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: settlement-payout-stop-admin
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/pause
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/activation
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/hold
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/hold/release
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/permits/[0-9]+/retirement
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: settlement-payout-stop-manager
   labels:
     app.kubernetes.io/name: gateway
@@ -3692,6 +3745,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3741,6 +3795,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3789,6 +3844,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3837,6 +3893,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3886,11 +3943,59 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
                   - finance
                   - merchant-operations
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-payout-stop-admin
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-admin
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-admin-or-above-in-payout-stop
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - settlement-admin
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
                   - risk
 
 ---
@@ -3934,6 +4039,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3983,6 +4089,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4030,6 +4137,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4078,6 +4186,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4125,6 +4234,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4173,6 +4283,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4219,6 +4330,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4268,6 +4380,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4318,6 +4431,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4366,6 +4480,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4414,6 +4529,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4461,6 +4577,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4508,6 +4625,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:

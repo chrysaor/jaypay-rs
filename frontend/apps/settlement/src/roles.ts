@@ -1,4 +1,4 @@
-export const settlementRoles = ['settlement-viewer', 'settlement-operator', 'settlement-manager'] as const
+export const settlementRoles = ['settlement-viewer', 'settlement-operator', 'settlement-manager', 'settlement-admin'] as const
 export const groups = ['finance', 'merchant-operations', 'risk'] as const
 
 export type SettlementRole = (typeof settlementRoles)[number]
@@ -8,6 +8,7 @@ export const roleLabels: Record<SettlementRole, string> = {
   'settlement-viewer': 'Settlement viewer',
   'settlement-operator': 'Settlement operator',
   'settlement-manager': 'Settlement manager',
+  'settlement-admin': 'Settlement admin',
 }
 
 export const groupLabels: Record<Group, string> = {

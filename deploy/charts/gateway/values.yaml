@@ -245,9 +245,10 @@ settlementSite:
   audience: jaypay-settlement-site
   groupsClaim: groups
   roles:
-    settlement-viewer: [settlement-viewer, settlement-operator, settlement-manager]
-    settlement-operator: [settlement-operator, settlement-manager]
-    settlement-manager: [settlement-manager]
+    settlement-viewer: [settlement-viewer, settlement-operator, settlement-manager, settlement-admin]
+    settlement-operator: [settlement-operator, settlement-manager, settlement-admin]
+    settlement-manager: [settlement-manager, settlement-admin]
+    settlement-admin: [settlement-admin]
   identity:
     backend: keycloak
     paths: [/realms/staff/, /resources/]
@@ -283,6 +284,12 @@ settlementSite:
     - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: GET, path: /settlement/payout-authority }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/pause }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/activation }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold/release }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: "/settlement/payout-authority/permits/[0-9]+/retirement" }
     - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }

@@ -51,7 +51,7 @@ async fn pause_as(service: &Payment, staff: &str) -> (StatusCode, Value) {
         service,
         staff,
         "settlement-admin",
-        "/payout-authority/pause",
+        "/settlement/payout-authority/pause",
         &reasoned(json!({"environment": "test", "evidence": {"instances": 1}})),
     )
     .await
@@ -68,9 +68,10 @@ async fn authority(service: &Payment) -> Value {
         .send(
             service
                 .client()
-                .get(format!("{}/payout-authority", service.service))
+                .get(format!("{}/settlement/payout-authority", service.service))
                 .header("x-jaypay-staff", ADMIN)
-                .header("x-jaypay-staff-roles", "settlement-admin"),
+                .header("x-jaypay-staff-roles", "settlement-admin")
+                .header("x-jaypay-staff-groups", "finance"),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{authority}");
@@ -373,26 +374,37 @@ async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
     let body = reasoned(json!({"environment": "test", "evidence": {"instances": 1}}));
 
     for (staff, roles) in [(MANAGER, "settlement-manager"), (ADMIN, "admin")] {
-        let (status, refused) =
-            as_staff(&service, staff, roles, "/payout-authority/pause", &body).await;
+        let (status, refused) = as_staff(
+            &service,
+            staff,
+            roles,
+            "/settlement/payout-authority/pause",
+            &body,
+        )
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-        assert_eq!(error(&refused), "HANDOVER_NEEDS_AN_ADMIN");
+        assert_eq!(error(&refused), "VIEW_NOT_OPEN");
     }
     let (status, refused) = service
         .send(
             reqwest::Client::new()
-                .post(format!("{}/payout-authority/pause", service.service))
+                .post(format!(
+                    "{}/settlement/payout-authority/pause",
+                    service.service
+                ))
                 .header("x-jaypay-service", "smoke")
                 .header("x-jaypay-staff-roles", "settlement-admin")
+                .header("x-jaypay-staff-groups", "finance")
                 .json(&body),
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(error(&refused), "HANDOVER_NEEDS_AN_ADMIN");
     let (status, refused) = as_staff(
         &service,
         ADMIN,
         "settlement-admin",
-        "/payout-authority/pause",
+        "/settlement/payout-authority/pause",
         &reasoned(json!({"environment": "test"})),
     )
     .await;
@@ -429,11 +441,11 @@ async fn a_pause_under_a_name_money_would_refuse_is_refused_and_only_an_admin_re
         &service,
         ADMIN,
         "settlement-admin",
-        "/payout-authority/pause",
+        "/settlement/payout-authority/pause",
         &reasoned(json!({"environment": "prod.tokyo", "evidence": {"instances": 1}})),
     )
     .await;
-    let unnamed = service.get("/payout-authority").await;
+    let unnamed = service.get("/settlement/payout-authority").await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"], "INVALID_HANDOVER");

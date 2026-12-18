@@ -25,6 +25,7 @@ flowchart LR
 - **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
 - **스키마**: 변경은 앞으로만 가고, 이전 릴리스가 새 릴리스가 남긴 스키마에서 돌아야 합니다. 규칙은 모두 서비스 코드에 있고 트리거는 없습니다.
 - **누가 바꿨는가**: 사람이 한 변경은 그 변경의 트랜잭션 안에서 사람, 사유, 증거와 함께 저장됩니다.
+- **지급 중지**: 새 지급을 시작할지 어느 서비스가 정하는지는 payment-service의 한 행이 말하고, 그 상태는 payment-service에서 멈춤을 거쳐 money-service로 앞으로만 갑니다. 이관 뒤에는 money-service가 제어 행 하나와 원인마다 차단 하나를 갖고, 새 지급 전표는 모두 자기 트랜잭션에서 그 제어 행을 읽습니다. [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md)와 [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)를 보세요. 환경은 따로 결정해 이관하기 전까지 payment-service에 남습니다.
 - **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
 
 ## 평가
@@ -37,6 +38,8 @@ flowchart LR
 | inbox는 브로커가 레코드를 보관하는 기간보다 오래 메시지를 기억한다 | Verified | 브로커에 보관 기간이 없거나 그 기간이 더 짧지 않으면 gate가 실패합니다 |
 | 이벤트 스키마가 발행자가 쓰는 내용과 맞는다 | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, 그리고 `docs` 단계의 `scripts/verify/events.py` |
 | 매분 모든 인스턴스를 통틀어 한 번의 실행이 원장을 대사하고, 끝나지 않은 실행은 통과하지 않는다 | Verified | money-service의 `tests/reconciliation_runs.rs`, [0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 지급 중지와 새 지급 전표는 한 행으로 순서가 정해지고, 차단은 그 원인이 허용하는 방법으로만 풀린다 | Verified | money-service의 `tests/payout_control.rs`와 `tests/reconciliation_runs.rs`, [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) |
+| 중지는 그 사이에 새 지급이 시작되지 않은 채 money-service로 넘어가고, 두 번째 시도는 첫 시도가 남긴 것을 찾는다 | Verified | payment-service의 `tests/payout_authority.rs`와 `tests/payout_handover.rs`, money-service는 자기 데이터베이스에서 실행, [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). 아직 이관한 환경은 없습니다 |
 | 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
 | 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
