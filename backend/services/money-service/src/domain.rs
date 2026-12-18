@@ -4269,6 +4269,12 @@ pub struct LiftOf {
     pub block_id: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverOf {
+    pub cutover_id: uuid::Uuid,
+    pub source_digest: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,
