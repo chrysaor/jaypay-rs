@@ -79,6 +79,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/payout-control` |
+| money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/legacy-top-ups` |
@@ -112,6 +113,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payout-blocks` |
 | money-service | POST | `/ledger/payout-blocks/{blockId}/lift` |
 | money-service | POST | `/ledger/payout-blocks/{blockId}/lift-by-reconciliation` |
+| money-service | POST | `/ledger/payout-blocks/imported` |
+| money-service | POST | `/ledger/payout-control/activation` |
+| money-service | POST | `/ledger/payout-control/handover-reconciliations` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
@@ -1562,7 +1566,7 @@ Response body: `object`
 
 ### GET `/ledger/payout-control`
 
-`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. `enforcedSince` is null until the control is activated: before it, blocks are kept and no new entry of `POST /ledger/payouts` is refused for them. Once it is set, a new entry is refused while a block of every payout or of its merchant is open, while a scheduled reconciliation runs past its deadline, counted in `runsPastTheirDeadline`, and while `evidenceReadAt` is older than `evidenceMaxAgeSeconds`. `evidenceReadAt` is the read of the latest completed reconciliation that saw this incarnation with the algorithm of `algorithmVersion`, null while there is none. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
+`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. `enforcedSince` is null until the control is activated: before it, blocks are kept and no new entry of `POST /ledger/payouts` is refused for them. Once it is set, a new entry is refused while a block of every payout or of its merchant is open, while a scheduled reconciliation runs past its deadline, counted in `runsPastTheirDeadline`, and while `evidenceReadAt` is older than `evidenceMaxAgeSeconds`. `evidenceReadAt` is the read of the latest completed reconciliation that saw this incarnation with the algorithm of `algorithmVersion`, null while there is none. `source` is what an imported block keeps of the stop of payment-service it came from, see [`POST /ledger/payout-blocks/imported`](#post-ledgerpayout-blocksimported), and is left out of every other block. `activation` is the one record of the activation, null until [`POST /ledger/payout-control/activation`](#post-ledgerpayout-controlactivation) wrote it. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
 
 Response body: `object`
 
@@ -1587,6 +1591,36 @@ Response body: `object`
 | `blocks[].reasonCode` | string | no |
 | `blocks[].reason` | string | no |
 | `blocks[].reference` | string | no |
+| `blocks[].source` | object | no |
+| `activation` | object | no |
+| `activation.activationKey` | string | no |
+| `activation.cutoverId` | string | no |
+| `activation.sourceDigest` | string | no |
+| `activation.environment` | string | no |
+| `activation.incarnation` | string | no |
+| `activation.activationRevision` | integer | no |
+| `activation.runId` | integer | no |
+| `activation.evidenceMaxAgeSeconds` | integer | no |
+| `activation.activatedAt` | instant | no |
+
+### GET `/ledger/payout-control/commands/{commandKey}`
+
+`GET /ledger/payout-control/commands/{commandKey}` answers the receipt that money-service kept for one command of the payout control: a stop, a lift, a lift by a reconciliation or an import. Only payment-service calls it, with the refusals of the caller of [`GET /ledger/payout-control`](#get-ledgerpayout-control). payment-service reads it when the answer to a command was lost, before it sends anything else. A key that is not 1 to 64 letters, digits, `-` or `_` answers 400 `INVALID_COMMAND_KEY`, and a key under which nothing was kept 404 `PAYOUT_COMMAND_NOT_FOUND`: a command that answered 503 `PAYOUT_COMMAND_NOT_COMMITTED` kept nothing.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `commandKey` | string | yes |
+| `operation` | STOP, LIFT, LEDGER_LIFT, IMPORT | yes |
+| `blockId` | integer | no |
+| `outcome` | string | yes |
+| `scope` | GLOBAL, MERCHANT | no |
+| `merchantId` | string | no |
+| `cause` | STAFF, LEDGER, EVIDENCE_GAP | no |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
 
 ### GET `/ledger/open-items`
 
@@ -2620,6 +2654,98 @@ Response body: `object`
 | `incarnation` | string | yes |
 | `revision` | integer | yes |
 | `runId` | integer | yes |
+
+
+### POST `/ledger/payout-blocks/imported`
+
+`POST /ledger/payout-blocks/imported` takes over one open stop of payment-service as a block of the payouts, for the handover of the stops to money-service. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the staff member who hands over in `staff`, `reasonCode`, `reason` and `reference`. `commandKey` is `payment-stop-<stopId>`, the id of the stop in payment-service, so one stop is imported once, and another key answers 400 `INVALID_COMMAND_KEY`. `cause` is `STAFF` for a stop of staff and `LEDGER` for a stop that payment-service made when the ledger did not reconcile. `merchantId` names the merchant of a stop of one merchant, and a `LEDGER` stop names none. `source` is an object with what the stop held in payment-service, such as its id, its time, its staff member, its reason code and its reference: it is kept with the command, is part of what the key stands for and is answered with the block by [`GET /ledger/payout-control`](#get-ledgerpayout-control). A cause that is not one of the two, a `LEDGER` stop with a merchant, or a `source` that is not an object answers 400 `INVALID_HANDOVER`. When a block of the same scope and cause is open already, no second block opens: the command is kept with `outcome` `OBSERVED` and the `blockId` of the open one. An imported block is lifted as every block of its cause is: one of `LEDGER` only by [`POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation`](#post-ledgerpayout-blocksblockidlift-by-reconciliation). The same command sent again answers what was kept, also after the activation, and the same key with another content answers 409 `COMMAND_KEY_REUSED`. A new import after the control is enforced answers 409 `PAYOUT_CONTROL_ALREADY_ENFORCED` and keeps nothing.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cause` | `string` |
+| `commandKey` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `source` | `object` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF, LEDGER | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
+
+### POST `/ledger/payout-control/handover-reconciliations`
+
+`POST /ledger/payout-control/handover-reconciliations` reads the ledger for one handover and answers when the read ended. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks). `cutoverId` is the UUID of the handover and `sourceDigest` the digest, 1 to 128 hexadecimal digits, of the list of stops that payment-service froze, and anything else answers 400 `INVALID_HANDOVER`. Each call starts a run of its own, `ON_DEMAND`, that joins no read asked for before and keeps `cutover_id` and `source_digest` from its start, so a run that started before the list was frozen is never one of the handover. It closes an evidence gap and opens or observes the block `LEDGER` as every completed run does, and lifts no block. `outcome` is `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and `result` is `PASS`, `MISMATCH`, `NOT_APPLICABLE` for an empty ledger or `INCOMPLETE`. A run that did not complete is not asked again under the same `runId`: ask for a new one. One instance reads for one lift or handover at a time, and a second call answers 429 `PAYOUT_LIFT_IN_PROGRESS` with `Retry-After`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cutoverId` | `string` |
+| `sourceDigest` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `runId` | integer | yes |
+| `outcome` | COMPLETED, FAILED, TIMED_OUT, ABANDONED | yes |
+| `result` | PASS, MISMATCH, INCOMPLETE, NOT_APPLICABLE | yes |
+
+### POST `/ledger/payout-control/activation`
+
+`POST /ledger/payout-control/activation` enforces the payout control: it sets `enforcedSince` and `evidenceMaxAgeSeconds`, raises the revision and keeps one record of the activation, in one transaction under the exclusive lock of the control row. Nothing turns it off again. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, the `cutoverId` and `sourceDigest` of the handover, the `environment`, 1 to 64 letters, digits, `-` or `_`, the `runId` of a reconciliation of the handover, `evidenceMaxAgeSeconds` from 60 to 86400, else 400 `INVALID_EVIDENCE_MAX_AGE`, `covered`, the list of the imported stops, and `preflight`, an object with what the operator checked before, kept as it was sent. A field that is missing or malformed answers 400 `INVALID_HANDOVER`.
+
+The run is the proof, and money-service reads it from its own rows: it was asked for by this handover, with the same `cutoverId` and `sourceDigest`, it completed, it saw this incarnation with the algorithm the control accepts, the revision it read is the revision the control had when the result was kept, the revision it left is the revision the control has now, and its read is not older than `evidenceMaxAgeSeconds` by the clock of the database. A run with the result `MISMATCH` enforces the control only while the block `LEDGER` of every payout that it opened or observed is open, so the payouts stay stopped. A run of an empty ledger, `NOT_APPLICABLE`, enforces it only with `emptyLedgerAccepted` true. Every other run answers 409 `ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION`, with the reason in the message, and changes nothing: ask for a new reconciliation of the handover and send its `runId`.
+
+Each item of `covered` names an imported stop by its `commandKey` with the `blockId`, `scope`, `merchantId` and `cause` its receipt answered. An item whose block is not open, or is not of that scope and cause, and an import that the list does not name answer 409 `HANDOVER_NOT_COVERED` with the key in the message.
+
+The control is enforced once. A call for the same `cutoverId`, `sourceDigest` and `environment` after that answers the record that was kept, whatever its key and its run, so a caller that lost the answer reads it again. A call of another handover, and any call when the control was enforced without a record, answers 409 `PAYOUT_CONTROL_ALREADY_ENFORCED`. 503 `PAYOUT_COMMAND_NOT_COMMITTED` says that the control row was not given in 5 seconds and nothing changed.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `covered` | `array` |
+| `cutoverId` | `string` |
+| `emptyLedgerAccepted` | `boolean` |
+| `environment` | `string` |
+| `evidenceMaxAgeSeconds` | `int32` |
+| `preflight` | `object` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `runId` | `int64` |
+| `sourceDigest` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `activationKey` | string | yes |
+| `cutoverId` | string | yes |
+| `sourceDigest` | string | yes |
+| `environment` | string | yes |
+| `incarnation` | string | yes |
+| `activationRevision` | integer | yes |
+| `runId` | integer | yes |
+| `evidenceMaxAgeSeconds` | integer | yes |
+| `activatedAt` | instant | yes |
 
 ### POST `/ledger/payouts`
 

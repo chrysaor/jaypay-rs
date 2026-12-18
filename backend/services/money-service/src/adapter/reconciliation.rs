@@ -51,8 +51,9 @@ ON CONFLICT (slot) WHERE reason = 'SCHEDULED' DO NOTHING \
 RETURNING run_id";
 
 const STARTED: &str = "\
-INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outcome, started_at, deadline_at) \
-VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3)) \
+INSERT INTO ledger_reconciliation_run \
+  (reason, algorithm_version, instance, outcome, started_at, deadline_at, cutover_id, source_digest) \
+VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3), $4, $5) \
 RETURNING run_id";
 
 const COMPLETED: &str = "\
@@ -1243,12 +1244,18 @@ impl ReconciliationBooks for PgReconciliations {
         }))
     }
 
-    async fn start(&self, budget: Duration) -> Result<Claim, StoreFailed> {
+    async fn start(
+        &self,
+        budget: Duration,
+        handover: Option<&crate::domain::HandoverOf>,
+    ) -> Result<Claim, StoreFailed> {
         let started = Instant::now();
         let run_id: i64 = sqlx::query_scalar(STARTED)
             .bind(RECONCILIATION_ALGORITHM)
             .bind(&self.instance)
             .bind(seconds(budget))
+            .bind(handover.map(|handover| handover.cutover_id))
+            .bind(handover.map(|handover| &handover.source_digest))
             .fetch_one(&self.writes)
             .await
             .map_err(failed)?;

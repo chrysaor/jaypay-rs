@@ -41,7 +41,8 @@ use crate::{
         holds,
         membership::MembershipService,
         payout_control::{
-            self, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop,
+            self, Activate, Activated, Activation, Commanded, Control, Covered, Import,
+            ImportedCause, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop, WholeControl,
         },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
@@ -2099,6 +2100,11 @@ pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
 const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
 const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
+const PAYOUT_IMPORT_ROUTE: &str = "POST /ledger/payout-blocks/imported";
+const PAYOUT_COMMAND_ROUTE: &str = "GET /ledger/payout-control/commands/{commandKey}";
+const PAYOUT_ACTIVATION_ROUTE: &str = "POST /ledger/payout-control/activation";
+const PAYOUT_HANDOVER_RECONCILIATION_ROUTE: &str =
+    "POST /ledger/payout-control/handover-reconciliations";
 const PAYOUT_LEDGER_LIFT_ROUTE: &str =
     "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation";
 
@@ -2122,6 +2128,15 @@ pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
             "/ledger/payout-blocks/{blockId}/lift",
             post(lift_payout_block),
         )
+        .route("/ledger/payout-blocks/imported", post(import_payout_block))
+        .route(
+            "/ledger/payout-control/commands/{commandKey}",
+            get(payout_command_read),
+        )
+        .route(
+            "/ledger/payout-control/activation",
+            post(activate_payout_control),
+        )
         .with_state(pool)
 }
 
@@ -2130,6 +2145,10 @@ pub fn payout_ledger_lift_routes(reconciliations: Arc<Reconciliations>) -> Route
         .route(
             "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
             post(lift_ledger_block),
+        )
+        .route(
+            "/ledger/payout-control/handover-reconciliations",
+            post(reconcile_for_a_handover),
         )
         .with_state(reconciliations)
 }
@@ -2227,6 +2246,7 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
             )));
         }
         Commanded::NoControl => return Err(Refused::Unavailable(payout_control_not_read())),
+        Commanded::Enforced => return Err(Refused::Conflict(already_enforced())),
     };
     let Receipt {
         block_id,
@@ -2413,6 +2433,351 @@ async fn lift_ledger_block(
     answered(uri.path(), answer.await)
 }
 
+fn already_enforced() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_ALREADY_ENFORCED",
+        "The payout control is enforced already, so nothing is imported and no other handover activates it. Nothing changed.",
+    )
+}
+
+fn handover_field(name: &str) -> Rejection {
+    Rejection::new(
+        "INVALID_HANDOVER",
+        format!("Send a well-formed {name} of the handover."),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportSent {
+    cause: Option<String>,
+    source: Option<serde_json::Value>,
+}
+
+fn key_of_a_legacy_stop(key: &str) -> bool {
+    key.strip_prefix("payment-stop-").is_some_and(|stop| {
+        !stop.is_empty() && !stop.starts_with('0') && stop.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+async fn import_payout_block(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_IMPORT_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        if !key_of_a_legacy_stop(&key) {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send the commandKey of an imported stop as payment-stop-<stopId>.",
+            )));
+        }
+        let ImportSent { cause, source } =
+            serde_json::from_slice(&body).map_err(|_| handover_field("body"))?;
+        let cause = cause
+            .as_deref()
+            .and_then(ImportedCause::named)
+            .ok_or_else(|| handover_field("cause, STAFF or LEDGER,"))?;
+        let source = source
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| handover_field("source"))?;
+        let merchant_id = match sent.merchant_id.read()? {
+            Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
+            None => None,
+        };
+        if cause == ImportedCause::Ledger && merchant_id.is_some() {
+            return Err(Refused::Rejected(handover_field(
+                "cause: a stop of the ledger covers every merchant, so it names none,",
+            )));
+        }
+        let imported = async {
+            let mut transaction = pool.begin().await?;
+            let imported = payout_control::import(
+                &mut transaction,
+                &Import {
+                    key: &key,
+                    cause,
+                    merchant_id: merchant_id.as_deref(),
+                    by: &by,
+                    source: &source,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(imported)
+        };
+        payout_command_answer(imported.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutReceiptDetail {
+    command_key: String,
+    operation: String,
+    block_id: Option<i64>,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+    run_id: Option<i64>,
+}
+
+async fn payout_command_read(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_COMMAND_ROUTE)?;
+        if !well_formed_request_id(&key) {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send a commandKey of 1 to 64 letters, digits, '-' or '_'.",
+            )));
+        }
+        let read = async {
+            let mut connection = pool.acquire().await?;
+            payout_control::receipt(&mut connection, &key).await
+        };
+        let receipt = read.await.map_err(store_failed)?.ok_or_else(|| {
+            Refused::NotFound(Rejection::new(
+                "PAYOUT_COMMAND_NOT_FOUND",
+                "No command of the payout control was kept under this commandKey.",
+            ))
+        })?;
+        Ok(PayoutReceiptDetail {
+            command_key: key,
+            operation: receipt.operation,
+            block_id: receipt.block_id,
+            outcome: receipt.outcome,
+            scope: receipt.scope,
+            merchant_id: receipt.merchant_id,
+            cause: receipt.cause,
+            incarnation: receipt.incarnation.to_string(),
+            revision: receipt.revision,
+            run_id: receipt.run_id,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+const SHORTEST_EVIDENCE_AGE: i32 = 60;
+const LONGEST_EVIDENCE_AGE: i32 = 86_400;
+const LONGEST_HANDOVER_TEXT: usize = 128;
+const MOST_COVERED: usize = 10_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoverSent {
+    cutover_id: Option<String>,
+    source_digest: Option<String>,
+}
+
+fn handover_of(sent: HandoverSent) -> Result<crate::domain::HandoverOf, Rejection> {
+    let cutover_id = sent
+        .cutover_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| handover_field("cutoverId"))?;
+    let source_digest = sent
+        .source_digest
+        .filter(|digest| {
+            (1..=LONGEST_HANDOVER_TEXT).contains(&digest.len())
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| handover_field("sourceDigest"))?;
+    Ok(crate::domain::HandoverOf {
+        cutover_id,
+        source_digest,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoverRunDetail {
+    run_id: i64,
+    outcome: &'static str,
+    result: &'static str,
+}
+
+async fn reconcile_for_a_handover(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_HANDOVER_RECONCILIATION_ROUTE)?;
+        let handover =
+            handover_of(serde_json::from_slice(&body).map_err(|_| handover_field("body"))?)?;
+        let Some(seat) = reconciliations.lift_seat() else {
+            return Err(Refused::Overloaded(
+                Rejection::new(
+                    "PAYOUT_LIFT_IN_PROGRESS",
+                    "A lift of a block of the ledger reads the ledger on this instance, so the ledger was not read for the handover. Send it again after the seconds of Retry-After.",
+                ),
+                reconciliations.timing().on_demand_budget,
+            ));
+        };
+        let read = tokio::spawn(async move {
+            let read = reconciliations.read_for_a_handover(&handover).await;
+            drop(seat);
+            read
+        });
+        let (run_id, ended) = read
+            .await
+            .map_err(|_| Refused::Failed)?
+            .map_err(|_| Refused::Failed)?;
+        Ok(match ended {
+            crate::application::Ended::Kept(outcome, result) => HandoverRunDetail {
+                run_id,
+                outcome: outcome.name(),
+                result: result.name(),
+            },
+            crate::application::Ended::Fenced => HandoverRunDetail {
+                run_id,
+                outcome: crate::domain::RunOutcome::Abandoned.name(),
+                result: crate::domain::ControlResult::Incomplete.name(),
+            },
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoveredSent {
+    command_key: String,
+    block_id: i64,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationSent {
+    #[serde(flatten)]
+    handover: HandoverSent,
+    environment: Option<String>,
+    run_id: Option<i64>,
+    evidence_max_age_seconds: Option<i32>,
+    #[serde(default)]
+    empty_ledger_accepted: bool,
+    covered: Option<Vec<CoveredSent>>,
+    preflight: Option<serde_json::Value>,
+}
+
+async fn activate_payout_control(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_ACTIVATION_ROUTE)?;
+        let PayoutCommand { key, by, .. } = payout_command(&headers, &body)?;
+        let ActivationSent {
+            handover,
+            environment,
+            run_id,
+            evidence_max_age_seconds,
+            empty_ledger_accepted,
+            covered,
+            preflight,
+        } = serde_json::from_slice(&body).map_err(|_| handover_field("body"))?;
+        let handover = handover_of(handover)?;
+        let environment = environment
+            .filter(|environment| {
+                (1..=64).contains(&environment.len())
+                    && environment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            })
+            .ok_or_else(|| handover_field("environment"))?;
+        let run_id = run_id
+            .filter(|run| *run > 0)
+            .ok_or_else(|| handover_field("runId"))?;
+        let evidence_max_age_seconds = evidence_max_age_seconds
+            .filter(|age| (SHORTEST_EVIDENCE_AGE..=LONGEST_EVIDENCE_AGE).contains(age))
+            .ok_or_else(|| {
+                Rejection::new(
+                    "INVALID_EVIDENCE_MAX_AGE",
+                    format!(
+                        "Send evidenceMaxAgeSeconds from {SHORTEST_EVIDENCE_AGE} to {LONGEST_EVIDENCE_AGE}."
+                    ),
+                )
+            })?;
+        let covered: Vec<Covered> = covered
+            .filter(|covered| covered.len() <= MOST_COVERED)
+            .ok_or_else(|| handover_field("covered"))?
+            .into_iter()
+            .map(|item| Covered {
+                key: item.command_key,
+                block_id: item.block_id,
+                scope: item.scope,
+                merchant_id: item.merchant_id,
+                cause: item.cause,
+            })
+            .collect();
+        let preflight = preflight
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| handover_field("preflight"))?;
+        let activated = async {
+            let mut transaction = pool.begin().await?;
+            let activated = payout_control::activate(
+                &mut transaction,
+                &Activate {
+                    key: &key,
+                    cutover_id: handover.cutover_id,
+                    source_digest: &handover.source_digest,
+                    environment: &environment,
+                    run_id,
+                    evidence_max_age_seconds,
+                    empty_ledger_accepted,
+                    by: &by,
+                    covered: &covered,
+                    preflight: &preflight,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(activated)
+        };
+        match activated.await.map_err(store_failed)? {
+            Activated::Enforced(kept) => Ok(ActivationDetail::from(kept)),
+            Activated::OtherActivation => Err(Refused::Conflict(already_enforced())),
+            Activated::NotCurrent(why) => Err(Refused::Conflict(Rejection::new(
+                "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION",
+                format!(
+                    "The run named is not a reconciliation of the ledger that this handover asked for, that saw the payout control as it is now and that is young enough ({}). Nothing changed. Ask for a new reconciliation of the handover and send its runId.",
+                    why.name()
+                ),
+            ))),
+            Activated::NotCovered(command) => Err(Refused::Conflict(Rejection::new(
+                "HANDOVER_NOT_COVERED",
+                format!(
+                    "The imported stop {command} is not covered by an open block of the same scope and cause that the list names. Nothing changed."
+                ),
+            ))),
+            Activated::NotCommitted => Err(Refused::Unavailable(Rejection::new(
+                "PAYOUT_COMMAND_NOT_COMMITTED",
+                "The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey.",
+            ))),
+            Activated::NoControl => Err(Refused::Unavailable(payout_control_not_read())),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn lift_payout_block(
     State(pool): State<sqlx::PgPool>,
     uri: Uri,
@@ -2474,6 +2839,38 @@ struct PayoutBlockDetail {
     reason_code: Option<String>,
     reason: Option<String>,
     reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationDetail {
+    activation_key: String,
+    cutover_id: String,
+    source_digest: String,
+    environment: String,
+    incarnation: String,
+    activation_revision: i64,
+    run_id: i64,
+    evidence_max_age_seconds: i32,
+    activated_at: String,
+}
+
+impl From<Activation> for ActivationDetail {
+    fn from(kept: Activation) -> Self {
+        Self {
+            activation_key: kept.activation_key,
+            cutover_id: kept.cutover_id.to_string(),
+            source_digest: kept.source_digest,
+            environment: kept.environment,
+            incarnation: kept.incarnation.to_string(),
+            activation_revision: kept.activation_revision,
+            run_id: kept.run_id,
+            evidence_max_age_seconds: kept.evidence_max_age_seconds,
+            activated_at: text(kept.activated_at),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -2487,6 +2884,7 @@ struct PayoutControlDetail {
     evidence_read_at: Option<String>,
     runs_past_their_deadline: i64,
     blocks: Vec<PayoutBlockDetail>,
+    activation: Option<ActivationDetail>,
 }
 
 async fn payout_control_read(
@@ -2500,7 +2898,11 @@ async fn payout_control_read(
             let mut transaction = pool.begin().await?;
             payout_control::read(&mut transaction).await
         };
-        let (control, blocks) = read
+        let WholeControl {
+            control,
+            blocks,
+            activation,
+        } = read
             .await
             .map_err(store_failed)?
             .ok_or_else(|| Refused::Unavailable(payout_control_not_read()))?;
@@ -2526,8 +2928,10 @@ async fn payout_control_read(
                     reason_code: block.reason_code,
                     reason: block.reason,
                     reference: block.reference,
+                    source: block.source,
                 })
                 .collect(),
+            activation: activation.map(ActivationDetail::from),
         })
     };
     answered(uri.path(), answer.await)
