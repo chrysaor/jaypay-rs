@@ -26,6 +26,7 @@ flowchart LR
 - **스키마**: 변경은 앞으로만 가고, 이전 릴리스가 새 릴리스가 남긴 스키마에서 돌아야 합니다. 규칙은 모두 서비스 코드에 있고 트리거는 없습니다.
 - **누가 바꿨는가**: 사람이 한 변경은 그 변경의 트랜잭션 안에서 사람, 사유, 증거와 함께 저장됩니다.
 - **지급 중지**: 새 지급을 시작할지 어느 서비스가 정하는지는 payment-service의 한 행이 말하고, 그 상태는 payment-service에서 멈춤을 거쳐 money-service로 앞으로만 갑니다. 이관 뒤에는 money-service가 제어 행 하나와 원인마다 차단 하나를 갖고, 새 지급 전표는 모두 자기 트랜잭션에서 그 제어 행을 읽습니다. [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md)와 [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)를 보세요. 환경은 따로 결정해 이관하기 전까지 payment-service에 남습니다.
+- **지급의 견적**: payment-service는 지급의 견적마다 세대와 수수료를 보관하고, 원장의 답은 요청한 세대에 대해서만 받아들입니다. 그래서 앞선 견적에 대한 답은 아무것도 바꾸지 않고, 원장이 기록됐다고 답하지 않은 견적으로는 송금을 요청하지 않습니다. [0176](../../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md)을 보세요.
 - **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
 
 ## 평가

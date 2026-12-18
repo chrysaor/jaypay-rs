@@ -384,7 +384,15 @@ pub struct PayoutsToHandle {
 pub enum LedgerAnswer {
     Recorded(Posted),
     Refused(SettlementHold),
+    QuoteStale,
     NotAnswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteDiscard {
+    Discarded,
+    Replaced,
+    Kept,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -978,6 +986,8 @@ impl Confirmation {
 pub struct StartedPayout {
     pub owed: i64,
     pub offset: i64,
+    pub quote: i64,
+    pub fee: Option<i64>,
 }
 
 impl StartedPayout {
@@ -985,6 +995,16 @@ impl StartedPayout {
         Self {
             owed,
             offset: receivable.clamp(0, owed),
+            quote: 0,
+            fee: None,
+        }
+    }
+
+    pub fn quoted(self, quote: i64, fee: i64) -> Self {
+        Self {
+            quote,
+            fee: Some(fee),
+            ..self
         }
     }
 
@@ -1037,6 +1057,16 @@ impl Payment {
 
     pub fn fee_kept(&self) -> i64 {
         self.charge.fee - self.refunded.fee
+    }
+
+    pub fn payout_fee(&self) -> i64 {
+        self.payout
+            .and_then(|payout| payout.fee)
+            .unwrap_or_else(|| self.fee_kept())
+    }
+
+    pub fn payout_quote(&self) -> i64 {
+        self.payout.map_or(0, |payout| payout.quote)
     }
 
     pub fn split_refund(&self, amount: i64) -> RefundSplit {
@@ -3398,7 +3428,9 @@ mod tests {
             StartedPayout::of(4875, 9750),
             StartedPayout {
                 owed: 4875,
-                offset: 4875
+                offset: 4875,
+                quote: 0,
+                fee: None,
             }
         );
         let mut payment = paid_for(10000, 300, Refunded::default());

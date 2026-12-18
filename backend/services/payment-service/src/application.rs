@@ -27,12 +27,13 @@ use crate::domain::{
     MerchantStanding, Mismatch, MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance,
     NewPayment, NewPayoutsHeldBy, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment,
     PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState,
-    PayoutEffect, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Posted, RECONCILIATION_UNREAD,
-    Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
-    RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
-    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
-    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    PayoutEffect, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Posted, QuoteDiscard,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
+    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
+    webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -495,6 +496,18 @@ pub trait Payments {
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn payout_posted(
+        &self,
+        id: i64,
+        quote: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn discard_quote(
+        &self,
+        id: i64,
+        quote: i64,
+    ) -> impl Future<Output = Result<QuoteDiscard, StoreFailed>> + Send;
+
     fn received(
         &self,
         filter: &ReceivedFilter,
@@ -577,6 +590,13 @@ pub trait Payouts {
         payment_id: i64,
         hold: SettlementHold,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn hold_the_quote(
+        &self,
+        payment_id: i64,
+        quote: i64,
+        hold: SettlementHold,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn release(
         &self,
@@ -2216,7 +2236,24 @@ where
                         payment.id
                     );
                 }
+                if !self
+                    .store
+                    .payout_posted(payment.id, payment.payout_quote())
+                    .await?
+                {
+                    warn!(
+                        payment_id = payment.id,
+                        quote = payment.payout_quote(),
+                        "The ledger answered about quote {} of the payout of payment {}, which is no longer the quote of that payment, so nothing is sent on this answer and the next run asks about the quote in force",
+                        payment.payout_quote(),
+                        payment.id
+                    );
+                    return Ok(());
+                }
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
+            }
+            LedgerAnswer::QuoteStale => {
+                return self.quote_gone_stale(payment).await;
             }
             LedgerAnswer::Refused(hold) => {
                 error!(
@@ -2227,7 +2264,19 @@ where
                     payment.id,
                     hold.as_str()
                 );
-                self.store.hold(payment.id, hold).await?;
+                if !self
+                    .store
+                    .hold_the_quote(payment.id, payment.payout_quote(), hold)
+                    .await?
+                {
+                    warn!(
+                        payment_id = payment.id,
+                        quote = payment.payout_quote(),
+                        "The refusal of the ledger was about quote {} of the payout of payment {}, which is no longer the quote of that payment, so the payment is not held on it and the next run asks about the quote in force",
+                        payment.payout_quote(),
+                        payment.id
+                    );
+                }
                 return Ok(());
             }
             LedgerAnswer::NotAnswered => {
@@ -2266,6 +2315,46 @@ where
             }
         };
         self.after_the_bank_answered(payment, status).await
+    }
+
+    async fn quote_gone_stale(&self, payment: &Payment) -> Result<(), StoreFailed> {
+        let quote = payment.payout_quote();
+        match self.store.discard_quote(payment.id, quote).await? {
+            QuoteDiscard::Discarded => {
+                info!(
+                    payment_id = payment.id,
+                    quote,
+                    owed = payment.payout_owed(),
+                    "The ledger holds a refund of payment {} that quote {} of its payout left out, so the quote is dropped, nothing is sent, and a later run starts the payout again with what is owed then",
+                    payment.id,
+                    quote
+                );
+                Ok(())
+            }
+            QuoteDiscard::Replaced => {
+                info!(
+                    payment_id = payment.id,
+                    quote,
+                    "The ledger answered that quote {} of the payout of payment {} is stale, and the payment holds another quote by now, so this answer changes nothing",
+                    quote,
+                    payment.id
+                );
+                Ok(())
+            }
+            QuoteDiscard::Kept => {
+                error!(
+                    payment_id = payment.id,
+                    quote,
+                    "The ledger answered that quote {} of the payout of payment {} is stale, although the ledger recorded that payout, the bank was asked for it, a refund after the payout counts on it or the quote before it was dropped for the same amount, so the quote is kept, nothing is sent, and a person looks",
+                    quote,
+                    payment.id
+                );
+                self.store
+                    .hold_the_quote(payment.id, quote, SettlementHold::LedgerRefused)
+                    .await?;
+                Ok(())
+            }
+        }
     }
 
     async fn carry_on(

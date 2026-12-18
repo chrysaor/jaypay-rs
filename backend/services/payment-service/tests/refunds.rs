@@ -1609,3 +1609,154 @@ async fn refund_entries_or_a_receivable_the_ledger_holds_apart_from_the_refunds_
     assert_eq!(mismatches(&service).await, json!([]));
     assert_eq!(reconciliation_of(&service, &paid).await, "RECONCILED");
 }
+
+async fn quote_of(service: &Payment, payment_id: i64) -> (Option<i64>, i64, bool) {
+    sqlx::query_as(
+        "SELECT payout_owed, payout_quote, payout_posted_at IS NOT NULL FROM payment WHERE payment_id = $1",
+    )
+    .bind(payment_id)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap()
+}
+
+fn payout_asked_of_the_ledger(service: &Payment, payment_id: i64) -> Value {
+    service
+        .jaypay
+        .with(|ledger| ledger.recorded_payouts[&payment_id.to_string()].clone())
+}
+
+#[tokio::test]
+async fn a_quote_the_ledger_answers_as_stale_is_dropped_without_a_hold_and_a_later_run_pays() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.jaypay.with(|ledger| {
+        ledger
+            .ledger_refusing_with
+            .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
+    });
+
+    service.settle().await;
+
+    assert_eq!(quote_of(&service, paid.payment_id).await, (None, 2, false));
+    assert_eq!(
+        unpaid_reason_of(&service, paid.payment_id).await,
+        json!("NOT_TRIED")
+    );
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_refusing_with.clear());
+    service.settle().await;
+
+    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+    assert_eq!(
+        quote_of(&service, paid.payment_id).await,
+        (Some(PRICE - FEE), 3, true)
+    );
+}
+
+#[tokio::test]
+async fn a_refund_that_waits_for_the_ledger_does_not_change_the_fee_of_the_quote_the_payout_is_asked_with()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_silent.insert(paid.merchant.clone()));
+    service.settle().await;
+    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+    let (status, refund) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{refund}");
+    assert_eq!(refund["refundStatus"], "REQUESTED", "{refund}");
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_silent.remove(&paid.merchant));
+
+    service.settle().await;
+
+    let asked = payout_asked_of_the_ledger(&service, paid.payment_id);
+    assert_eq!(
+        (&asked["amount"], &asked["fee"]),
+        (&json!(PRICE - FEE), &json!(FEE))
+    );
+    service.refund_tries_grow_a_minute_older().await;
+    service.sweep_refunds().await;
+    let refund_id = refund["refundId"].as_i64().unwrap();
+    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
+    assert_eq!(summary(&service, &paid).await["receivable"], 1950);
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_stale_quote_is_kept_and_the_payment_held_while_a_refund_counts_on_it() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_silent.insert(paid.merchant.clone()));
+    service.settle().await;
+    let (status, refund) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{refund}");
+    assert_eq!(refund["afterPayout"], true, "{refund}");
+    service.jaypay.with(|ledger| {
+        ledger.ledger_silent.remove(&paid.merchant);
+        ledger
+            .ledger_refusing_with
+            .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
+    });
+
+    service.settle().await;
+
+    assert_eq!(
+        quote_of(&service, paid.payment_id).await,
+        (Some(PRICE - FEE), 1, false)
+    );
+    let hold: Option<String> =
+        sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
+            .bind(paid.payment_id)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(hold.as_deref(), Some("LEDGER_REFUSED"));
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_quote_the_ledger_answers_as_stale_again_for_the_same_amount_is_kept_and_the_payment_held()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.jaypay.with(|ledger| {
+        ledger
+            .ledger_refusing_with
+            .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
+    });
+    service.settle().await;
+    assert_eq!(quote_of(&service, paid.payment_id).await, (None, 2, false));
+
+    service.settle().await;
+
+    assert_eq!(
+        quote_of(&service, paid.payment_id).await,
+        (Some(PRICE - FEE), 3, false)
+    );
+    let hold: Option<String> =
+        sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
+            .bind(paid.payment_id)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(hold.as_deref(), Some("LEDGER_REFUSED"));
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+}
