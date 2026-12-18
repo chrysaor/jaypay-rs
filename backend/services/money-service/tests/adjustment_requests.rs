@@ -171,6 +171,27 @@ async fn two_requests_at_the_limit_of_the_day_are_decided_one_after_the_other() 
 }
 
 #[tokio::test]
+async fn a_request_past_the_limit_of_the_day_waits_for_approval_while_the_payout_control_is_held() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(10_000).await;
+    counted_alone_already(&money, KIM, 1_000_001).await;
+    let before = revision(&money).await;
+    let mut held = money.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM payout_control FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let (status, answer) = ask(&money, KIM, &moved(&new_id(), &member, 1)).await;
+
+    held.rollback().await.unwrap();
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    assert_eq!(answer["why"], "ALONE_LIMIT_REACHED", "{answer}");
+    assert_eq!(revision(&money).await, before);
+    assert_eq!(alone_today(&money, KIM).await, 1_000_001);
+}
+
+#[tokio::test]
 async fn a_request_id_sent_again_with_another_body_or_by_another_staff_member_changes_nothing() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;

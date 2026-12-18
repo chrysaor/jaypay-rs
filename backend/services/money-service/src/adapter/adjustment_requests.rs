@@ -411,7 +411,6 @@ pub async fn ask(
         let (needed, why) = tiers.needed(amount, AloneToday::Total(0));
         return waiting(transaction, asked, needed, why).await;
     }
-    payout_control::held_for_a_correction(&mut transaction).await?;
     let subject = asked.subject();
     let action = AloneAction {
         staff: &asked.by.staff,
@@ -426,6 +425,7 @@ pub async fn ask(
         let (needed, why) = tiers.needed(amount, AloneToday::Total(day.total_before));
         return waiting(transaction, asked, needed, why).await;
     }
+    payout_control::held_for_a_correction(&mut transaction).await?;
     if takes_held_money(&mut transaction, &asked.adjustment).await? {
         return Ok(Answer::Held);
     }
@@ -605,27 +605,47 @@ async fn post_approved(
     Ok(CarriedOut::Done(ADJUSTED.to_owned()))
 }
 
+const COUNTED_AT_ONCE: i64 = 500;
+
 pub async fn inconsistent(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    let rows = sqlx::query(found_of!()).fetch_all(pool).await?;
     let mut counted = 0;
-    for row in &rows {
-        let request_id: Uuid = row.try_get("request_id")?;
-        let expected = Expected {
+    let mut after = Uuid::nil();
+    loop {
+        let rows = sqlx::query(concat!(
+            found_of!(),
+            " WHERE request.request_id > $1 ORDER BY request.request_id LIMIT $2"
+        ))
+        .bind(after)
+        .bind(COUNTED_AT_ONCE)
+        .fetch_all(pool)
+        .await?;
+        for row in &rows {
+            after = row.try_get("request_id")?;
+            if !agrees(row, after) {
+                counted += 1;
+            }
+        }
+        if (rows.len() as i64) < COUNTED_AT_ONCE {
+            return Ok(counted);
+        }
+    }
+}
+
+fn agrees(row: &PgRow, request_id: Uuid) -> bool {
+    let expected = || -> Result<Expected, sqlx::Error> {
+        Ok(Expected {
             subject: subject_of(request_id),
             amount: row.try_get("amount")?,
             incident: row
                 .try_get::<Option<String>, _>("approval_incident")?
                 .unwrap_or_default(),
             staff: row.try_get("staff")?,
-        };
-        if matches!(
-            replay(&found_from(row)?, &expected),
-            Replay::Inconsistent(_)
-        ) {
-            counted += 1;
-        }
+        })
+    };
+    match (found_from(row), expected()) {
+        (Ok(found), Ok(expected)) => !matches!(replay(&found, &expected), Replay::Inconsistent(_)),
+        _ => false,
     }
-    Ok(counted)
 }
 
 #[cfg(test)]
