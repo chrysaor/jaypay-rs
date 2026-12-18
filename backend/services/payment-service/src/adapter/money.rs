@@ -213,6 +213,7 @@ fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
 const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
 const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
 const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
+const PAYOUT_QUOTE_STALE: &str = "PAYOUT_QUOTE_STALE";
 
 const GATING_FOUND: &str = "MISMATCH";
 
@@ -353,6 +354,9 @@ impl MoneyService {
         {
             return LedgerAnswer::NotAnswered;
         }
+        if status == StatusCode::CONFLICT && error.as_deref() == Some(PAYOUT_QUOTE_STALE) {
+            return LedgerAnswer::QuoteStale;
+        }
         if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
             return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error.as_deref()));
         }
@@ -483,7 +487,7 @@ impl Wallet for MoneyService {
             debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
             amount: payment.payout_owed(),
-            fee: payment.fee_kept(),
+            fee: payment.payout_fee(),
             offset: payment.payout_offset(),
         };
         self.ledger("/ledger/payouts", &payment_id, &request, |answer| {

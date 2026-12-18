@@ -26,6 +26,7 @@ Current.
 - **Schema**: a change only goes forward, and the previous release must run on the schema a release leaves. Service code holds every rule, and no trigger does.
 - **Who changed what**: a change by a person is stored with the person, the reason and the proof, in the transaction of the change.
 - **The stops of the payouts**: one row of payment-service says which service decides whether a new payout starts, and it moves only forward, from payment-service through a pause to money-service. After the handover money-service keeps one control row that every new payout entry reads in its own transaction, and one block for each cause, see [0174](../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) and [0175](../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). An environment stays with payment-service until it is handed over by its own decision.
+- **The quote of a payout**: payment-service keeps a generation and the fee with each quote of a payout and takes an answer of the ledger only for the generation it was asked with, so an answer about an earlier quote changes nothing and no transfer is asked for a quote the ledger did not answer as recorded, see [0176](../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md).
 - **Kept periods**: ended sagas and handled messages 30 days, the broker 7 days, the identity of a financial command as long as its record.
 
 ## Assessment

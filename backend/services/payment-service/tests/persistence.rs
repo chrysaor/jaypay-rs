@@ -8,10 +8,11 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Legacy, Payments, PayoutStops, Payouts},
+    application::{Legacy, Payments, PayoutStops, Payouts, Refunds},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutStatus, Price, Reason, ReasonCode, RequestId,
+        PaymentStatus, PayoutAttempt, PayoutStatus, Price, QuoteDiscard, Reason, ReasonCode,
+        RequestId, SettlementHold,
     },
 };
 use sqlx::Error;
@@ -201,6 +202,16 @@ async fn refuses_rows_the_schema_does_not_allow() {
     );
 }
 
+async fn quote_posted(store: &PgStore, id: i64) {
+    let started = store.start_payout(id).await.unwrap().unwrap();
+    assert!(
+        store
+            .payout_posted(id, started.payout_quote())
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn settles_only_a_paid_payment_and_only_once() {
     let postgres = Postgres::start().await;
@@ -218,6 +229,7 @@ async fn settles_only_a_paid_payment_and_only_once() {
             account_number: "100-1".to_owned(),
         },
     };
+    quote_posted(&store, id).await;
     store
         .attempt(&paid_out, &MembershipId::parse("2").unwrap(), 970)
         .await
@@ -255,6 +267,7 @@ async fn settles_a_paid_payment_only_when_its_last_payout_moved_money() {
     };
 
     let without_a_payout = store.settle(id).await.unwrap();
+    quote_posted(&store, id).await;
     store.attempt(&attempt(1), &merchant, 970).await.unwrap();
     let unconfirmed = store.settle(id).await.unwrap();
     store
@@ -371,6 +384,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     };
     let wait = Duration::from_secs(3600);
 
+    quote_posted(&store, id).await;
     let (claimed, _, inserted) = store.attempt(&first, &merchant, 970).await.unwrap();
     let (again, _, inserted_again) = store
         .attempt(
@@ -584,4 +598,51 @@ async fn keeps_its_checks_on_amounts_and_puts_none_on_a_status() {
             .rows_affected();
         assert!(changed > 0, "{column}");
     }
+}
+
+#[tokio::test]
+async fn an_answer_about_an_earlier_quote_changes_nothing_of_the_quote_that_took_its_place() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    let id = claim(&store, "quotes").await;
+    store.conclude(id, PaymentStatus::Paid).await.unwrap();
+    let quote = |payment: Option<payment_service::domain::Payment>| payment.unwrap().payout_quote();
+
+    let first = quote(store.start_payout(id).await.unwrap());
+    let dropped = store.discard_quote(id, first).await.unwrap();
+    let late_without_a_quote = store.discard_quote(id, first).await.unwrap();
+    let posted_late = store.payout_posted(id, first).await.unwrap();
+    let second = quote(store.start_payout(id).await.unwrap());
+    let late_before_the_ledger = store.discard_quote(id, first).await.unwrap();
+    let held_late = store
+        .hold_the_quote(id, first, SettlementHold::LedgerRefused)
+        .await
+        .unwrap();
+    let held_by_the_refusal_of_another_quote: Option<String> =
+        sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
+            .bind(id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+    let posted = store.payout_posted(id, second).await.unwrap();
+    let late_after_the_ledger = store.discard_quote(id, first).await.unwrap();
+    let recorded = store.discard_quote(id, second).await.unwrap();
+
+    assert_eq!((first, second), (1, 3));
+    assert_eq!(dropped, QuoteDiscard::Discarded);
+    assert_eq!(late_without_a_quote, QuoteDiscard::Replaced);
+    assert!(!posted_late);
+    assert_eq!(late_before_the_ledger, QuoteDiscard::Replaced);
+    assert!(!held_late);
+    assert_eq!(held_by_the_refusal_of_another_quote, None);
+    assert!(
+        store
+            .hold_the_quote(id, second, SettlementHold::LedgerRefused)
+            .await
+            .unwrap()
+    );
+    assert!(posted);
+    assert_eq!(late_after_the_ledger, QuoteDiscard::Replaced);
+    assert_eq!(recorded, QuoteDiscard::Kept);
+    assert_eq!(quote(store.find(id).await.unwrap()), second);
 }

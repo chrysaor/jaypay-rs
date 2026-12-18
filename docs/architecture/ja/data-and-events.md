@@ -26,6 +26,7 @@ flowchart LR
 - **スキーマ**: 変更は前にだけ進み、前のリリースが新しいリリースの残したスキーマで動かなければなりません。規則はすべてサービスのコードにあり、トリガーはありません。
 - **誰が変えたか**: 人による変更は、その変更のトランザクションの中で、人、理由、証拠とともに保存されます。
 - **支払いの停止**: 新しい支払いを始めるかをどのサービスが決めるかは payment-service の一行が示し、その状態は payment-service から一時停止を経て money-service へ、前にだけ進みます。引き継ぎの後は money-service が制御行を一つ、原因ごとにブロックを一つ持ち、新しい支払い仕訳はすべて自分のトランザクションでその制御行を読みます。[0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) と [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) を参照してください。環境は、個別に決めて引き継ぐまで payment-service に残ります。
+- **支払いの見積もり**: payment-service は支払いの見積もりごとに世代と手数料を保存し、台帳の回答は依頼した世代についてのみ受け入れます。そのため前の見積もりへの回答は何も変えず、台帳が記録済みと回答していない見積もりでは送金を依頼しません。[0176](../../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md) を参照してください。
 - **保持期間**: 終わった saga と処理済みのメッセージは 30 日、ブローカーは 7 日、金融コマンドの識別子はその記録が残っている間。
 
 ## 評価

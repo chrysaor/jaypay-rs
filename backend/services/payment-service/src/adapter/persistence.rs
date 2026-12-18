@@ -28,8 +28,8 @@ use crate::{
         MerchantPayments, MerchantPayout, MerchantPayouts, MerchantReconciliation,
         MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, PaidTwice,
         Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityState,
-        PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price, Reason,
-        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price, QuoteDiscard,
+        Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
         RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
         StopCause, StoppedBy, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
         UnpaidReason, unpaid_by_reason,
@@ -109,7 +109,7 @@ macro_rules! columns {
     () => {
         "payment_id, public_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
-         refunded_fee, refund_count, payout_owed, payout_offset, order_id"
+         refunded_fee, refund_count, payout_owed, payout_offset, payout_quote, payout_fee, order_id"
     };
 }
 
@@ -640,6 +640,8 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
                         .try_get::<Option<i64>, _>("payout_offset")
                         .map_err(failed)?
                         .unwrap_or(0),
+                    quote: row.try_get("payout_quote").map_err(failed)?,
+                    fee: row.try_get("payout_fee").map_err(failed)?,
                 })
             })
             .transpose()?,
@@ -724,6 +726,28 @@ async fn lock_payment_of_refund(
     .as_ref()
     .map(refund)
     .transpose()
+}
+
+async fn discard_the_quote(
+    transaction: &mut Transaction<'_>,
+    payment_id: i64,
+) -> Result<bool, StoreFailed> {
+    sqlx::query(
+        "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
+                            payout_started_at = NULL, settlement_hold = NULL, settlement_held_at = NULL, \
+                            payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 \
+         WHERE payment_id = $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL \
+           AND payout_posted_at IS NULL AND payout_stale_owed IS DISTINCT FROM payout_owed \
+           AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
+           AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
+                             AND refund.after_payout \
+                             AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE'))",
+    )
+    .bind(payment_id)
+    .execute(&mut **transaction)
+    .await
+    .map(|done| done.rows_affected() == 1)
+    .map_err(failed)
 }
 
 async fn give_back(transaction: &mut Transaction<'_>, held: &Refund) -> Result<(), StoreFailed> {
@@ -1801,7 +1825,7 @@ impl Payments for PgStore {
             sqlx::query(
                 "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
                  WHERE payment_id = $1 AND payment_status = 'PAID' \
-                   AND (payout_owed = payout_offset \
+                   AND ((payout_owed = payout_offset AND payout_posted_at IS NOT NULL) \
                         OR EXISTS (SELECT 1 FROM payout_payment \
                                    JOIN payout ON payout.payout_id = payout_payment.payout_id \
                                    WHERE payout_payment.payment_id = $1 \
@@ -1817,6 +1841,43 @@ impl Payments for PgStore {
             ),
         )
         .await
+    }
+
+    async fn payout_posted(&self, id: i64, quote: i64) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "UPDATE payment SET payout_posted_at = coalesce(payout_posted_at, now()) \
+             WHERE payment_id = $1 AND payout_owed IS NOT NULL AND payout_quote = $2 \
+             RETURNING payment_id",
+        )
+        .bind(id)
+        .bind(quote)
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|posted: Option<i64>| posted.is_some())
+        .map_err(failed)
+    }
+
+    async fn discard_quote(&self, id: i64, quote: i64) -> Result<QuoteDiscard, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let held: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT CASE WHEN payout_owed IS NOT NULL THEN payout_quote END FROM payment \
+             WHERE payment_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if held.flatten() != Some(quote) {
+            return Ok(QuoteDiscard::Replaced);
+        }
+        let discarded = discard_the_quote(&mut transaction, id).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(if discarded {
+            QuoteDiscard::Discarded
+        } else {
+            QuoteDiscard::Kept
+        })
     }
 
     async fn received(
@@ -2124,6 +2185,8 @@ impl Payouts for PgStore {
                      INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, public_id) \
                      SELECT $1, $2, $3, $4, $5, 'UNCONFIRMED', now(), $9 \
                      WHERE coalesce((SELECT attempt FROM previous), 0) = $7 - 1 \
+                       AND EXISTS (SELECT 1 FROM payment posted WHERE posted.payment_id = $6 \
+                                   AND posted.payout_owed IS NOT NULL AND posted.payout_posted_at IS NOT NULL) \
                        AND coalesce((SELECT payout_status = ANY($8) AND NOT bank_silent_since_close FROM previous), true) \
                        AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
                                        JOIN payout closed ON closed.payout_id = earlier.payout_id \
@@ -2246,6 +2309,27 @@ impl Payouts for PgStore {
         )
         .await?;
         Ok(())
+    }
+
+    async fn hold_the_quote(
+        &self,
+        payment_id: i64,
+        quote: i64,
+        hold: SettlementHold,
+    ) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE payment SET settlement_hold = $3, settlement_held_at = now() \
+             WHERE payment_id = $1 AND payment_status = 'PAID' \
+               AND payout_owed IS NOT NULL AND payout_quote = $2",
+        )
+        .bind(payment_id)
+        .bind(quote)
+        .bind(hold.as_str())
+        .execute(&mut *connection)
+        .await
+        .map(|done| done.rows_affected() == 1)
+        .map_err(failed)
     }
 
     async fn release(&self, payment_id: i64, held: &[SettlementHold]) -> Result<(), StoreFailed> {
@@ -3198,7 +3282,8 @@ impl Refunds for PgStore {
             });
         }
         sqlx::query(
-            "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0 \
+            "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, \
+                                payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 \
              WHERE payment_id = $1 AND payout_owed IS NULL \
                AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' \
                     OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id))",
@@ -3873,18 +3958,22 @@ impl Refunds for PgStore {
             transaction.commit().await.map_err(failed)?;
             return Ok(None);
         }
+        let fee = paid.fee_kept();
         let started = StartedPayout::of(paid.payout_due(), receivable);
-        sqlx::query(
+        let quote: i64 = sqlx::query_scalar(
             "UPDATE payment SET payout_started_at = coalesce(payout_started_at, now()), \
-                                payout_owed = $2, payout_offset = $3 \
-             WHERE payment_id = $1",
+                                payout_owed = $2, payout_offset = $3, payout_fee = $4, \
+                                payout_quote = payout_quote + 1, payout_posted_at = NULL \
+             WHERE payment_id = $1 RETURNING payout_quote",
         )
         .bind(payment_id)
         .bind(started.owed)
         .bind(started.offset)
-        .execute(&mut *transaction)
+        .bind(fee)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
+        let started = started.quoted(quote, fee);
         transaction.commit().await.map_err(failed)?;
         paid.payout = Some(started);
         Ok(Some(paid))
