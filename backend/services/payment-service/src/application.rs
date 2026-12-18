@@ -20,10 +20,10 @@ pub use webhooks::{
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, Activation, ActivationAsked, ApiKey, ApprovalDecision,
     Asked, AskedRefund, BankAccount, BankAnswer, Bucket, ChangedBy, Charge, Checkout,
-    CheckoutSession, CloseOutcome, ClosedReview, ControlReceipt, Cutover, Debit, DebitVoiding,
-    FeeRate, FrozenStop, HandoverRun, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LARGEST_PAGE, LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership,
-    MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
+    CheckoutSession, CloseOutcome, ClosedReview, ControlReceipt, ControlSeen, Cutover, Debit,
+    DebitVoiding, FeeRate, FrozenStop, HandoverRun, IssuedKey, KeyChange, KeyDigest, KeyHolder,
+    KeyScope, LARGEST_PAGE, LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed,
+    Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
     MerchantStanding, Mismatch, MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance,
     NewPayment, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks,
     PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
@@ -96,6 +96,7 @@ pub enum ActionRefused {
     NotHeld,
     PayoutsStopped,
     AuthorityInCutover,
+    ControlNotRead,
     LedgerNotRead,
     BankAnswered,
     TransferNotCancelled,
@@ -253,7 +254,43 @@ impl From<MembershipNotConfirmed> for MerchantRefused {
 pub enum StopRefused {
     AlreadyStopped,
     NotTheAuthority(PayoutAuthorityState),
+    CommandNotNamed,
+    ControlNotRead,
+    RefusedByMoney(MoneyRefusal),
     StoreFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyRefusal {
+    pub status: u16,
+    pub error: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    Here(PayoutStop),
+    ByMoney(ControlReceipt),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiftCommand {
+    pub key: Option<String>,
+    pub block_id: Option<i64>,
+    pub seen: Option<ControlSeen>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlNow {
+    Legacy,
+    Cutover,
+    Money(Option<Box<MoneyControl>>),
+}
+
+#[derive(Clone, Copy)]
+enum Moved {
+    Payout(i64),
+    Payment(i64),
 }
 
 impl From<StoreFailed> for StopRefused {
@@ -266,6 +303,9 @@ impl From<StoreFailed> for StopRefused {
 pub enum LiftRefused {
     NotStopped,
     NotTheAuthority(PayoutAuthorityState),
+    CommandNotNamed,
+    ControlNotRead,
+    RefusedByMoney(MoneyRefusal),
     StoreFailed,
 }
 
@@ -320,6 +360,7 @@ pub enum SettlementRun {
     NothingToPay,
     PayoutsStopped,
     AuthorityInCutover,
+    ControlUnread,
     LedgerNotReconciled,
     LedgerUnread,
     MerchantLedgersUnread,
@@ -335,6 +376,7 @@ impl SettlementRun {
             Self::NothingToPay => "NOTHING_TO_PAY",
             Self::PayoutsStopped => "PAYOUTS_STOPPED",
             Self::AuthorityInCutover => "AUTHORITY_IN_CUTOVER",
+            Self::ControlUnread => "CONTROL_UNREAD",
             Self::LedgerNotReconciled => "LEDGER_NOT_RECONCILED",
             Self::LedgerUnread => "LEDGER_UNREAD",
             Self::MerchantLedgersUnread => "MERCHANT_LEDGERS_UNREAD",
@@ -829,6 +871,21 @@ pub trait PayoutControl {
     fn import(
         &self,
         stop: &FrozenStop,
+        by: &Reason,
+    ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+
+    fn stop(
+        &self,
+        command_key: &str,
+        merchant: Option<&MembershipId>,
+        by: &Reason,
+    ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+
+    fn lift(
+        &self,
+        command_key: &str,
+        block_id: i64,
+        seen: Option<&ControlSeen>,
         by: &Reason,
     ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
 
@@ -1385,7 +1442,10 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         &self,
         merchant: Option<MembershipId>,
         reason: Reason,
-    ) -> impl Future<Output = Result<PayoutStop, StopRefused>> + Send;
+        command_key: Option<String>,
+    ) -> impl Future<Output = Result<Stopped, StopRefused>> + Send;
+
+    fn payout_control_now(&self) -> impl Future<Output = Result<ControlNow, StoreFailed>> + Send;
 
     fn merchant_mismatches(
         &self,
@@ -1426,7 +1486,8 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         &self,
         merchant: Option<MembershipId>,
         reason: Reason,
-    ) -> impl Future<Output = Result<PayoutStop, LiftRefused>> + Send;
+        command: LiftCommand,
+    ) -> impl Future<Output = Result<Stopped, LiftRefused>> + Send;
 
     fn payout_authority(
         &self,
@@ -1829,12 +1890,25 @@ where
         self.ask_about_payouts_closed_without_the_bank().await?;
         self.claim_payouts_paid_twice().await?;
         let followed = self.follow_payouts_that_were_sent().await?;
-        if self.store.authority().await?.state == PayoutAuthorityState::Cutover {
-            return Ok(SettlementRun::AuthorityInCutover);
-        }
-        if self.store.latest().await?.is_some_and(|stop| stop.active()) {
-            return Ok(SettlementRun::PayoutsStopped);
-        }
+        let authority = self.store.authority().await?;
+        let control = match authority.state {
+            PayoutAuthorityState::Cutover => return Ok(SettlementRun::AuthorityInCutover),
+            PayoutAuthorityState::Legacy => {
+                if self.store.latest().await?.is_some_and(|stop| stop.active()) {
+                    return Ok(SettlementRun::PayoutsStopped);
+                }
+                None
+            }
+            PayoutAuthorityState::Money => {
+                let Some(control) = self.control_in_force(&authority).await else {
+                    return Ok(SettlementRun::ControlUnread);
+                };
+                if control.stops_every_merchant() {
+                    return Ok(SettlementRun::PayoutsStopped);
+                }
+                Some(control)
+            }
+        };
         if self.store.payable().await?.is_empty()
             && !self
                 .store
@@ -1868,6 +1942,12 @@ where
                 continue;
             }
             let merchant = &payment.request.merchant;
+            if control
+                .as_ref()
+                .is_some_and(|control| control.stops(merchant))
+            {
+                continue;
+            }
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
                 None if unanswered_for >= self.payouts.account_lookups => {
@@ -2688,12 +2768,56 @@ where
         Err(last)
     }
 
-    async fn payouts_may_move(&self) -> Result<(), ActionRefused> {
-        if self.store.authority().await?.state == PayoutAuthorityState::Cutover {
-            return Err(ActionRefused::AuthorityInCutover);
+    async fn control_in_force(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
+        let activation = authority.activation.as_ref()?;
+        match self.wallet.control().await {
+            Asked::Answered(control) if control.in_force(activation) => Some(control),
+            Asked::Answered(control) => {
+                error!(
+                    incarnation = control.incarnation,
+                    enforced = control.enforced,
+                    activated_incarnation = activation.incarnation,
+                    "money-service answered a payout control that is not the one this service handed its stops over to, or does not enforce it, so nothing new of a payout starts here"
+                );
+                None
+            }
+            Asked::NotAnswered | Asked::Refused { .. } => {
+                warn!(
+                    "money-service did not answer the payout control in a form that is read, so nothing new of a payout starts here"
+                );
+                None
+            }
         }
-        if self.store.latest().await?.is_some_and(|stop| stop.active()) {
-            return Err(ActionRefused::PayoutsStopped);
+    }
+
+    async fn payouts_may_move(&self, moved: Moved) -> Result<(), ActionRefused> {
+        let authority = self.store.authority().await?;
+        match authority.state {
+            PayoutAuthorityState::Cutover => return Err(ActionRefused::AuthorityInCutover),
+            PayoutAuthorityState::Legacy => {
+                if self.store.latest().await?.is_some_and(|stop| stop.active()) {
+                    return Err(ActionRefused::PayoutsStopped);
+                }
+            }
+            PayoutAuthorityState::Money => {
+                let control = self
+                    .control_in_force(&authority)
+                    .await
+                    .ok_or(ActionRefused::ControlNotRead)?;
+                let merchant = match moved {
+                    Moved::Payout(id) => self.store.payout(id).await?.map(|payout| payout.merchant),
+                    Moved::Payment(id) => self
+                        .store
+                        .find(id)
+                        .await?
+                        .map(|payment| payment.request.merchant),
+                };
+                if control.stops_every_merchant()
+                    || merchant.is_some_and(|merchant| control.stops(&merchant))
+                {
+                    return Err(ActionRefused::PayoutsStopped);
+                }
+            }
         }
         match self.ledger_reconciles().await? {
             Some(true) => Ok(()),
@@ -3032,7 +3156,7 @@ where
         payout_id: i64,
         reason: Reason,
     ) -> Result<Payout, ActionRefused> {
-        self.payouts_may_move().await?;
+        self.payouts_may_move(Moved::Payout(payout_id)).await?;
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_new_attempt(payout_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
@@ -3174,7 +3298,7 @@ where
         payment_id: i64,
         reason: Reason,
     ) -> Result<Payment, ActionRefused> {
-        self.payouts_may_move().await?;
+        self.payouts_may_move(Moved::Payment(payment_id)).await?;
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_settle_again(payment_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
@@ -3668,9 +3792,37 @@ where
         &self,
         merchant: Option<MembershipId>,
         reason: Reason,
-    ) -> Result<PayoutStop, StopRefused> {
+        command_key: Option<String>,
+    ) -> Result<Stopped, StopRefused> {
         let stopped = match self.store.stop_by_staff(merchant.as_ref(), &reason).await? {
             Legacy::Written(stopped) => stopped.ok_or(StopRefused::AlreadyStopped)?,
+            Legacy::NotTheAuthority(PayoutAuthorityState::Money) => {
+                let key = command_key.ok_or(StopRefused::CommandNotNamed)?;
+                return match self.wallet.stop(&key, merchant.as_ref(), &reason).await {
+                    Asked::Answered(receipt) if receipt.outcome == "OPENED" => {
+                        warn!(
+                            merchant_id = merchant.as_ref().map(MembershipId::as_str),
+                            staff = reason.staff,
+                            block_id = receipt.block_id,
+                            "{} stopped payouts in money-service, which opened block {} for it",
+                            reason.staff,
+                            receipt.block_id
+                        );
+                        Ok(Stopped::ByMoney(receipt))
+                    }
+                    Asked::Answered(_) => Err(StopRefused::AlreadyStopped),
+                    Asked::NotAnswered => Err(StopRefused::ControlNotRead),
+                    Asked::Refused {
+                        status,
+                        error,
+                        message,
+                    } => Err(StopRefused::RefusedByMoney(MoneyRefusal {
+                        status,
+                        error,
+                        message,
+                    })),
+                };
+            }
             Legacy::NotTheAuthority(state) => return Err(StopRefused::NotTheAuthority(state)),
         };
         let scope = merchant.as_ref().map_or_else(
@@ -3685,7 +3837,18 @@ where
             reason.staff,
             scope
         );
-        Ok(stopped)
+        Ok(Stopped::Here(stopped))
+    }
+
+    async fn payout_control_now(&self) -> Result<ControlNow, StoreFailed> {
+        let authority = self.store.authority().await?;
+        Ok(match authority.state {
+            PayoutAuthorityState::Legacy => ControlNow::Legacy,
+            PayoutAuthorityState::Cutover => ControlNow::Cutover,
+            PayoutAuthorityState::Money => {
+                ControlNow::Money(self.control_in_force(&authority).await.map(Box::new))
+            }
+        })
     }
 
     async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {
@@ -3769,9 +3932,67 @@ where
         &self,
         merchant: Option<MembershipId>,
         reason: Reason,
-    ) -> Result<PayoutStop, LiftRefused> {
+        command: LiftCommand,
+    ) -> Result<Stopped, LiftRefused> {
         let lifted = match self.store.lift(merchant.as_ref(), &reason).await? {
             Legacy::Written(lifted) => lifted.ok_or(LiftRefused::NotStopped)?,
+            Legacy::NotTheAuthority(PayoutAuthorityState::Money) => {
+                let (Some(key), Some(block_id)) = (command.key, command.block_id) else {
+                    return Err(LiftRefused::CommandNotNamed);
+                };
+                let authority = self.store.authority().await?;
+                let control = self
+                    .control_in_force(&authority)
+                    .await
+                    .ok_or(LiftRefused::ControlNotRead)?;
+                let Some(block) = control.blocks.iter().find(|block| {
+                    block.block_id == block_id
+                        && block.merchant_id.as_deref()
+                            == merchant.as_ref().map(MembershipId::as_str)
+                }) else {
+                    return match self.wallet.receipt(&key).await {
+                        Asked::Answered(Some(receipt))
+                            if receipt.block_id == block_id && receipt.outcome == "LIFTED" =>
+                        {
+                            Ok(Stopped::ByMoney(receipt))
+                        }
+                        Asked::NotAnswered => Err(LiftRefused::ControlNotRead),
+                        _ => Err(LiftRefused::NotStopped),
+                    };
+                };
+                let seen = match (block.by_staff(), command.seen) {
+                    (true, None) => return Err(LiftRefused::CommandNotNamed),
+                    (true, seen) => seen,
+                    (false, _) => None,
+                };
+                return match self
+                    .wallet
+                    .lift(&key, block_id, seen.as_ref(), &reason)
+                    .await
+                {
+                    Asked::Answered(receipt) => {
+                        info!(
+                            lifted_by = reason.staff,
+                            block_id,
+                            cause = receipt.cause,
+                            "{} lifted block {} of the payouts in money-service",
+                            reason.staff,
+                            block_id
+                        );
+                        Ok(Stopped::ByMoney(receipt))
+                    }
+                    Asked::NotAnswered => Err(LiftRefused::ControlNotRead),
+                    Asked::Refused {
+                        status,
+                        error,
+                        message,
+                    } => Err(LiftRefused::RefusedByMoney(MoneyRefusal {
+                        status,
+                        error,
+                        message,
+                    })),
+                };
+            }
             Legacy::NotTheAuthority(state) => return Err(LiftRefused::NotTheAuthority(state)),
         };
         let lifted_by = reason.staff.as_str();
@@ -3784,7 +4005,7 @@ where
             lifted_by,
             lifted.stopped_at.format(&Rfc3339).unwrap_or_default()
         );
-        Ok(lifted)
+        Ok(Stopped::Here(lifted))
     }
 
     async fn payout_authority(&self) -> Result<(PayoutAuthorityNow, Vec<OpenPermit>), StoreFailed> {

@@ -6,10 +6,10 @@ use tracing::{error, warn};
 use crate::{
     application::{LedgerPage, PayoutControl, Wallet},
     domain::{
-        Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, Cutover, Debit,
-        DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer, MerchantLedger,
-        MoneyControl, PaidTwice, Payment, Reason, Reconciliation, Refund, RefundLedgerAnswer,
-        RefundRefusal, SettlementHold, StopCause,
+        Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
+        Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
+        MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Reason, Reconciliation,
+        Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold, StopCause,
     },
 };
 
@@ -691,6 +691,11 @@ struct BlockAnswer {
     scope: String,
     merchant_id: Option<String>,
     cause: String,
+    opened_at: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -699,6 +704,8 @@ struct ControlAnswer {
     incarnation: String,
     revision: i64,
     enforced_since: Option<String>,
+    evidence_max_age_seconds: Option<i32>,
+    evidence_read_at: Option<String>,
     blocks: Vec<BlockAnswer>,
     activation: Option<ActivationAnswer>,
 }
@@ -728,6 +735,25 @@ impl<'a> ByStaff<'a> {
             reference: by.reference.as_deref(),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeenSent<'a> {
+    incarnation: &'a str,
+    revision: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandSent<'a> {
+    command_key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_id: Option<&'a str>,
+    #[serde(flatten)]
+    seen: Option<SeenSent<'a>>,
+    #[serde(flatten)]
+    by: ByStaff<'a>,
 }
 
 #[derive(Serialize)]
@@ -874,6 +900,8 @@ impl PayoutControl for MoneyService {
                     revision: answer.revision,
                     enforced: answer.enforced_since.is_some(),
                     activation,
+                    evidence_max_age_seconds: answer.evidence_max_age_seconds,
+                    evidence_read_at: answer.evidence_read_at,
                     blocks: answer
                         .blocks
                         .into_iter()
@@ -882,6 +910,11 @@ impl PayoutControl for MoneyService {
                             scope: block.scope,
                             merchant_id: block.merchant_id,
                             cause: block.cause,
+                            opened_at: block.opened_at,
+                            staff: block.staff,
+                            reason_code: block.reason_code,
+                            reason: block.reason,
+                            reference: block.reference,
                         })
                         .collect(),
                 })
@@ -933,6 +966,69 @@ impl PayoutControl for MoneyService {
             .await,
             |answer| answer.of(&command_key),
         )
+    }
+
+    async fn stop(
+        &self,
+        command_key: &str,
+        merchant: Option<&MembershipId>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        mapped(
+            self.control_asked::<ReceiptAnswer>(
+                Method::POST,
+                "/ledger/payout-blocks",
+                &[],
+                Some(&CommandSent {
+                    command_key,
+                    merchant_id: merchant.map(MembershipId::as_str),
+                    seen: None,
+                    by: ByStaff::of(by),
+                }),
+            )
+            .await,
+            |answer| answer.of(command_key),
+        )
+    }
+
+    async fn lift(
+        &self,
+        command_key: &str,
+        block_id: i64,
+        seen: Option<&ControlSeen>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let block = block_id.to_string();
+        let sent = CommandSent {
+            command_key,
+            merchant_id: None,
+            seen: seen.map(|seen| SeenSent {
+                incarnation: &seen.incarnation,
+                revision: seen.revision,
+            }),
+            by: ByStaff::of(by),
+        };
+        let asked = match seen {
+            Some(_) => {
+                self.control_asked::<ReceiptAnswer>(
+                    Method::POST,
+                    "/ledger/payout-blocks/{blockId}/lift",
+                    &[&block],
+                    Some(&sent),
+                )
+                .await
+            }
+            None => {
+                self.control_asked::<ReceiptAnswer>(
+                    Method::POST,
+                    "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
+                    &[&block],
+                    Some(&sent),
+                )
+                .await
+            }
+        };
+        mapped(asked, |answer| answer.of(command_key))
     }
 
     async fn reconcile_for(&self, cutover: &Cutover) -> Asked<HandoverRun> {

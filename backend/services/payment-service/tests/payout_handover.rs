@@ -670,3 +670,259 @@ async fn nothing_is_handed_over_before_the_pause() {
         0
     );
 }
+
+impl Handover {
+    async fn manager(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.service
+            .send_once(
+                self.service
+                    .client()
+                    .post(format!("{}{path}", self.service.service))
+                    .header("x-jaypay-staff", MANAGER)
+                    .json(&body),
+            )
+            .await
+    }
+
+    async fn handed_over(&self) -> Value {
+        self.paused().await;
+        let (status, activation) = self.activation(false).await;
+        assert_eq!(status, StatusCode::OK, "{activation}");
+        activation
+    }
+
+    async fn stop_now(&self) -> Value {
+        self.service.payout_stop().await
+    }
+
+    async fn run(&self) -> SettlementRun {
+        self.service.payments.settle_paid_payments().await.unwrap()
+    }
+}
+
+fn by_the_manager(mut body: Value) -> Value {
+    body["reasonCode"] = json!("OTHER");
+    body["reason"] = json!("The payouts were looked at");
+    body["reference"] = json!("CASE-729");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_read()
+ {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    handover.stopped_by_staff(None).await;
+    handover.handed_over().await;
+
+    let now = handover.stop_now().await;
+    assert_eq!(now["authority"], "MONEY");
+    assert_eq!(now["stopped"], true);
+    assert_eq!(now["cause"], "STAFF");
+    assert_eq!(now["newPayoutsStart"], false);
+    assert_eq!(now["control"]["read"], true);
+    assert_eq!(now["control"]["blocks"][0]["blockId"], now["blockId"]);
+    assert_eq!(handover.run().await, SettlementRun::PayoutsStopped);
+
+    let unnamed = handover
+        .manager("/settlement/payout-stop/lift", by_the_manager(json!({})))
+        .await;
+    assert_eq!(unnamed.0, StatusCode::BAD_REQUEST, "{}", unnamed.1);
+    assert_eq!(unnamed.1["error"], "PAYOUT_COMMAND_NOT_NAMED");
+    let stale = handover
+        .manager(
+            "/settlement/payout-stop/lift",
+            by_the_manager(json!({
+                "commandKey": "lift-stale",
+                "blockId": now["blockId"],
+                "incarnation": now["control"]["incarnation"],
+                "revision": now["control"]["revision"].as_i64().unwrap() - 1,
+            })),
+        )
+        .await;
+    assert_eq!(stale.0, StatusCode::CONFLICT, "{}", stale.1);
+    assert_eq!(stale.1["error"], "PAYOUT_CONTROL_REFUSED");
+    assert_eq!(stale.1["answeredError"], "STALE_EVIDENCE");
+    assert_eq!(handover.stop_now().await["stopped"], true);
+
+    let lift = by_the_manager(json!({
+        "commandKey": "lift-1",
+        "blockId": now["blockId"],
+        "incarnation": now["control"]["incarnation"],
+        "revision": now["control"]["revision"],
+    }));
+    let (status, lifted) = handover
+        .manager("/settlement/payout-stop/lift", lift.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["outcome"], "LIFTED");
+    assert_eq!(lifted["authority"], "MONEY");
+    let replayed = handover
+        .manager("/settlement/payout-stop/lift", lift.clone())
+        .await;
+    assert_eq!(replayed, (StatusCode::OK, lifted.clone()));
+    let mut another = lift;
+    another["commandKey"] = json!("lift-2");
+    let again = handover
+        .manager("/settlement/payout-stop/lift", another)
+        .await;
+    assert_eq!(again.0, StatusCode::CONFLICT, "{}", again.1);
+    assert_eq!(again.1["error"], "PAYOUTS_NOT_STOPPED");
+
+    let now = handover.stop_now().await;
+    assert_eq!(now["stopped"], false);
+    assert_eq!(now["newPayoutsStart"], true);
+    assert_eq!(
+        handover
+            .service
+            .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
+            .await,
+        1
+    );
+    handover.run().await;
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let stopped = handover.merchant();
+    let other = handover
+        .service
+        .jaypay
+        .merchant_with_account("jaybank", "100-2");
+    let held = handover.service.paid(&stopped, 9700).await;
+    let free = handover.service.paid(&other, 9700).await;
+    handover.handed_over().await;
+
+    let unnamed = handover
+        .manager(
+            "/settlement/payout-stop",
+            by_the_manager(json!({"merchantId": stopped})),
+        )
+        .await;
+    assert_eq!(unnamed.0, StatusCode::BAD_REQUEST, "{}", unnamed.1);
+    let stop = by_the_manager(json!({"merchantId": stopped, "commandKey": "stop-1"}));
+    let (status, opened) = handover
+        .manager("/settlement/payout-stop", stop.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(opened["outcome"], "OPENED");
+    let replayed = handover.manager("/settlement/payout-stop", stop).await;
+    assert_eq!(replayed, (StatusCode::OK, opened.clone()));
+    let another = handover
+        .manager(
+            "/settlement/payout-stop",
+            by_the_manager(json!({"merchantId": stopped, "commandKey": "stop-2"})),
+        )
+        .await;
+    assert_eq!(another.0, StatusCode::CONFLICT, "{}", another.1);
+    assert_eq!(another.1["error"], "PAYOUTS_ALREADY_STOPPED");
+    assert_eq!(
+        handover
+            .in_money("SELECT count(*) FROM payout_block WHERE closed_at IS NULL")
+            .await,
+        1
+    );
+
+    let now = handover.stop_now().await;
+    assert_eq!(now["stopped"], false);
+    let (status, merchants) = handover
+        .service
+        .get("/settlement/payout-stop/merchants")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{merchants}");
+    assert_eq!(merchants[0]["merchantId"], stopped);
+    assert_eq!(merchants[0]["blockId"], opened["blockId"]);
+    handover.run().await;
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{free}")]
+    );
+
+    let (status, lifted) = handover
+        .manager(
+            "/settlement/payout-stop/lift",
+            by_the_manager(json!({
+                "merchantId": stopped,
+                "commandKey": "lift-1",
+                "blockId": opened["blockId"],
+                "incarnation": now["control"]["incarnation"],
+                "revision": now["control"]["revision"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    handover.run().await;
+    assert!(
+        handover
+            .service
+            .jaypay
+            .asked_ids()
+            .contains(&format!("settlement-{held}"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all_clear()
+ {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    handover.service.paid(&handover.merchant(), 9700).await;
+    handover.handed_over().await;
+    sqlx::raw_sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(handover.money.pool())
+        .await
+        .unwrap();
+
+    let now = handover.stop_now().await;
+
+    assert_eq!(now["authority"], "MONEY");
+    assert_eq!(now["stopped"], true);
+    assert_eq!(now["newPayoutsStart"], false);
+    assert_eq!(now["control"]["read"], false);
+    assert_eq!(handover.run().await, SettlementRun::ControlUnread);
+    assert_eq!(
+        handover.service.jaypay.payout_records(),
+        Vec::<String>::new()
+    );
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+    let (status, merchants) = handover
+        .service
+        .get("/settlement/payout-stop/merchants")
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{merchants}");
+    assert_eq!(merchants["error"], "PAYOUT_CONTROL_NOT_READ");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn after_the_handover_a_block_of_the_ledger_is_lifted_only_by_a_reconciliation_of_money() {
+    let handover = Handover::beside_money_holding(LOPSIDED).await;
+    handover.service.paid(&handover.merchant(), 9700).await;
+    handover.paused().await;
+    let during = handover.stop_now().await;
+    assert_eq!(during["authority"], "CUTOVER");
+    assert_eq!(during["newPayoutsStart"], false);
+    let (status, activation) = handover.activation(false).await;
+    assert_eq!(status, StatusCode::OK, "{activation}");
+
+    let now = handover.stop_now().await;
+    assert_eq!(now["stopped"], true);
+    assert_eq!(now["cause"], "LEDGER_DOES_NOT_RECONCILE");
+    assert_eq!(now["stoppedBy"], Value::Null);
+    let (status, refused) = handover
+        .manager(
+            "/settlement/payout-stop/lift",
+            by_the_manager(json!({"commandKey": "lift-ledger-1", "blockId": now["blockId"]})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_CONTROL_REFUSED");
+    assert_eq!(refused["answeredError"], "LEDGER_MISMATCH_FOUND");
+    assert_eq!(handover.stop_now().await["stopped"], true);
+    assert_eq!(handover.run().await, SettlementRun::PayoutsStopped);
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+}

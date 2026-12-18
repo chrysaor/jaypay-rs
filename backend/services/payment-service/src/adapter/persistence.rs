@@ -166,7 +166,8 @@ macro_rules! merchant_stopped {
             "EXISTS (SELECT 1 FROM payout_stop stopped \
              WHERE stopped.merchant_id = ",
             $merchant,
-            " AND stopped.lifted_at IS NULL)"
+            " AND stopped.lifted_at IS NULL \
+               AND (SELECT state FROM payout_authority) <> 'MONEY')"
         )
     };
 }

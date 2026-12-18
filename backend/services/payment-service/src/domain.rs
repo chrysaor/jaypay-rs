@@ -3964,6 +3964,27 @@ pub struct ControlBlock {
     pub scope: String,
     pub merchant_id: Option<String>,
     pub cause: String,
+    pub opened_at: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+}
+
+impl ControlBlock {
+    pub fn of_every_merchant(&self) -> bool {
+        self.merchant_id.is_none()
+    }
+
+    pub fn by_staff(&self) -> bool {
+        self.cause == "STAFF"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSeen {
+    pub incarnation: String,
+    pub revision: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3972,12 +3993,24 @@ pub struct MoneyControl {
     pub revision: i64,
     pub enforced: bool,
     pub activation: Option<Activation>,
+    pub evidence_max_age_seconds: Option<i32>,
+    pub evidence_read_at: Option<String>,
     pub blocks: Vec<ControlBlock>,
 }
 
 impl MoneyControl {
     pub fn in_force(&self, activation: &Activation) -> bool {
         self.enforced && self.incarnation == activation.incarnation
+    }
+
+    pub fn stops_every_merchant(&self) -> bool {
+        self.blocks.iter().any(ControlBlock::of_every_merchant)
+    }
+
+    pub fn stops(&self, merchant: &MembershipId) -> bool {
+        self.blocks.iter().any(|block| {
+            block.of_every_merchant() || block.merchant_id.as_deref() == Some(merchant.as_str())
+        })
     }
 }
 

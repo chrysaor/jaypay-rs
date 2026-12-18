@@ -113,6 +113,7 @@
   {
     "ask": "GET /settlement/payout-stop",
     "body": {
+      "authority": "LEGACY",
       "cause": "LEDGER_DOES_NOT_RECONCILE",
       "liftReason": null,
       "liftReasonCode": null,
