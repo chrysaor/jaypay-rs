@@ -441,3 +441,59 @@ async fn a_pause_under_a_name_money_would_refuse_is_refused_and_only_an_admin_re
     assert_eq!(unnamed.0, StatusCode::FORBIDDEN, "{}", unnamed.1);
     assert_eq!(unnamed.1["error"], "HANDOVER_NEEDS_AN_ADMIN");
 }
+
+async fn permits(service: &Payment, closed_as: Option<&str>) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT effect, request_id FROM payout_effect_permit \
+         WHERE closed_as IS NOT DISTINCT FROM $1 ORDER BY permit_id",
+    )
+    .bind(closed_as)
+    .fetch_all(service.database.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_permit_stays_open_while_its_receiver_has_not_answered_and_a_later_answer_under_the_same_id_closes_it()
+ {
+    let service = Payment::start().await;
+    let one = service.paid(&merchant(&service), 9700).await;
+    let (entry, send) = (format!("payout-{one}"), format!("settlement-{one}"));
+    service.jaypay.with(|ledger| ledger.records_lost = 1);
+
+    service.settle().await;
+    assert_eq!(
+        permits(&service, None).await,
+        [("LEDGER_ENTRY".to_owned(), entry.clone())]
+    );
+
+    service
+        .jaypay
+        .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
+    service.settle().await;
+    assert_eq!(
+        permits(&service, Some("ANSWERED_LATER")).await,
+        [("LEDGER_ENTRY".to_owned(), entry.clone())]
+    );
+    assert_eq!(
+        permits(&service, Some("RETURNED")).await,
+        [("LEDGER_ENTRY".to_owned(), entry)]
+    );
+    assert_eq!(
+        permits(&service, None).await,
+        [("BANK_SEND".to_owned(), send.clone())]
+    );
+    assert_eq!(authority(&service).await["drained"], false);
+
+    service.jaypay.with(|ledger| ledger.silent_accounts.clear());
+    service
+        .jaypay
+        .already_paid(&send, ACCOUNT.0, ACCOUNT.1, 9700);
+    service.settle().await;
+
+    assert_eq!(
+        permits(&service, Some("ANSWERED_LATER")).await.last(),
+        Some(&("BANK_SEND".to_owned(), send))
+    );
+    assert_eq!(permits(&service, None).await, []);
+}

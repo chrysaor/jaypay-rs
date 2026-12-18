@@ -909,6 +909,12 @@ pub trait PayoutAuthority {
 
     fn returned(&self, permit: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn permits_answered(
+        &self,
+        effect: PayoutEffect,
+        request_id: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn every_payout_stopped_by_money(&self, stopped: bool);
 
     fn open_permits(&self) -> impl Future<Output = Result<Vec<OpenPermit>, StoreFailed>> + Send;
@@ -2186,7 +2192,9 @@ where
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
-        self.close_permit_returned(permit, payment).await;
+        if recorded != LedgerAnswer::NotAnswered {
+            self.close_permit_returned(permit, payment).await;
+        }
         match recorded {
             LedgerAnswer::Recorded => {
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
@@ -2410,6 +2418,19 @@ where
             .answered(attempt, answer, self.payouts.review_after)
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ANSWER);
+        if answer.status().is_some()
+            && self
+                .store
+                .permits_answered(PayoutEffect::BankSend, &attempt.request_id())
+                .await
+                .is_err()
+        {
+            warn!(
+                request_id = attempt.request_id(),
+                "The permits of bank send {} were not closed although the bank answered for it, so the next answer or a handover closes them",
+                attempt.request_id()
+            );
+        }
         if let Some(payment) = payment
             && changed
             && status == PayoutStatus::Refused
@@ -2520,10 +2541,10 @@ where
             )
             .await;
         failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
-        self.close_permit_returned(permit, payment).await;
         if answer.status().is_none() {
             return Ok(PayoutStatus::Unconfirmed);
         }
+        self.close_permit_returned(permit, payment).await;
         self.record(attempt, Some(payment), &answer).await
     }
 

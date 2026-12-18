@@ -520,7 +520,7 @@ async fn retirement<S: PaymentUseCases>(
     if reason.reference.is_none() {
         return Answer {
             error: "INVALID_HANDOVER",
-            message: "Send reference, which names the evidence that the effect of this permit did not happen and will not, such as the ticket of the check with the bank.",
+            message: "Send reference, which names the evidence of what became of the effect of this permit, that the receiver holds it or that it did not happen and will not, such as the ticket of the check with the bank or the entry in the ledger.",
         }
         .answer(StatusCode::BAD_REQUEST);
     }

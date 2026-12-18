@@ -268,10 +268,31 @@ impl PayoutAuthority for PgStore {
     async fn returned(&self, permit: i64) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(
-                "UPDATE payout_effect_permit SET closed_at = now(), closed_as = 'RETURNED' \
-                 WHERE permit_id = $1 AND closed_at IS NULL",
+                "UPDATE payout_effect_permit open SET closed_at = now(), \
+                   closed_as = CASE WHEN open.permit_id = $1 THEN 'RETURNED' ELSE 'ANSWERED_LATER' END \
+                 FROM payout_effect_permit answered \
+                 WHERE answered.permit_id = $1 AND open.closed_at IS NULL \
+                   AND open.effect = answered.effect AND open.request_id = answered.request_id \
+                   AND open.permit_id <= answered.permit_id",
             )
             .bind(permit),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn permits_answered(
+        &self,
+        effect: PayoutEffect,
+        request_id: &str,
+    ) -> Result<(), StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payout_effect_permit SET closed_at = now(), closed_as = 'ANSWERED_LATER' \
+                 WHERE effect = $1 AND request_id = $2 AND closed_at IS NULL",
+            )
+            .bind(effect.as_str())
+            .bind(request_id),
         )
         .await?;
         Ok(())

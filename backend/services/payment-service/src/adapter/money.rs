@@ -631,6 +631,35 @@ impl ReceiptAnswer {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct KeptReceiptAnswer {
+    block_id: Option<i64>,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+}
+
+impl KeptReceiptAnswer {
+    fn of(self, command_key: &str) -> Option<ControlReceipt> {
+        Some(
+            ReceiptAnswer {
+                block_id: self.block_id?,
+                outcome: self.outcome,
+                scope: self.scope?,
+                merchant_id: self.merchant_id,
+                cause: self.cause?,
+                incarnation: self.incarnation,
+                revision: self.revision,
+            }
+            .of(command_key),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RunAnswer {
     run_id: i64,
     outcome: String,
@@ -821,10 +850,15 @@ impl MoneyService {
         variables: &[&str],
         request: Option<&(impl Serialize + Sync)>,
     ) -> Asked<T> {
+        let read = method == Method::GET;
         let reply = self
             .client
             .exchange(method, &self.base, route, variables, |builder| {
-                let builder = builder.timeout(HANDOVER_WAITS_AT_MOST);
+                let builder = if read {
+                    builder
+                } else {
+                    builder.timeout(HANDOVER_WAITS_AT_MOST)
+                };
                 match request {
                     Some(request) => builder.json(request),
                     None => builder,
@@ -924,7 +958,7 @@ impl PayoutControl for MoneyService {
 
     async fn receipt(&self, command_key: &str) -> Asked<Option<ControlReceipt>> {
         match self
-            .control_asked::<ReceiptAnswer>(
+            .control_asked::<KeptReceiptAnswer>(
                 Method::GET,
                 "/ledger/payout-control/commands/{commandKey}",
                 &[command_key],
@@ -933,7 +967,7 @@ impl PayoutControl for MoneyService {
             .await
         {
             Asked::Refused { status: 404, .. } => Asked::Answered(None),
-            asked => mapped(asked, |answer| Some(answer.of(command_key))),
+            asked => mapped(asked, |answer| answer.of(command_key)),
         }
     }
 

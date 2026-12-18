@@ -57,11 +57,11 @@ CREATE TABLE payout_effect_permit (
     executor text NOT NULL,
     opened_at timestamptz NOT NULL DEFAULT now(),
     closed_at timestamptz,
-    closed_as text CHECK (closed_as IN ('RETURNED', 'HELD_BY_THE_RECEIVER', 'RETIRED_BY_STAFF')),
+    closed_as text CHECK (closed_as IN ('RETURNED', 'ANSWERED_LATER', 'HELD_BY_THE_RECEIVER', 'RETIRED_BY_STAFF')),
     CONSTRAINT payout_effect_permit_closed_whole CHECK ((closed_at IS NULL) = (closed_as IS NULL))
 );
 
-CREATE INDEX payout_effect_permit_open ON payout_effect_permit (permit_id) WHERE closed_at IS NULL;
+CREATE INDEX payout_effect_permit_open ON payout_effect_permit (effect, request_id) WHERE closed_at IS NULL;
 
 CREATE TABLE payout_handover_receipt (
     cutover_id uuid NOT NULL,
