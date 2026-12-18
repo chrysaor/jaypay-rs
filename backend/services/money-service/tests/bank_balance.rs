@@ -1227,6 +1227,34 @@ async fn the_sums_a_comparison_keeps_are_verified_when_the_whole_ledger_summed_a
     assert_eq!(books.verifications().await.len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_is_kept_when_the_clock_of_the_database_stepped_back_since_it_started() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    books
+        .sql(
+            "CREATE SEQUENCE public.steps_of_the_clock; \
+             CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS \
+               'SELECT pg_catalog.clock_timestamp() - make_interval(secs => 5 * nextval(''public.steps_of_the_clock''))'; \
+             ALTER DATABASE money SET search_path = public, pg_catalog",
+        )
+        .await;
+    let stepping_back = books._postgres.database().await;
+    let balances = Books::balances_on(&stepping_back, &books.settings, &Metrics::default());
+
+    let run = balances.verify_sums(VerifyWhen::Now).await;
+
+    assert_eq!(run, Ok(SumsRun::Ended(SumsState::Verified)));
+    let kept: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE ended_at = started_at) \
+         FROM bank_balance_sum_verification",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, (1, 1));
+}
+
 async fn a_wrong_kept_sum_is_a_mismatch(change: &str, kept: [i64; 5]) {
     let books = Books::start().await;
     books.a_ledger_of_every_kind_compared_on_the_tenth().await;

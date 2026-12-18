@@ -143,7 +143,7 @@ INSERT INTO bank_balance_sum_verification (comparison_id, summed_until, held_sum
   openings_kept, remittances_kept, payouts_kept, other_kept, recharges_held_kept, openings_counted, \
   remittances_counted, payouts_counted, other_counted, recharges_held_counted, entries_counted, \
   lines_counted, failure, started_at, ended_at) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp())";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, greatest(clock_timestamp(), $18))";
 
 const STATE_OF_THE_KEPT_SUMS: &str = "\
 WITH kept AS ( \
