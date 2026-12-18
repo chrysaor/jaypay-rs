@@ -28,7 +28,7 @@ The owner chose 2. The review found three gaps in its first version, which the d
 - The keys of a request have a namespace of their own, `adjustment:req:<requestId>` and `money:adjustment:req:<requestId>`. A key that is taken by a row the request does not own is never adopted.
 - `ledger_adjustment` names its request and its path, and composite references bind the request to its approval and to its path, so an adjustment of one request under the approval of another is refused by the database.
 - An adjustment that a carrier of the release before wrote for the approval of a request is recognised by the action, the subject, the amount, the incident and the staff member.
-- A request whose facts do not agree answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT`, posts nothing, is counted by `jaypay_adjustment_requests_inconsistent` and raises `AdjustmentRequestInconsistent`. It does not stop the payouts.
+- A request whose facts do not agree answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT`, posts nothing, is counted by `jaypay_adjustment_requests_inconsistent` and raises `AdjustmentRequestInconsistent`. Each refusal for it, also of a request that has no row because a key of its namespace is taken, counts in `jaypay_adjustment_requests_refused_as_inconsistent_total` and raises `AdjustmentRequestRefusedAsInconsistent`. It does not stop the payouts.
 - The book of actions taken alone is read in the transaction of the request, so a failure of it fails the request instead of sending it to a second person. The other services keep that fallback.
 
 ## What we gave up

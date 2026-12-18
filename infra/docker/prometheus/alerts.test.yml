@@ -1947,6 +1947,27 @@ tests:
             exp_annotations:
               summary: money-service counts 1 adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
 
+  - name: an adjustment request refused because its facts do not agree raises the alert, also on an instance that just started
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_refused_as_inconsistent_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 1x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service refused a copy of an adjustment request or the carry of its approval in the last 30 minutes, because what the ledger keeps of the request does not agree
+      - eval_time: 40m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts: []
+
   - name: a read model that has not answered for five minutes raises the alert
     interval: 15s
     input_series:

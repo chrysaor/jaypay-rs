@@ -105,6 +105,18 @@ async fn inconsistent(money: &Money) -> Option<f64> {
         .map(|value| value.parse().unwrap())
 }
 
+async fn refused_as_inconsistent(money: &Money) -> f64 {
+    money
+        .metrics()
+        .await
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("jaypay_adjustment_requests_refused_as_inconsistent_total ")
+        })
+        .map(|value| value.parse().unwrap())
+        .unwrap()
+}
+
 fn new_id() -> String {
     Uuid::now_v7().to_string()
 }
@@ -495,6 +507,7 @@ async fn the_id_of_an_entry_of_before_starts_a_request_of_its_own_and_a_taken_ke
         alone_today(&money, KIM).await,
         revision(&money).await,
     );
+    let refused_before = refused_as_inconsistent(&money).await;
     let (status, refused) = ask(&money, KIM, &moved(&taken.to_string(), &member, 1_000)).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
@@ -516,6 +529,7 @@ async fn the_id_of_an_entry_of_before_starts_a_request_of_its_own_and_a_taken_ke
             .await,
         0
     );
+    assert!(refused_as_inconsistent(&money).await > refused_before);
 }
 
 #[tokio::test]

@@ -24,6 +24,7 @@ use sqlx::PgPool;
 
 use crate::{
     adapter::{
+        adjustment_requests,
         notices::{NOTICES, WORKERS_OF_THE_NOTICES},
         payout_control::{self, ControlCounted},
         persistence::legacy_top_up_work,
@@ -668,6 +669,7 @@ impl Collector for ReconciliationMetrics {
             ConstCounter::new(*count).encode(lifts.encode_family(&[("outcome", *outcome)])?)?;
         }
         payout_control::GATES.encode(&mut encoder)?;
+        adjustment_requests::encode_refused(&mut encoder)?;
         if let Some(inconsistent) = runs.adjustment_requests_inconsistent {
             gauge(
                 &mut encoder,

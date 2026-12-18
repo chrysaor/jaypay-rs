@@ -6,6 +6,15 @@ use jaypay_common::{
     },
     staff::StaffReason,
 };
+use std::{
+    fmt,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use prometheus_client::{
+    encoding::{DescriptorEncoder, EncodeMetric},
+    metrics::{MetricType, counter::ConstCounter},
+};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Row, postgres::PgRow};
@@ -486,6 +495,7 @@ async fn waiting(
 
 fn noted(asked: &AdjustmentAsked, answer: Answer) -> Answer {
     if let Answer::Inconsistent(why) = &answer {
+        REFUSED_AS_INCONSISTENT.fetch_add(1, Ordering::Relaxed);
         error!(
             request_id = %asked.request_id,
             why,
@@ -550,6 +560,7 @@ async fn carried(
         )),
         Replay::Ended => Ok(CarriedOut::Overtaken("ADJUSTMENT_REQUEST_ENDED".to_owned())),
         Replay::Inconsistent(why) => {
+            REFUSED_AS_INCONSISTENT.fetch_add(1, Ordering::Relaxed);
             error!(
                 %request_id,
                 approval_id = request.id,
@@ -582,6 +593,7 @@ async fn post_approved(
         approval_id: Some(request.id),
     };
     if key_taken(&mut transaction, &link.entry_key()).await? {
+        REFUSED_AS_INCONSISTENT.fetch_add(1, Ordering::Relaxed);
         error!(%request_id, approval_id = request.id, "The key of an approved adjustment request is taken, so it is not carried out");
         return Ok(CarriedOut::NotYet(
             "ADJUSTMENT_REQUEST_INCONSISTENT: ENTRY_KEY_TAKEN".to_owned(),
@@ -603,6 +615,19 @@ async fn post_approved(
     }
     transaction.commit().await?;
     Ok(CarriedOut::Done(ADJUSTED.to_owned()))
+}
+
+static REFUSED_AS_INCONSISTENT: AtomicU64 = AtomicU64::new(0);
+
+pub fn encode_refused(encoder: &mut DescriptorEncoder) -> Result<(), fmt::Error> {
+    ConstCounter::new(REFUSED_AS_INCONSISTENT.load(Ordering::Relaxed)).encode(
+        encoder.encode_descriptor(
+            "jaypay_adjustment_requests_refused_as_inconsistent",
+            "Copies of adjustment requests and carries of their approvals this instance refused because what the ledger keeps of the request does not agree",
+            None,
+            MetricType::Counter,
+        )?,
+    )
 }
 
 const COUNTED_AT_ONCE: i64 = 500;
