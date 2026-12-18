@@ -1,5 +1,5 @@
 import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
@@ -405,6 +405,8 @@ describe('the ledger', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+    expect(screen.getByLabelText('Amount of line 2')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Start a new adjustment' })).not.toBeInTheDocument()
     expect(adjustmentsSent(requests)).toHaveLength(1)
 
     await user.click(screen.getByRole('button', { name: 'Send again' }))
@@ -413,6 +415,53 @@ describe('the ledger', () => {
     const [first, second] = adjustmentsSent(requests)
     expect(second?.body).toBe(first?.body)
     expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+  })
+
+  test('a copy sent again that reaches the release before still leaves the outcome unknown', async () => {
+    const answers = [{ status: 504, body: 'Gateway Timeout' }, { status: 404 }]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-37')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+    await user.click(await screen.findByRole('button', { name: 'Send again' }))
+
+    await waitFor(() => {
+      expect(adjustmentsSent(requests)).toHaveLength(2)
+    })
+    expect(await screen.findByRole('button', { name: 'Send again' })).toBeEnabled()
+    expect(screen.getByText(/It is not known whether the adjustment of INC-37 was recorded/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing was recorded/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Incident')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+  })
+
+  test('an adjustment whose answer was lost is sent again under the same request id after the page is opened again', async () => {
+    const answers = [{ status: 504, body: 'Gateway Timeout' }, recorded(8)]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-38')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+    await screen.findByRole('button', { name: 'Send again' })
+    cleanup()
+
+    signedInAs()
+    const again = renderApp('/ledger?view=adjustment')
+
+    expect(await screen.findByLabelText('Incident')).toHaveValue('INC-38')
+    expect(screen.getByLabelText('Incident')).toBeDisabled()
+    await again.click(screen.getByRole('button', { name: 'Send again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 8 is recorded')
+    const [first, second] = adjustmentsSent(requests)
+    expect(second?.body).toBe(first?.body)
   })
 
   test('an adjustment the service does not take yet records nothing and may be sent again', async () => {
@@ -456,7 +505,13 @@ describe('the ledger', () => {
     await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
 
     expect(await screen.findByText('This requestId was sent with another adjustment.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'This request is not sent again. Look for the adjustment under Approvals and in the ledger before you start a new one.',
+      ),
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Start a new adjustment' }))
     await fillAdjustment(user, 'INC-36')
     await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
