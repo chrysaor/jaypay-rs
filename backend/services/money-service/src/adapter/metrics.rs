@@ -225,6 +225,7 @@ struct GaveUp {
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
     entries_not_posted: i64,
+    obligations_unproven: i64,
     legacy_work: TopUpDrain,
     legacy_retired: bool,
 }
@@ -333,11 +334,16 @@ impl GaveUpGauges {
             sqlx::query_scalar("SELECT count(*) FROM entry_not_posted WHERE closed_at IS NULL")
                 .fetch_one(pool)
                 .await?;
+        let obligations_unproven =
+            sqlx::query_scalar("SELECT count(*) FROM payout_obligation_unproven")
+                .fetch_one(pool)
+                .await?;
         let (legacy_work, legacy_retired) = legacy_top_up_work(pool).await?;
         let found = GaveUp {
             legacy_work,
             legacy_retired,
             entries_not_posted,
+            obligations_unproven,
             holds_past_their_time,
             oldest_hold_past_its_time,
             rollbacks_unconfirmed,
@@ -427,6 +433,12 @@ impl Collector for GaveUpGauges {
             "jaypay_entries_not_posted",
             "Entries the code built that cannot be posted and that no staff member closed, each a defect of the service",
             found.entries_not_posted as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_payout_obligations_unproven",
+            "Payouts recorded before the obligations that the ledger does not prove to be the one payout of a payment, each kept with a reason",
+            found.obligations_unproven as f64,
         )?;
         gauge(
             &mut encoder,

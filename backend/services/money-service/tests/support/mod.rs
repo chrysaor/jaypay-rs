@@ -289,6 +289,7 @@ pub struct Money {
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
     pub reconciliations: Arc<Reconciliations>,
+    ledger: Arc<money_service::Money>,
     flow: FlowEvents,
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
@@ -509,7 +510,7 @@ impl Money {
         tokio::spawn(money_service::reconcile_every(reconciliations.clone()));
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
-            money_service::router(money, approvals.clone(), &settings).merge(
+            money_service::router(money.clone(), approvals.clone(), &settings).merge(
                 money_service::adapter::web::reconciliation_routes(reconciliations.clone()),
             ),
             metrics,
@@ -524,6 +525,7 @@ impl Money {
             settings,
             approvals,
             reconciliations,
+            ledger: money,
             flow,
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
@@ -749,6 +751,15 @@ impl Money {
         .await
         .unwrap();
         transaction.commit().await.unwrap();
+    }
+
+    pub async fn prove_the_payouts_recorded_before(&self) -> (u64, u64) {
+        let round = self
+            .ledger
+            .prove_the_payouts_recorded_before(100)
+            .await
+            .unwrap();
+        (round.proved, round.unproven)
     }
 
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {

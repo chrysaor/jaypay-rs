@@ -8,8 +8,8 @@ use crate::{
     domain::{
         Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
         Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
-        MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Reason, Reconciliation,
-        Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold, StopCause,
+        MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Posted, Reason,
+        Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold, StopCause,
     },
 };
 
@@ -120,7 +120,7 @@ struct RefundRecord<'a> {
     after_payout: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutAnswer {
     #[serde(default)]
@@ -131,9 +131,41 @@ struct PayoutAnswer {
     error: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    recorded: Option<String>,
+    #[serde(default)]
+    debit_request_id: Option<String>,
+    #[serde(default)]
+    merchant_id: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    owed: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    sent: Option<i64>,
 }
 
 impl PayoutAnswer {
+    fn posted(&self) -> Option<Posted> {
+        Posted::named(self.recorded.as_deref())
+    }
+
+    fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
+        if self.recorded.is_none() {
+            return true;
+        }
+        self.debit_request_id
+            .as_deref()
+            .is_none_or(|debit| debit == asked.debit_request_id)
+            && self.merchant_id.as_deref() == Some(asked.merchant_id)
+            && self.currency.as_deref() == Some("KRW")
+            && self.owed == Some(asked.amount)
+            && self.offset == Some(asked.offset)
+            && self.sent == Some(asked.amount - asked.offset)
+    }
+
     fn of_payment(&self, payment_id: &str) -> bool {
         self.payment_id.as_deref() == Some(payment_id)
     }
@@ -170,10 +202,10 @@ fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
     let answer = serde_json::from_slice::<Defect>(body)
         .ok()
         .map(|defect| PayoutAnswer {
-            payment_id: None,
             entry_key: defect.entry_key,
             error: Some(defect.error),
             reason: defect.reason,
+            ..PayoutAnswer::default()
         });
     PayoutAnswer::not_postable(status, answer.as_ref(), request)
 }
@@ -277,16 +309,31 @@ impl MoneyService {
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
+        as_asked: impl Fn(&PayoutAnswer) -> bool,
     ) -> LedgerAnswer {
         let Some((status, answer)) = self.ledger_reply(route, payment_id, request).await else {
             return LedgerAnswer::NotAnswered;
         };
         if status.is_success()
-            && answer
+            && let Some(answer) = answer
                 .as_ref()
-                .is_some_and(|answer| answer.of_payment(payment_id))
+                .filter(|answer| answer.of_payment(payment_id))
         {
-            return LedgerAnswer::Recorded;
+            return match answer.posted().filter(|_| as_asked(answer)) {
+                Some(posted) => LedgerAnswer::Recorded(posted),
+                None => {
+                    error!(
+                        payment_id,
+                        route,
+                        recorded = answer.recorded.as_deref(),
+                        owed = answer.owed,
+                        offset = answer.offset,
+                        sent = answer.sent,
+                        "money-service answered a payout recorded with other facts than the one that was asked, so nothing is sent for it"
+                    );
+                    LedgerAnswer::Refused(SettlementHold::LedgerRefused)
+                }
+            };
         }
         warn!(
             payment_id,
@@ -439,7 +486,10 @@ impl Wallet for MoneyService {
             fee: payment.fee_kept(),
             offset: payment.payout_offset(),
         };
-        self.ledger("/ledger/payouts", &payment_id, &request).await
+        self.ledger("/ledger/payouts", &payment_id, &request, |answer| {
+            answer.of_the_payout(&request)
+        })
+        .await
     }
 
     async fn record_refund(&self, refund: &Refund) -> RefundLedgerAnswer {
@@ -499,9 +549,11 @@ impl Wallet for MoneyService {
         let request = PayoutConfirmation {
             payment_id: &payment_id,
         };
-        self.ledger("/ledger/payouts/confirm", &payment_id, &request)
-            .await
-            == LedgerAnswer::Recorded
+        matches!(
+            self.ledger("/ledger/payouts/confirm", &payment_id, &request, |_| true)
+                .await,
+            LedgerAnswer::Recorded(_)
+        )
     }
 
     async fn claim_paid_twice(&self, paid: &PaidTwice) -> bool {

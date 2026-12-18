@@ -319,6 +319,35 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("forget-ended-recharges", RESTART_AFTER, move || {
         forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
     });
+    let proving = money.clone();
+    workers.start("prove-payout-obligations", RESTART_AFTER, move || {
+        let money = proving.clone();
+        async move {
+            loop {
+                match money
+                    .prove_the_payouts_recorded_before(PROVE_OBLIGATIONS_AT_ONCE)
+                    .await
+                {
+                    Ok(round) if round.proved + round.unproven > 0 => {
+                        tracing::info!(
+                            proved = round.proved,
+                            unproven = round.unproven,
+                            not_read = round.not_read,
+                            "Payouts recorded without an obligation were looked at"
+                        );
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        tracing::warn!(
+                            "Could not look at the payouts recorded without an obligation"
+                        );
+                    }
+                }
+                sleep(PROVE_OBLIGATIONS_EVERY).await;
+            }
+        }
+    });
     let approving = approvals(money.clone(), &settings, &metrics);
     let swept = approving.clone();
     workers.start("approvals", RESTART_AFTER, move || {
@@ -592,6 +621,8 @@ pub fn reconciliations(
 }
 
 const SLOT_WAKES_AFTER_ITS_START_AT_MOST: Duration = Duration::from_secs(5);
+const PROVE_OBLIGATIONS_AT_ONCE: i64 = 200;
+const PROVE_OBLIGATIONS_EVERY: Duration = Duration::from_secs(60);
 
 pub fn until_the_next_slot(every: Duration, now: Duration) -> Duration {
     let every_millis = every.as_millis().max(1);

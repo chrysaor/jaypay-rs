@@ -357,6 +357,37 @@ async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a
 }
 
 #[tokio::test]
+async fn a_payout_the_ledger_answers_with_other_facts_than_were_asked_is_held_and_not_sent() {
+    let service = Payment::start().await;
+    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.owed_recorded_over_the_asked = 1);
+
+    service.settle().await;
+
+    assert_eq!(
+        reason_of(&service, one).await.as_deref(),
+        Some("LEDGER_REFUSED")
+    );
+    assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_payout_answered_as_the_release_before_answered_it_is_sent_as_before() {
+    let service = Payment::start().await;
+    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_of_the_release_before = true);
+
+    service.settle().await;
+
+    assert_eq!(reason_of(&service, one).await, None);
+    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
+}
+
+#[tokio::test]
 async fn a_payment_the_ledger_refused_is_settled_again_by_a_person_once_the_cause_is_fixed() {
     let service = Payment::start().await;
     let merchant = merchant_with(&service, ACCOUNT);

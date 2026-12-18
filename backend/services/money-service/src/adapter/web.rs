@@ -61,9 +61,10 @@ use crate::{
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
         KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, LegacyNotices,
         MerchantDifference, MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold,
-        PaidTwice, Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch,
-        Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch,
-        well_formed_digest, well_formed_number, well_formed_request_id,
+        PaidTwice, Payee, PaymentRefund, PayoutObligation, Reason, ReasonCode, Reconciliation,
+        RefundMismatch, Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange,
+        WalletMismatch, canonical_number, well_formed_digest, well_formed_number,
+        well_formed_request_id,
     },
 };
 
@@ -482,6 +483,14 @@ impl From<PayoutFailed> for Refused {
             PayoutFailed::MoneyHeld => Self::Conflict(Rejection::new(
                 MERCHANT_MONEY_HELD,
                 "The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
+            PayoutFailed::PayableShort => Self::Conflict(Rejection::new(
+                "PAYABLE_SHORT",
+                "What the merchant is owed does not cover this payout, so the payout was not recorded.",
+            )),
+            PayoutFailed::QuoteStale => Self::Conflict(Rejection::new(
+                "PAYOUT_QUOTE_STALE",
+                "A refund recorded before this payout changed what the merchant is owed, so the payout was not recorded. Ask again with what is owed now.",
             )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
@@ -3989,6 +3998,14 @@ struct PayoutDetail {
     payment_id: String,
     merchant_id: String,
     amount: i64,
+    recorded: &'static str,
+    debit_request_id: Option<String>,
+    entry_key: String,
+    currency: &'static str,
+    owed: i64,
+    offset: i64,
+    sent: i64,
+    control_revision: Option<i64>,
 }
 
 async fn record_payout(
@@ -4009,24 +4026,36 @@ async fn record_payout(
         let offset = asked.offset;
         let sent = amount(sent)?;
         let asked = PayoutRequest {
-            payment_id: payment_id(payment)?,
+            payment_id: payment_id(payment.filter(|id| canonical_number(id)))?,
             debit_request_id: request_id(debit)?,
-            merchant_id: member_number(merchant, "merchantId")?,
+            merchant_id: member_number(merchant.filter(|id| canonical_number(id)), "merchantId")?,
             amount: sent,
             fee: payout_fee(fee)?,
             offset: payout_offset(offset.read()?, sent)?,
         };
-        money.record_payout(service_named(&headers), &asked).await?;
-        let PayoutRequest {
+        let fact = money.record_payout(service_named(&headers), &asked).await?;
+        let sent = fact.obligation.sent();
+        let PayoutObligation {
             payment_id,
+            debit_request_id,
             merchant_id,
-            amount,
-            ..
-        } = asked;
+            owed,
+            offset,
+            entry_key,
+            control_revision,
+        } = fact.obligation;
         Ok(PayoutDetail {
             payment_id,
             merchant_id,
-            amount,
+            amount: owed,
+            recorded: fact.recorded.name(),
+            debit_request_id: fact.debit_proved.then_some(debit_request_id),
+            entry_key,
+            currency: "KRW",
+            owed,
+            offset,
+            sent,
+            control_revision,
         })
     };
     answered(uri.path(), answer.await)

@@ -284,7 +284,7 @@ async fn a_payout_after_a_refund_takes_only_what_is_left_of_the_payment_and_its_
     let (left, recorded) = money.post_json("/ledger/payouts", &payout(5820, 180)).await;
 
     assert_eq!(whole, StatusCode::CONFLICT);
-    assert_eq!(refused["error"], "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT");
+    assert_eq!(refused["error"], "PAYOUT_QUOTE_STALE");
     assert_eq!(left, StatusCode::OK, "{recorded}");
     assert_eq!(payables_of(&money, &paid.merchant).await, 0);
 }

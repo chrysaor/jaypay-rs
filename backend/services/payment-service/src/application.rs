@@ -25,10 +25,10 @@ use crate::domain::{
     KeyScope, LARGEST_PAGE, LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed,
     Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
     MerchantStanding, Mismatch, MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance,
-    NewPayment, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks,
-    PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
-    PayoutStatus, PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason,
-    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
+    NewPayment, NewPayoutsHeldBy, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment,
+    PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState,
+    PayoutEffect, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Posted, RECONCILIATION_UNREAD,
+    Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
     RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer,
     RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
     SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
@@ -2208,7 +2208,14 @@ where
             self.close_permit_returned(permit, payment).await;
         }
         match recorded {
-            LedgerAnswer::Recorded => {
+            LedgerAnswer::Recorded(posted) => {
+                if posted == Posted::Before {
+                    info!(
+                        payment_id = payment.id,
+                        "The ledger recorded the payout of payment {} before this request, so whether it is sent is asked of the payout control and of what the bank holds, and not of this answer",
+                        payment.id
+                    );
+                }
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
             }
             LedgerAnswer::Refused(hold) => {
@@ -2236,6 +2243,9 @@ where
             }
         }
         if payment.payout_sent() == 0 {
+            if self.held_before_the_send(payment, under).await? {
+                return Ok(());
+            }
             info!(
                 payment_id = payment.id,
                 merchant_id = payment.request.merchant.as_str(),
@@ -2316,6 +2326,9 @@ where
             attempt: number,
             account: account.clone(),
         };
+        if self.held_before_the_send(payment, under).await? {
+            return Ok(PayoutStatus::Unconfirmed);
+        }
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
         let (attempt, status, claimed) = self
             .store
@@ -2326,7 +2339,7 @@ where
             self.flow.settlement_started(payment);
         }
         if status == PayoutStatus::Unconfirmed {
-            return self.pay(&attempt, payment, under).await;
+            return self.transfer(&attempt, payment, under).await;
         }
         Ok(status)
     }
@@ -2519,6 +2532,27 @@ where
     }
 
     async fn pay(
+        &self,
+        attempt: &PayoutAttempt,
+        payment: &Payment,
+        under: PayoutAuthorityState,
+    ) -> Result<PayoutStatus, StoreFailed> {
+        if self.held_before_the_send(payment, under).await? {
+            return Ok(PayoutStatus::Unconfirmed);
+        }
+        self.transfer(attempt, payment, under).await
+    }
+
+    async fn held_before_the_send(
+        &self,
+        payment: &Payment,
+        under: PayoutAuthorityState,
+    ) -> Result<bool, StoreFailed> {
+        failpoint!(self, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND);
+        Ok(under == PayoutAuthorityState::Money && !self.money_lets_send(payment).await?)
+    }
+
+    async fn transfer(
         &self,
         attempt: &PayoutAttempt,
         payment: &Payment,
@@ -2857,6 +2891,28 @@ where
             );
         }
         control
+    }
+
+    async fn money_lets_send(&self, payment: &Payment) -> Result<bool, StoreFailed> {
+        let authority = self.store.authority().await?;
+        let merchant = &payment.request.merchant;
+        let control = self.control_read(&authority).await;
+        let held_by = match NewPayoutsHeldBy::of(control.as_ref(), OffsetDateTime::now_utc()) {
+            Some(held_by) => held_by,
+            None if control.is_some_and(|control| control.stops(merchant)) => {
+                NewPayoutsHeldBy::Block
+            }
+            None => return Ok(true),
+        };
+        let held_by = held_by.as_str();
+        warn!(
+            payment_id = payment.id,
+            merchant_id = merchant.as_str(),
+            held_by,
+            "The payout of payment {} is not sent to the bank now, because the payout control of money-service was read again before the send and holds it, for {held_by}",
+            payment.id
+        );
+        Ok(false)
     }
 
     async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
