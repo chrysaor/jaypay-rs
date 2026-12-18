@@ -698,18 +698,6 @@ const requestIdSpentBy = [
 
 type AdjustmentAsked = Parameters<typeof recordAdjustment>[0]
 
-const unansweredAdjustment = 'jaypay.admin.adjustment.unanswered'
-
-function unansweredOf(): AdjustmentAsked | null {
-  const kept = sessionStorage.getItem(unansweredAdjustment)
-  return kept === null ? null : (JSON.parse(kept) as AdjustmentAsked)
-}
-
-function keptUnanswered(asked: AdjustmentAsked | null) {
-  if (asked === null) sessionStorage.removeItem(unansweredAdjustment)
-  else sessionStorage.setItem(unansweredAdjustment, JSON.stringify(asked))
-}
-
 type Refused = 'spent' | 'nothing recorded' | 'not taken yet' | 'unknown'
 
 function refusedAs(error: unknown, uncertain: boolean): Refused {
@@ -719,39 +707,28 @@ function refusedAs(error: unknown, uncertain: boolean): Refused {
   return error.code !== null || error.status < 500 ? 'nothing recorded' : 'unknown'
 }
 
-function draftsOf(asked: AdjustmentAsked): DraftLine[] {
-  return asked.lines.map((line, index) => ({ key: index + 1, ...line, amount: String(line.amount) }))
-}
-
 function AdjustmentForm() {
   const queryClient = useQueryClient()
-  const [restored] = useState(unansweredOf)
-  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT', restored ?? undefined)
-  const [incident, setIncident] = useState(restored?.incident ?? '')
-  const [next, setNext] = useState((restored?.lines.length ?? fewestLines) + 1)
-  const [lines, setLines] = useState<DraftLine[]>(restored ? draftsOf(restored) : firstLines)
-  const [requestId, setRequestId] = useState(() => restored?.requestId ?? crypto.randomUUID())
-  const [sentBody, setSentBody] = useState<AdjustmentAsked | null>(restored)
-  const [uncertain, setUncertain] = useState(restored !== null)
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
+  const [incident, setIncident] = useState('')
+  const [next, setNext] = useState(fewestLines + 1)
+  const [lines, setLines] = useState<DraftLine[]>(firstLines)
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [sentBody, setSentBody] = useState<AdjustmentAsked | null>(null)
+  const [uncertain, setUncertain] = useState(false)
   const [refused, setRefused] = useState<Refused | null>(null)
   const record = useMutation({
     mutationFn: recordAdjustment,
     onSuccess: () => {
-      keptUnanswered(null)
       setRefused(null)
       setUncertain(false)
       evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['ledger'] })
     },
-    onError: (error, asked) => {
+    onError: (error) => {
       const answer = refusedAs(error, uncertain)
       setRefused(answer)
-      if (answer === 'unknown') {
-        setUncertain(true)
-        keptUnanswered(asked)
-      } else {
-        keptUnanswered(null)
-      }
+      if (answer === 'unknown') setUncertain(true)
       if (answer === 'nothing recorded' || answer === 'not taken yet') setSentBody(null)
     },
   })
@@ -778,7 +755,6 @@ function AdjustmentForm() {
   const startAgain = () => {
     record.reset()
     evidence.clear()
-    keptUnanswered(null)
     setIncident('')
     setLines(firstLines)
     setRequestId(crypto.randomUUID())
@@ -923,8 +899,10 @@ function AdjustmentForm() {
         <>
           <p className="notice notice-error" role="alert">
             It is not known whether the adjustment of {sentBody.incident} was recorded. Send it again: the same request is
-            recorded once, and its answer says what was recorded.
+            recorded once, and its answer says what was recorded. If you leave this page, look for it under Approvals and in
+            the ledger before you enter it again.
           </p>
+          {record.error instanceof ServerError ? <ErrorNotice error={record.error} /> : null}
           <div className="toolbar">
             <button
               type="button"
@@ -935,6 +913,9 @@ function AdjustmentForm() {
               }}
             >
               Send again
+            </button>
+            <button type="button" disabled={record.isPending} onClick={startAgain}>
+              Start a new adjustment after looking under Approvals and in the ledger
             </button>
           </div>
         </>
