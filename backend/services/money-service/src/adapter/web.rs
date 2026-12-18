@@ -2848,7 +2848,7 @@ struct PayoutBlockDetail {
     reason: Option<String>,
     reference: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<serde_json::Value>,
+    imported: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -2936,7 +2936,7 @@ async fn payout_control_read(
                     reason_code: block.reason_code,
                     reason: block.reason,
                     reference: block.reference,
-                    source: block.source,
+                    imported: block.imported,
                 })
                 .collect(),
             activation: activation.map(ActivationDetail::from),

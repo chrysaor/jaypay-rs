@@ -583,15 +583,50 @@ pub async fn import(
     import: &Import<'_>,
 ) -> Result<Commanded, sqlx::Error> {
     let fingerprint = import.fingerprint();
-    if let Err(answer) = commanded_alone(connection, import.key, &fingerprint).await? {
-        return Ok(answer);
-    }
+    let lost = match commanded_alone(connection, import.key, &fingerprint).await? {
+        Ok(_) => None,
+        Err(Commanded::Answered(receipt)) => {
+            if !block_closed(connection, receipt.block_id).await? {
+                return Ok(Commanded::Answered(receipt));
+            }
+            match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
+                Held::Row(_) => {}
+                Held::NoRow => return Ok(Commanded::NoControl),
+                Held::NotGiven => return Ok(Commanded::NotCommitted),
+            }
+            Some(receipt)
+        }
+        Err(answer) => return Ok(answer),
+    };
     let enforced: bool =
         sqlx::query_scalar("SELECT enforced_since IS NOT NULL FROM payout_control")
             .fetch_one(&mut *connection)
             .await?;
-    if enforced {
-        return Ok(Commanded::Enforced);
+    match (enforced, lost) {
+        (true, Some(receipt)) => return Ok(Commanded::Answered(receipt)),
+        (true, None) => return Ok(Commanded::Enforced),
+        (false, Some(_)) => {
+            let (block_id, outcome, at) =
+                opened_or_observed(connection, import.cause.name(), import.merchant_id).await?;
+            sqlx::query(
+                "UPDATE payout_control_command \
+                 SET block_id = $2, outcome = $3, incarnation = $4, revision = $5, answered_at = now() \
+                 WHERE command_key = $1",
+            )
+            .bind(import.key)
+            .bind(block_id)
+            .bind(outcome)
+            .bind(at.incarnation)
+            .bind(at.revision)
+            .execute(&mut *connection)
+            .await?;
+            event_of_a_command(connection, block_id, outcome, at, import.key).await?;
+            return Ok(match receipt_of(connection, import.key).await? {
+                Some(receipt) => Commanded::Answered(receipt),
+                None => Commanded::NotCommitted,
+            });
+        }
+        (false, None) => {}
     }
     let (block_id, outcome, at) =
         opened_or_observed(connection, import.cause.name(), import.merchant_id).await?;
@@ -608,6 +643,18 @@ pub async fn import(
             source: Some(import.source),
         },
     )
+    .await
+}
+
+async fn block_closed(
+    connection: &mut PgConnection,
+    block_id: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_block WHERE block_id = $1 AND closed_at IS NOT NULL)",
+    )
+    .bind(block_id)
+    .fetch_one(&mut *connection)
     .await
 }
 
@@ -1093,7 +1140,7 @@ pub struct OpenBlock {
     pub reason_code: Option<String>,
     pub reason: Option<String>,
     pub reference: Option<String>,
-    pub source: Option<serde_json::Value>,
+    pub imported: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, FromRow)]
@@ -1135,7 +1182,11 @@ pub async fn read(connection: &mut PgConnection) -> Result<Option<WholeControl>,
     let blocks = sqlx::query_as(
         "SELECT block.block_id, block.scope, block.merchant_id, block.cause, block.opened_at, \
            block.opened_revision, block.last_observed_revision, \
-           command.staff, command.reason_code, command.reason, command.reference, command.source \
+           command.staff, command.reason_code, command.reason, command.reference, \
+           (SELECT jsonb_agg(jsonb_build_object('commandKey', imported.command_key, 'source', imported.source) \
+              ORDER BY imported.command_key) \
+            FROM payout_control_command imported \
+            WHERE imported.block_id = block.block_id AND imported.operation = 'IMPORT') AS imported \
          FROM payout_block block \
          LEFT JOIN payout_block_event opened \
            ON opened.block_id = block.block_id AND opened.kind = 'OPENED' \
@@ -1319,7 +1370,15 @@ async fn lift_decided(
             .bind(LEDGER)
             .fetch_one(&mut *connection)
             .await?;
-            if open { LIFTED } else { BLOCK_NOT_OPEN }
+            let held = matches!(
+                block_to_lift(connection, lift.block_id).await?,
+                Some((_, _, true))
+            );
+            match (open, held) {
+                (false, _) => BLOCK_NOT_OPEN,
+                (true, true) => HELD_FOR_THE_HANDOVER,
+                (true, false) => LIFTED,
+            }
         }
     })
 }

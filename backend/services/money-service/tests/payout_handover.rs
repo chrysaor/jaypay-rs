@@ -2,15 +2,15 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, staff::StaffReason};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::{
-        payout_control::gate_until_the_commit,
+        payout_control::{LedgerLift, LiftAsked, gate_until_the_commit, ledger_lift_asked},
         web::{payout_control_routes, payout_ledger_lift_routes},
     },
     application::{ReconciliationBooks, ReconciliationTiming, Unread},
-    domain::{HandoverOf, PayoutBlockedBy, PayoutGate},
+    domain::{HandoverOf, LiftOf, PayoutBlockedBy, PayoutGate},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -289,7 +289,8 @@ async fn an_imported_stop_opens_a_block_of_its_cause_and_scope_once_under_the_ke
     let control = handing.control().await;
     assert_eq!(control["blocks"].as_array().unwrap().len(), 3, "{control}");
     assert_eq!(
-        control["blocks"][0]["source"]["stoppedBy"], "kim",
+        control["blocks"][0]["imported"],
+        json!([{ "commandKey": "payment-stop-7", "source": import_of(7, "STAFF", None)["source"] }]),
         "{control}"
     );
     assert_eq!(control["blocks"][0]["staff"], "park", "{control}");
@@ -323,6 +324,11 @@ async fn an_imported_stop_of_a_cause_that_is_open_is_kept_as_an_observation_of_t
 
     assert_eq!(imported["outcome"], "OBSERVED");
     assert_eq!(imported["blockId"], found);
+    let control = handing.control().await;
+    assert_eq!(
+        control["blocks"][0]["imported"][0]["commandKey"], "payment-stop-3",
+        "{control}"
+    );
     assert_eq!(
         handing
             .count("SELECT count(*) FROM payout_block WHERE closed_at IS NULL")
@@ -865,4 +871,85 @@ async fn an_activation_that_is_not_in_force_any_more_is_not_answered_as_done() {
 
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     assert_eq!(answer["error"], "ACTIVATION_NOT_IN_FORCE");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_asked_before_the_import_of_its_block_does_not_close_it_when_its_read_ends() {
+    let handing = Handing::holding(LOPSIDED).await;
+    handing.reconciled(&Handover::new()).await;
+    let found = handing.control().await["blocks"][0]["blockId"]
+        .as_i64()
+        .unwrap();
+    handing
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+             VALUES ('lopsided', 'FEE_REVENUE', '', -1, 'KRW')",
+        )
+        .await;
+    let by = StaffReason {
+        code: "OTHER",
+        note: "The ledger was corrected.".to_owned(),
+        reference: None,
+        staff: "lee".to_owned(),
+    };
+    let mut transaction = handing.database.pool().begin().await.unwrap();
+    let asked = ledger_lift_asked(
+        &mut transaction,
+        &LedgerLift {
+            key: "ledger-lift-1",
+            block_id: found,
+            by: &by,
+        },
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    assert_eq!(asked, LiftAsked::ToRead);
+    let imported = handing.imported(9, "LEDGER", None).await;
+    assert_eq!(imported["blockId"], found);
+
+    handing
+        .instance
+        .read_for_a_lift(LiftOf {
+            key: "ledger-lift-1".to_owned(),
+            block_id: found,
+        })
+        .await
+        .unwrap();
+
+    let (status, receipt) = handing
+        .get_as(PAYMENT, "/ledger/payout-control/commands/ledger-lift-1")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["outcome"], "HELD_FOR_THE_HANDOVER");
+    assert_eq!(handing.control().await["blocks"][0]["blockId"], found);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_whose_block_was_closed_before_the_handover_ended_opens_a_block_again() {
+    let handing = Handing::holding(BALANCED).await;
+    let handover = Handover::new();
+    let imported = handing.imported(7, "STAFF", None).await;
+    handing
+        .sql(
+            "WITH raised AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
+             UPDATE payout_block SET closed_at = now(), closed_revision = raised.revision, \
+               closed_incarnation = raised.incarnation FROM raised",
+        )
+        .await;
+
+    let again = handing.imported(7, "STAFF", None).await;
+    let run = handing.reconciled(&handover).await;
+    let (status, activated) = handing
+        .activate("activate-1", &handover, &run, &[&covered_by(7, &again)])
+        .await;
+
+    assert_eq!(again["outcome"], "OPENED");
+    assert_ne!(again["blockId"], imported["blockId"]);
+    assert_eq!(handing.imported(7, "STAFF", None).await, again);
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    assert_eq!(
+        handing.gate().await,
+        PayoutGate::Blocked(PayoutBlockedBy::Block)
+    );
 }
