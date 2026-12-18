@@ -10,6 +10,7 @@ use tracing::{error, warn};
 
 use crate::{
     adapter::{
+        adjustment_requests,
         metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
         payout_control::{self, Completed},
     },
@@ -1353,6 +1354,11 @@ impl ReconciliationBooks for PgReconciliations {
         });
         self.metrics.control_counted(
             payout_control::counted(&self.writes)
+                .await
+                .map_err(failed)?,
+        );
+        self.metrics.adjustment_requests_counted(
+            adjustment_requests::inconsistent(&self.writes)
                 .await
                 .map_err(failed)?,
         );

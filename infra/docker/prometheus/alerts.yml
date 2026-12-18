@@ -196,6 +196,27 @@ groups:
         expr: jaypay_ledger_bank_claims_difference != 0
         annotations:
           summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+      - alert: AdjustmentRequestInconsistent
+        labels:
+          severity: critical
+          service: money-service
+        expr: |
+          max by (namespace) (jaypay_adjustment_requests_inconsistent)
+            > max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          or
+          (
+            max by (namespace) (jaypay_adjustment_requests_inconsistent) > 0
+              unless max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          )
+        annotations:
+          summary: money-service counts {{ $value }} adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+      - alert: AdjustmentRequestRefusedAsInconsistent
+        labels:
+          severity: critical
+          service: money-service
+        expr: sum by (namespace) (increase(jaypay_adjustment_requests_refused_as_inconsistent_total[30m])) > 0
+        annotations:
+          summary: money-service refused a copy of an adjustment request or the carry of its approval in the last 30 minutes, because what the ledger keeps of the request does not agree
       - alert: LedgerEntryUnbalanced
         labels:
           severity: critical

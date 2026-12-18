@@ -180,6 +180,7 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'GET /money/reviews/[^/]+',
+  'POST /ledger/adjustment-requests',
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',
@@ -270,6 +271,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',
+      'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/entries-not-posted/[0-9]+/close',
       'operator POST /ledger/open-holds/[^/]+/release',

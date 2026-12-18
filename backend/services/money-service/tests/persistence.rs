@@ -83,6 +83,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "durably_saga",
             "entry_not_posted",
             "ledger_adjustment",
+            "ledger_adjustment_request",
             "ledger_command",
             "ledger_entry",
             "ledger_fact",
