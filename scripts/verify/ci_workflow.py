@@ -4,13 +4,42 @@ import re
 import sys
 
 
+def backend_entries(workflow):
+    entries = []
+    for line in workflow.splitlines():
+        found = re.match(r"\s*(- )?(part|packages|exclude|half): (.+)$", line)
+        if not found:
+            continue
+        if found.group(1) or not entries:
+            entries.append({})
+        entries[-1][found.group(2)] = found.group(3).strip()
+    return entries
+
+
 def backend_parts(workflow):
     packages, excluded = [], []
-    for line in workflow.splitlines():
-        found = re.match(r"\s*(?:- )?(packages|exclude): (.+)$", line)
-        if found:
-            (packages if found.group(1) == "packages" else excluded).extend(found.group(2).split())
+    for entry in backend_entries(workflow):
+        if "half" in entry and entry.get("half") != "first":
+            continue
+        packages.extend(entry.get("packages", "").split())
+        excluded.extend(entry.get("exclude", "").split())
     return packages, excluded
+
+
+def half_problems(workflow):
+    found, halves = [], {}
+    for entry in backend_entries(workflow):
+        if "half" not in entry:
+            continue
+        named = entry.get("packages", "").split()
+        if len(named) != 1:
+            found.append(f"the part {entry.get('part')} splits {' '.join(named)} into halves, and a half names one package")
+            continue
+        halves.setdefault(named[0], []).append(entry["half"])
+    for package, listed in sorted(halves.items()):
+        if sorted(listed) != ["first", "second"]:
+            found.append(f"{package} is tested in the halves {', '.join(listed)}, not in first and second")
+    return sorted(set(found))
 
 
 def workspace_packages(root):
@@ -93,7 +122,7 @@ def problems(root):
         found.append("ci.yml names no shares of the self-test")
     elif sorted(shares[0]) != list(range(1, shares[1] + 1)):
         found.append(f"ci.yml runs the shares {', '.join(str(share) for share in shares[0])} of the self-test, not 1 to {shares[1]}")
-    return found + gate_problems(workflow)
+    return found + half_problems(workflow) + gate_problems(workflow)
 
 
 def main():
