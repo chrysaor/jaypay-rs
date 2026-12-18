@@ -62,3 +62,17 @@ CREATE TABLE payout_effect_permit (
 );
 
 CREATE INDEX payout_effect_permit_open ON payout_effect_permit (permit_id) WHERE closed_at IS NULL;
+
+CREATE TABLE payout_handover_receipt (
+    cutover_id uuid NOT NULL,
+    command_key text NOT NULL,
+    block_id bigint NOT NULL,
+    outcome text NOT NULL,
+    scope text NOT NULL,
+    merchant_id text,
+    cause text NOT NULL,
+    incarnation text NOT NULL,
+    revision bigint NOT NULL,
+    kept_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (cutover_id, command_key)
+);

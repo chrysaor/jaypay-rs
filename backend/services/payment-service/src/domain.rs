@@ -3899,6 +3899,7 @@ pub struct Cutover {
 pub struct PayoutAuthorityNow {
     pub state: PayoutAuthorityState,
     pub cutover: Option<Cutover>,
+    pub activation: Option<Activation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3909,4 +3910,95 @@ pub struct OpenPermit {
     pub request_id: String,
     pub executor: String,
     pub opened_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlReceipt {
+    pub command_key: String,
+    pub block_id: i64,
+    pub outcome: String,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+    pub incarnation: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverRun {
+    pub run_id: i64,
+    pub outcome: String,
+    pub result: String,
+}
+
+impl HandoverRun {
+    pub fn completed(&self) -> bool {
+        self.outcome == "COMPLETED"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub activation_key: String,
+    pub cutover_id: uuid::Uuid,
+    pub source_digest: String,
+    pub environment: String,
+    pub incarnation: String,
+    pub activation_revision: i64,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub activated_at: String,
+}
+
+impl Activation {
+    pub fn of(&self, cutover: &Cutover) -> bool {
+        self.cutover_id == cutover.id
+            && self.source_digest == cutover.source_digest
+            && self.environment == cutover.environment
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlBlock {
+    pub block_id: i64,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyControl {
+    pub incarnation: String,
+    pub revision: i64,
+    pub enforced: bool,
+    pub activation: Option<Activation>,
+    pub blocks: Vec<ControlBlock>,
+}
+
+impl MoneyControl {
+    pub fn in_force(&self, activation: &Activation) -> bool {
+        self.enforced && self.incarnation == activation.incarnation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked<T> {
+    Answered(T),
+    Refused {
+        status: u16,
+        error: String,
+        message: String,
+    },
+    NotAnswered,
+}
+
+pub struct ActivationAsked<'a> {
+    pub command_key: &'a str,
+    pub cutover: &'a Cutover,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub empty_ledger_accepted: bool,
+    pub covered: &'a [ControlReceipt],
+    pub preflight: &'a str,
+    pub by: &'a Reason,
 }

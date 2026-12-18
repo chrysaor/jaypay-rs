@@ -3,10 +3,10 @@ use sqlx::{PgConnection, Row};
 
 use super::{PgStore, failed, unreadable};
 use crate::{
-    application::{Pause, Paused, PayoutAuthority, StoreFailed},
+    application::{Finalized, Pause, Paused, PayoutAuthority, PermitClosed, StoreFailed},
     domain::{
-        Cutover, FrozenStop, OpenPermit, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
-        StopCause, digest_of_the_stops,
+        Activation, ControlReceipt, Cutover, FrozenStop, OpenPermit, PayoutAuthorityNow,
+        PayoutAuthorityState, PayoutEffect, Reason, StopCause, digest_of_the_stops,
     },
 };
 
@@ -51,8 +51,90 @@ impl KeptStop {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptActivation {
+    activation_key: String,
+    cutover_id: String,
+    source_digest: String,
+    environment: String,
+    incarnation: String,
+    activation_revision: i64,
+    run_id: i64,
+    evidence_max_age_seconds: i32,
+    activated_at: String,
+}
+
+impl KeptActivation {
+    fn read(self) -> Result<Activation, StoreFailed> {
+        Ok(Activation {
+            activation_key: self.activation_key,
+            cutover_id: uuid::Uuid::parse_str(&self.cutover_id)
+                .map_err(|_| unreadable("activation"))?,
+            source_digest: self.source_digest,
+            environment: self.environment,
+            incarnation: self.incarnation,
+            activation_revision: self.activation_revision,
+            run_id: self.run_id,
+            evidence_max_age_seconds: self.evidence_max_age_seconds,
+            activated_at: self.activated_at,
+        })
+    }
+
+    fn of(activation: &Activation) -> Self {
+        Self {
+            activation_key: activation.activation_key.clone(),
+            cutover_id: activation.cutover_id.to_string(),
+            source_digest: activation.source_digest.clone(),
+            environment: activation.environment.clone(),
+            incarnation: activation.incarnation.clone(),
+            activation_revision: activation.activation_revision,
+            run_id: activation.run_id,
+            evidence_max_age_seconds: activation.evidence_max_age_seconds,
+            activated_at: activation.activated_at.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptReceipt<'a> {
+    command_key: &'a str,
+    block_id: i64,
+    outcome: &'a str,
+    scope: &'a str,
+    merchant_id: Option<&'a str>,
+    cause: &'a str,
+    incarnation: &'a str,
+    revision: i64,
+}
+
 const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
-     paused_at, paused_by, held_by FROM payout_authority";
+     paused_at, paused_by, held_by, activation::text AS activation FROM payout_authority";
+
+async fn changed(
+    connection: &mut PgConnection,
+    cutover_id: uuid::Uuid,
+    change: &'static str,
+    by: &Reason,
+    detail: &str,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+         VALUES ($1, $2, $3, jsonb_build_object('reasonCode', $4, 'reason', $5, 'reference', $6) || $7::jsonb)",
+    )
+    .bind(cutover_id)
+    .bind(change)
+    .bind(&by.staff)
+    .bind(by.code.as_str())
+    .bind(&by.note)
+    .bind(&by.reference)
+    .bind(detail)
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Held {
@@ -81,6 +163,15 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
         .map_err(failed)?;
     let state: String = row.try_get("state").map_err(failed)?;
     let state = PayoutAuthorityState::parse(&state).ok_or_else(|| unreadable("state"))?;
+    let activation = row
+        .try_get::<Option<String>, _>("activation")
+        .map_err(failed)?
+        .map(|kept| {
+            serde_json::from_str::<KeptActivation>(&kept)
+                .map_err(|_| unreadable("activation"))?
+                .read()
+        })
+        .transpose()?;
     let Some(id) = row
         .try_get::<Option<uuid::Uuid>, _>("cutover_id")
         .map_err(failed)?
@@ -88,6 +179,7 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
         return Ok(PayoutAuthorityNow {
             state,
             cutover: None,
+            activation,
         });
     };
     let source: String = row.try_get("source").map_err(failed)?;
@@ -98,6 +190,7 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PayoutAuthorityNow {
         state,
+        activation,
         cutover: Some(Cutover {
             id,
             source,
@@ -210,18 +303,7 @@ impl PayoutAuthority for PgStore {
                     return Err(unreadable("cutover_id"));
                 };
                 if cutover.paused_by != pause.by.staff {
-                    sqlx::query(
-                        "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
-                         VALUES ($1, 'RESUMED', $2, jsonb_build_object('reasonCode', $3, 'reason', $4, 'reference', $5))",
-                    )
-                    .bind(cutover.id)
-                    .bind(&pause.by.staff)
-                    .bind(pause.by.code.as_str())
-                    .bind(&pause.by.note)
-                    .bind(&pause.by.reference)
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(failed)?;
+                    changed(&mut transaction, cutover.id, "RESUMED", pause.by, "{}").await?;
                     transaction.commit().await.map_err(failed)?;
                 }
                 return Ok(Paused::Before(cutover));
@@ -271,5 +353,178 @@ impl PayoutAuthority for PgStore {
         };
         transaction.commit().await.map_err(failed)?;
         Ok(Paused::Now(cutover))
+    }
+
+    async fn hold_the_handover(
+        &self,
+        held: bool,
+        by: &Reason,
+    ) -> Result<Option<Cutover>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        if state_held(&mut transaction, Held::Alone).await? != PayoutAuthorityState::Cutover {
+            return Ok(None);
+        }
+        let done = sqlx::query(if held {
+            "UPDATE payout_authority SET held_at = now(), held_by = $1, hold_reason = $2 \
+             WHERE held_at IS NULL"
+        } else {
+            "UPDATE payout_authority SET held_at = NULL, held_by = NULL, hold_reason = NULL \
+             WHERE held_at IS NOT NULL AND $1::text IS NOT NULL AND $2::text IS NOT NULL"
+        })
+        .bind(&by.staff)
+        .bind(&by.note)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let Some(cutover) = authority_now(&mut transaction).await?.cutover else {
+            return Err(unreadable("cutover_id"));
+        };
+        if done.rows_affected() > 0 {
+            let change = if held { "HELD" } else { "HOLD_RELEASED" };
+            changed(&mut transaction, cutover.id, change, by, "{}").await?;
+            transaction.commit().await.map_err(failed)?;
+        }
+        Ok(Some(cutover))
+    }
+
+    async fn close_permit(
+        &self,
+        permit: i64,
+        closed: PermitClosed<'_>,
+    ) -> Result<bool, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let state = state_held(&mut transaction, Held::Shared).await?;
+        let closed_as = match closed {
+            PermitClosed::HeldByTheReceiver => "HELD_BY_THE_RECEIVER",
+            PermitClosed::RetiredByStaff(_) => "RETIRED_BY_STAFF",
+        };
+        let kept: Option<String> = sqlx::query_scalar(
+            "UPDATE payout_effect_permit SET closed_at = now(), closed_as = $2 \
+             WHERE permit_id = $1 AND closed_at IS NULL \
+             RETURNING jsonb_build_object('permitId', permit_id, 'effect', effect, 'paymentId', payment_id, \
+               'requestId', request_id, 'executor', executor, 'openedAt', opened_at)::text",
+        )
+        .bind(permit)
+        .bind(closed_as)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let Some(kept) = kept else {
+            return Ok(false);
+        };
+        if let PermitClosed::RetiredByStaff(by) = closed {
+            let cutover = authority_now(&mut transaction).await?.cutover;
+            let (PayoutAuthorityState::Cutover, Some(cutover)) = (state, cutover) else {
+                return Ok(false);
+            };
+            changed(&mut transaction, cutover.id, "PERMITS_RETIRED", by, &kept).await?;
+        }
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn keep_receipt(
+        &self,
+        cutover_id: uuid::Uuid,
+        receipt: &ControlReceipt,
+    ) -> Result<(), StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "INSERT INTO payout_handover_receipt (cutover_id, command_key, block_id, outcome, scope, \
+                   merchant_id, cause, incarnation, revision) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 ON CONFLICT (cutover_id, command_key) DO UPDATE SET block_id = EXCLUDED.block_id, \
+                   outcome = EXCLUDED.outcome, scope = EXCLUDED.scope, merchant_id = EXCLUDED.merchant_id, \
+                   cause = EXCLUDED.cause, incarnation = EXCLUDED.incarnation, revision = EXCLUDED.revision, \
+                   kept_at = now()",
+            )
+            .bind(cutover_id)
+            .bind(&receipt.command_key)
+            .bind(receipt.block_id)
+            .bind(&receipt.outcome)
+            .bind(&receipt.scope)
+            .bind(&receipt.merchant_id)
+            .bind(&receipt.cause)
+            .bind(&receipt.incarnation)
+            .bind(receipt.revision),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn note_refused(
+        &self,
+        cutover_id: uuid::Uuid,
+        by: &Reason,
+        refusal: &str,
+    ) -> Result<(), StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let detail = serde_json::json!({ "refusal": refusal }).to_string();
+        changed(
+            &mut connection,
+            cutover_id,
+            "ACTIVATION_REFUSED",
+            by,
+            &detail,
+        )
+        .await
+    }
+
+    async fn finalize(
+        &self,
+        cutover_id: uuid::Uuid,
+        activation: &Activation,
+        receipts: &[ControlReceipt],
+        by: &Reason,
+    ) -> Result<Finalized, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let state = state_held(&mut transaction, Held::Alone).await?;
+        let now = authority_now(&mut transaction).await?;
+        let Some(cutover) = now.cutover.filter(|cutover| cutover.id == cutover_id) else {
+            return Ok(Finalized::NotThisHandover);
+        };
+        match (state, now.activation) {
+            (PayoutAuthorityState::Money, Some(kept)) if kept == *activation => {
+                return Ok(Finalized::Before(kept));
+            }
+            (PayoutAuthorityState::Cutover, None) => {}
+            _ => return Ok(Finalized::NotThisHandover),
+        }
+        if cutover.held_by.is_some() {
+            return Ok(Finalized::Held);
+        }
+        let kept = serde_json::to_string(&KeptActivation::of(activation))
+            .map_err(|_| unreadable("activation"))?;
+        let receipts = serde_json::to_string(
+            &receipts
+                .iter()
+                .map(|receipt| KeptReceipt {
+                    command_key: &receipt.command_key,
+                    block_id: receipt.block_id,
+                    outcome: &receipt.outcome,
+                    scope: &receipt.scope,
+                    merchant_id: receipt.merchant_id.as_deref(),
+                    cause: &receipt.cause,
+                    incarnation: &receipt.incarnation,
+                    revision: receipt.revision,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| unreadable("receipts"))?;
+        sqlx::query(
+            "UPDATE payout_authority SET state = 'MONEY', activation = $1::jsonb, \
+               finalized_at = now(), finalized_by = $2",
+        )
+        .bind(&kept)
+        .bind(&by.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let detail = format!(
+            "{{\"activation\":{kept},\"sourceDigest\":{},\"receipts\":{receipts}}}",
+            serde_json::Value::String(cutover.source_digest.clone())
+        );
+        changed(&mut transaction, cutover_id, "FINALIZED", by, &detail).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Finalized::Now)
     }
 }

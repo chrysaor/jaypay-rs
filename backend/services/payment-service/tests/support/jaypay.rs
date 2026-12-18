@@ -260,6 +260,10 @@ impl JayPay {
     }
 
     pub async fn start(&self) -> Url {
+        self.start_beside(Router::new()).await
+    }
+
+    pub async fn start_beside(&self, beside: Router) -> Url {
         let router = Router::new()
             .route("/memberships/{member}", get(membership))
             .route("/money/decrease", post(decrease))
@@ -280,7 +284,8 @@ impl JayPay {
                 "/banking/firmbanking/close-as-not-paid",
                 post(close_as_not_paid),
             )
-            .with_state(self.clone());
+            .with_state(self.clone())
+            .merge(beside);
         url(serve(router).await)
     }
 }

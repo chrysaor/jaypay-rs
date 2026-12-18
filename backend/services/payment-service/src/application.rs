@@ -18,20 +18,21 @@ pub use webhooks::{
 };
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
-    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
-    Cutover, Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
+    API_KEY_RANDOM_BYTES, AccountOnFile, Activation, ActivationAsked, ApiKey, ApprovalDecision,
+    Asked, AskedRefund, BankAccount, BankAnswer, Bucket, ChangedBy, Charge, Checkout,
+    CheckoutSession, CloseOutcome, ClosedReview, ControlReceipt, Cutover, Debit, DebitVoiding,
+    FeeRate, FrozenStop, HandoverRun, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
     LARGEST_PAGE, LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership,
     MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
-    MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment,
-    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, PayoutStatus,
-    PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
-    RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
-    SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
-    UnpaidReason, mismatches, webhook::WebhookPolicy,
+    MerchantStanding, Mismatch, MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance,
+    NewPayment, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks,
+    PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
+    PayoutStatus, PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason,
+    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
+    RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer,
+    RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
+    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
+    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -817,6 +818,28 @@ pub enum Paused {
     HandedOver,
 }
 
+pub trait PayoutControl {
+    fn control(&self) -> impl Future<Output = Asked<MoneyControl>> + Send;
+
+    fn receipt(
+        &self,
+        command_key: &str,
+    ) -> impl Future<Output = Asked<Option<ControlReceipt>>> + Send;
+
+    fn import(
+        &self,
+        stop: &FrozenStop,
+        by: &Reason,
+    ) -> impl Future<Output = Asked<ControlReceipt>> + Send;
+
+    fn reconcile_for(&self, cutover: &Cutover) -> impl Future<Output = Asked<HandoverRun>> + Send;
+
+    fn activate(
+        &self,
+        asked: &ActivationAsked<'_>,
+    ) -> impl Future<Output = Asked<Activation>> + Send;
+}
+
 pub trait PayoutAuthority {
     fn authority(&self) -> impl Future<Output = Result<PayoutAuthorityNow, StoreFailed>> + Send;
 
@@ -832,6 +855,53 @@ pub trait PayoutAuthority {
     fn open_permits(&self) -> impl Future<Output = Result<Vec<OpenPermit>, StoreFailed>> + Send;
 
     fn pause(&self, pause: &Pause<'_>) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
+
+    fn hold_the_handover(
+        &self,
+        held: bool,
+        by: &Reason,
+    ) -> impl Future<Output = Result<Option<Cutover>, StoreFailed>> + Send;
+
+    fn close_permit(
+        &self,
+        permit: i64,
+        closed: PermitClosed<'_>,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn keep_receipt(
+        &self,
+        cutover_id: uuid::Uuid,
+        receipt: &ControlReceipt,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn note_refused(
+        &self,
+        cutover_id: uuid::Uuid,
+        by: &Reason,
+        refusal: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn finalize(
+        &self,
+        cutover_id: uuid::Uuid,
+        activation: &Activation,
+        receipts: &[ControlReceipt],
+        by: &Reason,
+    ) -> impl Future<Output = Result<Finalized, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermitClosed<'a> {
+    HeldByTheReceiver,
+    RetiredByStaff(&'a Reason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finalized {
+    Now,
+    Before(Activation),
+    NotThisHandover,
+    Held,
 }
 
 pub trait ApiKeys {
@@ -1368,7 +1438,73 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         evidence: String,
         reason: Reason,
     ) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
+
+    fn hand_payout_authority_over(
+        &self,
+        terms: HandoverTerms,
+        reason: Reason,
+    ) -> impl Future<Output = Result<HandedOver, StoreFailed>> + Send;
+
+    fn hold_payout_handover(
+        &self,
+        held: bool,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Option<Cutover>, StoreFailed>> + Send;
+
+    fn retire_payout_permit(
+        &self,
+        permit: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverTerms {
+    pub evidence_max_age_seconds: i32,
+    pub empty_ledger_accepted: bool,
+    pub preflight: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoverStep {
+    Recovery,
+    Import,
+    Reconciliation,
+    Activation,
+}
+
+impl HandoverStep {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recovery => "RECOVERY",
+            Self::Import => "IMPORT",
+            Self::Reconciliation => "RECONCILIATION",
+            Self::Activation => "ACTIVATION",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandedOver {
+    Finalized(Box<Activation>),
+    NotPaused,
+    Held,
+    PermitsOpen(Vec<OpenPermit>),
+    ActivatedForAnotherHandover(Box<Activation>),
+    NotAnswered(HandoverStep),
+    Refused {
+        step: HandoverStep,
+        status: u16,
+        error: String,
+        message: String,
+    },
+}
+
+pub const HANDOVER_ACTIVATION_ATTEMPTS: usize = 3;
+pub const HANDOVER_ACTIVATION_BUDGET: Duration = Duration::from_secs(15);
+const HANDOVER_RETRY_AFTER: Duration = Duration::from_millis(500);
+const ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION: &str = "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION";
+const PAYOUT_LIFT_IN_PROGRESS: &str = "PAYOUT_LIFT_IN_PROGRESS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayoutPolicy {
@@ -1464,7 +1600,7 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + Sync,
+    W: Wallet + PayoutControl + Sync,
     B: Bank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
@@ -2318,6 +2454,240 @@ where
         );
     }
 
+    async fn finalize_handover(
+        &self,
+        cutover: &Cutover,
+        activation: Activation,
+        receipts: &[ControlReceipt],
+        reason: &Reason,
+    ) -> Result<HandedOver, StoreFailed> {
+        failpoint!(self, HANDOVER_BEFORE_FINALIZE);
+        Ok(
+            match self
+                .store
+                .finalize(cutover.id, &activation, receipts, reason)
+                .await?
+            {
+                Finalized::Now => {
+                    warn!(
+                        cutover_id = cutover.id.to_string(),
+                        staff = reason.staff,
+                        activation_revision = activation.activation_revision,
+                        "The authority over the stops of the payouts is handed over to money-service, which enforces its blocks from revision {} on",
+                        activation.activation_revision
+                    );
+                    HandedOver::Finalized(Box::new(activation))
+                }
+                Finalized::Before(kept) => HandedOver::Finalized(Box::new(kept)),
+                Finalized::Held => HandedOver::Held,
+                Finalized::NotThisHandover => HandedOver::NotPaused,
+            },
+        )
+    }
+
+    async fn drain_permits(&self) -> Result<Vec<OpenPermit>, StoreFailed> {
+        for permit in self.store.open_permits().await? {
+            if permit.effect != PayoutEffect::BankSend {
+                continue;
+            }
+            let held = matches!(
+                self.bank.inquire(&permit.request_id).await,
+                BankAnswer::Landed
+                    | BankAnswer::LandedDespiteRefusal(_)
+                    | BankAnswer::Refused(_)
+                    | BankAnswer::StillProcessing
+            );
+            if held {
+                self.store
+                    .close_permit(permit.id, PermitClosed::HeldByTheReceiver)
+                    .await?;
+            }
+        }
+        self.store.open_permits().await
+    }
+
+    async fn activation_kept_by_money(
+        &self,
+        cutover: &Cutover,
+    ) -> Result<Option<Activation>, HandedOver> {
+        match self.wallet.control().await {
+            Asked::Answered(control) => match control.activation {
+                Some(kept) if kept.of(cutover) && control.in_force(&kept) => Ok(Some(kept)),
+                Some(kept) => Err(HandedOver::ActivatedForAnotherHandover(Box::new(kept))),
+                None => Ok(None),
+            },
+            Asked::NotAnswered => Err(HandedOver::NotAnswered(HandoverStep::Recovery)),
+            Asked::Refused {
+                status,
+                error,
+                message,
+            } => Err(HandedOver::Refused {
+                step: HandoverStep::Recovery,
+                status,
+                error,
+                message,
+            }),
+        }
+    }
+
+    async fn receipts_of(
+        &self,
+        cutover: &Cutover,
+        reason: &Reason,
+        import: bool,
+    ) -> Result<Result<Vec<ControlReceipt>, HandedOver>, StoreFailed> {
+        let mut receipts = Vec::with_capacity(cutover.source.len());
+        for stop in &cutover.source {
+            let asked = if import {
+                self.wallet.import(stop, reason).await
+            } else {
+                match self.wallet.receipt(&stop.command_key()).await {
+                    Asked::Answered(Some(receipt)) => Asked::Answered(receipt),
+                    Asked::Answered(None) => Asked::Refused {
+                        status: 404,
+                        error: "PAYOUT_COMMAND_NOT_COMMITTED".to_owned(),
+                        message: String::new(),
+                    },
+                    Asked::NotAnswered => Asked::NotAnswered,
+                    Asked::Refused {
+                        status,
+                        error,
+                        message,
+                    } => Asked::Refused {
+                        status,
+                        error,
+                        message,
+                    },
+                }
+            };
+            match asked {
+                Asked::Answered(receipt) => {
+                    self.store.keep_receipt(cutover.id, &receipt).await?;
+                    receipts.push(receipt);
+                }
+                Asked::NotAnswered => {
+                    return Ok(Err(HandedOver::NotAnswered(HandoverStep::Import)));
+                }
+                Asked::Refused {
+                    status,
+                    error,
+                    message,
+                } => {
+                    return Ok(Err(HandedOver::Refused {
+                        step: HandoverStep::Import,
+                        status,
+                        error,
+                        message,
+                    }));
+                }
+            }
+        }
+        Ok(Ok(receipts))
+    }
+
+    async fn activate_handover(
+        &self,
+        cutover: &Cutover,
+        receipts: &[ControlReceipt],
+        terms: &HandoverTerms,
+        reason: &Reason,
+    ) -> Result<Activation, HandedOver> {
+        let command_key = format!("payment-handover-{}", cutover.id);
+        let started = Instant::now();
+        let mut last = HandedOver::NotAnswered(HandoverStep::Reconciliation);
+        for attempt in 0..HANDOVER_ACTIVATION_ATTEMPTS {
+            if attempt > 0 {
+                if started.elapsed() + HANDOVER_RETRY_AFTER >= HANDOVER_ACTIVATION_BUDGET {
+                    break;
+                }
+                tokio::time::sleep(HANDOVER_RETRY_AFTER).await;
+            }
+            failpoint!(self, HANDOVER_BEFORE_RECONCILIATION);
+            let run = match self.wallet.reconcile_for(cutover).await {
+                Asked::Answered(run) => run,
+                Asked::NotAnswered => {
+                    last = HandedOver::NotAnswered(HandoverStep::Reconciliation);
+                    continue;
+                }
+                Asked::Refused {
+                    status,
+                    error,
+                    message,
+                } => {
+                    let again = error == PAYOUT_LIFT_IN_PROGRESS;
+                    last = HandedOver::Refused {
+                        step: HandoverStep::Reconciliation,
+                        status,
+                        error,
+                        message,
+                    };
+                    if again {
+                        continue;
+                    }
+                    return Err(last);
+                }
+            };
+            if !run.completed() {
+                last = HandedOver::Refused {
+                    step: HandoverStep::Reconciliation,
+                    status: 409,
+                    error: ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION.to_owned(),
+                    message: format!(
+                        "The run {} for the handover ended as {} and proves nothing.",
+                        run.run_id, run.outcome
+                    ),
+                };
+                continue;
+            }
+            failpoint!(self, HANDOVER_BEFORE_ACTIVATION);
+            let asked = self
+                .wallet
+                .activate(&ActivationAsked {
+                    command_key: &command_key,
+                    cutover,
+                    run_id: run.run_id,
+                    evidence_max_age_seconds: terms.evidence_max_age_seconds,
+                    empty_ledger_accepted: terms.empty_ledger_accepted,
+                    covered: receipts,
+                    preflight: &terms.preflight,
+                    by: reason,
+                })
+                .await;
+            failpoint!(self, HANDOVER_AFTER_ACTIVATION);
+            match asked {
+                Asked::Answered(activation) if activation.of(cutover) => return Ok(activation),
+                Asked::Answered(activation) => {
+                    return Err(HandedOver::ActivatedForAnotherHandover(Box::new(
+                        activation,
+                    )));
+                }
+                Asked::NotAnswered => {
+                    if let Some(kept) = self.activation_kept_by_money(cutover).await? {
+                        return Ok(kept);
+                    }
+                    last = HandedOver::NotAnswered(HandoverStep::Activation);
+                }
+                Asked::Refused {
+                    status,
+                    error,
+                    message,
+                } => {
+                    let again = error == ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION;
+                    last = HandedOver::Refused {
+                        step: HandoverStep::Activation,
+                        status,
+                        error,
+                        message,
+                    };
+                    if !again {
+                        return Err(last);
+                    }
+                }
+            }
+        }
+        Err(last)
+    }
+
     async fn payouts_may_move(&self) -> Result<(), ActionRefused> {
         if self.store.authority().await?.state == PayoutAuthorityState::Cutover {
             return Err(ActionRefused::AuthorityInCutover);
@@ -2427,7 +2797,7 @@ impl<S, M, W, B, F, H, E> PaymentUseCases for PaymentService<S, M, W, B, F, H, E
 where
     S: Store + Send + Sync + 'static,
     M: Members + Send + Sync + 'static,
-    W: Wallet + Send + Sync + 'static,
+    W: Wallet + PayoutControl + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
     F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
@@ -3422,6 +3792,86 @@ where
             self.store.authority().await?,
             self.store.open_permits().await?,
         ))
+    }
+
+    async fn hand_payout_authority_over(
+        &self,
+        terms: HandoverTerms,
+        reason: Reason,
+    ) -> Result<HandedOver, StoreFailed> {
+        let now = self.store.authority().await?;
+        let cutover = match (now.state, now.cutover, now.activation) {
+            (PayoutAuthorityState::Money, _, Some(kept)) => {
+                return Ok(HandedOver::Finalized(Box::new(kept)));
+            }
+            (PayoutAuthorityState::Cutover, Some(cutover), _) => cutover,
+            _ => return Ok(HandedOver::NotPaused),
+        };
+        if cutover.held_by.is_some() {
+            return Ok(HandedOver::Held);
+        }
+        match self.activation_kept_by_money(&cutover).await {
+            Ok(Some(kept)) => {
+                let receipts = match self.receipts_of(&cutover, &reason, false).await? {
+                    Ok(receipts) => receipts,
+                    Err(stopped) => return Ok(stopped),
+                };
+                return self
+                    .finalize_handover(&cutover, kept, &receipts, &reason)
+                    .await;
+            }
+            Ok(None) => {}
+            Err(stopped) => return Ok(stopped),
+        }
+        let open = self.drain_permits().await?;
+        if !open.is_empty() {
+            return Ok(HandedOver::PermitsOpen(open));
+        }
+        failpoint!(self, HANDOVER_BEFORE_IMPORT);
+        let receipts = match self.receipts_of(&cutover, &reason, true).await? {
+            Ok(receipts) => receipts,
+            Err(stopped) => return Ok(stopped),
+        };
+        failpoint!(self, HANDOVER_AFTER_IMPORT);
+        match self
+            .activate_handover(&cutover, &receipts, &terms, &reason)
+            .await
+        {
+            Ok(activation) => {
+                self.finalize_handover(&cutover, activation, &receipts, &reason)
+                    .await
+            }
+            Err(stopped) => {
+                if let HandedOver::Refused { error, .. } = &stopped {
+                    self.store.note_refused(cutover.id, &reason, error).await?;
+                }
+                Ok(stopped)
+            }
+        }
+    }
+
+    async fn hold_payout_handover(
+        &self,
+        held: bool,
+        reason: Reason,
+    ) -> Result<Option<Cutover>, StoreFailed> {
+        self.store.hold_the_handover(held, &reason).await
+    }
+
+    async fn retire_payout_permit(&self, permit: i64, reason: Reason) -> Result<bool, StoreFailed> {
+        let retired = self
+            .store
+            .close_permit(permit, PermitClosed::RetiredByStaff(&reason))
+            .await?;
+        if retired {
+            warn!(
+                permit,
+                staff = reason.staff,
+                "{} retired the permit {permit} of a payout effect whose executor never reported back",
+                reason.staff
+            );
+        }
+        Ok(retired)
     }
 
     async fn pause_payout_authority(
