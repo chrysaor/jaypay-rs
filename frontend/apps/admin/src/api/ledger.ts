@@ -197,9 +197,10 @@ const adjustedSchema = z.union([
 ])
 
 export function recordAdjustment({
+  requestId,
   incident,
   lines,
   ...evidence
-}: Evidence & { incident: string; lines: AdjustmentLine[] }) {
-  return call('money', '/ledger/adjustments', adjustedSchema, postJson({ incident, lines, ...evidence }))
+}: Evidence & { requestId: string; incident: string; lines: AdjustmentLine[] }) {
+  return call('money', '/ledger/adjustment-requests', adjustedSchema, postJson({ requestId, incident, lines, ...evidence }))
 }

@@ -1,4 +1,4 @@
-import { OutcomeUnknown } from '@jaypay/api/client'
+import { ServerError } from '@jaypay/api/client'
 import { useEvidence } from '@jaypay/ui/evidence'
 import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { StatusBadge } from '@jaypay/ui/StatusBadge'
@@ -690,19 +690,53 @@ const firstLines: DraftLine[] = [
   { key: 2, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' },
 ]
 
+const requestIdSpentBy = [
+  'ADJUSTMENT_REQUEST_ENDED',
+  'REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT',
+  'ADJUSTMENT_REQUEST_INCONSISTENT',
+]
+
+type AdjustmentAsked = Parameters<typeof recordAdjustment>[0]
+
+type Refused = 'spent' | 'nothing recorded' | 'not taken yet' | 'unknown'
+
+function refusedAs(error: unknown, uncertain: boolean): Refused {
+  if (error instanceof ServerError && error.code !== null && requestIdSpentBy.includes(error.code)) return 'spent'
+  if (uncertain || !(error instanceof ServerError)) return 'unknown'
+  if (error.status === 404 && error.code === null) return 'not taken yet'
+  return error.code !== null || error.status < 500 ? 'nothing recorded' : 'unknown'
+}
+
 function AdjustmentForm() {
   const queryClient = useQueryClient()
   const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const [incident, setIncident] = useState('')
   const [next, setNext] = useState(fewestLines + 1)
   const [lines, setLines] = useState<DraftLine[]>(firstLines)
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [sentBody, setSentBody] = useState<AdjustmentAsked | null>(null)
+  const [uncertain, setUncertain] = useState(false)
+  const [refused, setRefused] = useState<Refused | null>(null)
   const record = useMutation({
     mutationFn: recordAdjustment,
     onSuccess: () => {
+      setRefused(null)
+      setUncertain(false)
       evidence.clear()
       void queryClient.invalidateQueries({ queryKey: ['ledger'] })
     },
+    onError: (error) => {
+      const answer = refusedAs(error, uncertain)
+      setRefused(answer)
+      if (answer === 'unknown') setUncertain(true)
+      if (answer === 'nothing recorded' || answer === 'not taken yet') setSentBody(null)
+    },
   })
+  const send = (asked: AdjustmentAsked) => {
+    setSentBody(asked)
+    setRefused(null)
+    record.mutate(asked)
+  }
   const change = (key: number, changed: Partial<DraftLine>) => {
     setLines((current) => current.map((line) => (line.key === key ? { ...line, ...changed } : line)))
   }
@@ -714,21 +748,27 @@ function AdjustmentForm() {
   const unreadable = lines.flatMap((line, index) =>
     line.amount.trim() !== '' && amounts[index] === null ? [index + 1] : [],
   )
-  const lost = record.error instanceof OutcomeUnknown
-  const sent = record.data !== undefined || lost
-  const ready = !sent && incident.trim() !== '' && linesReady && sum === 0n && evidence.given && evidence.referenced
+  const recorded = record.data !== undefined
+  const spent = refused === 'spent'
+  const locked = sentBody !== null
+  const ready = !locked && incident.trim() !== '' && linesReady && sum === 0n && evidence.given && evidence.referenced
   const startAgain = () => {
     record.reset()
     evidence.clear()
     setIncident('')
     setLines(firstLines)
+    setRequestId(crypto.randomUUID())
+    setSentBody(null)
+    setUncertain(false)
+    setRefused(null)
   }
   return (
     <form
       className="card stack"
       onSubmit={(event) => {
         event.preventDefault()
-        record.mutate({
+        send({
+          requestId,
           incident: incident.trim(),
           lines: lines.map((line, index) => ({
             accountType: line.accountType,
@@ -739,107 +779,109 @@ function AdjustmentForm() {
         })
       }}
     >
-      <label>
-        Incident
-        <input
-          value={incident}
-          maxLength={200}
-          onChange={(event) => {
-            setIncident(event.target.value)
-          }}
-        />
-      </label>
-      <table>
-        <thead>
-          <tr>
-            <th>Line</th>
-            <th>Account</th>
-            <th>Owner</th>
-            <th>Amount, a debit positive</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {lines.map((line, index) => {
-            const number = String(index + 1)
-            const owner = ownedBy(line.accountType)
-            return (
-              <tr key={line.key}>
-                <td>{number}</td>
-                <td>
-                  <select
-                    aria-label={`Account of line ${number}`}
-                    value={line.accountType}
-                    onChange={(event) => {
-                      change(line.key, { accountType: event.target.value as LedgerAccount })
-                    }}
-                  >
-                    {Object.entries(ledgerAccounts).map(([code, account]) => (
-                      <option key={code} value={code}>
-                        {account.label}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <input
-                    aria-label={`Owner of line ${number}`}
-                    placeholder={owner ?? 'No owner'}
-                    disabled={owner === null}
-                    value={owner === null ? '' : line.accountOwner}
-                    maxLength={200}
-                    onChange={(event) => {
-                      change(line.key, { accountOwner: event.target.value })
-                    }}
-                  />
-                </td>
-                <td>
-                  <input
-                    aria-label={`Amount of line ${number}`}
-                    inputMode="numeric"
-                    value={line.amount}
-                    onChange={(event) => {
-                      change(line.key, { amount: event.target.value })
-                    }}
-                  />
-                </td>
-                <td>
-                  {lines.length > fewestLines ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLines((current) => current.filter((kept) => kept.key !== line.key))
+      <fieldset className="stack" disabled={locked}>
+        <label>
+          Incident
+          <input
+            value={incident}
+            maxLength={200}
+            onChange={(event) => {
+              setIncident(event.target.value)
+            }}
+          />
+        </label>
+        <table>
+          <thead>
+            <tr>
+              <th>Line</th>
+              <th>Account</th>
+              <th>Owner</th>
+              <th>Amount, a debit positive</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((line, index) => {
+              const number = String(index + 1)
+              const owner = ownedBy(line.accountType)
+              return (
+                <tr key={line.key}>
+                  <td>{number}</td>
+                  <td>
+                    <select
+                      aria-label={`Account of line ${number}`}
+                      value={line.accountType}
+                      onChange={(event) => {
+                        change(line.key, { accountType: event.target.value as LedgerAccount })
                       }}
                     >
-                      Remove line {number}
-                    </button>
-                  ) : null}
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-      <div className="toolbar">
-        <button
-          type="button"
-          disabled={lines.length >= mostLines}
-          onClick={() => {
-            setLines((current) => [...current, { key: next, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' }])
-            setNext(next + 1)
-          }}
-        >
-          Add a line
-        </button>
-      </div>
-      {unreadable.map((number) => (
-        <p key={number} className="summary">
-          Line {String(number)} needs a whole amount other than 0, at most {Number.MAX_SAFE_INTEGER.toLocaleString('en-US')} either
-          way.
-        </p>
-      ))}
-      {sum === 0n ? null : <p className="summary">The lines add up to {formatWon(Number(sum))} and must add up to 0.</p>}
-      <EvidenceFields subject="the adjustment" codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
+                      {Object.entries(ledgerAccounts).map(([code, account]) => (
+                        <option key={code} value={code}>
+                          {account.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <input
+                      aria-label={`Owner of line ${number}`}
+                      placeholder={owner ?? 'No owner'}
+                      disabled={owner === null}
+                      value={owner === null ? '' : line.accountOwner}
+                      maxLength={200}
+                      onChange={(event) => {
+                        change(line.key, { accountOwner: event.target.value })
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      aria-label={`Amount of line ${number}`}
+                      inputMode="numeric"
+                      value={line.amount}
+                      onChange={(event) => {
+                        change(line.key, { amount: event.target.value })
+                      }}
+                    />
+                  </td>
+                  <td>
+                    {lines.length > fewestLines ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLines((current) => current.filter((kept) => kept.key !== line.key))
+                        }}
+                      >
+                        Remove line {number}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+        <div className="toolbar">
+          <button
+            type="button"
+            disabled={lines.length >= mostLines}
+            onClick={() => {
+              setLines((current) => [...current, { key: next, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' }])
+              setNext(next + 1)
+            }}
+          >
+            Add a line
+          </button>
+        </div>
+        {unreadable.map((number) => (
+          <p key={number} className="summary">
+            Line {String(number)} needs a whole amount other than 0, at most {Number.MAX_SAFE_INTEGER.toLocaleString('en-US')} either
+            way.
+          </p>
+        ))}
+        {sum === 0n ? null : <p className="summary">The lines add up to {formatWon(Number(sum))} and must add up to 0.</p>}
+        <EvidenceFields subject="the adjustment" codes={reasonCodes} evidence={evidence} referenceLabel="Evidence" />
+      </fieldset>
       <div className="toolbar">
         <button className="primary" disabled={record.isPending || !ready}>
           Record the adjustment
@@ -853,15 +895,45 @@ function AdjustmentForm() {
             : `Adjustment ${String(record.data.adjustmentId)} is recorded as the entry ${record.data.entryKey}.`}
         </Done>
       ) : null}
-      {lost ? (
+      {uncertain && !recorded && !spent && sentBody ? (
+        <>
+          <p className="notice notice-error" role="alert">
+            It is not known whether the adjustment of {sentBody.incident} was recorded. Send it again: the same request is
+            recorded once, and its answer says what was recorded. If you leave this page, look for it under Approvals and in
+            the ledger before you enter it again.
+          </p>
+          {record.error instanceof ServerError ? <ErrorNotice error={record.error} /> : null}
+          <div className="toolbar">
+            <button
+              type="button"
+              className="primary"
+              disabled={record.isPending}
+              onClick={() => {
+                send(sentBody)
+              }}
+            >
+              Send again
+            </button>
+            <button type="button" disabled={record.isPending} onClick={startAgain}>
+              Start a new adjustment after looking under Approvals and in the ledger
+            </button>
+          </div>
+        </>
+      ) : refused === 'not taken yet' ? (
         <p className="notice notice-error" role="alert">
-          It is not known whether the adjustment of {record.variables?.incident} was recorded. Look for it under Approvals
-          and in the ledger before you record it again.
+          The service is being updated and does not take adjustments yet, so nothing was recorded. Send it again in a few
+          minutes.
         </p>
       ) : (
         <ErrorNotice error={record.error} />
       )}
-      {sent ? (
+      {spent ? (
+        <p className="summary">
+          This request is not sent again. Look for the adjustment under Approvals and in the ledger before you start a new
+          one.
+        </p>
+      ) : null}
+      {recorded || spent ? (
         <div className="toolbar">
           <button type="button" onClick={startAgain}>
             Start a new adjustment
