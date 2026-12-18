@@ -614,8 +614,8 @@ async fn evidence_that_is_older_than_its_limit_does_not_enforce_the_control() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_imported_stop_without_its_open_block_in_the_list_keeps_the_control_from_being_enforced()
-{
+async fn an_imported_stop_is_not_lifted_before_the_handover_and_is_named_by_the_list_of_the_activation()
+ {
     let handing = Handing::holding(BALANCED).await;
     let handover = Handover::new();
     let whole = handing.imported(7, "STAFF", None).await;
@@ -632,7 +632,7 @@ async fn an_imported_stop_without_its_open_block_in_the_list_keeps_the_control_f
         .activate("activate-2", &handover, &run, &[&whole, &of_another_scope])
         .await;
     let seen = handing.control().await;
-    let (status, lifted) = handing
+    let lifted = handing
         .post(
             &format!("/ledger/payout-blocks/{}/lift", merchant["blockId"]),
             &json!({
@@ -645,13 +645,11 @@ async fn an_imported_stop_without_its_open_block_in_the_list_keeps_the_control_f
             }),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{lifted}");
-    let run = handing.reconciled(&handover).await;
-    let closed = handing
-        .activate("activate-3", &handover, &run, &[&whole, &merchant])
-        .await;
 
-    for refused in [unlisted, another, closed] {
+    assert_eq!(lifted.0, StatusCode::CONFLICT, "{}", lifted.1);
+    assert_eq!(lifted.1["error"], "PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER");
+    assert_eq!(handing.control().await["blocks"], seen["blocks"]);
+    for refused in [unlisted, another] {
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
         assert_eq!(refused.1["error"], "HANDOVER_NOT_COVERED");
         assert!(
@@ -803,4 +801,68 @@ async fn every_completed_run_keeps_the_revisions_it_was_published_between() {
     .await
     .unwrap();
     assert_eq!(kept, (Some(before), Some(before), Some(before + 1)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lift_by_a_reconciliation_does_not_close_an_imported_block_before_the_handover_ends() {
+    let handing = Handing::holding(BALANCED).await;
+    let imported = handing.imported(9, "LEDGER", None).await;
+    let lift = json!({
+        "commandKey": "ledger-lift-1",
+        "staff": "lee",
+        "reasonCode": "OTHER",
+        "reason": "The ledger was corrected.",
+    });
+    let path = format!(
+        "/ledger/payout-blocks/{}/lift-by-reconciliation",
+        imported["blockId"]
+    );
+
+    let held = handing.post(&path, &lift).await;
+    let handover = Handover::new();
+    let run = handing.reconciled(&handover).await;
+    let (status, activated) = handing
+        .activate("activate-1", &handover, &run, &[&covered_by(9, &imported)])
+        .await;
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    let mut after = lift.clone();
+    after["commandKey"] = json!("ledger-lift-2");
+    let (status, lifted) = handing.post(&path, &after).await;
+
+    assert_eq!(held.0, StatusCode::CONFLICT, "{}", held.1);
+    assert_eq!(held.1["error"], "PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER");
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["outcome"], "LIFTED");
+    assert_eq!(handing.gate().await, PayoutGate::Open);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_staff_member_resumes_the_import_of_a_stop_and_reads_its_first_receipt() {
+    let handing = Handing::holding(BALANCED).await;
+    let imported = handing.imported(7, "STAFF", None).await;
+    let mut resumed = import_of(7, "STAFF", None);
+    resumed["staff"] = json!("choi");
+    resumed["reason"] = json!("The handover is resumed.");
+
+    let (status, again) = handing.post(IMPORTED, &resumed).await;
+
+    assert_eq!((status, again), (StatusCode::OK, imported));
+    assert_eq!(handing.control().await["blocks"][0]["staff"], "park");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_activation_that_is_not_in_force_any_more_is_not_answered_as_done() {
+    let handing = Handing::holding(BALANCED).await;
+    let handover = Handover::new();
+    let run = handing.reconciled(&handover).await;
+    let (status, activated) = handing.activate("activate-1", &handover, &run, &[]).await;
+    assert_eq!(status, StatusCode::OK, "{activated}");
+    handing
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid(), revision = revision + 1")
+        .await;
+
+    let (status, answer) = handing.activate("activate-1", &handover, &run, &[]).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "ACTIVATION_NOT_IN_FORCE");
 }

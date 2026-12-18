@@ -20,6 +20,13 @@ ALTER TABLE payout_control_command
     DROP CONSTRAINT payout_control_command_operation_check,
     ADD CONSTRAINT payout_control_command_operation_check
         CHECK (operation IN ('STOP', 'LIFT', 'LEDGER_LIFT', 'IMPORT')) NOT VALID,
+    DROP CONSTRAINT payout_control_command_outcome_check,
+    ADD CONSTRAINT payout_control_command_outcome_check
+        CHECK (outcome IN (
+            'OPENED', 'OBSERVED', 'LIFTED', 'STALE_EVIDENCE', 'BLOCK_NOT_OPEN', 'BLOCK_NOT_OF_STAFF',
+            'BLOCK_NOT_FOUND', 'REQUESTED', 'MISMATCH_FOUND', 'NOT_PROOF', 'ALGORITHM_NOT_SUPPORTED',
+            'NOT_READ', 'BLOCK_NOT_OF_LEDGER', 'HELD_FOR_THE_HANDOVER'
+        )) NOT VALID,
     ADD CONSTRAINT payout_control_command_source_only_of_an_import
         CHECK ((source IS NOT NULL) = (operation = 'IMPORT')) NOT VALID;
 

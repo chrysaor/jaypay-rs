@@ -6,3 +6,5 @@ ALTER TABLE payout_control_command
     VALIDATE CONSTRAINT payout_control_command_operation_check;
 ALTER TABLE payout_control_command
     VALIDATE CONSTRAINT payout_control_command_source_only_of_an_import;
+ALTER TABLE payout_control_command
+    VALIDATE CONSTRAINT payout_control_command_outcome_check;

@@ -51,6 +51,7 @@ pub const NOT_PROOF: &str = "NOT_PROOF";
 pub const ALGORITHM_NOT_SUPPORTED: &str = "ALGORITHM_NOT_SUPPORTED";
 pub const NOT_READ: &str = "NOT_READ";
 pub const BLOCK_NOT_OF_LEDGER: &str = "BLOCK_NOT_OF_LEDGER";
+pub const HELD_FOR_THE_HANDOVER: &str = "HELD_FOR_THE_HANDOVER";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
 pub struct Control {
@@ -571,7 +572,6 @@ impl Import<'_> {
             "operation": IMPORT,
             "cause": self.cause.name(),
             "merchantId": self.merchant_id,
-            "by": by(self.by),
             "source": self.source,
         })
         .to_string()
@@ -659,6 +659,7 @@ pub enum Activated {
     OtherActivation,
     NotCurrent(NotCurrent),
     NotCovered(String),
+    NotInForce,
     NotCommitted,
     NoControl,
 }
@@ -705,10 +706,28 @@ pub async fn activation(connection: &mut PgConnection) -> Result<Option<Activati
         .await
 }
 
-fn of_the_same_handover(kept: &Activation, asked: &Activate<'_>) -> bool {
-    kept.cutover_id == asked.cutover_id
-        && kept.source_digest == asked.source_digest
-        && kept.environment == asked.environment
+async fn answered_by(
+    connection: &mut PgConnection,
+    kept: Activation,
+    asked: &Activate<'_>,
+) -> Result<Activated, sqlx::Error> {
+    if kept.cutover_id != asked.cutover_id
+        || kept.source_digest != asked.source_digest
+        || kept.environment != asked.environment
+    {
+        return Ok(Activated::OtherActivation);
+    }
+    let in_force: Option<bool> = sqlx::query_scalar(
+        "SELECT enforced_since IS NOT NULL AND incarnation = $1 FROM payout_control",
+    )
+    .bind(kept.incarnation)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(match in_force {
+        Some(true) => Activated::Enforced(kept),
+        Some(false) => Activated::NotInForce,
+        None => Activated::NoControl,
+    })
 }
 
 #[derive(FromRow)]
@@ -827,11 +846,7 @@ pub async fn activate(
     asked: &Activate<'_>,
 ) -> Result<Activated, sqlx::Error> {
     if let Some(kept) = activation(connection).await? {
-        return Ok(if of_the_same_handover(&kept, asked) {
-            Activated::Enforced(kept)
-        } else {
-            Activated::OtherActivation
-        });
+        return answered_by(connection, kept, asked).await;
     }
     let control = match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
         Held::Row(control) => control,
@@ -839,11 +854,7 @@ pub async fn activate(
         Held::NotGiven => return Ok(Activated::NotCommitted),
     };
     if let Some(kept) = activation(connection).await? {
-        return Ok(if of_the_same_handover(&kept, asked) {
-            Activated::Enforced(kept)
-        } else {
-            Activated::OtherActivation
-        });
+        return answered_by(connection, kept, asked).await;
     }
     let enforced: bool =
         sqlx::query_scalar("SELECT enforced_since IS NOT NULL FROM payout_control")
@@ -908,6 +919,22 @@ pub async fn activate(
     })
 }
 
+async fn block_to_lift(
+    connection: &mut PgConnection,
+    block_id: i64,
+) -> Result<Option<(String, bool, bool)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT block.cause, block.closed_at IS NULL, \
+           (SELECT enforced_since IS NULL FROM payout_control) \
+             AND EXISTS (SELECT 1 FROM payout_control_command imported \
+               WHERE imported.block_id = block.block_id AND imported.operation = 'IMPORT') \
+         FROM payout_block block WHERE block.block_id = $1",
+    )
+    .bind(block_id)
+    .fetch_optional(&mut *connection)
+    .await
+}
+
 pub async fn lift(
     connection: &mut PgConnection,
     lift: &Lift<'_>,
@@ -917,15 +944,12 @@ pub async fn lift(
         Ok(control) => control,
         Err(answer) => return Ok(answer),
     };
-    let block: Option<(String, bool)> =
-        sqlx::query_as("SELECT cause, closed_at IS NULL FROM payout_block WHERE block_id = $1")
-            .bind(lift.block_id)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let block = block_to_lift(connection, lift.block_id).await?;
     let refused = match block {
         None => Some((None, BLOCK_NOT_FOUND)),
-        Some((cause, _)) if cause != STAFF => Some((Some(lift.block_id), BLOCK_NOT_OF_STAFF)),
-        Some((_, false)) => Some((Some(lift.block_id), BLOCK_NOT_OPEN)),
+        Some((cause, _, _)) if cause != STAFF => Some((Some(lift.block_id), BLOCK_NOT_OF_STAFF)),
+        Some((_, false, _)) => Some((Some(lift.block_id), BLOCK_NOT_OPEN)),
+        Some((_, _, true)) => Some((Some(lift.block_id), HELD_FOR_THE_HANDOVER)),
         Some(_) if lift.seen != control => Some((Some(lift.block_id), STALE_EVIDENCE)),
         Some(_) => None,
     };
@@ -980,15 +1004,12 @@ pub async fn ledger_lift_asked(
         }
         Err(answer) => return Ok(LiftAsked::Answered(answer)),
     };
-    let block: Option<(String, bool)> =
-        sqlx::query_as("SELECT cause, closed_at IS NULL FROM payout_block WHERE block_id = $1")
-            .bind(lift.block_id)
-            .fetch_optional(&mut *connection)
-            .await?;
+    let block = block_to_lift(connection, lift.block_id).await?;
     let (block_id, outcome) = match block {
         None => (None, BLOCK_NOT_FOUND),
-        Some((cause, _)) if cause != LEDGER => (Some(lift.block_id), BLOCK_NOT_OF_LEDGER),
-        Some((_, false)) => (Some(lift.block_id), BLOCK_NOT_OPEN),
+        Some((cause, _, _)) if cause != LEDGER => (Some(lift.block_id), BLOCK_NOT_OF_LEDGER),
+        Some((_, false, _)) => (Some(lift.block_id), BLOCK_NOT_OPEN),
+        Some((_, _, true)) => (Some(lift.block_id), HELD_FOR_THE_HANDOVER),
         Some(_) => (Some(lift.block_id), REQUESTED),
     };
     let kept = keep(

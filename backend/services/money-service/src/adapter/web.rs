@@ -2309,6 +2309,10 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
             "PAYOUT_BLOCK_NOT_OF_STAFF",
             "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed.",
         ))),
+        (payout_control::HELD_FOR_THE_HANDOVER, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER",
+            "The block came from a stop that is handed over, and the payout control is not enforced yet, so it is not lifted before the handover ends. Nothing changed.",
+        ))),
         (payout_control::BLOCK_NOT_FOUND, _) => Err(Refused::NotFound(Rejection::new(
             "PAYOUT_BLOCK_NOT_FOUND",
             "No block of the payouts has this blockId.",
@@ -2767,6 +2771,10 @@ async fn activate_payout_control(
                 format!(
                     "The imported stop {command} is not covered by an open block of the same scope and cause that the list names. Nothing changed."
                 ),
+            ))),
+            Activated::NotInForce => Err(Refused::Conflict(Rejection::new(
+                "ACTIVATION_NOT_IN_FORCE",
+                "This handover enforced the payout control, and the control is not enforced now or has another incarnation, so the activation that was kept is not answered as done. Nothing changed. Follow the recovery of the payout control.",
             ))),
             Activated::NotCommitted => Err(Refused::Unavailable(Rejection::new(
                 "PAYOUT_COMMAND_NOT_COMMITTED",
