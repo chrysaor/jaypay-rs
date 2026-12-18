@@ -40,10 +40,11 @@ use crate::{
         ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId,
         Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus,
-        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus,
-        PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales,
-        ScheduleChange, SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
+        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
+        PayoutAuthorityState, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
+        UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -57,6 +58,7 @@ use crate::{
 };
 
 mod exports;
+mod handover;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;
@@ -205,6 +207,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             get(refund_control_changes::<S>),
         )
         .merge(settlement_routes::<S>())
+        .merge(handover::routes::<S>())
         .with_state(Arc::new(Web {
             payments,
             amount_max,
@@ -1470,6 +1473,22 @@ impl PayoutAction {
     }
 }
 
+fn in_cutover() -> Answer {
+    Answer {
+        error: "PAYOUT_AUTHORITY_IN_CUTOVER",
+        message: "The authority over the stops of the payouts is being handed over to money-service, so no stop is written or lifted and nothing new is recorded or sent until an admin ends the handover.",
+    }
+}
+
+fn not_the_authority(state: PayoutAuthorityState, path: &str) -> Response {
+    match state {
+        PayoutAuthorityState::Cutover => in_cutover().answer(StatusCode::CONFLICT),
+        PayoutAuthorityState::Legacy | PayoutAuthorityState::Money => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+        }
+    }
+}
+
 fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Response {
     match refused {
         ActionRefused::NotWaiting => not_waiting.answer(StatusCode::CONFLICT),
@@ -1483,6 +1502,7 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
             message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
         }
         .answer(StatusCode::CONFLICT),
+        ActionRefused::AuthorityInCutover => in_cutover().answer(StatusCode::CONFLICT),
         ActionRefused::LedgerNotRead => Answer {
             error: "LEDGER_NOT_READ",
             message: "The reconciliation of the ledger could not be read, so nothing was sent to the bank. Send the same request again.",
@@ -2886,6 +2906,7 @@ async fn stop_payouts<S: PaymentUseCases>(
             message: "A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason.",
         }
         .answer(StatusCode::CONFLICT),
+        Err(StopRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(StopRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
@@ -2922,6 +2943,7 @@ async fn lift<S: PaymentUseCases>(
             },
         }
         .answer(StatusCode::CONFLICT),
+        Err(LiftRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(LiftRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }

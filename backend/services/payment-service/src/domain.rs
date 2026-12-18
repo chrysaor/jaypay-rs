@@ -3788,3 +3788,125 @@ mod tests {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutAuthorityState {
+    Legacy,
+    Cutover,
+    Money,
+}
+
+impl PayoutAuthorityState {
+    pub const ALL: [Self; 3] = [Self::Legacy, Self::Cutover, Self::Money];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "LEGACY",
+            Self::Cutover => "CUTOVER",
+            Self::Money => "MONEY",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutEffect {
+    LedgerEntry,
+    BankSend,
+}
+
+impl PayoutEffect {
+    pub const ALL: [Self; 2] = [Self::LedgerEntry, Self::BankSend];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LedgerEntry => "LEDGER_ENTRY",
+            Self::BankSend => "BANK_SEND",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|effect| effect.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenStop {
+    pub stop_id: i64,
+    pub cause: StopCause,
+    pub merchant_id: Option<i64>,
+    pub stopped_at: String,
+    pub stopped_by: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: String,
+    pub reference: Option<String>,
+}
+
+impl FrozenStop {
+    pub fn command_key(&self) -> String {
+        format!("payment-stop-{}", self.stop_id)
+    }
+}
+
+const BETWEEN_FIELDS: char = '\u{1f}';
+const BETWEEN_STOPS: char = '\u{1e}';
+
+pub fn digest_of_the_stops(stops: &[FrozenStop]) -> String {
+    let mut hasher = Sha256::new();
+    for stop in stops {
+        let fields = [
+            stop.stop_id.to_string(),
+            stop.cause.as_str().to_owned(),
+            stop.merchant_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            stop.stopped_at.clone(),
+            stop.stopped_by.clone().unwrap_or_default(),
+            stop.reason_code.clone().unwrap_or_default(),
+            stop.reason.clone(),
+            stop.reference.clone().unwrap_or_default(),
+        ];
+        for field in fields {
+            hasher.update(field.as_bytes());
+            hasher.update(BETWEEN_FIELDS.to_string().as_bytes());
+        }
+        hasher.update(BETWEEN_STOPS.to_string().as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cutover {
+    pub id: uuid::Uuid,
+    pub source: Vec<FrozenStop>,
+    pub source_digest: String,
+    pub environment: String,
+    pub paused_at: OffsetDateTime,
+    pub paused_by: String,
+    pub held_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutAuthorityNow {
+    pub state: PayoutAuthorityState,
+    pub cutover: Option<Cutover>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPermit {
+    pub id: i64,
+    pub effect: PayoutEffect,
+    pub payment_id: i64,
+    pub request_id: String,
+    pub executor: String,
+    pub opened_at: OffsetDateTime,
+}

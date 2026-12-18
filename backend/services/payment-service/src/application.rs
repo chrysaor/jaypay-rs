@@ -20,17 +20,18 @@ pub use webhooks::{
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
     BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
-    Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
+    Cutover, Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
     LARGEST_PAGE, LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership,
     MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
     MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment,
-    NewSession, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-    PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD,
-    Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
-    RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
-    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
-    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
+    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, PayoutStatus,
+    PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
+    SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
+    UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -93,6 +94,7 @@ pub enum ActionRefused {
     NotWaiting,
     NotHeld,
     PayoutsStopped,
+    AuthorityInCutover,
     LedgerNotRead,
     BankAnswered,
     TransferNotCancelled,
@@ -249,6 +251,7 @@ impl From<MembershipNotConfirmed> for MerchantRefused {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopRefused {
     AlreadyStopped,
+    NotTheAuthority(PayoutAuthorityState),
     StoreFailed,
 }
 
@@ -261,6 +264,7 @@ impl From<StoreFailed> for StopRefused {
 #[derive(Debug, PartialEq, Eq)]
 pub enum LiftRefused {
     NotStopped,
+    NotTheAuthority(PayoutAuthorityState),
     StoreFailed,
 }
 
@@ -314,6 +318,7 @@ impl From<StoreFailed> for ApprovalRefused {
 pub enum SettlementRun {
     NothingToPay,
     PayoutsStopped,
+    AuthorityInCutover,
     LedgerNotReconciled,
     LedgerUnread,
     MerchantLedgersUnread,
@@ -328,6 +333,7 @@ impl SettlementRun {
         match self {
             Self::NothingToPay => "NOTHING_TO_PAY",
             Self::PayoutsStopped => "PAYOUTS_STOPPED",
+            Self::AuthorityInCutover => "AUTHORITY_IN_CUTOVER",
             Self::LedgerNotReconciled => "LEDGER_NOT_RECONCILED",
             Self::LedgerUnread => "LEDGER_UNREAD",
             Self::MerchantLedgersUnread => "MERCHANT_LEDGERS_UNREAD",
@@ -776,19 +782,56 @@ pub trait PayoutStops {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
 
-    fn stop(&self, reason: &str) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn stop(&self, reason: &str) -> impl Future<Output = Result<Legacy<()>, StoreFailed>> + Send;
 
     fn stop_by_staff(
         &self,
         merchant: Option<&MembershipId>,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Legacy<Option<PayoutStop>>, StoreFailed>> + Send;
 
     fn lift(
         &self,
         merchant: Option<&MembershipId>,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Legacy<Option<PayoutStop>>, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Legacy<T> {
+    Written(T),
+    NotTheAuthority(PayoutAuthorityState),
+}
+
+pub struct Pause<'a> {
+    pub cutover_id: uuid::Uuid,
+    pub environment: &'a str,
+    pub by: &'a Reason,
+    pub evidence: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Paused {
+    Now(Cutover),
+    Before(Cutover),
+    HandedOver,
+}
+
+pub trait PayoutAuthority {
+    fn authority(&self) -> impl Future<Output = Result<PayoutAuthorityNow, StoreFailed>> + Send;
+
+    fn permit(
+        &self,
+        effect: PayoutEffect,
+        payment_id: i64,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
+
+    fn returned(&self, permit: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn open_permits(&self) -> impl Future<Output = Result<Vec<OpenPermit>, StoreFailed>> + Send;
+
+    fn pause(&self, pause: &Pause<'_>) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
 }
 
 pub trait ApiKeys {
@@ -1314,6 +1357,17 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         merchant: Option<MembershipId>,
         reason: Reason,
     ) -> impl Future<Output = Result<PayoutStop, LiftRefused>> + Send;
+
+    fn payout_authority(
+        &self,
+    ) -> impl Future<Output = Result<(PayoutAuthorityNow, Vec<OpenPermit>), StoreFailed>> + Send;
+
+    fn pause_payout_authority(
+        &self,
+        environment: String,
+        evidence: String,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1355,6 +1409,7 @@ pub trait Store:
     + Merchants
     + Payouts
     + PayoutStops
+    + PayoutAuthority
     + MerchantReconciliations
     + ApiKeys
     + Sessions
@@ -1369,6 +1424,7 @@ impl<
         + Merchants
         + Payouts
         + PayoutStops
+        + PayoutAuthority
         + MerchantReconciliations
         + ApiKeys
         + Sessions
@@ -1637,6 +1693,9 @@ where
         self.ask_about_payouts_closed_without_the_bank().await?;
         self.claim_payouts_paid_twice().await?;
         let followed = self.follow_payouts_that_were_sent().await?;
+        if self.store.authority().await?.state == PayoutAuthorityState::Cutover {
+            return Ok(SettlementRun::AuthorityInCutover);
+        }
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
             return Ok(SettlementRun::PayoutsStopped);
         }
@@ -1864,7 +1923,13 @@ where
             "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
         );
         failpoint!(self, SETTLEMENT_BEFORE_STOP);
-        self.store.stop(&reason).await?;
+        if let Legacy::NotTheAuthority(state) = self.store.stop(&reason).await? {
+            warn!(
+                authority = state.as_str(),
+                "The stop of the payouts for a ledger that does not reconcile was not written, because the authority over the stops is {}, and this run pays nothing out",
+                state.as_str()
+            );
+        }
         failpoint!(self, SETTLEMENT_AFTER_STOP);
         Ok(Some(false))
     }
@@ -1883,9 +1948,26 @@ where
             );
             return Ok(());
         };
+        failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
+        let Some(permit) = self
+            .store
+            .permit(
+                PayoutEffect::LedgerEntry,
+                payment.id,
+                &format!("payout-{}", payment.id),
+            )
+            .await?
+        else {
+            self.not_permitted(payment, PayoutEffect::LedgerEntry);
+            self.store
+                .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
+                .await?;
+            return Ok(());
+        };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
+        self.store.returned(permit).await?;
         match recorded {
             LedgerAnswer::Recorded => {
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
@@ -2200,6 +2282,15 @@ where
         attempt: &PayoutAttempt,
         payment: &Payment,
     ) -> Result<PayoutStatus, StoreFailed> {
+        failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_SEND);
+        let Some(permit) = self
+            .store
+            .permit(PayoutEffect::BankSend, payment.id, &attempt.request_id())
+            .await?
+        else {
+            self.not_permitted(payment, PayoutEffect::BankSend);
+            return Ok(PayoutStatus::Unconfirmed);
+        };
         failpoint!(self, SETTLEMENT_BEFORE_TRANSFER);
         let answer = self
             .bank
@@ -2210,13 +2301,27 @@ where
             )
             .await;
         failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
+        self.store.returned(permit).await?;
         if answer.status().is_none() {
             return Ok(PayoutStatus::Unconfirmed);
         }
         self.record(attempt, Some(payment), &answer).await
     }
 
+    fn not_permitted(&self, payment: &Payment, effect: PayoutEffect) {
+        warn!(
+            payment_id = payment.id,
+            effect = effect.as_str(),
+            "Nothing of the payout of payment {} is started as {}, because the authority over the stops of the payouts is being handed over",
+            payment.id,
+            effect.as_str()
+        );
+    }
+
     async fn payouts_may_move(&self) -> Result<(), ActionRefused> {
+        if self.store.authority().await?.state == PayoutAuthorityState::Cutover {
+            return Err(ActionRefused::AuthorityInCutover);
+        }
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
             return Err(ActionRefused::PayoutsStopped);
         }
@@ -3194,11 +3299,10 @@ where
         merchant: Option<MembershipId>,
         reason: Reason,
     ) -> Result<PayoutStop, StopRefused> {
-        let stopped = self
-            .store
-            .stop_by_staff(merchant.as_ref(), &reason)
-            .await?
-            .ok_or(StopRefused::AlreadyStopped)?;
+        let stopped = match self.store.stop_by_staff(merchant.as_ref(), &reason).await? {
+            Legacy::Written(stopped) => stopped.ok_or(StopRefused::AlreadyStopped)?,
+            Legacy::NotTheAuthority(state) => return Err(StopRefused::NotTheAuthority(state)),
+        };
         let scope = merchant.as_ref().map_or_else(
             || "every merchant".to_owned(),
             |merchant| format!("merchant {}", merchant.as_str()),
@@ -3296,11 +3400,10 @@ where
         merchant: Option<MembershipId>,
         reason: Reason,
     ) -> Result<PayoutStop, LiftRefused> {
-        let lifted = self
-            .store
-            .lift(merchant.as_ref(), &reason)
-            .await?
-            .ok_or(LiftRefused::NotStopped)?;
+        let lifted = match self.store.lift(merchant.as_ref(), &reason).await? {
+            Legacy::Written(lifted) => lifted.ok_or(LiftRefused::NotStopped)?,
+            Legacy::NotTheAuthority(state) => return Err(LiftRefused::NotTheAuthority(state)),
+        };
         let lifted_by = reason.staff.as_str();
         info!(
             lifted_by,
@@ -3312,5 +3415,46 @@ where
             lifted.stopped_at.format(&Rfc3339).unwrap_or_default()
         );
         Ok(lifted)
+    }
+
+    async fn payout_authority(&self) -> Result<(PayoutAuthorityNow, Vec<OpenPermit>), StoreFailed> {
+        Ok((
+            self.store.authority().await?,
+            self.store.open_permits().await?,
+        ))
+    }
+
+    async fn pause_payout_authority(
+        &self,
+        environment: String,
+        evidence: String,
+        reason: Reason,
+    ) -> Result<Paused, StoreFailed> {
+        let paused = self
+            .store
+            .pause(&Pause {
+                cutover_id: uuid::Uuid::now_v7(),
+                environment: &environment,
+                by: &reason,
+                evidence: &evidence,
+            })
+            .await?;
+        if let Paused::Now(Cutover {
+            id,
+            source,
+            source_digest,
+            ..
+        }) = &paused
+        {
+            warn!(
+                cutover_id = id.to_string(),
+                staff = reason.staff,
+                stops = source.len(),
+                source_digest,
+                "{} paused the authority over the stops of the payouts to hand it over to money-service, so no stop is written or lifted here and nothing new is recorded or sent until the handover ends",
+                reason.staff
+            );
+        }
+        Ok(paused)
     }
 }

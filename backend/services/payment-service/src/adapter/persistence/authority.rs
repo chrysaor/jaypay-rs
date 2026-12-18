@@ -1,0 +1,275 @@
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Row};
+
+use super::{PgStore, failed, unreadable};
+use crate::{
+    application::{Pause, Paused, PayoutAuthority, StoreFailed},
+    domain::{
+        Cutover, FrozenStop, OpenPermit, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
+        StopCause, digest_of_the_stops,
+    },
+};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptStop {
+    stop_id: i64,
+    cause: String,
+    merchant_id: Option<i64>,
+    stopped_at: String,
+    stopped_by: Option<String>,
+    reason_code: Option<String>,
+    reason: String,
+    reference: Option<String>,
+}
+
+impl KeptStop {
+    fn frozen(self) -> Result<FrozenStop, StoreFailed> {
+        Ok(FrozenStop {
+            stop_id: self.stop_id,
+            cause: StopCause::parse(&self.cause).ok_or_else(|| unreadable("cause"))?,
+            merchant_id: self.merchant_id,
+            stopped_at: self.stopped_at,
+            stopped_by: self.stopped_by,
+            reason_code: self.reason_code,
+            reason: self.reason,
+            reference: self.reference,
+        })
+    }
+
+    fn of(stop: &FrozenStop) -> Self {
+        Self {
+            stop_id: stop.stop_id,
+            cause: stop.cause.as_str().to_owned(),
+            merchant_id: stop.merchant_id,
+            stopped_at: stop.stopped_at.clone(),
+            stopped_by: stop.stopped_by.clone(),
+            reason_code: stop.reason_code.clone(),
+            reason: stop.reason.clone(),
+            reference: stop.reference.clone(),
+        }
+    }
+}
+
+const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
+     paused_at, paused_by, held_by FROM payout_authority";
+
+#[derive(Clone, Copy)]
+pub(super) enum Held {
+    Shared,
+    Alone,
+}
+
+pub(super) async fn state_held(
+    connection: &mut PgConnection,
+    held: Held,
+) -> Result<PayoutAuthorityState, StoreFailed> {
+    let state: String = sqlx::query_scalar(match held {
+        Held::Shared => "SELECT state FROM payout_authority FOR SHARE",
+        Held::Alone => "SELECT state FROM payout_authority FOR UPDATE",
+    })
+    .fetch_one(connection)
+    .await
+    .map_err(failed)?;
+    PayoutAuthorityState::parse(&state).ok_or_else(|| unreadable("state"))
+}
+
+async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityNow, StoreFailed> {
+    let row = sqlx::query(AUTHORITY)
+        .fetch_one(connection)
+        .await
+        .map_err(failed)?;
+    let state: String = row.try_get("state").map_err(failed)?;
+    let state = PayoutAuthorityState::parse(&state).ok_or_else(|| unreadable("state"))?;
+    let Some(id) = row
+        .try_get::<Option<uuid::Uuid>, _>("cutover_id")
+        .map_err(failed)?
+    else {
+        return Ok(PayoutAuthorityNow {
+            state,
+            cutover: None,
+        });
+    };
+    let source: String = row.try_get("source").map_err(failed)?;
+    let source = serde_json::from_str::<Vec<KeptStop>>(&source)
+        .map_err(|_| unreadable("source"))?
+        .into_iter()
+        .map(KeptStop::frozen)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PayoutAuthorityNow {
+        state,
+        cutover: Some(Cutover {
+            id,
+            source,
+            source_digest: row.try_get("source_digest").map_err(failed)?,
+            environment: row.try_get("environment").map_err(failed)?,
+            paused_at: row.try_get("paused_at").map_err(failed)?,
+            paused_by: row.try_get("paused_by").map_err(failed)?,
+            held_by: row.try_get("held_by").map_err(failed)?,
+        }),
+    })
+}
+
+async fn stops_in_force(connection: &mut PgConnection) -> Result<Vec<FrozenStop>, StoreFailed> {
+    sqlx::query(
+        "SELECT stop_id, cause, merchant_id, \
+           to_char(stopped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS stopped_at, \
+           stopped_by, reason_code, reason, reference \
+         FROM payout_stop WHERE lifted_at IS NULL ORDER BY stop_id",
+    )
+    .fetch_all(connection)
+    .await
+    .map_err(failed)?
+    .iter()
+    .map(|row| {
+        KeptStop {
+            stop_id: row.try_get("stop_id").map_err(failed)?,
+            cause: row.try_get("cause").map_err(failed)?,
+            merchant_id: row.try_get("merchant_id").map_err(failed)?,
+            stopped_at: row.try_get("stopped_at").map_err(failed)?,
+            stopped_by: row.try_get("stopped_by").map_err(failed)?,
+            reason_code: row.try_get("reason_code").map_err(failed)?,
+            reason: row.try_get("reason").map_err(failed)?,
+            reference: row.try_get("reference").map_err(failed)?,
+        }
+        .frozen()
+    })
+    .collect()
+}
+
+impl PayoutAuthority for PgStore {
+    async fn authority(&self) -> Result<PayoutAuthorityNow, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        authority_now(&mut connection).await
+    }
+
+    async fn permit(
+        &self,
+        effect: PayoutEffect,
+        payment_id: i64,
+        request_id: &str,
+    ) -> Result<Option<i64>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        if state_held(&mut transaction, Held::Shared).await? == PayoutAuthorityState::Cutover {
+            return Ok(None);
+        }
+        let permit: i64 = sqlx::query_scalar(
+            "INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor) \
+             VALUES ($1, $2, $3, $4) RETURNING permit_id",
+        )
+        .bind(effect.as_str())
+        .bind(payment_id)
+        .bind(request_id)
+        .bind(&self.executor)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(permit))
+    }
+
+    async fn returned(&self, permit: i64) -> Result<(), StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payout_effect_permit SET closed_at = now(), closed_as = 'RETURNED' \
+                 WHERE permit_id = $1 AND closed_at IS NULL",
+            )
+            .bind(permit),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn open_permits(&self) -> Result<Vec<OpenPermit>, StoreFailed> {
+        self.rows(sqlx::query(
+            "SELECT permit_id, effect, payment_id, request_id, executor, opened_at \
+             FROM payout_effect_permit WHERE closed_at IS NULL ORDER BY permit_id",
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            let effect: String = row.try_get("effect").map_err(failed)?;
+            Ok(OpenPermit {
+                id: row.try_get("permit_id").map_err(failed)?,
+                effect: PayoutEffect::parse(&effect).ok_or_else(|| unreadable("effect"))?,
+                payment_id: row.try_get("payment_id").map_err(failed)?,
+                request_id: row.try_get("request_id").map_err(failed)?,
+                executor: row.try_get("executor").map_err(failed)?,
+                opened_at: row.try_get("opened_at").map_err(failed)?,
+            })
+        })
+        .collect()
+    }
+
+    async fn pause(&self, pause: &Pause<'_>) -> Result<Paused, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        match state_held(&mut transaction, Held::Alone).await? {
+            PayoutAuthorityState::Money => return Ok(Paused::HandedOver),
+            PayoutAuthorityState::Cutover => {
+                let Some(cutover) = authority_now(&mut transaction).await?.cutover else {
+                    return Err(unreadable("cutover_id"));
+                };
+                if cutover.paused_by != pause.by.staff {
+                    sqlx::query(
+                        "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+                         VALUES ($1, 'RESUMED', $2, jsonb_build_object('reasonCode', $3, 'reason', $4, 'reference', $5))",
+                    )
+                    .bind(cutover.id)
+                    .bind(&pause.by.staff)
+                    .bind(pause.by.code.as_str())
+                    .bind(&pause.by.note)
+                    .bind(&pause.by.reference)
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(failed)?;
+                    transaction.commit().await.map_err(failed)?;
+                }
+                return Ok(Paused::Before(cutover));
+            }
+            PayoutAuthorityState::Legacy => {}
+        }
+        let source = stops_in_force(&mut transaction).await?;
+        let digest = digest_of_the_stops(&source);
+        let kept = serde_json::to_string(&source.iter().map(KeptStop::of).collect::<Vec<_>>())
+            .map_err(|_| unreadable("source"))?;
+        sqlx::query(
+            "UPDATE payout_authority SET state = 'CUTOVER', cutover_id = $1, source = $2::jsonb, \
+               source_digest = $3, environment = $4, paused_at = now(), paused_by = $5, \
+               pause_reason_code = $6, pause_reason = $7, pause_reference = $8, evidence = $9::jsonb",
+        )
+        .bind(pause.cutover_id)
+        .bind(&kept)
+        .bind(&digest)
+        .bind(pause.environment)
+        .bind(&pause.by.staff)
+        .bind(pause.by.code.as_str())
+        .bind(&pause.by.note)
+        .bind(&pause.by.reference)
+        .bind(pause.evidence)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+             VALUES ($1, 'PAUSED', $2, jsonb_build_object('sourceDigest', $3, 'stops', $4::jsonb, \
+               'environment', $5, 'reasonCode', $6, 'reason', $7, 'reference', $8, 'evidence', $9::jsonb))",
+        )
+        .bind(pause.cutover_id)
+        .bind(&pause.by.staff)
+        .bind(&digest)
+        .bind(&kept)
+        .bind(pause.environment)
+        .bind(pause.by.code.as_str())
+        .bind(&pause.by.note)
+        .bind(&pause.by.reference)
+        .bind(pause.evidence)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let Some(cutover) = authority_now(&mut transaction).await?.cutover else {
+            return Err(unreadable("cutover_id"));
+        };
+        transaction.commit().await.map_err(failed)?;
+        Ok(Paused::Now(cutover))
+    }
+}
