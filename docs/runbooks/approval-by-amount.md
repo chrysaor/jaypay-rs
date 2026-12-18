@@ -28,7 +28,7 @@ The approval of a refund of a payment over the limit of its merchant, decision [
 
 ## An adjustment request that does not agree
 
-`AdjustmentRequestInconsistent` fires when `jaypay_adjustment_requests_inconsistent` counts a row of `ledger_adjustment_request` whose approval and adjustment do not agree, for example a request recorded alone without its adjustment, an approval carried out without one, or an adjustment that names another request. A copy of such a request answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT` and posts nothing, and its approval is not carried out. The gauge is counted at each recount of the reconciliation runs.
+`AdjustmentRequestInconsistent` fires for 30 minutes when `jaypay_adjustment_requests_inconsistent` rises, that is when it counts one more row of `ledger_adjustment_request` whose approval and adjustment do not agree, for example a request recorded alone without its adjustment, an approval carried out without one, or an adjustment that names another request. A copy of such a request answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT` and posts nothing, and its approval is not carried out. The gauge is counted at each recount of the reconciliation runs.
 
 1. List the requests with what the ledger keeps of them:
 
@@ -44,5 +44,5 @@ The approval of a refund of a payment over the limit of its merchant, decision [
 
 2. For each request that does not agree, read the entry of the adjustment in `ledger_entry` and `ledger_line`, the decisions in `approval_decision`, and the logs of money-service with `request_id`.
 3. Decide with the staff member who asked whether the money moved as the request asked. A row of these tables is never changed or deleted. Correct the ledger with a new adjustment under a new `requestId`, and name the request in its `incident` and `reference`.
-4. The gauge stays above 0 while the row stays. Record the request and the correction in the incident, so the alert can be silenced for that count.
+4. The gauge keeps counting the request after the correction, because its row stays, and the alert fires again only for a new one. Record the request and the correction in the incident, so the count that stays is explained.
 

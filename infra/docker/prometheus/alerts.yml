@@ -200,9 +200,9 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: jaypay_adjustment_requests_inconsistent > 0
+        expr: delta(jaypay_adjustment_requests_inconsistent[30m]) > 0
         annotations:
-          summary: '{{ $labels.instance }} keeps {{ $value }} adjustment requests whose request row, approval and adjustment do not agree, so a copy of each answers 503 and posts nothing'
+          summary: '{{ $labels.instance }} counts more adjustment requests whose request row, approval and adjustment do not agree than 30 minutes ago, so a copy of each answers 503 and posts nothing'
       - alert: LedgerEntryUnbalanced
         labels:
           severity: critical
