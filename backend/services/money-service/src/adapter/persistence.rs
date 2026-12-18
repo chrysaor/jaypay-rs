@@ -29,14 +29,14 @@ use crate::{
         RetirementState, Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
-        LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside,
-        ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp, PayableCover,
-        PaymentRefund, PayoutGate, PayoutObligation, Posting, RegisteredAccount, Review,
-        ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
-        Wallet, WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
+        Account, AccountType, BalanceRow, BankClaim, ChangeStatus, ChangeType, ClaimOf,
+        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER,
+        LateDeadline, LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+        MessageSetAside, ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp,
+        PayableCover, PaymentRefund, PayoutGate, PayoutObligation, Posting, RegisteredAccount,
+        Review, ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage,
+        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -520,6 +520,21 @@ async fn record_wallet_events(
             Err(StoreFailed)
         }
     }
+}
+
+async fn locked_balance_row(
+    connection: &mut PgConnection,
+    account: &Account,
+) -> Result<Option<(i64, i64)>, StoreFailed> {
+    sqlx::query_as(
+        "SELECT booked, reserved FROM account_balance \
+         WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
+    )
+    .bind(account.kind.name())
+    .bind(&account.owner)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(failed)
 }
 
 fn member_number(membership_id: &str) -> Result<i64, StoreFailed> {
@@ -2640,18 +2655,49 @@ impl Books for PgConnection {
             .map_err(failed)
     }
 
-    async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {
-        let held: Option<bool> = sqlx::query_scalar(
-            "SELECT reserved > 0 AND booked - $3 < reserved FROM account_balance \
-             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
-        )
-        .bind(account.kind.name())
-        .bind(&account.owner)
-        .bind(amount)
-        .fetch_optional(&mut *self)
-        .await
-        .map_err(failed)?;
-        Ok(held == Some(true))
+    async fn claim_balance_rows(&mut self, entry: &Entry) -> Result<Vec<BalanceRow>, StoreFailed> {
+        let mut rows = Vec::new();
+        for (account, _) in entry.changes_of_the_balance_rows() {
+            let row = match locked_balance_row(self, &account).await? {
+                Some(row) => row,
+                None => {
+                    sqlx::query(
+                        "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, 0) \
+                         ON CONFLICT (account_type, account_owner, currency) DO NOTHING",
+                    )
+                    .bind(account.kind.name())
+                    .bind(&account.owner)
+                    .execute(&mut *self)
+                    .await
+                    .map_err(failed)?;
+                    locked_balance_row(self, &account).await?.ok_or_else(|| {
+                        error!(
+                            account_type = account.kind.name(),
+                            account_owner = account.owner,
+                            "The balance row of the account {} of {} is neither found nor created",
+                            account.kind.name(),
+                            account.owner
+                        );
+                        StoreFailed
+                    })?
+                }
+            };
+            rows.push(BalanceRow {
+                account,
+                booked: row.0,
+                reserved: row.1,
+            });
+        }
+        Ok(rows)
+    }
+
+    async fn lock_wallet(&mut self, membership_id: &str) -> Result<(), StoreFailed> {
+        sqlx::query("SELECT 1 FROM wallet WHERE membership_id = $1 FOR UPDATE")
+            .bind(member_number(membership_id)?)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {

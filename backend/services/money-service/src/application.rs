@@ -14,17 +14,18 @@ use uuid::Uuid;
 
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
-    BalanceDifferenceChange, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf,
-    ClaimStatus, ComparedDay, ControlResult, ControlSeen, DeadlineRunAgain, DebitMismatch, Entry,
-    Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice, LegacyNotices,
-    LiftOf, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-    MessageSetAside, NotPosted, NotRefundable, ObligationProvenance, ObligationUnproven, OldTopUp,
-    OpenedTopUp, PaidTwice, PayableCover, Payee, PaymentRefund, PayoutFact, PayoutGate,
-    PayoutObligation, PayoutRecordedWhen, Posting, RETIREMENT_OF_THE_TOP_UPS, Reason,
-    RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
-    Review, ReviewAction, ReviewActionKept, ReviewActionKind, ReviewEvidence, RunOutcome,
-    RunReason, Scoped, SetAsideMessage, SumsRun, TopUp, VerifyWhen, Voiding, Wallet, WalletChange,
-    WalletEvent, WalletEventMismatches, debit_of_the_remittance, holds_the_recharge_of,
+    BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
+    ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DeadlineRunAgain, DebitMismatch,
+    Entry, Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice,
+    LegacyNotices, LiftOf, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+    MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, ObligationProvenance,
+    ObligationUnproven, OldTopUp, OpenedTopUp, PaidTwice, PayableCover, Payee, PaymentRefund,
+    PayoutFact, PayoutGate, PayoutObligation, PayoutRecordedWhen, Posting,
+    RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKept,
+    ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, Scoped, SetAsideMessage, SumsRun,
+    TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    debit_of_the_remittance, holds_the_recharge_of,
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -760,23 +761,30 @@ pub trait Books: Send {
         owed: i64,
     ) -> impl Future<Output = Result<PayableCover, StoreFailed>> + Send;
 
-    fn held_back(
+    fn claim_balance_rows(
         &mut self,
-        account: &crate::domain::Account,
-        amount: i64,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+        entry: &Entry,
+    ) -> impl Future<Output = Result<Vec<BalanceRow>, StoreFailed>> + Send;
+
+    fn lock_wallet(
+        &mut self,
+        membership_id: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
 
 pub async fn takes_what_a_hold_set_aside(
     books: &mut impl Books,
     entry: &Entry,
 ) -> Result<bool, StoreFailed> {
-    for (account, amount) in entry.taken_from_the_balance_rows() {
-        if books.held_back(&account, amount).await? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let rows = books.claim_balance_rows(entry).await?;
+    entry.held_back_in(&rows).ok_or_else(|| {
+        error!(
+            entry_key = entry.key(),
+            "The balance rows claimed for the entry {} are not the rows it writes",
+            entry.key()
+        );
+        StoreFailed
+    })
 }
 
 pub struct MoneyService<S, M, A, F> {
@@ -2646,6 +2654,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         };
         let command = Command::payment_refund(caller, asked);
         let refund = Entry::refund(asked);
+        books.lock_wallet(&asked.payer_id).await?;
         if takes_what_a_hold_set_aside(books, &refund).await? {
             info!(
                 payment_id = asked.payment_id,

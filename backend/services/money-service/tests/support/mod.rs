@@ -25,7 +25,7 @@ use axum::{
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
-    database::Database,
+    database::{Database, Pool, START_WAIT},
     flow::{FlowEvents, FlowStepEvent, Trace},
     http_client::Url,
     metrics::Metrics,
@@ -91,8 +91,9 @@ pub fn owner_tiers() -> Tiers {
     Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
+#[derive(Clone)]
 pub struct Postgres {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: Arc<ContainerAsync<GenericImage>>,
     pub url: String,
 }
 
@@ -111,7 +112,10 @@ impl Postgres {
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/money");
         answers(&url).await;
-        Self { container, url }
+        Self {
+            container: Arc::new(container),
+            url,
+        }
     }
 
     pub async fn database(&self) -> Database {
@@ -429,7 +433,33 @@ impl Money {
     }
 
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
-        Self::start_woken(postgres, members, settings, None).await.0
+        Self::start_woken(postgres, members, settings, None, Pool::default())
+            .await
+            .0
+    }
+
+    pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
+            starts_top_ups: true,
+            failpoints: Arc::default(),
+        };
+        let pool = Pool {
+            lock_wait,
+            ..Pool::default()
+        };
+        Self::start_woken(postgres, members, settings, None, pool)
+            .await
+            .0
     }
 
     pub async fn start_recharging_with_steps_that_poll_every(
@@ -455,6 +485,7 @@ impl Money {
             members,
             settings,
             Some(poll_interval),
+            Pool::default(),
         )
         .await;
         (money, steps.unwrap())
@@ -465,10 +496,11 @@ impl Money {
         members: Members,
         settings: Settings,
         steps_poll_every: Option<Duration>,
+        pool: Pool,
     ) -> (Self, Option<Dispatcher<Calls>>) {
         let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
-        let database = Database::connect(&postgres.url, None, &metrics)
+        let database = Database::connect_sized(&postgres.url, None, &metrics, START_WAIT, pool)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
