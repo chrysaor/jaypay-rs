@@ -4518,6 +4518,8 @@ Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one
 
 `stopId`, `merchantId`, `stopped`, `cause`, `stoppedAt`, `stoppedBy`, `reasonCode`, `reason`, `reference`, `liftedAt`, `liftedBy`, `liftReasonCode`, `liftReason`, `liftReference`
 
+and, once the authority is `MONEY`, `authority` and `blockId` after them, as in the list.
+
 ### GET `/settlement/payouts`
 
 Query parameters:

@@ -143,6 +143,29 @@ const MERCHANT_PAYOUT_STOPS: Export = Export {
     ],
 };
 
+const MERCHANT_PAYOUT_BLOCKS: Export = Export {
+    view: "payout-stop",
+    list: "payout-stop-merchants",
+    columns: &[
+        "stopId",
+        "merchantId",
+        "stopped",
+        "cause",
+        "stoppedAt",
+        "stoppedBy",
+        "reasonCode",
+        "reason",
+        "reference",
+        "liftedAt",
+        "liftedBy",
+        "liftReasonCode",
+        "liftReason",
+        "liftReference",
+        "authority",
+        "blockId",
+    ],
+};
+
 const APPROVALS: Export = Export {
     view: "approvals",
     list: "approvals",
@@ -579,7 +602,7 @@ pub(super) async fn merchant_payout_stops<S: PaymentUseCases>(
             return sent(
                 &web,
                 asker,
-                &MERCHANT_PAYOUT_STOPS,
+                &MERCHANT_PAYOUT_BLOCKS,
                 String::new(),
                 Ok(found),
                 |block| shown(PayoutStopDetail::of_a_block(block)),

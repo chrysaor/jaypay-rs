@@ -12,7 +12,8 @@ use money_service::{
     application::ReconciliationTiming,
 };
 use payment_service::failpoints::{
-    HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_TRANSFER,
+    HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_PERMIT_TO_SEND,
+    SETTLEMENT_BEFORE_TRANSFER,
 };
 use payment_service::{
     application::{HandoverTerms, PaymentUseCases, SettlementRun},
@@ -481,39 +482,61 @@ async fn a_held_handover_does_not_go_on_until_an_admin_releases_the_hold() {
 struct Suspended {
     resumed: Arc<Barrier>,
     run: tokio::task::JoinHandle<SettlementRun>,
+    point: &'static str,
 }
 
 impl Suspended {
     async fn before_the_transfer(service: &Arc<Payment>) -> Self {
+        Self::at(service, SETTLEMENT_BEFORE_TRANSFER).await
+    }
+
+    async fn at(service: &Arc<Payment>, point: &'static str) -> Self {
         let reached = Arc::new(Barrier::new(2));
         let resumed = Arc::new(Barrier::new(2));
         let (reaches, waits) = (reached.clone(), resumed.clone());
-        fail_parallel::cfg_callback(
-            service.payments.failpoints(),
-            SETTLEMENT_BEFORE_TRANSFER,
-            move || {
-                tokio::task::block_in_place(|| {
-                    reaches.wait();
-                    waits.wait();
-                });
-            },
-        )
+        fail_parallel::cfg_callback(service.payments.failpoints(), point, move || {
+            tokio::task::block_in_place(|| {
+                reaches.wait();
+                waits.wait();
+            });
+        })
         .unwrap();
         let payments = service.payments.clone();
         let run = tokio::spawn(async move { payments.settle_paid_payments().await.unwrap() });
         tokio::task::spawn_blocking(move || reached.wait())
             .await
             .unwrap();
-        Self { resumed, run }
+        Self {
+            resumed,
+            run,
+            point,
+        }
     }
 
     async fn resume(self, service: &Payment) -> SettlementRun {
-        fail_parallel::remove(service.payments.failpoints(), SETTLEMENT_BEFORE_TRANSFER);
+        fail_parallel::remove(service.payments.failpoints(), self.point);
         tokio::task::spawn_blocking(move || self.resumed.wait())
             .await
             .unwrap();
         self.run.await.unwrap()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_read_the_authority_before_the_handover_sends_nothing_once_it_ended() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    let suspended = Suspended::at(&handover.service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
+    handover.handed_over().await;
+
+    suspended.resume(&handover.service).await;
+
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+    handover.run().await;
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -866,9 +889,11 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
         .unwrap();
     assert_eq!(export.status(), StatusCode::OK);
     let exported = export.text().await.unwrap();
-    assert_eq!(exported.lines().count(), 2, "{exported}");
+    let lines: Vec<&str> = exported.lines().collect();
+    assert_eq!(lines.len(), 2, "{exported}");
+    assert!(lines[0].ends_with(",authority,blockId"), "{exported}");
     assert!(
-        exported.contains(&opened["blockId"].to_string()),
+        lines[1].ends_with(&format!(",MONEY,{}", opened["blockId"])),
         "{exported}"
     );
     handover.run().await;

@@ -241,9 +241,11 @@ impl PayoutAuthority for PgStore {
         effect: PayoutEffect,
         payment_id: i64,
         request_id: &str,
+        under: PayoutAuthorityState,
     ) -> Result<Option<i64>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        if state_held(&mut transaction, Held::Shared).await? == PayoutAuthorityState::Cutover {
+        let now = state_held(&mut transaction, Held::Shared).await?;
+        if now == PayoutAuthorityState::Cutover || now != under {
             return Ok(None);
         }
         let permit: i64 = sqlx::query_scalar(

@@ -905,6 +905,7 @@ pub trait PayoutAuthority {
         effect: PayoutEffect,
         payment_id: i64,
         request_id: &str,
+        under: PayoutAuthorityState,
     ) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
 
     fn returned(&self, permit: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
@@ -1989,8 +1990,13 @@ where
             match account {
                 None => {}
                 Some(AccountOnFile::Valid(account)) => {
-                    self.settle(&payment, &account, followed.asked.get(&payment.id).copied())
-                        .await?
+                    self.settle(
+                        &payment,
+                        &account,
+                        followed.asked.get(&payment.id).copied(),
+                        authority.state,
+                    )
+                    .await?
                 }
                 Some(AccountOnFile::Missing) => {
                     error!(
@@ -2163,6 +2169,7 @@ where
         payable: &Payment,
         account: &BankAccount,
         asked: Option<Inquired>,
+        under: PayoutAuthorityState,
     ) -> Result<(), StoreFailed> {
         let Some(payment) = &self.store.start_payout(payable.id).await? else {
             info!(
@@ -2179,6 +2186,7 @@ where
                 PayoutEffect::LedgerEntry,
                 payment.id,
                 &format!("payout-{}", payment.id),
+                under,
             )
             .await?
         else {
@@ -2236,9 +2244,9 @@ where
                 .await;
         }
         let status = match self.store.last_attempt(payment.id).await? {
-            None => self.send_attempt(payment, 1, account).await?,
+            None => self.send_attempt(payment, 1, account, under).await?,
             Some((attempt, last)) => {
-                self.carry_on(payment, attempt, last, account, asked)
+                self.carry_on(payment, attempt, last, account, asked, under)
                     .await?
             }
         };
@@ -2252,6 +2260,7 @@ where
         last: LastPayout,
         account: &BankAccount,
         asked: Option<Inquired>,
+        under: PayoutAuthorityState,
     ) -> Result<PayoutStatus, StoreFailed> {
         let paid_after_close =
             !last.status.moved_money() && self.store.paid_after_close(payment.id).await?;
@@ -2264,7 +2273,7 @@ where
                 _ => self.inquire(&attempt, payment).await?,
             };
             if inquired.bank_holds_no_transfer && inquired.status.open() && !paid_after_close {
-                self.pay(&attempt, payment).await?
+                self.pay(&attempt, payment, under).await?
             } else {
                 inquired.status
             }
@@ -2284,7 +2293,7 @@ where
         };
         if replaced {
             return self
-                .send_attempt(payment, attempt.attempt + 1, account)
+                .send_attempt(payment, attempt.attempt + 1, account, under)
                 .await;
         }
         Ok(status)
@@ -2295,6 +2304,7 @@ where
         payment: &Payment,
         number: i32,
         account: &BankAccount,
+        under: PayoutAuthorityState,
     ) -> Result<PayoutStatus, StoreFailed> {
         let wanted = PayoutAttempt {
             payment_id: payment.id,
@@ -2311,7 +2321,7 @@ where
             self.flow.settlement_started(payment);
         }
         if status == PayoutStatus::Unconfirmed {
-            return self.pay(&attempt, payment).await;
+            return self.pay(&attempt, payment, under).await;
         }
         Ok(status)
     }
@@ -2507,11 +2517,17 @@ where
         &self,
         attempt: &PayoutAttempt,
         payment: &Payment,
+        under: PayoutAuthorityState,
     ) -> Result<PayoutStatus, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_SEND);
         let Some(permit) = self
             .store
-            .permit(PayoutEffect::BankSend, payment.id, &attempt.request_id())
+            .permit(
+                PayoutEffect::BankSend,
+                payment.id,
+                &attempt.request_id(),
+                under,
+            )
             .await?
         else {
             self.not_permitted(payment, PayoutEffect::BankSend);
@@ -2570,7 +2586,7 @@ where
         warn!(
             payment_id = payment.id,
             effect = effect.as_str(),
-            "Nothing of the payout of payment {} is started as {}, because the authority over the stops of the payouts is being handed over",
+            "Nothing of the payout of payment {} is started as {}, because the authority over the stops of the payouts is being handed over or changed hands since this work read it",
             payment.id,
             effect.as_str()
         );
@@ -2852,7 +2868,7 @@ where
         }
     }
 
-    async fn payouts_may_move(&self, moved: Moved) -> Result<(), ActionRefused> {
+    async fn payouts_may_move(&self, moved: Moved) -> Result<PayoutAuthorityState, ActionRefused> {
         let authority = self.store.authority().await?;
         match authority.state {
             PayoutAuthorityState::Cutover => return Err(ActionRefused::AuthorityInCutover),
@@ -2882,7 +2898,7 @@ where
             }
         }
         match self.ledger_reconciles().await? {
-            Some(true) => Ok(()),
+            Some(true) => Ok(authority.state),
             Some(false) => Err(ActionRefused::PayoutsStopped),
             None => Err(ActionRefused::LedgerNotRead),
         }
@@ -3218,7 +3234,7 @@ where
         payout_id: i64,
         reason: Reason,
     ) -> Result<Payout, ActionRefused> {
-        self.payouts_may_move(Moved::Payout(payout_id)).await?;
+        let under = self.payouts_may_move(Moved::Payout(payout_id)).await?;
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_new_attempt(payout_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
@@ -3233,7 +3249,7 @@ where
             payment.id,
             payout_id
         );
-        let status = self.pay(&attempt, &payment).await?;
+        let status = self.pay(&attempt, &payment, under).await?;
         self.after_the_bank_answered(&payment, status).await?;
         self.payout_now(new_payout).await
     }
@@ -3360,7 +3376,7 @@ where
         payment_id: i64,
         reason: Reason,
     ) -> Result<Payment, ActionRefused> {
-        self.payouts_may_move(Moved::Payment(payment_id)).await?;
+        let under = self.payouts_may_move(Moved::Payment(payment_id)).await?;
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_settle_again(payment_id, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
@@ -3377,7 +3393,9 @@ where
             .registered_account(&payment.request.merchant)
             .await
         {
-            Ok(AccountOnFile::Valid(account)) => self.settle(&payment, &account, None).await?,
+            Ok(AccountOnFile::Valid(account)) => {
+                self.settle(&payment, &account, None, under).await?
+            }
             Ok(AccountOnFile::Missing) => {
                 self.store
                     .hold(payment.id, SettlementHold::NoBankAccount)
