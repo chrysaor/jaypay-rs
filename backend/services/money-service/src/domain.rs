@@ -484,6 +484,13 @@ pub struct Account {
     pub owner: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceRow {
+    pub account: Account,
+    pub booked: i64,
+    pub reserved: i64,
+}
+
 impl Account {
     pub fn new(kind: AccountType, owner: &str) -> Option<Self> {
         (owner.trim().is_empty() != kind.owned()).then(|| Self {
@@ -812,12 +819,20 @@ impl Entry {
             .try_fold(0_i64, i64::checked_add)
     }
 
-    pub fn taken_from_the_balance_rows(&self) -> Vec<(Account, i64)> {
-        self.changes_of_the_balance_rows()
-            .into_iter()
-            .filter(|(_, change)| *change < 0)
-            .map(|(account, change)| (account, -change))
-            .collect()
+    pub fn held_back_in(&self, rows: &[BalanceRow]) -> Option<bool> {
+        let changes = self.changes_of_the_balance_rows();
+        let the_rows_of_the_entry = changes.len() == rows.len()
+            && changes
+                .iter()
+                .zip(rows)
+                .all(|((account, _), row)| *account == row.account);
+        the_rows_of_the_entry.then(|| {
+            changes.iter().zip(rows).any(|((_, change), row)| {
+                *change < 0
+                    && row.reserved > 0
+                    && i128::from(row.booked) + i128::from(*change) < i128::from(row.reserved)
+            })
+        })
     }
 
     pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
@@ -2912,6 +2927,71 @@ pub struct KeptRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn payable_of(owner: &str, booked: i64, reserved: i64) -> BalanceRow {
+        BalanceRow {
+            account: Account::new(AccountType::MerchantPayables, owner).unwrap(),
+            booked,
+            reserved,
+        }
+    }
+
+    fn moved(from: &str, to: &str, amount: i64) -> Entry {
+        Entry::adjustment(
+            "adjustment:680",
+            vec![
+                Line {
+                    account: Account::new(AccountType::MerchantPayables, from).unwrap(),
+                    amount,
+                },
+                Line {
+                    account: Account::new(AccountType::MerchantPayables, to).unwrap(),
+                    amount: -amount,
+                },
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_entry_is_held_back_only_where_it_takes_from_a_row_what_a_hold_set_aside() {
+        let entry = moved("20", "10", 4701);
+
+        let held = entry.held_back_in(&[payable_of("10", 0, 9000), payable_of("20", 9700, 5000)]);
+        let at_the_edge =
+            entry.held_back_in(&[payable_of("10", 0, 0), payable_of("20", 9701, 5000)]);
+        let nothing_reserved =
+            entry.held_back_in(&[payable_of("10", 0, 0), payable_of("20", 100, 0)]);
+
+        assert_eq!(held, Some(true));
+        assert_eq!(at_the_edge, Some(false));
+        assert_eq!(nothing_reserved, Some(false));
+    }
+
+    #[test]
+    fn an_entry_is_not_judged_on_rows_other_than_the_ones_it_writes_in_their_order() {
+        let entry = moved("20", "10", 100);
+
+        assert_eq!(entry.held_back_in(&[payable_of("20", 9700, 0)]), None);
+        assert_eq!(
+            entry.held_back_in(&[payable_of("20", 9700, 0), payable_of("10", 0, 0)]),
+            None
+        );
+        assert_eq!(
+            entry.held_back_in(&[payable_of("10", 0, 0), payable_of("30", 9700, 0)]),
+            None
+        );
+    }
+
+    #[test]
+    fn an_entry_is_held_back_without_overflow_at_the_ends_of_the_amounts() {
+        let entry = moved("20", "10", i64::MAX);
+
+        assert_eq!(
+            entry.held_back_in(&[payable_of("10", 0, 0), payable_of("20", i64::MIN, 1)]),
+            Some(true)
+        );
+    }
 
     fn bank(closing_balance: i64) -> BankSide {
         BankSide {
