@@ -1496,10 +1496,19 @@ async fn event_of_a_run(
 }
 
 pub async fn corrected(connection: &mut PgConnection) -> Result<i64, sqlx::Error> {
+    held_for_a_correction(connection).await?;
+    advanced_by_a_correction(connection).await
+}
+
+pub async fn held_for_a_correction(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     match held(connection, Lock::Exclusive, WAIT_OF_A_COMMAND).await? {
-        Held::Row(_) => Ok(raised(connection).await?.revision),
+        Held::Row(_) => Ok(()),
         Held::NoRow | Held::NotGiven => Err(sqlx::Error::Configuration(Box::new(ControlNotHeld))),
     }
+}
+
+pub async fn advanced_by_a_correction(connection: &mut PgConnection) -> Result<i64, sqlx::Error> {
+    Ok(raised(connection).await?.revision)
 }
 
 #[derive(Debug)]

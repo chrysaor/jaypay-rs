@@ -549,6 +549,8 @@ remittance-service, payment-service, money-service and wallet-service, decision 
 
 The total a staff member acted on alone in a day, Asia/Seoul, is kept by money-service in `staff_alone_action`, for all four services together. remittance-service, payment-service and wallet-service ask it through `POST /ledger/staff-alone-actions` before they act alone, and an action whose call fails waits for a second person.
 
+An adjustment of the ledger is one row of `ledger_adjustment_request` for each `requestId`, decision [0179](decisions/0179-an-adjustment-request-is-one-row-decided-once-and-its-state-is-read-from-the-ledger.md). The row is written once, in the transaction that decides it, with the count toward the day and the adjustment, or with the approval it waits for, and never changes. The state of the request is read from the row, its approval and its adjustment, as the table of [`POST /ledger/adjustment-requests`](api-contract.md#post-ledgeradjustment-requests) says. A request that is refused or fails writes nothing. The count toward the day is read in that transaction, so a failure of it fails the request instead of sending it to a second person. A request whose facts do not agree is counted by `jaypay_adjustment_requests_inconsistent` and raises `AdjustmentRequestInconsistent`, and [the runbook](runbooks/approval-by-amount.md#an-adjustment-request-that-does-not-agree) says what a person does.
+
 ## Sign-up of a member
 
 membership-service, `POST /memberships`. No money moves, but a member without an account can never sign in, so the state is traced since [#329](https://github.com/chrysaor/jaypay-rs/issues/329). The truth is the `membership` row and the account in the Keycloak realm `customer`.

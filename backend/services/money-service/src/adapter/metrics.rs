@@ -504,6 +504,7 @@ struct Runs {
     not_kept: BTreeMap<&'static str, u64>,
     lifts: BTreeMap<&'static str, u64>,
     control: Option<ControlCounted>,
+    adjustment_requests_inconsistent: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -598,6 +599,10 @@ impl ReconciliationMetrics {
         self.runs().control = control;
     }
 
+    pub fn adjustment_requests_counted(&self, inconsistent: i64) {
+        self.runs().adjustment_requests_inconsistent = Some(inconsistent);
+    }
+
     pub fn found(&self, findings: &[Finding]) {
         self.runs().found = findings
             .iter()
@@ -663,6 +668,14 @@ impl Collector for ReconciliationMetrics {
             ConstCounter::new(*count).encode(lifts.encode_family(&[("outcome", *outcome)])?)?;
         }
         payout_control::GATES.encode(&mut encoder)?;
+        if let Some(inconsistent) = runs.adjustment_requests_inconsistent {
+            gauge(
+                &mut encoder,
+                "jaypay_adjustment_requests_inconsistent",
+                "Adjustment requests whose request row, approval and adjustment do not agree, 0 when every request agrees",
+                inconsistent as f64,
+            )?;
+        }
         if let Some(control) = &runs.control {
             gauge(
                 &mut encoder,

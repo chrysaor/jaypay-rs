@@ -1883,6 +1883,26 @@ tests:
             exp_annotations:
               summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
 
+  - name: adjustment requests whose facts do not agree raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_inconsistent{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 2'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              instance: money-service:9080
+              job: jaypay
+            exp_annotations:
+              summary: money-service:9080 keeps 2 adjustment requests whose request row, approval and adjustment do not agree, so a copy of each answers 503 and posts nothing
+
   - name: a read model that has not answered for five minutes raises the alert
     interval: 15s
     input_series:

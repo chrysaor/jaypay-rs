@@ -11,6 +11,7 @@ Decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | `CLOSE_AS_NOT_PAID` | the payout | Closes the payout without the bank, so its payments are paid out again |
 | money-service | `POST /money/reviews/{requestId}/resolve` | `RESOLVE_RECHARGE_REVIEW` | the top-up | Included as unclear: `CHARGED` credits the wallet and `REFUNDED` ends the top-up, both on a person's word about the bank |
 | wallet-service | `POST /wallet/reviews/{requestId}/resolve` | `RESOLVE` | the top-up | The same resolution for a top-up wallet-service runs. The requests are listed and decided under `/wallet/approvals`, and kept in `approval_request` of the database `wallet` |
+| money-service | `POST /ledger/adjustment-requests` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it, decided once for each `requestId` |
 | money-service | `POST /ledger/adjustments` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it |
 
 Not targets, because the bank answered or no money moves: retry and ask-again, which ask the bank, `confirm-bank-mismatch`, `acknowledge-refunded-but-paid`, `acknowledge` and `acknowledge-closed-but-paid`, which record what a person checked, `close-refused-refund`, which asks the ledger and moves no money, `new-attempt`, which sends to the bank, and `settle-again`, which the ledger checks.
@@ -24,3 +25,24 @@ Not targets, because the bank answered or no money moves: retry and ask-again, w
 - The gauges `jaypay_approval_requests{status}` and `jaypay_approval_oldest_age_seconds{status}` drive `ApprovalWaitsLong` and `ApprovalNotCarriedOut`. The admin console lists and decides the requests on the Approvals page.
 
 The approval of a refund of a payment over the limit of its merchant, decision [0073](../decisions/archive/0051-0100/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md), stays apart, see decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md).
+
+## An adjustment request that does not agree
+
+`AdjustmentRequestInconsistent` fires when `jaypay_adjustment_requests_inconsistent` counts a row of `ledger_adjustment_request` whose approval and adjustment do not agree, for example a request recorded alone without its adjustment, an approval carried out without one, or an adjustment that names another request. A copy of such a request answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT` and posts nothing, and its approval is not carried out. The gauge is counted at each recount of the reconciliation runs.
+
+1. List the requests with what the ledger keeps of them:
+
+   ```sql
+   SELECT request.request_id, request.path, request.staff, request.amount, request.asked_at,
+          approval.approval_id, approval.status, mine.adjustment_id AS by_request, theirs.adjustment_id AS by_approval
+   FROM ledger_adjustment_request request
+   LEFT JOIN approval_request approval ON approval.approval_id = request.approval_id
+   LEFT JOIN ledger_adjustment mine ON mine.request_id = request.request_id
+   LEFT JOIN ledger_adjustment theirs ON theirs.approval_id = request.approval_id
+   ORDER BY request.asked_at DESC;
+   ```
+
+2. For each request that does not agree, read the entry of the adjustment in `ledger_entry` and `ledger_line`, the decisions in `approval_decision`, and the logs of money-service with `request_id`.
+3. Decide with the staff member who asked whether the money moved as the request asked. A row of these tables is never changed or deleted. Correct the ledger with a new adjustment under a new `requestId`, and name the request in its `incident` and `reference`.
+4. The gauge stays above 0 while the row stays. Record the request and the correction in the incident, so the alert can be silenced for that count.
+

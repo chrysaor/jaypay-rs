@@ -71,6 +71,7 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustments }
+    - { role: operator, service: money, method: POST, path: /ledger/adjustment-requests }
     - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
     - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
     - { role: viewer, service: money, method: GET, path: /ledger/open-items }

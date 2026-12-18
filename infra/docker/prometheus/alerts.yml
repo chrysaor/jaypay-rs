@@ -196,6 +196,13 @@ groups:
         expr: jaypay_ledger_bank_claims_difference != 0
         annotations:
           summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+      - alert: AdjustmentRequestInconsistent
+        labels:
+          severity: critical
+          service: money-service
+        expr: jaypay_adjustment_requests_inconsistent > 0
+        annotations:
+          summary: '{{ $labels.instance }} keeps {{ $value }} adjustment requests whose request row, approval and adjustment do not agree, so a copy of each answers 503 and posts nothing'
       - alert: LedgerEntryUnbalanced
         labels:
           severity: critical

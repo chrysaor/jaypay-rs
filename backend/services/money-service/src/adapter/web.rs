@@ -33,6 +33,7 @@ use uuid::Uuid;
 use crate::{
     AMOUNT_MAX,
     adapter::{
+        adjustment_requests::{self, AdjustmentAsked, Answer},
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
         balance_rows,
         bank_balance::{PgBalances, day_text},
@@ -1629,6 +1630,8 @@ struct ActingSent {
     reason: ReasonSent,
     #[serde(default)]
     incident: Sent<String>,
+    #[serde(default, rename = "requestId")]
+    request_id: Sent<String>,
     #[serde(default)]
     lines: Sent<Vec<AdjustmentLine>>,
     #[serde(default)]
@@ -2965,6 +2968,7 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
+        .route("/ledger/adjustment-requests", post(ask_adjustment))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
         .route("/ledger/open-holds", get(open_holds))
@@ -3085,16 +3089,6 @@ fn correction_failed(failure: sqlx::Error) -> Refused {
         return Refused::Unavailable(control_not_held_for_a_correction());
     }
     store_failed(failure)
-}
-
-async fn not_counted_alone(pool: &sqlx::PgPool, subject: &str) {
-    if let Err(failure) = sqlx::query("DELETE FROM staff_alone_action WHERE subject = $1")
-        .bind(subject)
-        .execute(pool)
-        .await
-    {
-        jaypay_common::database::noted(&failure);
-    }
 }
 
 fn adjustment_failed(failure: sqlx::Error, path: &str) -> Response {
@@ -3531,13 +3525,63 @@ async fn settle_direct_top_up(
 }
 
 async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let acting = match acting(&headers, &body) {
+    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Made).await
+}
+
+async fn ask_adjustment(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Sent).await
+}
+
+#[derive(Clone, Copy)]
+enum RequestIdOf {
+    Made,
+    Sent,
+}
+
+fn adjustment_request_id(sent: &Sent<String>) -> Option<Uuid> {
+    let Sent::As(text) = sent else {
+        return None;
+    };
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|id| id.hyphenated().to_string() == text.to_ascii_lowercase())
+}
+
+fn invalid_adjustment(message: &'static str) -> Refused {
+    Refused::Rejected(Rejection::new("INVALID_ADJUSTMENT", message))
+}
+
+async fn adjustment_asked(
+    staff: &StaffActions,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+    of: RequestIdOf,
+) -> Response {
+    let acting = match acting(headers, body) {
         Ok(acting) => acting,
-        Err(refused) => return refused.answer(uri.path()),
+        Err(refused) => return refused.answer(path),
     };
     if acting.reason.reference.is_none() {
         return evidence_required();
     }
+    let request_id = match of {
+        RequestIdOf::Made => Uuid::now_v7(),
+        RequestIdOf::Sent => match adjustment_request_id(&acting.sent.request_id) {
+            Some(request_id) => request_id,
+            None => {
+                return invalid_adjustment(
+                    "Send the requestId of the adjustment, a UUID made once for it and sent again with every copy.",
+                )
+                .answer(path);
+            }
+        },
+    };
     let incident = acting.sent.incident.read().ok().flatten();
     let Some(adjustment) = acting
         .sent
@@ -3545,70 +3589,61 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
         .read()
         .ok()
         .flatten()
+        .map(trimmed_owners)
         .and_then(|lines| Adjustment::read(lines, incident))
     else {
-        return Refused::Rejected(Rejection::new(
-            "INVALID_ADJUSTMENT",
+        return invalid_adjustment(
             "Send the incident, 1 to 200 characters, and 2 to 20 lines of accountType, accountOwner and a whole amount other than 0 that add up to 0. A debit is positive.",
-        ))
-        .answer(uri.path());
+        )
+        .answer(path);
     };
-    let by = staff_reason_of(&acting.reason);
-    let subject = format!("money:adjustment:{}", Uuid::new_v4());
-    let action = AloneAction {
-        staff: &by.staff,
-        amount: adjustment.amount,
-        service: approvals::SERVICE,
-        action: approvals::LEDGER_ADJUSTMENT,
-        subject: &subject,
+    let asked = AdjustmentAsked {
+        request_id,
+        adjustment,
+        by: staff_reason_of(&acting.reason),
     };
-    if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
-        action: approvals::LEDGER_ADJUSTMENT,
-        subject: subject.clone(),
-        amount: adjustment.amount,
-        needed,
-        why,
-        reason: by.clone(),
-        detail: adjustment.detail(),
-    })
-    .await
-    {
-        return waiting;
-    }
-    let held = async {
-        let mut transaction = staff.money.store().pool().begin().await?;
-        let control_revision = payout_control::corrected(&mut transaction).await?;
-        Ok::<_, sqlx::Error>((transaction, control_revision))
-    };
-    let (mut transaction, control_revision) = match held.await {
-        Ok(held) => held,
-        Err(failure) => {
-            if payout_control::not_held(&failure) {
-                not_counted_alone(staff.money.store().pool(), &subject).await;
+    let pool = staff.money.store().pool();
+    match adjustment_requests::ask(pool, staff.tiers, &asked).await {
+        Ok(Answer::Recorded(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Answer::Opened(request)) => waiting_answer(&request),
+        Ok(Answer::StillWaiting(approval_id)) => {
+            match staff.approvals.book.find(approval_id).await {
+                Ok(Some(request)) => waiting_answer(&request),
+                Ok(None) | Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
             }
-            return adjustment_failed(failure, uri.path());
         }
-    };
-    let written = async {
-        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
-            return Ok(None);
-        }
-        let adjusted =
-            approvals::adjust(&mut transaction, &adjustment, &by, None, control_revision).await?;
-        transaction.commit().await?;
-        Ok::<_, sqlx::Error>(Some(adjusted))
-    };
-    match written.await {
-        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
-        Ok(None) => answered::<()>(
-            uri.path(),
-            Err(Refused::Conflict(Rejection::new(
-                MERCHANT_MONEY_HELD,
-                "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
-            ))),
-        ),
-        Err(failure) => adjustment_failed(failure, uri.path()),
+        Ok(Answer::Ended) => Refused::Conflict(Rejection::new(
+            "ADJUSTMENT_REQUEST_ENDED",
+            "The approval of this request ended without an adjustment. Send a new requestId to ask again.",
+        ))
+        .answer(path),
+        Ok(Answer::UsedForAnother) => Refused::Conflict(Rejection::new(
+            "REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT",
+            "This requestId was sent with another adjustment or by another staff member. Send the first one again, or a new requestId for a new adjustment.",
+        ))
+        .answer(path),
+        Ok(Answer::Held) => Refused::Conflict(Rejection::new(
+            MERCHANT_MONEY_HELD,
+            "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+        ))
+        .answer(path),
+        Ok(Answer::Inconsistent(_)) => Refused::Unavailable(Rejection::new(
+            "ADJUSTMENT_REQUEST_INCONSISTENT",
+            "What the ledger keeps of this request does not agree, so nothing was posted. Do not send it again; an operator checks the request first.",
+        ))
+        .answer(path),
+        Err(failure) => adjustment_failed(failure, path),
     }
+}
+
+fn trimmed_owners(lines: Vec<AdjustmentLine>) -> Vec<AdjustmentLine> {
+    lines
+        .into_iter()
+        .map(|line| AdjustmentLine {
+            account_owner: line.account_owner.trim().to_owned(),
+            ..line
+        })
+        .collect()
 }
 
 async fn record_alone(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
