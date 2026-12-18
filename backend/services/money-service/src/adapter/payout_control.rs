@@ -594,6 +594,12 @@ pub async fn import(
                 Held::NoRow => return Ok(Commanded::NoControl),
                 Held::NotGiven => return Ok(Commanded::NotCommitted),
             }
+            let Some(receipt) = receipt_of(connection, import.key).await? else {
+                return Ok(Commanded::NotCommitted);
+            };
+            if !block_closed(connection, receipt.block_id).await? {
+                return Ok(Commanded::Answered(receipt));
+            }
             Some(receipt)
         }
         Err(answer) => return Ok(answer),
@@ -858,34 +864,37 @@ async fn not_covered(
     connection: &mut PgConnection,
     covered: &[Covered],
 ) -> Result<Option<String>, sqlx::Error> {
-    for item in covered {
-        let covers: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM payout_control_command command \
-               JOIN payout_block block ON block.block_id = command.block_id \
-               WHERE command.command_key = $1 AND command.operation = 'IMPORT' \
-                 AND block.block_id = $2 AND block.scope = $3 \
-                 AND block.merchant_id IS NOT DISTINCT FROM $4 AND block.cause = $5 \
-                 AND block.closed_at IS NULL)",
-        )
-        .bind(&item.key)
-        .bind(item.block_id)
-        .bind(&item.scope)
-        .bind(&item.merchant_id)
-        .bind(&item.cause)
-        .fetch_one(&mut *connection)
-        .await?;
-        if !covers {
-            return Ok(Some(item.key.clone()));
-        }
-    }
-    let imported: Vec<String> = sqlx::query_scalar(
-        "SELECT command_key FROM payout_control_command WHERE operation = 'IMPORT' ORDER BY command_key",
+    let keys: Vec<&str> = covered.iter().map(|item| item.key.as_str()).collect();
+    let blocks: Vec<i64> = covered.iter().map(|item| item.block_id).collect();
+    let scopes: Vec<&str> = covered.iter().map(|item| item.scope.as_str()).collect();
+    let merchants: Vec<Option<&str>> = covered
+        .iter()
+        .map(|item| item.merchant_id.as_deref())
+        .collect();
+    let causes: Vec<&str> = covered.iter().map(|item| item.cause.as_str()).collect();
+    sqlx::query_scalar(
+        "SELECT missing.command_key FROM ( \
+           SELECT item.command_key \
+           FROM unnest($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[]) \
+             AS item(command_key, block_id, scope, merchant_id, cause) \
+           WHERE NOT EXISTS (SELECT 1 FROM payout_control_command command \
+             JOIN payout_block block ON block.block_id = command.block_id \
+             WHERE command.command_key = item.command_key AND command.operation = 'IMPORT' \
+               AND block.block_id = item.block_id AND block.scope = item.scope \
+               AND block.merchant_id IS NOT DISTINCT FROM item.merchant_id \
+               AND block.cause = item.cause AND block.closed_at IS NULL) \
+           UNION ALL \
+           SELECT command.command_key FROM payout_control_command command \
+           WHERE command.operation = 'IMPORT' AND command.command_key <> ALL($1::text[]) \
+         ) missing ORDER BY missing.command_key LIMIT 1",
     )
-    .fetch_all(&mut *connection)
-    .await?;
-    Ok(imported
-        .into_iter()
-        .find(|key| covered.iter().all(|item| &item.key != key)))
+    .bind(keys)
+    .bind(blocks)
+    .bind(scopes)
+    .bind(merchants)
+    .bind(causes)
+    .fetch_optional(&mut *connection)
+    .await
 }
 
 pub async fn activate(

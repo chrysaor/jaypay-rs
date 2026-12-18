@@ -953,3 +953,52 @@ async fn an_import_whose_block_was_closed_before_the_handover_ended_opens_a_bloc
         PayoutGate::Blocked(PayoutBlockedBy::Block)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_run_of_this_algorithm_passes_with_a_scope_that_is_not_clean_so_a_pass_is_a_proof() {
+    let handing = Handing::holding(BALANCED).await;
+    let run = handing.reconciled(&Handover::new()).await;
+    assert_eq!(run["result"], "PASS");
+
+    for scope in [Some("MERCHANT_ONLY"), Some("GLOBAL"), None] {
+        let refused = sqlx::query("UPDATE ledger_reconciliation_run SET scope = $1")
+            .bind(scope)
+            .execute(handing.database.pool())
+            .await;
+
+        assert!(
+            refused.is_err(),
+            "the scope {scope:?} was kept on a run that passed"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_repeats_at_once_of_an_import_whose_block_was_closed_open_one_block_once() {
+    let handing = Handing::holding(BALANCED).await;
+    handing.imported(7, "STAFF", None).await;
+    handing
+        .sql(
+            "WITH raised AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
+             UPDATE payout_block SET closed_at = now(), closed_revision = raised.revision, \
+               closed_incarnation = raised.incarnation FROM raised",
+        )
+        .await;
+    let before = handing.control().await["revision"].as_i64().unwrap();
+
+    let again = import_of(7, "STAFF", None);
+    let (one, other) = tokio::join!(
+        handing.post(IMPORTED, &again),
+        handing.post(IMPORTED, &again),
+    );
+
+    assert_eq!(one.0, StatusCode::OK, "{}", one.1);
+    assert_eq!(one, other);
+    assert_eq!(handing.control().await["revision"], before + 1);
+    assert_eq!(
+        handing
+            .count("SELECT count(*) FROM payout_block WHERE closed_at IS NULL")
+            .await,
+        1
+    );
+}
