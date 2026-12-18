@@ -1,4 +1,4 @@
-import { OutcomeUnknown } from '@jaypay/api/client'
+import { OutcomeUnknown, ServerError } from '@jaypay/api/client'
 import { useEvidence } from '@jaypay/ui/evidence'
 import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
 import { StatusBadge } from '@jaypay/ui/StatusBadge'
@@ -690,12 +690,19 @@ const firstLines: DraftLine[] = [
   { key: 2, accountType: 'ADJUSTMENTS', accountOwner: '', amount: '' },
 ]
 
+const requestIdSpentBy = [
+  'ADJUSTMENT_REQUEST_ENDED',
+  'REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT',
+  'ADJUSTMENT_REQUEST_INCONSISTENT',
+]
+
 function AdjustmentForm() {
   const queryClient = useQueryClient()
   const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const [incident, setIncident] = useState('')
   const [next, setNext] = useState(fewestLines + 1)
   const [lines, setLines] = useState<DraftLine[]>(firstLines)
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const record = useMutation({
     mutationFn: recordAdjustment,
     onSuccess: () => {
@@ -715,13 +722,17 @@ function AdjustmentForm() {
     line.amount.trim() !== '' && amounts[index] === null ? [index + 1] : [],
   )
   const lost = record.error instanceof OutcomeUnknown
-  const sent = record.data !== undefined || lost
+  const notTakenYet = record.error instanceof ServerError && record.error.status === 404
+  const spent =
+    record.error instanceof ServerError && record.error.code !== null && requestIdSpentBy.includes(record.error.code)
+  const sent = record.data !== undefined || lost || spent
   const ready = !sent && incident.trim() !== '' && linesReady && sum === 0n && evidence.given && evidence.referenced
   const startAgain = () => {
     record.reset()
     evidence.clear()
     setIncident('')
     setLines(firstLines)
+    setRequestId(crypto.randomUUID())
   }
   return (
     <form
@@ -729,6 +740,7 @@ function AdjustmentForm() {
       onSubmit={(event) => {
         event.preventDefault()
         record.mutate({
+          requestId,
           incident: incident.trim(),
           lines: lines.map((line, index) => ({
             accountType: line.accountType,
@@ -854,9 +866,28 @@ function AdjustmentForm() {
         </Done>
       ) : null}
       {lost ? (
+        <>
+          <p className="notice notice-error" role="alert">
+            It is not known whether the adjustment of {record.variables?.incident} was recorded. Send it again: the same
+            request is recorded once, and its answer says what was recorded.
+          </p>
+          <div className="toolbar">
+            <button
+              type="button"
+              className="primary"
+              disabled={record.isPending}
+              onClick={() => {
+                if (record.variables) record.mutate(record.variables)
+              }}
+            >
+              Send again
+            </button>
+          </div>
+        </>
+      ) : notTakenYet ? (
         <p className="notice notice-error" role="alert">
-          It is not known whether the adjustment of {record.variables?.incident} was recorded. Look for it under Approvals
-          and in the ledger before you record it again.
+          The service is being updated and does not take adjustments yet, so nothing was recorded. Send it again in a few
+          minutes.
         </p>
       ) : (
         <ErrorNotice error={record.error} />

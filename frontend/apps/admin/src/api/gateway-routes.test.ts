@@ -164,6 +164,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     }),
   recordAdjustment: () =>
     ledger.recordAdjustment({
+      requestId: '0194f5a0-0000-7000-8000-000000000001',
       incident: 'INC-1',
       lines: [
         { accountType: 'BANK', accountOwner: '', amount: 1 },
@@ -180,7 +181,7 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'GET /money/reviews/[^/]+',
-  'POST /ledger/adjustment-requests',
+  'POST /ledger/adjustments',
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',
