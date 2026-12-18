@@ -162,7 +162,15 @@ impl Handover {
     }
 
     async fn authority(&self) -> Value {
-        let (status, authority) = self.service.get("/payout-authority").await;
+        let (status, authority) = self
+            .service
+            .send_once(
+                reqwest::Client::new()
+                    .get(format!("{}/payout-authority", self.service.service))
+                    .header("x-jaypay-staff", ADMIN)
+                    .header("x-jaypay-staff-roles", "settlement-admin"),
+            )
+            .await;
         assert_eq!(status, StatusCode::OK, "{authority}");
         authority
     }
@@ -723,6 +731,10 @@ async fn after_the_handover_the_stop_is_the_block_of_money_and_a_lift_names_the_
     assert_eq!(now["control"]["read"], true);
     assert_eq!(now["control"]["blocks"][0]["blockId"], now["blockId"]);
     assert_eq!(handover.run().await, SettlementRun::PayoutsStopped);
+    assert_eq!(
+        handover.service.payouts_stopped_gauge().await,
+        "jaypay_settlement_payouts_stopped 1"
+    );
 
     let unnamed = handover
         .manager("/settlement/payout-stop/lift", by_the_manager(json!({})))
@@ -773,6 +785,10 @@ async fn after_the_handover_the_stop_is_the_block_of_money_and_a_lift_names_the_
     assert_eq!(now["stopped"], false);
     assert_eq!(now["newPayoutsStart"], true);
     assert_eq!(
+        handover.service.payouts_stopped_gauge().await,
+        "jaypay_settlement_payouts_stopped 0"
+    );
+    assert_eq!(
         handover
             .service
             .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
@@ -805,7 +821,7 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
         )
         .await;
     assert_eq!(unnamed.0, StatusCode::BAD_REQUEST, "{}", unnamed.1);
-    let stop = by_the_manager(json!({"merchantId": stopped, "commandKey": "stop-1"}));
+    let stop = by_the_manager(json!({"merchantId": format!("0{stopped}"), "commandKey": "stop-1"}));
     let (status, opened) = handover
         .manager("/settlement/payout-stop", stop.clone())
         .await;
@@ -837,6 +853,24 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
     assert_eq!(status, StatusCode::OK, "{merchants}");
     assert_eq!(merchants[0]["merchantId"], stopped);
     assert_eq!(merchants[0]["blockId"], opened["blockId"]);
+    let export = reqwest::Client::new()
+        .get(format!(
+            "{}/settlement/payout-stop/merchants/export",
+            handover.service.service
+        ))
+        .header("x-jaypay-staff", MANAGER)
+        .header("x-jaypay-staff-roles", "settlement-viewer")
+        .header("x-jaypay-staff-groups", "finance,risk")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export.status(), StatusCode::OK);
+    let exported = export.text().await.unwrap();
+    assert_eq!(exported.lines().count(), 2, "{exported}");
+    assert!(
+        exported.contains(&opened["blockId"].to_string()),
+        "{exported}"
+    );
     handover.run().await;
     assert_eq!(
         handover.service.jaypay.asked_ids(),

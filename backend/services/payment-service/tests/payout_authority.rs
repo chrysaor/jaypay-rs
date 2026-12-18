@@ -64,7 +64,15 @@ async fn paused(service: &Payment) -> Value {
 }
 
 async fn authority(service: &Payment) -> Value {
-    let (status, authority) = service.get("/payout-authority").await;
+    let (status, authority) = service
+        .send(
+            service
+                .client()
+                .get(format!("{}/payout-authority", service.service))
+                .header("x-jaypay-staff", ADMIN)
+                .header("x-jaypay-staff-roles", "settlement-admin"),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{authority}");
     authority
 }
@@ -410,4 +418,26 @@ async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
             ("RESUMED".to_owned(), OTHER_ADMIN.to_owned())
         ]
     );
+}
+
+#[tokio::test]
+async fn a_pause_under_a_name_money_would_refuse_is_refused_and_only_an_admin_reads_the_authority()
+{
+    let service = Payment::start().await;
+
+    let (status, refused) = as_staff(
+        &service,
+        ADMIN,
+        "settlement-admin",
+        "/payout-authority/pause",
+        &reasoned(json!({"environment": "prod.tokyo", "evidence": {"instances": 1}})),
+    )
+    .await;
+    let unnamed = service.get("/payout-authority").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_HANDOVER");
+    assert_eq!(authority(&service).await["authority"], "LEGACY");
+    assert_eq!(unnamed.0, StatusCode::FORBIDDEN, "{}", unnamed.1);
+    assert_eq!(unnamed.1["error"], "HANDOVER_NEEDS_AN_ADMIN");
 }

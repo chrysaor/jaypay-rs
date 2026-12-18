@@ -3896,7 +3896,15 @@ impl PayoutStops for PgStore {
             .as_ref()
             .map(payout_stop)
             .transpose()?;
-        self.report(&latest);
+        let of_money = self
+            .row(sqlx::query(
+                "SELECT 1 FROM payout_authority WHERE state = 'MONEY'",
+            ))
+            .await?
+            .is_some();
+        if !of_money {
+            self.report(&latest);
+        }
         Ok(latest)
     }
 

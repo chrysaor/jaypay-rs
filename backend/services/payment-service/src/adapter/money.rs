@@ -974,6 +974,7 @@ impl PayoutControl for MoneyService {
         merchant: Option<&MembershipId>,
         by: &Reason,
     ) -> Asked<ControlReceipt> {
+        let merchant_id = merchant.map(|merchant| merchant.number().to_string());
         mapped(
             self.control_asked::<ReceiptAnswer>(
                 Method::POST,
@@ -981,7 +982,7 @@ impl PayoutControl for MoneyService {
                 &[],
                 Some(&CommandSent {
                     command_key,
-                    merchant_id: merchant.map(MembershipId::as_str),
+                    merchant_id: merchant_id.as_deref(),
                     seen: None,
                     by: ByStaff::of(by),
                 }),

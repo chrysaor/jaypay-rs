@@ -190,7 +190,14 @@ fn detail<'a>(now: &'a PayoutAuthorityNow, permits: &'a [OpenPermit]) -> Authori
     }
 }
 
-async fn authority<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
+async fn authority<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refused) = admin(&headers) {
+        return *refused;
+    }
     match web.payments.payout_authority().await {
         Ok((now, permits)) => Json(detail(&now, &permits)).into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
@@ -232,13 +239,16 @@ async fn pause<S: PaymentUseCases>(
         .flatten()
         .map(|environment| environment.trim().to_owned())
         .filter(|environment| {
-            !environment.is_empty() && environment.chars().count() <= LONGEST_ENVIRONMENT
+            (1..=LONGEST_ENVIRONMENT).contains(&environment.len())
+                && environment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         });
     let (Some(environment), Some(evidence @ Value::Object(_))) = (environment, sent.evidence)
     else {
         return Answer {
             error: "INVALID_HANDOVER",
-            message: "Send environment, at most 64 characters, and evidence, an object that says which processes and jobs of payment-service were checked before the pause.",
+            message: "Send environment, 1 to 64 letters, digits, hyphens and underscores of ASCII, and evidence, an object that says which processes and jobs of payment-service were checked before the pause.",
         }
         .answer(StatusCode::BAD_REQUEST);
     };

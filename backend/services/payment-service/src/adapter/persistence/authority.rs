@@ -261,6 +261,10 @@ impl PayoutAuthority for PgStore {
         Ok(Some(permit))
     }
 
+    fn every_payout_stopped_by_money(&self, stopped: bool) {
+        self.payouts_stopped.set(i64::from(stopped));
+    }
+
     async fn returned(&self, permit: i64) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(

@@ -4480,7 +4480,7 @@ Response body: `object`
 
 ### GET `/settlement/payout-stop/merchants`
 
-`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time. In `MONEY` the rows are the open blocks of one merchant that money-service answers, with `authority` and `blockId`, and 503 `PAYOUT_CONTROL_NOT_READ` answers when its control was not read.
+`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time. In `MONEY` the rows are the open blocks of one merchant that money-service answers, with `authority` and `blockId`, and 503 `PAYOUT_CONTROL_NOT_READ` answers when its control was not read. [`GET /settlement/payout-stop/merchants/export`](#get-settlementpayout-stopmerchantsexport) exports the same rows and answers the same 503. `merchantId` of a stop goes to money-service as the member number without leading zeros.
 
 Query parameters:
 
@@ -5104,7 +5104,7 @@ Response body: `object`
 
 ### POST `/payout-authority/hold`
 
-`POST /payout-authority/hold` holds a handover that is paused, so that [`POST /payout-authority/activation`](#post-payout-authorityactivation) answers 409 `HANDOVER_HELD` until the hold is released. The gateway does not route it, and only a staff member with the role `settlement-admin` in `x-jaypay-staff-roles` calls it: another caller answers 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, answers the pause with `heldBy`, and answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` outside `CUTOVER`. A hold does not let a payout start: the authority stays paused.
+`POST /payout-authority/hold` holds a handover that is paused, so that [`POST /payout-authority/activation`](#post-payout-authorityactivation) answers 409 `HANDOVER_HELD` until the hold is released. The activation reads the hold when it starts and again before each time it asks money-service to activate, so a hold that arrives while that one request is on its way does not stop it: the next request finds the activation money-service kept and ends the handover once the hold is released. The gateway does not route it, and only a staff member with the role `settlement-admin` in `x-jaypay-staff-roles` calls it: another caller answers 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, answers the pause with `heldBy`, and answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` outside `CUTOVER`. A hold does not let a payout start: the authority stays paused.
 
 Request body: `object`
 
@@ -5168,7 +5168,7 @@ Response body: `object`
 
 ### POST `/payout-authority/pause`
 
-`POST /payout-authority/pause` begins the handover of the stops of the payouts to money-service: `authority` becomes `CUTOVER`, and the stops that are open are frozen with the pause, each under the key `payment-stop-<stopId>`. The gateway does not route it, and only a staff member with the role `settlement-admin` in `x-jaypay-staff-roles` calls it: another caller answers 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `environment`, at most 64 characters, `evidence`, an object that says which processes and jobs of payment-service run the release that knows the pause, and the reason fields of a staff action, and a body without them answers 400 `INVALID_HANDOVER`. From the pause on, no ledger entry of a payout is asked for and no payout is sent to the bank, [`POST /settlement/payout-stop`](#post-settlementpayout-stop), its lift and the manual actions on a payout answer 409 `PAYOUT_AUTHORITY_IN_CUTOVER`, and a settlement run starts nothing. A second pause answers the first one, and in `MONEY` it answers 409 `PAYOUT_AUTHORITY_HANDED_OVER`. No request ends a pause but [`POST /payout-authority/activation`](#post-payout-authorityactivation).
+`POST /payout-authority/pause` begins the handover of the stops of the payouts to money-service: `authority` becomes `CUTOVER`, and the stops that are open are frozen with the pause, each under the key `payment-stop-<stopId>`. The gateway does not route it, and only a staff member with the role `settlement-admin` in `x-jaypay-staff-roles` calls it: another caller answers 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `environment`, 1 to 64 letters, digits, hyphens and underscores of ASCII, which is the form money-service takes at the activation, `evidence`, an object that says which processes and jobs of payment-service run the release that knows the pause, and the reason fields of a staff action, and a body without them answers 400 `INVALID_HANDOVER`. From the pause on, no ledger entry of a payout is asked for and no payout is sent to the bank, [`POST /settlement/payout-stop`](#post-settlementpayout-stop), its lift and the manual actions on a payout answer 409 `PAYOUT_AUTHORITY_IN_CUTOVER`, and a settlement run starts nothing. A second pause answers the first one, and in `MONEY` it answers 409 `PAYOUT_AUTHORITY_HANDED_OVER`. No request ends a pause but [`POST /payout-authority/activation`](#post-payout-authorityactivation).
 
 Request body: `object`
 

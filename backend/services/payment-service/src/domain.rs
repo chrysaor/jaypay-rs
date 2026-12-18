@@ -3979,6 +3979,13 @@ impl ControlBlock {
     pub fn by_staff(&self) -> bool {
         self.cause == "STAFF"
     }
+
+    pub fn of_merchant(&self, merchant: &MembershipId) -> bool {
+        self.merchant_id
+            .as_deref()
+            .and_then(|named| named.parse::<i64>().ok())
+            == Some(merchant.number())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4008,9 +4015,9 @@ impl MoneyControl {
     }
 
     pub fn stops(&self, merchant: &MembershipId) -> bool {
-        self.blocks.iter().any(|block| {
-            block.of_every_merchant() || block.merchant_id.as_deref() == Some(merchant.as_str())
-        })
+        self.blocks
+            .iter()
+            .any(|block| block.of_every_merchant() || block.of_merchant(merchant))
     }
 }
 

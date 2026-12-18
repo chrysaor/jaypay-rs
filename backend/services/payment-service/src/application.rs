@@ -909,6 +909,8 @@ pub trait PayoutAuthority {
 
     fn returned(&self, permit: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn every_payout_stopped_by_money(&self, stopped: bool);
+
     fn open_permits(&self) -> impl Future<Output = Result<Vec<OpenPermit>, StoreFailed>> + Send;
 
     fn pause(&self, pause: &Pause<'_>) -> impl Future<Output = Result<Paused, StoreFailed>> + Send;
@@ -1562,6 +1564,7 @@ pub enum HandedOver {
 }
 
 pub const HANDOVER_ACTIVATION_ATTEMPTS: usize = 3;
+const PERMIT_CLOSE_ATTEMPTS: usize = 3;
 pub const HANDOVER_ACTIVATION_BUDGET: Duration = Duration::from_secs(15);
 const HANDOVER_RETRY_AFTER: Duration = Duration::from_millis(500);
 const ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION: &str = "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION";
@@ -2135,16 +2138,16 @@ where
             return Ok(Some(true));
         }
         let reason = reconciliation.problem();
-        error!(
-            "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
-        );
         failpoint!(self, SETTLEMENT_BEFORE_STOP);
-        if let Legacy::NotTheAuthority(state) = self.store.stop(&reason).await? {
-            warn!(
+        match self.store.stop(&reason).await? {
+            Legacy::Written(()) => error!(
+                "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
+            ),
+            Legacy::NotTheAuthority(state) => error!(
                 authority = state.as_str(),
-                "The stop of the payouts for a ledger that does not reconcile was not written, because the authority over the stops is {}, and this run pays nothing out",
+                "This run pays nothing out, because {reason}. No stop was written here, because the authority over the stops is {}: money-service opens its own block for a ledger that does not reconcile",
                 state.as_str()
-            );
+            ),
         }
         failpoint!(self, SETTLEMENT_AFTER_STOP);
         Ok(Some(false))
@@ -2183,7 +2186,7 @@ where
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
-        self.store.returned(permit).await?;
+        self.close_permit_returned(permit, payment).await;
         match recorded {
             LedgerAnswer::Recorded => {
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
@@ -2517,11 +2520,26 @@ where
             )
             .await;
         failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
-        self.store.returned(permit).await?;
+        self.close_permit_returned(permit, payment).await;
         if answer.status().is_none() {
             return Ok(PayoutStatus::Unconfirmed);
         }
         self.record(attempt, Some(payment), &answer).await
+    }
+
+    async fn close_permit_returned(&self, permit: i64, payment: &Payment) {
+        for _ in 0..PERMIT_CLOSE_ATTEMPTS {
+            if self.store.returned(permit).await.is_ok() {
+                return;
+            }
+        }
+        error!(
+            permit_id = permit,
+            payment_id = payment.id,
+            "Permit {} of payment {} was not closed although its effect reported back, so a handover waits for it until an admin retires it",
+            permit,
+            payment.id
+        );
     }
 
     fn not_permitted(&self, payment: &Payment, effect: PayoutEffect) {
@@ -2720,6 +2738,21 @@ where
                 continue;
             }
             failpoint!(self, HANDOVER_BEFORE_ACTIVATION);
+            match self.store.authority().await {
+                Ok(now)
+                    if now
+                        .cutover
+                        .as_ref()
+                        .is_some_and(|now| now.held_by.is_some()) =>
+                {
+                    return Err(HandedOver::Held);
+                }
+                Ok(_) => {}
+                Err(StoreFailed) => {
+                    last = HandedOver::NotAnswered(HandoverStep::Activation);
+                    continue;
+                }
+            }
             let asked = self
                 .wallet
                 .activate(&ActivationAsked {
@@ -2769,6 +2802,16 @@ where
     }
 
     async fn control_in_force(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
+        let control = self.control_read(authority).await;
+        self.store.every_payout_stopped_by_money(
+            control
+                .as_ref()
+                .is_none_or(MoneyControl::stops_every_merchant),
+        );
+        control
+    }
+
+    async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
         let activation = authority.activation.as_ref()?;
         match self.wallet.control().await {
             Asked::Answered(control) if control.in_force(activation) => Some(control),
@@ -3947,8 +3990,10 @@ where
                     .ok_or(LiftRefused::ControlNotRead)?;
                 let Some(block) = control.blocks.iter().find(|block| {
                     block.block_id == block_id
-                        && block.merchant_id.as_deref()
-                            == merchant.as_ref().map(MembershipId::as_str)
+                        && match &merchant {
+                            Some(merchant) => block.of_merchant(merchant),
+                            None => block.of_every_merchant(),
+                        }
                 }) else {
                     return match self.wallet.receipt(&key).await {
                         Asked::Answered(Some(receipt))
