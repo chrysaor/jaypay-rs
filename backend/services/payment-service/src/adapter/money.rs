@@ -872,6 +872,14 @@ impl MoneyService {
                 return Asked::NotAnswered;
             }
         };
+        if reply.status.as_u16() == 429 || reply.status.is_server_error() {
+            warn!(
+                route,
+                status = reply.status.as_u16(),
+                "money-service did not take the request about the payout control now, so it is sent again"
+            );
+            return Asked::NotAnswered;
+        }
         if reply.status.is_success() {
             return match serde_json::from_slice::<T>(&reply.body) {
                 Ok(answer) => Asked::Answered(answer),

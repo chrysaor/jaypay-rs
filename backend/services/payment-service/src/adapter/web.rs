@@ -711,13 +711,8 @@ struct RefusedByMoney<'a> {
 }
 
 fn refused_by_money(refusal: &MoneyRefusal) -> Response {
-    let status = if refusal.status == 429 || refusal.status >= 500 {
-        StatusCode::SERVICE_UNAVAILABLE
-    } else {
-        StatusCode::CONFLICT
-    };
     (
-        status,
+        StatusCode::CONFLICT,
         Json(RefusedByMoney {
             error: "PAYOUT_CONTROL_REFUSED",
             message: "money-service holds the authority over the stops of the payouts and refused this command, so nothing changed here. answeredError names why.",

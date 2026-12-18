@@ -1574,7 +1574,6 @@ const PERMIT_CLOSE_ATTEMPTS: usize = 3;
 pub const HANDOVER_ACTIVATION_BUDGET: Duration = Duration::from_secs(15);
 const HANDOVER_RETRY_AFTER: Duration = Duration::from_millis(500);
 const ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION: &str = "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION";
-const PAYOUT_LIFT_IN_PROGRESS: &str = "PAYOUT_LIFT_IN_PROGRESS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayoutPolicy {
@@ -2096,7 +2095,7 @@ where
     async fn ask_about_payouts_closed_without_the_bank(&self) -> Result<(), StoreFailed> {
         for attempt in self.store.closed_without_the_bank().await? {
             failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
-            let answer = self.bank.inquire(&attempt.request_id()).await;
+            let answer = self.ask_the_bank(&attempt.request_id()).await;
             failpoint!(self, SETTLEMENT_AFTER_INQUIRY);
             if self.store.answered_after_close(&attempt, &answer).await? {
                 error!(
@@ -2323,7 +2322,7 @@ where
         payment: &Payment,
     ) -> Result<Inquired, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
-        let answer = self.bank.inquire(&attempt.request_id()).await;
+        let answer = self.ask_the_bank(&attempt.request_id()).await;
         failpoint!(self, SETTLEMENT_AFTER_INQUIRY);
         Ok(Inquired {
             attempt: attempt.attempt,
@@ -2418,19 +2417,6 @@ where
             .answered(attempt, answer, self.payouts.review_after)
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ANSWER);
-        if answer.status().is_some()
-            && self
-                .store
-                .permits_answered(PayoutEffect::BankSend, &attempt.request_id())
-                .await
-                .is_err()
-        {
-            warn!(
-                request_id = attempt.request_id(),
-                "The permits of bank send {} were not closed although the bank answered for it, so the next answer or a handover closes them",
-                attempt.request_id()
-            );
-        }
         if let Some(payment) = payment
             && changed
             && status == PayoutStatus::Refused
@@ -2546,6 +2532,23 @@ where
         }
         self.close_permit_returned(permit, payment).await;
         self.record(attempt, Some(payment), &answer).await
+    }
+
+    async fn ask_the_bank(&self, request_id: &str) -> BankAnswer {
+        let answer = self.bank.inquire(request_id).await;
+        if answer.status().is_some()
+            && self
+                .store
+                .permits_answered(PayoutEffect::BankSend, request_id)
+                .await
+                .is_err()
+        {
+            warn!(
+                request_id,
+                "The permits of bank send {request_id} were not closed although the bank answered for it, so the next answer or a handover closes them"
+            );
+        }
+        answer
     }
 
     async fn close_permit_returned(&self, permit: i64, payment: &Payment) {
@@ -2733,17 +2736,12 @@ where
                     error,
                     message,
                 } => {
-                    let again = error == PAYOUT_LIFT_IN_PROGRESS;
-                    last = HandedOver::Refused {
+                    return Err(HandedOver::Refused {
                         step: HandoverStep::Reconciliation,
                         status,
                         error,
                         message,
-                    };
-                    if again {
-                        continue;
-                    }
-                    return Err(last);
+                    });
                 }
             };
             if !run.completed() {
@@ -3293,7 +3291,7 @@ where
             .ok_or(ActionRefused::NotWaiting)?;
         let request_id = payout.attempt.request_id();
         failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
-        let answer = self.bank.inquire(&request_id).await;
+        let answer = self.ask_the_bank(&request_id).await;
         failpoint!(self, SETTLEMENT_AFTER_INQUIRY);
         if answer != BankAnswer::NotAnswered {
             return self.follow_the_bank(&payout.attempt, &answer).await;
@@ -3326,7 +3324,7 @@ where
                 }
                 None => match cancel {
                     Some(TransferCancel::Applied) => {
-                        let answer = match self.bank.inquire(&request_id).await {
+                        let answer = match self.ask_the_bank(&request_id).await {
                             BankAnswer::NotAnswered => BankAnswer::Landed,
                             answer => answer,
                         };

@@ -508,9 +508,7 @@ impl PayoutAuthority for PgStore {
             return Ok(Finalized::NotThisHandover);
         };
         match (state, now.activation) {
-            (PayoutAuthorityState::Money, Some(kept)) if kept == *activation => {
-                return Ok(Finalized::Before(kept));
-            }
+            (PayoutAuthorityState::Money, Some(kept)) => return Ok(Finalized::Before(kept)),
             (PayoutAuthorityState::Cutover, None) => {}
             _ => return Ok(Finalized::NotThisHandover),
         }
