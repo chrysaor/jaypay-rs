@@ -200,9 +200,16 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: delta(jaypay_adjustment_requests_inconsistent[30m]) > 0
+        expr: |
+          max by (namespace) (jaypay_adjustment_requests_inconsistent)
+            > max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          or
+          (
+            max by (namespace) (jaypay_adjustment_requests_inconsistent) > 0
+              unless max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          )
         annotations:
-          summary: '{{ $labels.instance }} counts more adjustment requests whose request row, approval and adjustment do not agree than 30 minutes ago, so a copy of each answers 503 and posts nothing'
+          summary: money-service counts {{ $value }} adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
       - alert: LedgerEntryUnbalanced
         labels:
           severity: critical

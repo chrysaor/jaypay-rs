@@ -28,7 +28,7 @@ The approval of a refund of a payment over the limit of its merchant, decision [
 
 ## An adjustment request that does not agree
 
-`AdjustmentRequestInconsistent` fires for 30 minutes when `jaypay_adjustment_requests_inconsistent` rises, that is when it counts one more row of `ledger_adjustment_request` whose approval and adjustment do not agree, for example a request recorded alone without its adjustment, an approval carried out without one, or an adjustment that names another request. A copy of such a request answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT` and posts nothing, and its approval is not carried out. The gauge is counted at each recount of the reconciliation runs.
+`AdjustmentRequestInconsistent` fires for 30 minutes when `jaypay_adjustment_requests_inconsistent` of any instance counts more than any instance counted in the day before, and at once when it counts above 0 with no count in that day, that is when one more row is counted of `ledger_adjustment_request` whose approval and adjustment do not agree, for example a request recorded alone without its adjustment, an approval carried out without one, or an adjustment that names another request. A copy of such a request answers 503 `ADJUSTMENT_REQUEST_INCONSISTENT` and posts nothing, and its approval is not carried out. The gauge is counted at each recount of the reconciliation runs.
 
 1. List the requests with what the ledger keeps of them:
 
