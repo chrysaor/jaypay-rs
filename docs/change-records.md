@@ -91,6 +91,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
+| money-service | `POST /ledger/refund-decisions` | Exempt | Moves money. The ledger keeps each refund with its request id and the side it decided, and only payment-service calls it |
 | money-service | `POST /ledger/refunds` | Exempt | Moves money. The ledger keeps each refund with its request id, and only payment-service calls it |
 | money-service | `POST /ledger/adjustments` | Exempt | Moves money. `ledger_adjustment` keeps each adjustment with the staff member, the reason, the reference and the approval it waited for, and `approval_decision` keeps every decision on it, as decision 0077 reads |
 | money-service | `POST /ledger/top-ups/{requestId}/credit` | Exempt | A service carries it, not a person. `ledger_top_up_opened` keeps the service that opened the top-up and when, `wallet_change` keeps its state, and the ledger entry of each move is keyed by the requestId |
