@@ -66,6 +66,33 @@ class CiWorkflowTest(unittest.TestCase):
         found = ci_workflow.problems(repository(WORKFLOW.replace("packages: two three", "packages: two")))
         self.assertEqual(found, ["three is excluded from the last part and tested in no part"])
 
+    def test_a_package_in_two_halves_is_tested_once(self):
+        halved = WORKFLOW.replace(
+            "          - part: one\n            packages: one\n",
+            "          - part: one\n            packages: one\n            half: first\n          - part: one\n            packages: one\n            half: second\n",
+        )
+        self.assertEqual(ci_workflow.problems(repository(halved)), [])
+
+    def test_a_package_in_one_half_only_is_named(self):
+        halved = WORKFLOW.replace(
+            "          - part: one\n            packages: one\n",
+            "          - part: one\n            packages: one\n            half: first\n",
+        )
+        self.assertEqual(
+            ci_workflow.problems(repository(halved)),
+            ["one is tested in the halves first, not in first and second"],
+        )
+
+    def test_a_half_of_more_than_one_package_is_named(self):
+        halved = WORKFLOW.replace(
+            "          - part: two\n            packages: two three\n",
+            "          - part: two\n            packages: two three\n            half: first\n          - part: two\n            packages: two three\n            half: second\n",
+        )
+        self.assertEqual(
+            ci_workflow.problems(repository(halved)),
+            ["the part two splits two three into halves, and a half names one package"],
+        )
+
     def test_a_package_in_two_parts_is_named(self):
         found = ci_workflow.problems(repository(WORKFLOW.replace("packages: two three", "packages: one two three")))
         self.assertEqual(found, ["one is tested in two parts"])
