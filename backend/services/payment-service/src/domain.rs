@@ -382,9 +382,35 @@ pub struct PayoutsToHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
-    Recorded,
+    Recorded(Posted),
     Refused(SettlementHold),
     NotAnswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posted {
+    Now,
+    Before,
+    NotSaid,
+}
+
+impl Posted {
+    pub fn named(name: Option<&str>) -> Option<Self> {
+        match name {
+            None => Some(Self::NotSaid),
+            Some("NOW") => Some(Self::Now),
+            Some("BEFORE") => Some(Self::Before),
+            Some(_) => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Now => "NOW",
+            Self::Before => "BEFORE",
+            Self::NotSaid => "NOT_SAID",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

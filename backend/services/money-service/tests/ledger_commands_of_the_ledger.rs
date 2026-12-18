@@ -75,6 +75,14 @@ fn payout_of(paid: &Paid, fee: i64) -> Value {
     json!({"paymentId": paid.payment_id, "debitRequestId": paid.debit, "merchantId": paid.merchant, "amount": 2910, "fee": fee})
 }
 
+fn answered_again(first: &(StatusCode, Value)) -> (StatusCode, Value) {
+    let mut again = first.clone();
+    if again.1.get("recorded").is_some() {
+        again.1["recorded"] = json!("BEFORE");
+    }
+    again
+}
+
 async fn recorded_once(
     money: &Money,
     path: &str,
@@ -86,7 +94,7 @@ async fn recorded_once(
     let first = by_a_service(money, path, body).await;
     assert_eq!(first.0, StatusCode::OK, "{operation} {}", first.1);
     let again = by_a_service(money, path, body).await;
-    assert_eq!(first, again, "{operation}");
+    assert_eq!(answered_again(&first), again, "{operation}");
     let recorded = commands(money, operation, business_id).await;
     assert_eq!(recorded.len(), 1, "{operation}");
     let (caller, named, outcome, keys) = &recorded[0];
@@ -169,7 +177,7 @@ async fn a_payout_sent_again_for_another_debit_is_refused_and_its_record_stays()
     assert_eq!(refused["error"], "PAYOUT_RECORDED_OTHERWISE");
     assert_eq!(commands(&money, "PAYOUT", &paid.payment_id).await.len(), 1);
     let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 5)).await;
-    assert_eq!(again, (StatusCode::OK, first));
+    assert_eq!(again, answered_again(&(StatusCode::OK, first)));
 }
 
 #[tokio::test]
@@ -185,7 +193,8 @@ async fn a_payout_recorded_before_the_command_record_is_answered_as_it_was() {
     let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
 
     assert_eq!(first.0, StatusCode::OK);
-    assert_eq!(first, again);
+    assert_eq!(first.1["recorded"], "NOW");
+    assert_eq!(answered_again(&first), again);
     assert!(
         commands(&money, "PAYOUT", &paid.payment_id)
             .await
@@ -366,7 +375,7 @@ async fn a_payout_keeps_the_fee_it_was_checked_with_and_a_repeat_with_another_fe
         .await;
 
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(again, (StatusCode::OK, first));
+    assert_eq!(again, answered_again(&(StatusCode::OK, first)));
     assert_eq!(
         checked(&money, "PAYOUT", &paid.payment_id).await,
         Some(json!({"fee": 90}))

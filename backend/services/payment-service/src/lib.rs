@@ -37,6 +37,7 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_ACCOUNT: &str = "settlement-after-account";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_RECORD: &str = "settlement-before-permit-to-record";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_SEND: &str = "settlement-before-permit-to-send";
+    pub const SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND: &str = "settlement-before-control-of-the-send";
     pub const HANDOVER_BEFORE_IMPORT: &str = "handover-before-import";
     pub const HANDOVER_AFTER_IMPORT: &str = "handover-after-import";
     pub const HANDOVER_BEFORE_RECONCILIATION: &str = "handover-before-reconciliation";
@@ -148,6 +149,7 @@ pub mod failpoints {
         ACTION_BEFORE_NOTE,
         ACTION_AFTER_NOTE,
         SETTLEMENT_BEFORE_PERMIT_TO_SEND,
+        SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
         SETTLEMENT_BEFORE_TRANSFER,
         SETTLEMENT_AFTER_TRANSFER,
         SETTLEMENT_BEFORE_ANSWER,
@@ -178,6 +180,7 @@ pub mod failpoints {
         SETTLEMENT_BEFORE_ATTEMPT,
         SETTLEMENT_AFTER_ATTEMPT,
         SETTLEMENT_BEFORE_PERMIT_TO_SEND,
+        SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
         SETTLEMENT_BEFORE_TRANSFER,
         SETTLEMENT_AFTER_TRANSFER,
         SETTLEMENT_BEFORE_ANSWER,

@@ -45,6 +45,8 @@ pub struct Ledger {
     pub ledger_refusing_with: HashMap<String, String>,
     pub payouts_not_postable: HashSet<String>,
     pub records_lost: i32,
+    pub ledger_of_the_release_before: bool,
+    pub owed_recorded_over_the_asked: i64,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
     pub payout_records: Vec<String>,
@@ -473,14 +475,35 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             ledger.records_lost -= 1;
             return (respond(503, r#"{"status":503}"#), false);
         }
-        if !ledger.recorded_payouts.contains_key(&payment_id) {
+        let before = ledger.recorded_payouts.contains_key(&payment_id);
+        if !before {
             ledger
                 .recorded_payouts
                 .insert(payment_id.clone(), record.clone());
             ledger.recorded.push(payment_id.clone());
         }
+        let kept = ledger.recorded_payouts[&payment_id].clone();
+        let owed = kept["amount"].as_i64().unwrap() + ledger.owed_recorded_over_the_asked;
+        let offset = kept["offset"].as_i64().unwrap_or(0);
+        let fact = if ledger.ledger_of_the_release_before {
+            json!({"paymentId": payment_id})
+        } else {
+            json!({
+                "paymentId": payment_id,
+                "merchantId": kept["merchantId"],
+                "amount": owed,
+                "recorded": if before { "BEFORE" } else { "NOW" },
+                "debitRequestId": kept["debitRequestId"],
+                "entryKey": format!("payout:{payment_id}"),
+                "currency": "KRW",
+                "owed": owed,
+                "offset": offset,
+                "sent": owed - offset,
+                "controlRevision": null,
+            })
+        };
         (
-            respond(200, json!({"paymentId": payment_id}).to_string()),
+            respond(200, fact.to_string()),
             ledger.settled_elsewhere.remove(&payment_id),
         )
     });

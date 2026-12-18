@@ -12,8 +12,8 @@ use money_service::{
     application::ReconciliationTiming,
 };
 use payment_service::failpoints::{
-    HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_PERMIT_TO_SEND,
-    SETTLEMENT_BEFORE_TRANSFER,
+    HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
+    SETTLEMENT_BEFORE_PERMIT_TO_SEND, SETTLEMENT_BEFORE_TRANSFER,
 };
 use payment_service::{
     application::{HandoverTerms, PaymentUseCases, SettlementRun},
@@ -547,6 +547,131 @@ async fn a_run_that_read_the_authority_before_the_handover_sends_nothing_once_it
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout_from_the_bank() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    handover.handed_over().await;
+    let suspended = Suspended::at(&handover.service, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND).await;
+    let (status, opened) = handover
+        .manager(
+            "/settlement/payout-stop",
+            by_the_manager(json!({"commandKey": "stop-after-the-read"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+
+    suspended.resume(&handover.service).await;
+    let again = handover.run().await;
+
+    assert_eq!(again, SettlementRun::PayoutsStopped);
+    assert_eq!(handover.service.jaypay.recorded(), [paid.to_string()]);
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(handover.payouts().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payout_that_keeps_all_of_it_back_is_not_settled_under_a_stop_committed_after_the_read() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    sqlx::query(
+        "UPDATE payment SET payout_started_at = now(), payout_owed = 9700, payout_offset = 9700 \
+         WHERE payment_id = $1",
+    )
+    .bind(paid)
+    .execute(handover.service.database.pool())
+    .await
+    .unwrap();
+    handover.handed_over().await;
+    let suspended = Suspended::at(&handover.service, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND).await;
+    let (status, opened) = handover
+        .manager(
+            "/settlement/payout-stop",
+            by_the_manager(json!({"commandKey": "stop-after-the-read"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+
+    suspended.resume(&handover.service).await;
+
+    assert_eq!(handover.service.jaypay.recorded(), [paid.to_string()]);
+    assert_eq!(
+        handover.service.jaypay.confirmed_payouts(),
+        Vec::<String>::new()
+    );
+    let status: String =
+        sqlx::query_scalar("SELECT payment_status FROM payment WHERE payment_id = $1")
+            .bind(paid)
+            .fetch_one(handover.service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "PAID");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_its_deadline() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let paid = handover.service.paid(&handover.merchant(), 9700).await;
+    handover.handed_over().await;
+    sqlx::query(
+        "INSERT INTO ledger_reconciliation_run \
+           (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
+         VALUES ('SCHEDULED', now(), 3, 'late', 'RUNNING', now() - interval '2 minutes', \
+           now() - interval '1 minute')",
+    )
+    .execute(handover.money.pool())
+    .await
+    .unwrap();
+
+    handover.run().await;
+
+    assert_eq!(handover.service.jaypay.recorded(), [paid.to_string()]);
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(handover.payouts().await, 0);
+
+    sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
+        .execute(handover.money.pool())
+        .await
+        .unwrap();
+    handover.run().await;
+
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    let merchant = handover.merchant();
+    let paid = handover.service.paid(&merchant, 9700).await;
+    handover.handed_over().await;
+    handover
+        .service
+        .jaypay
+        .with(|ledger| ledger.records_lost = 1);
+
+    handover.run().await;
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
+    handover.service.jaypay.with(|ledger| {
+        let asked = json!({
+            "paymentId": paid.to_string(),
+            "debitRequestId": format!("payment-{paid}-decrease"),
+            "merchantId": merchant,
+            "amount": 9700,
+            "offset": 0,
+        });
+        ledger.recorded_payouts.insert(paid.to_string(), asked);
+    });
+    handover.run().await;
+
+    assert_eq!(
+        handover.service.jaypay.asked_ids(),
+        [format!("settlement-{paid}")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_send_that_has_not_reported_back_keeps_money_from_enforcing_until_it_returns() {
     let handover = Handover::beside_money_holding(BALANCED).await;
     let paid = handover.service.paid(&handover.merchant(), 9700).await;
@@ -735,6 +860,13 @@ impl Handover {
 
     async fn run(&self) -> SettlementRun {
         self.service.payments.settle_paid_payments().await.unwrap()
+    }
+
+    async fn payouts(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM payout")
+            .fetch_one(self.service.database.pool())
+            .await
+            .unwrap()
     }
 }
 
@@ -1070,11 +1202,9 @@ async fn a_control_of_money_restored_under_a_new_incarnation_decides_again_once_
     assert_eq!(now["control"]["incarnation"], restored);
     assert_eq!(now["newPayoutsStart"], false);
     assert_eq!(now["newPayoutsHeldBy"], "EVIDENCE_TOO_OLD");
-    handover.run().await;
-    assert_eq!(
-        handover.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
+    assert_ne!(handover.run().await, SettlementRun::ControlUnread);
+    assert_eq!(handover.service.jaypay.recorded(), [paid.to_string()]);
+    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
     assert_eq!(
         handover.changes().await.last().map(String::as_str),
         Some("INCARNATION_ADOPTED")

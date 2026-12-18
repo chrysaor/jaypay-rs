@@ -33,7 +33,8 @@ use crate::{
         DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
         LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger, MerchantLedgerPage,
         MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside,
-        OldTopUp, OpenedTopUp, PaymentRefund, PayoutGate, Posting, RegisteredAccount, Review,
+        ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp, PayableCover,
+        PaymentRefund, PayoutGate, PayoutObligation, Posting, RegisteredAccount, Review,
         ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp,
         Wallet, WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
@@ -756,6 +757,23 @@ impl Store for PgMoney {
             steps: self.steps.clone(),
             started_a_recharge: false,
         })
+    }
+
+    async fn payouts_without_an_obligation(
+        &self,
+        at_most: i64,
+    ) -> Result<Vec<String>, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT entry.entry_key FROM ledger_entry entry \
+             WHERE entry.entry_key LIKE 'payout:%' \
+               AND NOT EXISTS (SELECT 1 FROM payout_obligation obligation WHERE obligation.entry_key = entry.entry_key) \
+               AND NOT EXISTS (SELECT 1 FROM payout_obligation_unproven unproven WHERE unproven.entry_key = entry.entry_key) \
+             ORDER BY entry.entry_key LIMIT $1",
+        )
+        .bind(at_most)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)
     }
 
     async fn find_change(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
@@ -2424,6 +2442,116 @@ impl Books for PgConnection {
         }
     }
 
+    async fn obligation_of_payment(
+        &mut self,
+        payment_id: &str,
+    ) -> Result<Option<PayoutObligation>, StoreFailed> {
+        let Ok(payment) = payment_id.parse::<i64>() else {
+            return Ok(None);
+        };
+        sqlx::query_as::<_, ObligationRow>(concat!(
+            "SELECT ",
+            obligation_columns!(),
+            " FROM payout_obligation WHERE payment_id = $1"
+        ))
+        .bind(payment)
+        .fetch_optional(&mut *self)
+        .await
+        .map(|row| row.map(PayoutObligation::from))
+        .map_err(failed)
+    }
+
+    async fn obligation_of_debit(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Option<PayoutObligation>, StoreFailed> {
+        sqlx::query_as::<_, ObligationRow>(concat!(
+            "SELECT ",
+            obligation_columns!(),
+            " FROM payout_obligation WHERE debit_request_id = $1"
+        ))
+        .bind(debit_request_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map(|row| row.map(PayoutObligation::from))
+        .map_err(failed)
+    }
+
+    async fn note_obligation(
+        &mut self,
+        obligation: &PayoutObligation,
+        provenance: ObligationProvenance,
+        fee: Option<i64>,
+    ) -> Result<bool, StoreFailed> {
+        let noted = sqlx::query(
+            "INSERT INTO payout_obligation \
+             (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
+              control_incarnation, control_revision) \
+             SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
+                    $8::bigint, $9::text, control.incarnation, control.revision \
+             FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(number(&obligation.payment_id)?)
+        .bind(&obligation.debit_request_id)
+        .bind(&obligation.entry_key)
+        .bind(member_number(&obligation.merchant_id)?)
+        .bind(obligation.owed)
+        .bind(obligation.offset)
+        .bind(obligation.sent())
+        .bind(fee)
+        .bind(provenance.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        if noted.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM payout_obligation_unproven WHERE entry_key = $1")
+            .bind(&obligation.entry_key)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn note_obligation_unproven(
+        &mut self,
+        entry_key: &str,
+        reason: ObligationUnproven,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO payout_obligation_unproven (entry_key, reason) VALUES ($1, $2) \
+             ON CONFLICT (entry_key) DO UPDATE SET reason = EXCLUDED.reason, seen_at = now()",
+        )
+        .bind(entry_key)
+        .bind(reason.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn payable_covers(
+        &mut self,
+        merchant_id: &str,
+        owed: i64,
+    ) -> Result<PayableCover, StoreFailed> {
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT booked, reserved FROM account_balance \
+             WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1 AND currency = 'KRW' FOR UPDATE",
+        )
+        .bind(merchant_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(match row {
+            Some((booked, reserved)) if booked - reserved >= owed => PayableCover::Covered,
+            Some((booked, _)) if booked >= owed => PayableCover::Held,
+            _ => PayableCover::Short,
+        })
+    }
+
     async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO payment_refund \
@@ -2503,6 +2631,38 @@ async fn refund_entries(
         })?);
     }
     Ok(refunds)
+}
+
+macro_rules! obligation_columns {
+    () => {
+        "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, control_revision"
+    };
+}
+use obligation_columns;
+
+#[derive(sqlx::FromRow)]
+struct ObligationRow {
+    payment_id: i64,
+    debit_request_id: String,
+    entry_key: String,
+    merchant_id: i64,
+    owed: i64,
+    offset_kept: i64,
+    control_revision: Option<i64>,
+}
+
+impl From<ObligationRow> for PayoutObligation {
+    fn from(row: ObligationRow) -> Self {
+        Self {
+            payment_id: row.payment_id.to_string(),
+            debit_request_id: row.debit_request_id,
+            merchant_id: row.merchant_id.to_string(),
+            owed: row.owed,
+            offset: row.offset_kept,
+            entry_key: row.entry_key,
+            control_revision: row.control_revision,
+        }
+    }
 }
 
 fn number(value: &str) -> Result<i64, StoreFailed> {

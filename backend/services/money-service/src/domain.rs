@@ -15,6 +15,8 @@ const CREDIT_PREFIX: &str = "remittance-";
 const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
+const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
+const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
 const CONFIRMED_PREFIX: &str = "confirmed:";
 const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
@@ -59,6 +61,12 @@ pub fn holds_the_recharge_of(entry_key: &str, request_id: &str) -> bool {
 
 pub fn well_formed_number(value: &str) -> bool {
     (1..=LONGEST_NUMBER).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn canonical_number(value: &str) -> bool {
+    value
+        .parse::<i64>()
+        .is_ok_and(|number| number.to_string() == value)
 }
 
 pub fn debit_of_the_remittance(request_id: &str) -> Option<String> {
@@ -976,6 +984,23 @@ impl Entry {
         format!("{PAYOUT_PREFIX}{payment_id}")
     }
 
+    pub fn debit_of_the_payment(payment_id: &str) -> String {
+        format!("{DEBIT_OF_A_PAYMENT_PREFIX}{payment_id}{DEBIT_OF_A_PAYMENT_SUFFIX}")
+    }
+
+    pub fn payment_of_the_debit(debit_request_id: &str) -> Option<&str> {
+        debit_request_id
+            .strip_prefix(DEBIT_OF_A_PAYMENT_PREFIX)?
+            .strip_suffix(DEBIT_OF_A_PAYMENT_SUFFIX)
+            .filter(|payment_id| canonical_number(payment_id))
+    }
+
+    pub fn payment_of_the_payout(entry_key: &str) -> Option<&str> {
+        entry_key
+            .strip_prefix(PAYOUT_PREFIX)
+            .filter(|payment_id| canonical_number(payment_id))
+    }
+
     pub fn payout(payment_id: &str, merchant_id: &str, amount: i64, offset: i64) -> Self {
         let key = Self::payout_key(payment_id);
         Self::of(
@@ -1080,6 +1105,37 @@ impl Entry {
         self.lines
             .iter()
             .filter(move |line| line.account.kind == kind && line.amount < 0)
+    }
+
+    pub fn owes(&self, merchant_id: &str) -> i64 {
+        let payables = Account::merchant_payables(merchant_id);
+        -self
+            .credited(AccountType::MerchantPayables)
+            .filter(|line| line.account == payables)
+            .map(|line| line.amount)
+            .sum::<i64>()
+    }
+
+    pub fn payout_asked(&self, payment_id: &str) -> Option<(String, i64, i64)> {
+        if self.key != Self::payout_key(payment_id) {
+            return None;
+        }
+        let mut merchant = None;
+        let (mut owed, mut offset) = (0, 0);
+        for line in &self.lines {
+            match line.account.kind {
+                AccountType::MerchantPayables if line.amount > 0 && merchant.is_none() => {
+                    merchant = Some(line.account.owner.clone());
+                    owed = line.amount;
+                }
+                AccountType::MerchantReceivables if line.amount < 0 => offset = -line.amount,
+                AccountType::BankTransferClearing if line.amount < 0 => {}
+                _ => return None,
+            }
+        }
+        let merchant = merchant?;
+        (*self == Self::payout(payment_id, &merchant, owed, offset))
+            .then_some((merchant, owed, offset))
     }
 
     pub fn backs_the_payout(
@@ -4296,6 +4352,119 @@ impl PayoutBlockedBy {
             Self::Block => "BLOCK",
             Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
             Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObligationProvenance {
+    Live,
+    PreEnforcement,
+    VerifiedLegacy,
+}
+
+impl ObligationProvenance {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Live => "LIVE",
+            Self::PreEnforcement => "PRE_ENFORCEMENT",
+            Self::VerifiedLegacy => "VERIFIED_LEGACY",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutObligation {
+    pub payment_id: String,
+    pub debit_request_id: String,
+    pub merchant_id: String,
+    pub owed: i64,
+    pub offset: i64,
+    pub entry_key: String,
+    pub control_revision: Option<i64>,
+}
+
+impl PayoutObligation {
+    pub fn asked(
+        payment_id: &str,
+        debit_request_id: &str,
+        merchant_id: &str,
+        owed: i64,
+        offset: i64,
+    ) -> Self {
+        Self {
+            payment_id: payment_id.to_owned(),
+            debit_request_id: debit_request_id.to_owned(),
+            merchant_id: merchant_id.to_owned(),
+            owed,
+            offset,
+            entry_key: Entry::payout_key(payment_id),
+            control_revision: None,
+        }
+    }
+
+    pub fn sent(&self) -> i64 {
+        self.owed - self.offset
+    }
+
+    pub fn same_obligation_as(&self, other: &Self) -> bool {
+        self.payment_id == other.payment_id
+            && self.debit_request_id == other.debit_request_id
+            && self.merchant_id == other.merchant_id
+            && self.owed == other.owed
+            && self.offset == other.offset
+            && self.entry_key == other.entry_key
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutRecordedWhen {
+    Now,
+    Before,
+}
+
+impl PayoutRecordedWhen {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Now => "NOW",
+            Self::Before => "BEFORE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutFact {
+    pub recorded: PayoutRecordedWhen,
+    pub obligation: PayoutObligation,
+    pub debit_proved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayableCover {
+    Covered,
+    Held,
+    Short,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObligationUnproven {
+    KeyNotOfAPayment,
+    NoDebitUnderThePayment,
+    DebitDoesNotBackThePayout,
+    CommandRecordedOtherwise,
+    DebitOfAnotherObligation,
+    EntryNotAPayout,
+}
+
+impl ObligationUnproven {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::KeyNotOfAPayment => "KEY_NOT_OF_A_PAYMENT",
+            Self::NoDebitUnderThePayment => "NO_DEBIT_UNDER_THE_PAYMENT",
+            Self::DebitDoesNotBackThePayout => "DEBIT_DOES_NOT_BACK_THE_PAYOUT",
+            Self::CommandRecordedOtherwise => "COMMAND_RECORDED_OTHERWISE",
+            Self::DebitOfAnotherObligation => "DEBIT_OF_ANOTHER_OBLIGATION",
+            Self::EntryNotAPayout => "ENTRY_NOT_A_PAYOUT",
         }
     }
 }
