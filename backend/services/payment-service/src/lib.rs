@@ -228,11 +228,11 @@ use crate::{
     },
     application::{
         PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation,
-        SettlementRun, SweepPolicy,
+        SettlementRun, StoreFailed, SweepPolicy,
     },
     domain::{
         FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, ReconcileEvery,
-        RefundPolicy, webhook::WebhookPolicy,
+        RefundLineActivation, RefundLineMode, RefundPolicy, webhook::WebhookPolicy,
     },
 };
 
@@ -280,6 +280,11 @@ pub const REFUNDS_AWAITING_APPROVAL_OLDEST_HELP: &str =
     "How long the oldest refund that waits for an operator to approve it has waited, in seconds";
 pub const WEBHOOK_ENCRYPTION_KEY: &str = "PAYMENT_WEBHOOK_ENCRYPTION_KEY";
 pub const WEBHOOK_PRIVATE_ADDRESSES_ALLOWED: &str = "PAYMENT_WEBHOOK_PRIVATE_ADDRESSES_ALLOWED";
+pub const REFUND_LINE_BY_LEDGER: &str = "PAYMENT_REFUND_LINE_BY_LEDGER";
+pub const REFUND_LINE_BY_LEDGER_GAUGE: &str = "jaypay_refund_line_by_ledger";
+pub const REFUND_LINE_BY_LEDGER_GAUGE_HELP: &str = "1 when the ledger decides whether a refund is before or after the payout, 0 while payment-service chooses that side";
+pub const REFUND_LINE_WAITS: &str = "jaypay_refund_line_activation_waits";
+pub const REFUND_LINE_WAITS_HELP: &str = "Refunds and payments that kept the ledger from deciding the side of a refund when this instance started to turn that on, at most 20 of each";
 pub const WEBHOOK_DELIVER_EVERY: Duration = Duration::from_secs(1);
 pub const WEBHOOK_DELIVERIES_FAILED: &str = "jaypay_webhook_deliveries_failed";
 pub const WEBHOOK_DELIVERIES_FAILED_HELP: &str = "Webhook deliveries to merchants that failed in the last 24 hours after every attempt and wait for the merchant or an operator to resend them";
@@ -431,6 +436,36 @@ pub fn webhook_private_addresses_allowed(value: Option<&str>) -> Option<bool> {
     }
 }
 
+fn refund_line_by_ledger_from_env() -> Result<bool, Box<dyn Error>> {
+    let value = std::env::var(REFUND_LINE_BY_LEDGER).ok();
+    webhook_private_addresses_allowed(value.as_deref()).ok_or_else(|| {
+        format!("{REFUND_LINE_BY_LEDGER} must be true or false, and it is false when it is not set")
+            .into()
+    })
+}
+
+pub async fn turn_refund_line(
+    payments: &Payments,
+    by_ledger: bool,
+    waits: &Gauge,
+) -> Result<RefundLineMode, StoreFailed> {
+    let waiting = match by_ledger {
+        true => match payments.activate_refund_line().await? {
+            RefundLineActivation::Waits(waits) => waits.refunds.len() + waits.payments.len(),
+            RefundLineActivation::Activated | RefundLineActivation::Active => 0,
+        },
+        false => 0,
+    };
+    waits.set(i64::try_from(waiting).unwrap_or(i64::MAX));
+    let mode = payments.refund_line_mode().await?;
+    if !by_ledger && mode == RefundLineMode::Ledger {
+        warn!(
+            "{REFUND_LINE_BY_LEDGER} is not true on this instance, and the ledger decides the side of a refund in this environment since an earlier start, so refunds go on by the ledger"
+        );
+    }
+    Ok(mode)
+}
+
 fn webhook_encryption_from_env() -> Result<Aes, Box<dyn Error>> {
     Ok(Aes::new(&config::required(WEBHOOK_ENCRYPTION_KEY)?)?)
 }
@@ -506,6 +541,15 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
+    turn_refund_line(
+        &payments,
+        refund_line_by_ledger_from_env()?,
+        &metrics.gauge(REFUND_LINE_WAITS, REFUND_LINE_WAITS_HELP),
+    )
+    .await
+    .map_err(
+        |StoreFailed| "the store failed while the authority of the side of a refund was read",
+    )?;
     run_in_background(&payments, &metrics, BACKGROUND);
     let workers = Workers::new(&metrics);
     let dispatcher = Arc::new(webhook_dispatcher(&database));
@@ -752,6 +796,7 @@ pub struct RefundGauges {
     no_wallet_oldest: Gauge,
     awaiting_approval: Gauge,
     awaiting_approval_oldest: Gauge,
+    line_by_ledger: Gauge,
 }
 
 impl RefundGauges {
@@ -768,6 +813,10 @@ impl RefundGauges {
             awaiting_approval_oldest: metrics.gauge(
                 REFUNDS_AWAITING_APPROVAL_OLDEST,
                 REFUNDS_AWAITING_APPROVAL_OLDEST_HELP,
+            ),
+            line_by_ledger: metrics.gauge(
+                REFUND_LINE_BY_LEDGER_GAUGE,
+                REFUND_LINE_BY_LEDGER_GAUGE_HELP,
             ),
         }
     }
@@ -788,6 +837,11 @@ pub async fn sweep_refunds_once(payments: &Payments, gauges: &RefundGauges) {
         gauges
             .awaiting_approval_oldest
             .set(open.oldest_awaiting_approval_age_seconds);
+    }
+    if let Ok(mode) = payments.refund_line_mode().await {
+        gauges
+            .line_by_ledger
+            .set(i64::from(mode == RefundLineMode::Ledger));
     }
 }
 

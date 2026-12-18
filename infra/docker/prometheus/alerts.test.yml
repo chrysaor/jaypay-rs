@@ -1110,6 +1110,63 @@ tests:
             exp_annotations:
               summary: 2 entries of money-service could not be posted because the code built them wrongly, and what they stand for is not in the ledger
 
+  - name: a payout without a proof of its obligation raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_obligations_unproven{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayoutObligationUnproven
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayoutObligationUnproven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 payouts of money-service are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it
+
+  - name: a refund the ledger cannot place before or after the payout raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_lines_unproven{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineUnproven
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RefundLineUnproven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 3 refunds of money-service are not recorded, because the ledger does not prove on which side of the payout of their payment they are, and each waits for a person
+
+  - name: a refund recorded on the other side of the payout than it was asked raises the alert for an hour
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_lines_asked_otherwise{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x120'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 refunds of money-service were recorded on the other side of the payout than payment-service asked in the last hour
+      - eval_time: 90m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts: []
+
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
     input_series:
@@ -2289,3 +2346,21 @@ tests:
       - eval_time: 40m
         alertname: AlertDeliveryFailing
         exp_alerts: []
+
+  - name: refunds sent the earlier way that keep the ledger from deciding the side of a refund raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_line_activation_waits{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineActivationWaits
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RefundLineActivationWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: 2 refunds and payments keep payment-service from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again

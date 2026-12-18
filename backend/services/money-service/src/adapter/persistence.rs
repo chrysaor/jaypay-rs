@@ -25,8 +25,8 @@ use crate::{
     },
     application::{
         Books, ChangeKept, CommandKept, DRAIN_VERSION, LineKept, NewRetirement, OldTopUpsAsked,
-        RecordsAsked, RequestIdRecords, Retirement, RetirementMethod, RetirementState, Store,
-        StoreFailed, SuspenseKept, TopUpDrain, Work,
+        RecordsAsked, RefundLineBy, RequestIdRecords, Retirement, RetirementMethod,
+        RetirementState, Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
@@ -2552,11 +2552,16 @@ impl Books for PgConnection {
         })
     }
 
-    async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
+    async fn note_refund(
+        &mut self,
+        refund: &PaymentRefund,
+        asked_after_payout: Option<bool>,
+    ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO payment_refund \
-             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout, \
+              asked_after_payout) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(refund.key())
         .bind(number(&refund.payment_id)?)
@@ -2567,10 +2572,72 @@ impl Books for PgConnection {
         .bind(refund.amount)
         .bind(refund.fee)
         .bind(refund.after_payout)
+        .bind(asked_after_payout)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn note_refund_line_unproven(
+        &mut self,
+        entry_key: &str,
+        payment_id: &str,
+        reason: ObligationUnproven,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO refund_line_unproven (entry_key, payment_id, reason) VALUES ($1, $2::bigint, $3) \
+             ON CONFLICT (entry_key) DO UPDATE SET reason = EXCLUDED.reason, seen_at = now()",
+        )
+        .bind(entry_key)
+        .bind(payment_id)
+        .bind(reason.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn refund_lines_by_ledger(&mut self, asked: RefundLineBy) -> Result<bool, StoreFailed> {
+        let by_ledger: bool = sqlx::query_scalar(match asked {
+            RefundLineBy::Caller => {
+                "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority FOR SHARE"
+            }
+            RefundLineBy::Ledger => "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority",
+        })
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)?;
+        if asked == RefundLineBy::Ledger && !by_ledger {
+            sqlx::query(
+                "UPDATE refund_line_authority SET by_ledger_since = now() WHERE by_ledger_since IS NULL",
+            )
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+            return Ok(true);
+        }
+        Ok(by_ledger)
+    }
+
+    async fn forget_refund_line_unproven(&mut self, entry_key: &str) -> Result<(), StoreFailed> {
+        sqlx::query("DELETE FROM refund_line_unproven WHERE entry_key = $1")
+            .bind(entry_key)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn line_of_the_refund_recorded(
+        &mut self,
+        entry_key: &str,
+    ) -> Result<Option<bool>, StoreFailed> {
+        sqlx::query_scalar("SELECT after_payout FROM payment_refund WHERE entry_key = $1")
+            .bind(entry_key)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)
     }
 
     async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {

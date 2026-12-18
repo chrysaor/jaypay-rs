@@ -12,5 +12,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
+| [payout-obligation-unproven.md](payout-obligation-unproven.md) | A payout has no proved obligation, `PayoutObligationUnproven`, a refund the ledger cannot place, `RefundLineUnproven`, or a refund was recorded on the other side of the payout, `RefundLineAskedOtherwise` |
+| [refund-line-by-ledger.md](refund-line-by-ledger.md) | The ledger is to decide whether a refund is before or after the payout, once in each environment, `RefundLineActivationWaits` |
 | [approval-by-amount.md](approval-by-amount.md) | An action on money needs a second person |
 | [wallet-top-ups.md](wallet-top-ups.md) | A step or a deadline of a top-up of wallet-service waits or gave up, `OutboxMessageWaits`, `DeadlineOverdue` or `DeadlineFailed` |

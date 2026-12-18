@@ -226,6 +226,8 @@ struct GaveUp {
     oldest_hold_past_its_time: f64,
     entries_not_posted: i64,
     obligations_unproven: i64,
+    refund_lines_asked_otherwise: i64,
+    refund_lines_unproven: i64,
     legacy_work: TopUpDrain,
     legacy_retired: bool,
 }
@@ -338,8 +340,18 @@ impl GaveUpGauges {
             sqlx::query_scalar("SELECT count(*) FROM payout_obligation_unproven")
                 .fetch_one(pool)
                 .await?;
+        let refund_lines_asked_otherwise = sqlx::query_scalar(
+            "SELECT count(*) FROM payment_refund WHERE asked_after_payout <> after_payout",
+        )
+        .fetch_one(pool)
+        .await?;
         let (legacy_work, legacy_retired) = legacy_top_up_work(pool).await?;
+        let refund_lines_unproven = sqlx::query_scalar("SELECT count(*) FROM refund_line_unproven")
+            .fetch_one(pool)
+            .await?;
         let found = GaveUp {
+            refund_lines_unproven,
+            refund_lines_asked_otherwise,
             legacy_work,
             legacy_retired,
             entries_not_posted,
@@ -439,6 +451,18 @@ impl Collector for GaveUpGauges {
             "jaypay_payout_obligations_unproven",
             "Payouts recorded before the obligations that the ledger does not prove to be the one payout of a payment, each kept with a reason",
             found.obligations_unproven as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_refund_lines_unproven",
+            "Refunds of a payment that are not recorded, because the ledger does not prove on which side of the payout they are, each kept with a reason",
+            found.refund_lines_unproven as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_refund_lines_asked_otherwise",
+            "Refunds of a payment that were asked as before or after the payout and that the ledger recorded the other way, by what it holds",
+            found.refund_lines_asked_otherwise as f64,
         )?;
         gauge(
             &mut encoder,
