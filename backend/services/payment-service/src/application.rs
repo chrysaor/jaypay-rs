@@ -29,11 +29,11 @@ use crate::domain::{
     PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutAuthorityState,
     PayoutEffect, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Posted, QuoteDiscard,
     RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
-    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
-    webhook::WebhookPolicy,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundLineActivation,
+    RefundLineMode, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
+    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
+    TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -740,7 +740,13 @@ pub trait Refunds {
     fn begin_refund_attempt(
         &self,
         id: i64,
-    ) -> impl Future<Output = Result<i32, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<RefundAttempt, StoreFailed>> + Send;
+
+    fn activate_refund_line(
+        &self,
+    ) -> impl Future<Output = Result<RefundLineActivation, StoreFailed>> + Send;
+
+    fn refund_line_mode(&self) -> impl Future<Output = Result<RefundLineMode, StoreFailed>> + Send;
 
     fn conclude_refund(
         &self,
@@ -1072,7 +1078,11 @@ pub trait Wallet {
     fn recover_claim(&self, request_id: &str, reason: &Reason)
     -> impl Future<Output = bool> + Send;
 
-    fn record_refund(&self, refund: &Refund) -> impl Future<Output = RefundLedgerAnswer> + Send;
+    fn record_refund(
+        &self,
+        refund: &Refund,
+        dispatch: &RefundDispatch,
+    ) -> impl Future<Output = RefundLedgerAnswer> + Send;
 
     fn reconcile(&self) -> impl Future<Output = Option<Reconciliation>> + Send;
 
@@ -1885,14 +1895,49 @@ where
         }
     }
 
+    pub async fn activate_refund_line(&self) -> Result<RefundLineActivation, StoreFailed> {
+        let activation = self.store.activate_refund_line().await?;
+        match &activation {
+            RefundLineActivation::Activated => info!(
+                "The ledger decides whether a refund is before or after the payout from now on: every refund that was not sent to the ledger yet is asked on the route of the ledger, and this is not turned back"
+            ),
+            RefundLineActivation::Active => {}
+            RefundLineActivation::Waits(waits) => error!(
+                refunds = ?waits.refunds,
+                payments = ?waits.payments,
+                "The ledger does not decide the side of a refund yet, although this instance was started to turn that on: refunds that were sent with the side this service chose are not concluded, or payments hold such a refund after a payout the ledger did not answer as recorded, so refunds go on as before until those are concluded and this service is started again"
+            ),
+        }
+        Ok(activation)
+    }
+
+    pub async fn refund_line_mode(&self) -> Result<RefundLineMode, StoreFailed> {
+        self.store.refund_line_mode().await
+    }
+
     pub async fn open_refunds(&self) -> Result<OpenRefunds, StoreFailed> {
         self.store.open_refunds().await
     }
 
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
-        let attempt = self.store.begin_refund_attempt(refund.id).await?;
+        let dispatch = match self.store.begin_refund_attempt(refund.id).await? {
+            RefundAttempt::Begun(dispatch) => dispatch,
+            RefundAttempt::NotRequested(left) => {
+                info!(
+                    refund_id = left.id,
+                    payment_id = left.payment_id,
+                    status = left.status.as_str(),
+                    "Refund {} of payment {} is {} by now, so the ledger is not asked about it again",
+                    left.id,
+                    left.payment_id,
+                    left.status.as_str()
+                );
+                return Ok(*left);
+            }
+        };
+        let attempt = dispatch.attempt;
         failpoint!(self, REFUND_BEFORE_LEDGER);
-        let answer = self.wallet.record_refund(&refund).await;
+        let answer = self.wallet.record_refund(&refund, &dispatch).await;
         failpoint!(self, REFUND_AFTER_LEDGER);
         failpoint!(self, REFUND_BEFORE_CONCLUDE);
         let concluded = self

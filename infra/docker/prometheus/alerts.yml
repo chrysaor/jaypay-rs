@@ -381,6 +381,30 @@ groups:
         expr: max by (namespace, service) (jaypay_entries_not_posted) > 0
         annotations:
           summary: '{{ $value }} entries of {{ $labels.service }} could not be posted because the code built them wrongly, and what they stand for is not in the ledger'
+      - alert: PayoutObligationUnproven
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_payout_obligations_unproven) > 0
+        annotations:
+          summary: '{{ $value }} payouts of {{ $labels.service }} are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it'
+      - alert: RefundLineUnproven
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_refund_lines_unproven) > 0
+        annotations:
+          summary: '{{ $value }} refunds of {{ $labels.service }} are not recorded, because the ledger does not prove on which side of the payout of their payment they are, and each waits for a person'
+      - alert: RefundLineAskedOtherwise
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (increase(jaypay_refund_lines_asked_otherwise[1h])) > 0
+        annotations:
+          summary: '{{ $value }} refunds of {{ $labels.service }} were recorded on the other side of the payout than payment-service asked in the last hour'
+      - alert: RefundLineActivationWaits
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_refund_line_activation_waits) > 0
+        annotations:
+          summary: '{{ $value }} refunds and payments keep {{ $labels.service }} from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again'
       - alert: DeadlineFailed
         labels:
           severity: warning

@@ -121,6 +121,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
@@ -2806,11 +2807,41 @@ Response body: `object`
 | --- | --- |
 | `paymentId` | `string` |
 
+### POST `/ledger/refund-decisions`
+
+`POST /ledger/refund-decisions` records the refund of a payment on the side of its payout that the ledger decides. Only payment-service calls it, for a refund whose row keeps `refund.line_mode = LEDGER`.
+
+`POST /ledger/refund-decisions` takes the body of `POST /ledger/refunds`, makes its checks with its answers and records the same entry under the same key `refund:<paymentId>:<refundId>`. It differs in who decides whether the refund comes before or after the payout of its payment: money-service decides, under the lock of the debit that every payout and refund of the payment takes, and the answer carries the decision as `afterPayout`. A refund is after the payout when the payout of the payment is recorded with an obligation for that debit and merchant, and before it when no payout of the payment is recorded. A refund after the payout debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables. `afterPayout` of the request is what payment-service expected and decides nothing: `payment_refund.after_payout` keeps the decision, `payment_refund.asked_after_payout` what was asked, and `jaypay_refund_lines_asked_otherwise` counts the refunds where the two differ. A repeat is answered with the decision that was kept, whatever it asks, and it never answers 409 `PAYOUT_RECORDED`. A payout recorded before `payout_obligation` existed is proved by the rule of `POST /ledger/payouts` first, and when it is not proved, or the debit backs the payout of another payment or another obligation, the refund is not recorded on either side: the request answers 500, a row of `refund_line_unproven` keeps the refund, its payment and the reason until the refund is recorded or refused for good, `jaypay_refund_lines_unproven` counts the rows, and payment-service keeps the refund `REQUESTED`. The checks of the refund against its debit come before the decision, so a refund that names another merchant or payer is a 409 and writes no row. The first request on this route sets `refund_line_authority.by_ledger_since`, also when the refund it asks for is refused, and from then on `POST /ledger/refunds` records nothing. A money-service before 0.21.0 does not have this route and answers 404, which payment-service takes as no answer and never as a reason to ask with the side it chose, see decision [0177](decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `entryKey` | `string` |
+| `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
 ### POST `/ledger/refunds`
 
 `POST /ledger/refunds` records the refund of a payment, from the merchant and the fee revenue to the wallet of the payer. Only payment-service calls it.
 
-`POST /ledger/refunds` takes `{"paymentId":"<payment number>","refundId":"<refund number>","debitRequestId":"<request id of the debit>","payerId":"<member number>","merchantId":"<member number>","amount":<amount>,"fee":<fee given back>}` and records one entry under the key `refund:<paymentId>:<refundId>`: the payables of the merchant down by `amount - fee`, the fee revenue down by `fee`, and the wallet of the payer up by `amount`, a line of 0 left out. A row of `payment_refund` keeps the fields. It checks the refund against the debit under `debitRequestId` less the refunds of the payment before it, and otherwise answers 409 and writes nothing: `PAYOUT_RECORDED` once a payout of the payment is recorded and `afterPayout` is not true, `MERCHANT_MONEY_HELD` when the refund would leave the merchant owed less than its open holds set aside, which is not kept as a final refusal, `PAYMENT_REFUNDED_OTHERWISE` when `/money/refund` gave the debit back whole, `PAYMENT_DEBIT_NOT_IN_LEDGER`, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT`, `PAYMENT_DEBIT_OF_ANOTHER_PAYER`, `REFUND_OVER_THE_PAYMENT` and `REFUND_OVER_THE_FEE`, and `NO_WALLET_TO_RECEIVE` when the payer can no longer receive money. A payer that membership-service cannot confirm answers 503 `MEMBERSHIP_NOT_CONFIRMED`. The same refund sent again answers the same, `paymentId`, `refundId`, `entryKey`, `amount` and `fee`, and writes nothing, and with other fields 409 `REFUND_RECORDED_OTHERWISE`. A bad `refundId` answers 400 `INVALID_REFUND_ID`, and a fee that is not a whole number from 0 to the amount 400 `INVALID_FEE`. A payout recorded after refunds carries only what is left of the payables of the payment. A refund with `"afterPayout":true` comes after the payout started, so it debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables and is taken whether or not the payout is recorded yet, and `payment_refund.after_payout` keeps the flag. Only payment-service calls it, see decisions [0070](decisions/archive/0051-0100/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
+`POST /ledger/refunds` takes `{"paymentId":"<payment number>","refundId":"<refund number>","debitRequestId":"<request id of the debit>","payerId":"<member number>","merchantId":"<member number>","amount":<amount>,"fee":<fee given back>}` and records one entry under the key `refund:<paymentId>:<refundId>`: the payables of the merchant down by `amount - fee`, the fee revenue down by `fee`, and the wallet of the payer up by `amount`, a line of 0 left out. A row of `payment_refund` keeps the fields. It checks the refund against the debit under `debitRequestId` less the refunds of the payment before it, and otherwise answers 409 and writes nothing: `PAYOUT_RECORDED` once a payout of the payment is recorded and `afterPayout` is not true, `MERCHANT_MONEY_HELD` when the refund would leave the merchant owed less than its open holds set aside, which is not kept as a final refusal, `PAYMENT_REFUNDED_OTHERWISE` when `/money/refund` gave the debit back whole, `PAYMENT_DEBIT_NOT_IN_LEDGER`, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT`, `PAYMENT_DEBIT_OF_ANOTHER_PAYER`, `REFUND_OVER_THE_PAYMENT` and `REFUND_OVER_THE_FEE`, and `NO_WALLET_TO_RECEIVE` when the payer can no longer receive money. A payer that membership-service cannot confirm answers 503 `MEMBERSHIP_NOT_CONFIRMED`. The same refund sent again answers the same, `paymentId`, `refundId`, `entryKey`, `amount` and `fee`, and writes nothing, and with other fields 409 `REFUND_RECORDED_OTHERWISE`. A bad `refundId` answers 400 `INVALID_REFUND_ID`, and a fee that is not a whole number from 0 to the amount 400 `INVALID_FEE`. A payout recorded after refunds carries only what is left of the payables of the payment. A refund with `"afterPayout":true` comes after the payout started, so it debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables and is taken whether or not the payout is recorded yet, and `payment_refund.after_payout` keeps the flag. Once money-service took a request of payment-service on `POST /ledger/refund-decisions`, whether it recorded that refund or refused it, this route records nothing and answers 503 `REFUNDS_DECIDED_BY_THE_LEDGER`, for a new refund and for a repeat alike, so a caller of an earlier release cannot add a refund on the side it chose, see decision [0177](decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md). Only payment-service calls it, see decisions [0070](decisions/archive/0051-0100/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
 
 Request body: `object`
 

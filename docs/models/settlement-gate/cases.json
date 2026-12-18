@@ -283,5 +283,81 @@
       "NoSecondSuccess"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "refund_line",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Locked",
+      "Guard": "Generation"
+    },
+    "invariants": [
+      "LineIsTheFact",
+      "Balanced",
+      "QuoteSurvives",
+      "PaymentAgrees"
+    ],
+    "expected": "PASS",
+    "distinct": 47
+  },
+  {
+    "case": "refund_line_unlocked",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Unlocked",
+      "Guard": "Generation"
+    },
+    "invariants": [
+      "LineIsTheFact"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "refund_line_by_hint",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Hint",
+      "Guard": "Generation"
+    },
+    "invariants": [
+      "LineIsTheFact"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "late_stale_answer",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Locked",
+      "Guard": "NoAttempt"
+    },
+    "invariants": [
+      "QuoteSurvives"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "replacement_quote_possible",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Locked",
+      "Guard": "Generation"
+    },
+    "invariants": [
+      "NoReplacementPosted"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "refund_before_the_payout_possible",
+    "module": "RefundLine",
+    "constants": {
+      "Line": "Locked",
+      "Guard": "Generation"
+    },
+    "invariants": [
+      "NoRefundBeforeThePayout"
+    ],
+    "expected": "WITNESS"
   }
 ]

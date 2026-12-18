@@ -107,6 +107,8 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_control_command",
             "payout_obligation",
             "payout_obligation_unproven",
+            "refund_line_authority",
+            "refund_line_unproven",
             "review_action",
             "staff_alone_action",
             "top_up_admission",

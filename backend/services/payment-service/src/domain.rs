@@ -1247,6 +1247,17 @@ impl RefundRefusal {
             .find(|refusal| refusal.as_str() == value)
     }
 
+    pub fn of_nothing_recorded(error: Option<&str>) -> Option<Self> {
+        match error {
+            Some("PAYMENT_DEBIT_NOT_IN_LEDGER") => Some(Self::DebitNotInLedger),
+            Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT") => Some(Self::DebitForAnotherMerchant),
+            Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Some(Self::DebitOfAnotherPayer),
+            Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Some(Self::OverThePayment),
+            Some("PAYMENT_REFUNDED_OTHERWISE") => Some(Self::RefundedOtherwise),
+            _ => None,
+        }
+    }
+
     pub fn of_the_ledger(error: Option<&str>) -> Self {
         match error {
             Some("PAYOUT_RECORDED") => Self::PayoutStarted,
@@ -1578,9 +1589,56 @@ pub enum RefundAsked {
     PaymentNotFound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundLineMode {
+    Legacy,
+    Ledger,
+}
+
+impl RefundLineMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "LEGACY",
+            Self::Ledger => "LEDGER",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Legacy, Self::Ledger]
+            .into_iter()
+            .find(|mode| mode.as_str() == text)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefundDispatch {
+    pub attempt: i32,
+    pub mode: RefundLineMode,
+    pub asked_after_payout: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundAttempt {
+    Begun(RefundDispatch),
+    NotRequested(Box<Refund>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundLineWaits {
+    pub refunds: Vec<i64>,
+    pub payments: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundLineActivation {
+    Activated,
+    Active,
+    Waits(RefundLineWaits),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefundLedgerAnswer {
-    Recorded(String),
+    Recorded(String, Option<bool>),
     Refused(RefundRefusal),
     NoWalletToReceive,
     NotPostable,
@@ -2247,6 +2305,7 @@ pub struct MerchantPayments {
     pub receivable: i64,
     pub receivable_recorded: i64,
     pub refunded_shares_after_payout_in_flight: i64,
+    pub refunded_shares_after_payout_undecided: i64,
     pub offsets_in_flight: i64,
 }
 
@@ -2339,9 +2398,11 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                 Mismatch::of(
                     Some(merchant),
                     Equation::Payables,
-                    paid.paid_out + paid.not_paid_out + paid.refunded_shares_unrecorded,
+                    paid.paid_out + paid.not_paid_out + paid.refunded_shares_unrecorded
+                        - paid.refunded_shares_after_payout_undecided,
                     paid.requested_payouts
                         + paid.refunded_shares_in_flight
+                        + paid.refunded_shares_after_payout_undecided
                         + paid.offsets_in_flight,
                     held.payables + held.open_payouts + held.confirmed_payouts,
                 ),
@@ -3376,6 +3437,37 @@ mod tests {
         };
         assert_eq!(in_flight(false), []);
         assert_eq!(in_flight(true), []);
+    }
+
+    #[test]
+    fn a_refund_the_ledger_decides_that_was_asked_as_after_a_payout_the_ledger_did_not_answer_may_be_on_either_side()
+     {
+        let in_flight = |ledger: Option<bool>| {
+            broken(|payments, held| {
+                let merchant = payments.merchants.get_mut(&7).unwrap();
+                merchant.refunds = 1000;
+                merchant.fees -= 30;
+                merchant.receivable = 970;
+                merchant.refunded_shares_after_payout_in_flight = 970;
+                merchant.refunded_shares_after_payout_undecided = 970;
+                merchant.refund_entries_in_flight = 1;
+                payments.fees -= 30;
+                payments.fees_back_in_flight = 30;
+                if let Some(after_payout) = ledger {
+                    let ledger = held.merchants.get_mut(&7).unwrap();
+                    if after_payout {
+                        ledger.receivable += 970;
+                    } else {
+                        ledger.payables -= 970;
+                    }
+                    ledger.refunds = 1;
+                    held.fee_revenue -= 30;
+                }
+            })
+        };
+        assert_eq!(in_flight(None), []);
+        assert_eq!(in_flight(Some(true)), []);
+        assert_eq!(in_flight(Some(false)), []);
     }
 
     #[test]

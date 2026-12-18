@@ -159,10 +159,18 @@ pub struct PayoutRequest {
     pub offset: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundLineBy {
+    Caller,
+    Ledger,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RefundFailed {
     RecordedOtherwise,
+    DecidedByLedger,
     PayoutRecorded,
+    LineUnproven,
     RefundedWhole,
     Mismatch(RefundMismatch),
     NoWalletToReceive,
@@ -683,7 +691,30 @@ pub trait Books: Send {
     fn note_refund(
         &mut self,
         refund: &PaymentRefund,
+        asked_after_payout: Option<bool>,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn line_of_the_refund_recorded(
+        &mut self,
+        entry_key: &str,
+    ) -> impl Future<Output = Result<Option<bool>, StoreFailed>> + Send;
+
+    fn note_refund_line_unproven(
+        &mut self,
+        entry_key: &str,
+        payment_id: &str,
+        reason: ObligationUnproven,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn forget_refund_line_unproven(
+        &mut self,
+        entry_key: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn refund_lines_by_ledger(
+        &mut self,
+        asked: RefundLineBy,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn refunds_before_payout_of(
         &mut self,
@@ -2274,6 +2305,22 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         payment_id: &str,
         debit_request_id: &str,
     ) -> Result<ObligationProof, StoreFailed> {
+        let proof = self
+            .proof_of_the_obligation(books, entry_key, payment_id, debit_request_id)
+            .await?;
+        if let ObligationProof::Unproven(reason) = &proof {
+            books.note_obligation_unproven(entry_key, *reason).await?;
+        }
+        Ok(proof)
+    }
+
+    async fn proof_of_the_obligation<B: Books>(
+        &self,
+        books: &mut B,
+        entry_key: &str,
+        payment_id: &str,
+        debit_request_id: &str,
+    ) -> Result<ObligationProof, StoreFailed> {
         let unproven = match self
             .obligation_proved_by(books, entry_key, payment_id, debit_request_id)
             .await?
@@ -2293,9 +2340,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         if let Some(kept) = books.obligation_of_payment(payment_id).await? {
             return Ok(ObligationProof::Kept(kept));
         }
-        let reason = unproven.unwrap_or(ObligationUnproven::DebitOfAnotherObligation);
-        books.note_obligation_unproven(entry_key, reason).await?;
-        Ok(ObligationProof::Unproven(reason))
+        Ok(ObligationProof::Unproven(
+            unproven.unwrap_or(ObligationUnproven::DebitOfAnotherObligation),
+        ))
     }
 
     async fn obligation_proved_by<B: Books>(
@@ -2478,59 +2525,127 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     pub async fn record_refund(
         &self,
         caller: Option<&str>,
-        asked: &PaymentRefund,
-    ) -> Result<(), RefundFailed> {
-        let command = Command::payment_refund(caller, asked);
-        let payer_valid = self.members.is_valid(&asked.payer_id).await;
+        hinted: &PaymentRefund,
+        line: RefundLineBy,
+    ) -> Result<bool, RefundFailed> {
+        let payer_valid = self.members.is_valid(&hinted.payer_id).await;
         let mut work = self.store.begin().await?;
         let books = work.books();
-        books.find_for_update(&asked.debit_request_id).await?;
-        let refund = Entry::refund(asked);
-        if let Some(recorded) = books.find_entry(refund.key()).await? {
+        let refused = |failed: RefundFailed| {
+            info!(
+                payment_id = hinted.payment_id,
+                refund_id = hinted.refund_id,
+                debit_request_id = hinted.debit_request_id,
+                ?failed,
+                "A refund of payment {} is refused and the ledger is unchanged",
+                hinted.payment_id
+            );
+            Err(failed)
+        };
+        let outcome: Result<bool, RefundFailed> = async {
+        let by_ledger = books.refund_lines_by_ledger(line).await?;
+        if by_ledger && line == RefundLineBy::Caller {
+            warn!(
+                payment_id = hinted.payment_id,
+                refund_id = hinted.refund_id,
+                caller,
+                "A refund of payment {} was asked with the side its caller chose, and the ledger decides the side of a refund here by now, so nothing is recorded and the caller asks on the route of the ledger",
+                hinted.payment_id
+            );
+            return Err(RefundFailed::DecidedByLedger);
+        }
+        let debit_locked = books
+            .find_for_update(&hinted.debit_request_id)
+            .await?
+            .is_some();
+        if let Some(recorded) = books.find_entry(&hinted.key()).await? {
+            let kept = books.line_of_the_refund_recorded(&hinted.key()).await?;
+            let asked = PaymentRefund {
+                after_payout: match line {
+                    RefundLineBy::Ledger => kept.unwrap_or(hinted.after_payout),
+                    RefundLineBy::Caller => hinted.after_payout,
+                },
+                ..hinted.clone()
+            };
+            let command = Command::payment_refund(caller, &asked);
             let otherwise = recorded_otherwise(
                 books
                     .command(command.operation().scope(), command.business_id())
                     .await?,
                 &command,
             );
-            return if recorded == refund && !otherwise {
-                Ok(())
+            return if recorded == Entry::refund(&asked) && !otherwise {
+                Ok(asked.after_payout)
             } else {
                 Err(RefundFailed::RecordedOtherwise)
             };
         }
-        let refused = |failed: RefundFailed| {
-            info!(
-                payment_id = asked.payment_id,
-                refund_id = asked.refund_id,
-                debit_request_id = asked.debit_request_id,
-                ?failed,
-                "A refund of payment {} is refused and the ledger is unchanged",
-                asked.payment_id
-            );
-            Err(failed)
-        };
-        if !asked.after_payout
+        if line == RefundLineBy::Caller
+            && !hinted.after_payout
             && books
-                .find_entry(&Entry::payout_key(&asked.payment_id))
+                .find_entry(&Entry::payout_key(&hinted.payment_id))
                 .await?
                 .is_some()
         {
             return refused(RefundFailed::PayoutRecorded);
         }
-        if books.refund_of(&asked.debit_request_id).await?.is_some() {
+        if line == RefundLineBy::Ledger && !debit_locked {
+            return refused(RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger));
+        }
+        if books.refund_of(&hinted.debit_request_id).await?.is_some() {
             return refused(RefundFailed::RefundedWhole);
         }
-        let Some(debit) = books.find_entry(&asked.debit_request_id).await? else {
+        let Some(debit) = books.find_entry(&hinted.debit_request_id).await? else {
             return refused(RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger));
         };
-        let earlier = books.refunds_of(&asked.debit_request_id).await?;
-        if let Err(mismatch) = debit.backs_the_refund(&earlier, asked) {
+        let earlier = books.refunds_of(&hinted.debit_request_id).await?;
+        if let Err(mismatch) = debit.backs_the_refund(&earlier, hinted) {
             return refused(RefundFailed::Mismatch(mismatch));
         }
         if !payer_valid? {
             return refused(RefundFailed::NoWalletToReceive);
         }
+        let after_payout = match line {
+            RefundLineBy::Caller => hinted.after_payout,
+            RefundLineBy::Ledger => match self.line_of_the_refund(books, hinted).await? {
+                Ok(after_payout) => after_payout,
+                Err(unproven) => {
+                    books
+                        .note_refund_line_unproven(&hinted.key(), &hinted.payment_id, unproven)
+                        .await?;
+                    error!(
+                        payment_id = hinted.payment_id,
+                        refund_id = hinted.refund_id,
+                        debit_request_id = hinted.debit_request_id,
+                        reason = unproven.name(),
+                        "The refund {} of payment {} is not recorded, because the ledger does not prove whether the payout of that payment under the debit {} is recorded, for {}, so no line is guessed and a person looks",
+                        hinted.refund_id,
+                        hinted.payment_id,
+                        hinted.debit_request_id,
+                        unproven.name()
+                    );
+                    return Err(RefundFailed::LineUnproven);
+                }
+            },
+        };
+        if after_payout != hinted.after_payout {
+            info!(
+                payment_id = hinted.payment_id,
+                refund_id = hinted.refund_id,
+                after_payout,
+                "The refund {} of payment {} was asked as one {} the payout and the ledger holds it as one {} the payout, so it is recorded by what the ledger holds",
+                hinted.refund_id,
+                hinted.payment_id,
+                before_or_after(hinted.after_payout),
+                before_or_after(after_payout)
+            );
+        }
+        let asked = &PaymentRefund {
+            after_payout,
+            ..hinted.clone()
+        };
+        let command = Command::payment_refund(caller, asked);
+        let refund = Entry::refund(asked);
         if takes_what_a_hold_set_aside(books, &refund).await? {
             info!(
                 payment_id = asked.payment_id,
@@ -2550,12 +2665,98 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         if !books.apply(&asked.payer_id, &event).await? || !books.record(posting(&refund)?).await? {
             return Err(RefundFailed::StoreFailed);
         }
-        books.note_refund(asked).await?;
+        books
+            .note_refund(
+                asked,
+                (line == RefundLineBy::Ledger).then_some(hinted.after_payout),
+            )
+            .await?;
         books
             .record_command(&command, RECORDED, &[refund.key()])
             .await?;
+        Ok(after_payout)
+        }
+        .await;
+        match &outcome {
+            Err(RefundFailed::LineUnproven) => {}
+            Ok(_)
+            | Err(
+                RefundFailed::RecordedOtherwise
+                | RefundFailed::PayoutRecorded
+                | RefundFailed::RefundedWhole
+                | RefundFailed::Mismatch(_)
+                | RefundFailed::NoWalletToReceive
+                | RefundFailed::MoneyHeld,
+            ) => {
+                books.forget_refund_line_unproven(&hinted.key()).await?;
+            }
+            Err(
+                RefundFailed::MembershipNotConfirmed
+                | RefundFailed::DecidedByLedger
+                | RefundFailed::StoreFailed
+                | RefundFailed::NotPosted(_),
+            ) => return outcome,
+        }
         work.commit().await?;
-        Ok(())
+        outcome
+    }
+
+    async fn line_of_the_refund<B: Books>(
+        &self,
+        books: &mut B,
+        asked: &PaymentRefund,
+    ) -> Result<Result<bool, ObligationUnproven>, StoreFailed> {
+        if Entry::payment_of_the_debit(&asked.debit_request_id)
+            .is_some_and(|of_the_debit| of_the_debit != asked.payment_id)
+        {
+            return Ok(Err(ObligationUnproven::DebitOfAnotherObligation));
+        }
+        let of_the_asked = |obligation: &PayoutObligation| {
+            obligation.debit_request_id == asked.debit_request_id
+                && obligation.merchant_id == asked.merchant_id
+        };
+        if let Some(kept) = books.obligation_of_payment(&asked.payment_id).await? {
+            return Ok(if of_the_asked(&kept) {
+                Ok(true)
+            } else {
+                Err(ObligationUnproven::DebitOfAnotherObligation)
+            });
+        }
+        if books
+            .obligation_of_debit(&asked.debit_request_id)
+            .await?
+            .is_some()
+        {
+            return Ok(Err(ObligationUnproven::DebitOfAnotherObligation));
+        }
+        let payout_key = Entry::payout_key(&asked.payment_id);
+        if books.find_entry(&payout_key).await?.is_none() {
+            return Ok(Ok(false));
+        }
+        if asked.debit_request_id != Entry::debit_of_the_payment(&asked.payment_id) {
+            return Ok(Err(ObligationUnproven::NoDebitUnderThePayment));
+        }
+        Ok(
+            match self
+                .proof_of_the_obligation(
+                    books,
+                    &payout_key,
+                    &asked.payment_id,
+                    &asked.debit_request_id,
+                )
+                .await?
+            {
+                ObligationProof::Proved(obligation) | ObligationProof::Kept(obligation)
+                    if of_the_asked(&obligation) =>
+                {
+                    Ok(true)
+                }
+                ObligationProof::Proved(_) | ObligationProof::Kept(_) => {
+                    Err(ObligationUnproven::DebitOfAnotherObligation)
+                }
+                ObligationProof::Unproven(reason) => Err(reason),
+            },
+        )
     }
 
     pub async fn confirm_payout(
@@ -4523,4 +4724,8 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
     pub async fn kept_run(&self, run_id: i64) -> Result<Option<KeptRun>, StoreFailed> {
         self.store.kept_run(run_id).await
     }
+}
+
+fn before_or_after(after_payout: bool) -> &'static str {
+    if after_payout { "after" } else { "before" }
 }

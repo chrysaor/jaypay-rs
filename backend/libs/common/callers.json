@@ -38,6 +38,7 @@
     "GET /ledger/merchants": ["payment-service"],
     "POST /ledger/transfers/confirm": ["remittance-service"],
     "POST /ledger/refunds": ["payment-service"],
+    "POST /ledger/refund-decisions": ["payment-service"],
     "GET /ledger/top-ups": ["wallet-service"],
     "GET /ledger/top-ups/{requestId}": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/credit": ["wallet-service"],

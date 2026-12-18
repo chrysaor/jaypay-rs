@@ -250,6 +250,7 @@ async fn refuses_a_refund_of_a_payment_whose_payout_is_recorded() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    money.members.invalid(&paid.payer);
 
     let (status, refused) = money
         .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))

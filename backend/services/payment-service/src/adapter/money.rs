@@ -9,7 +9,8 @@ use crate::{
         Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
         Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
         MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Posted, Reason,
-        Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold, StopCause,
+        Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer, RefundLineMode, RefundRefusal,
+        SettlementHold, StopCause,
     },
 };
 
@@ -145,6 +146,14 @@ struct PayoutAnswer {
     offset: Option<i64>,
     #[serde(default)]
     sent: Option<i64>,
+    #[serde(default)]
+    refund_id: Option<String>,
+    #[serde(default)]
+    amount: Option<i64>,
+    #[serde(default)]
+    fee: Option<i64>,
+    #[serde(default)]
+    after_payout: Option<bool>,
 }
 
 impl PayoutAnswer {
@@ -496,7 +505,11 @@ impl Wallet for MoneyService {
         .await
     }
 
-    async fn record_refund(&self, refund: &Refund) -> RefundLedgerAnswer {
+    async fn record_refund(
+        &self,
+        refund: &Refund,
+        dispatch: &RefundDispatch,
+    ) -> RefundLedgerAnswer {
         let payment_id = refund.payment_id.to_string();
         let refund_id = refund.id.to_string();
         let request = RefundRecord {
@@ -507,21 +520,54 @@ impl Wallet for MoneyService {
             merchant_id: refund.merchant.as_str(),
             amount: refund.split.amount,
             fee: refund.split.fee_back,
-            after_payout: refund.after_payout,
+            after_payout: dispatch.asked_after_payout,
         };
-        let Some((status, answer)) = self
-            .ledger_reply("/ledger/refunds", &payment_id, &request)
-            .await
-        else {
+        let by_ledger = dispatch.mode == RefundLineMode::Ledger;
+        let route = if by_ledger {
+            "/ledger/refund-decisions"
+        } else {
+            "/ledger/refunds"
+        };
+        let Some((status, answer)) = self.ledger_reply(route, &payment_id, &request).await else {
             return RefundLedgerAnswer::NotAnswered;
         };
+        if status.is_success() && by_ledger {
+            return match answer {
+                Some(PayoutAnswer {
+                    payment_id: Some(of_payment),
+                    refund_id: Some(of_refund),
+                    entry_key: Some(entry_key),
+                    amount: Some(amount),
+                    fee: Some(fee),
+                    after_payout: Some(after_payout),
+                    ..
+                }) if of_payment == payment_id
+                    && of_refund == refund_id
+                    && amount == refund.split.amount
+                    && fee == refund.split.fee_back =>
+                {
+                    RefundLedgerAnswer::Recorded(entry_key, Some(after_payout))
+                }
+                _ => {
+                    error!(
+                        refund_id = refund.id,
+                        payment_id = refund.payment_id,
+                        status = status.as_u16(),
+                        "money-service answered refund {} of payment {} as recorded without naming that refund, its amount, its fee and the side it is recorded on, so the refund is not concluded on this answer and it is not sent again by itself",
+                        refund.id,
+                        refund.payment_id
+                    );
+                    RefundLedgerAnswer::NotPostable
+                }
+            };
+        }
         if status.is_success()
             && let Some(PayoutAnswer {
                 entry_key: Some(entry_key),
                 ..
             }) = answer
         {
-            return RefundLedgerAnswer::Recorded(entry_key);
+            return RefundLedgerAnswer::Recorded(entry_key, None);
         }
         if PayoutAnswer::not_postable(status, answer.as_ref(), &refund_id) {
             return RefundLedgerAnswer::NotPostable;
@@ -540,6 +586,23 @@ impl Wallet for MoneyService {
             }
             StatusCode::CONFLICT if error.as_deref() == Some(MERCHANT_MONEY_HELD) => {
                 RefundLedgerAnswer::NotAnswered
+            }
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT if by_ledger => {
+                match RefundRefusal::of_nothing_recorded(error.as_deref()) {
+                    Some(refusal) => RefundLedgerAnswer::Refused(refusal),
+                    None => {
+                        error!(
+                            refund_id = refund.id,
+                            payment_id = refund.payment_id,
+                            status = status.as_u16(),
+                            error = error.as_deref(),
+                            "money-service refused refund {} of payment {} with an answer that does not say that nothing was recorded, so the refund is not refused, what it set aside is kept, and it is not sent again by itself",
+                            refund.id,
+                            refund.payment_id
+                        );
+                        RefundLedgerAnswer::NotPostable
+                    }
+                }
             }
             StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
                 RefundLedgerAnswer::Refused(RefundRefusal::of_the_ledger(error.as_deref()))
