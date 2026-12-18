@@ -2479,8 +2479,7 @@ async fn import_payout_block(
                 "Send the commandKey of an imported stop as payment-stop-<stopId>.",
             )));
         }
-        let ImportSent { cause, source } =
-            serde_json::from_slice(&body).map_err(|_| handover_field("body"))?;
+        let ImportSent { cause, source } = body::read(&headers, &body)?;
         let cause = cause
             .as_deref()
             .and_then(ImportedCause::named)
@@ -2620,8 +2619,7 @@ async fn reconcile_for_a_handover(
 ) -> Response {
     let answer = async {
         payout_control_caller(&headers, PAYOUT_HANDOVER_RECONCILIATION_ROUTE)?;
-        let handover =
-            handover_of(serde_json::from_slice(&body).map_err(|_| handover_field("body"))?)?;
+        let handover = handover_of(body::read(&headers, &body)?)?;
         let Some(seat) = reconciliations.lift_seat() else {
             return Err(Refused::Overloaded(
                 Rejection::new(
@@ -2697,7 +2695,7 @@ async fn activate_payout_control(
             empty_ledger_accepted,
             covered,
             preflight,
-        } = serde_json::from_slice(&body).map_err(|_| handover_field("body"))?;
+        } = body::read(&headers, &body)?;
         let handover = handover_of(handover)?;
         let environment = environment
             .filter(|environment| {
