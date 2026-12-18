@@ -8,7 +8,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutStops, Payouts},
+    application::{Legacy, Payments, PayoutStops, Payouts},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
         PaymentStatus, PayoutAttempt, PayoutStatus, Price, Reason, ReasonCode, RequestId,
@@ -479,7 +479,7 @@ async fn keeps_one_stop_in_force_and_lifts_it_once() {
     assert_eq!(store.latest().await.unwrap(), None);
     assert_eq!(
         store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
-        None
+        Legacy::Written(None)
     );
     store.stop("first").await.unwrap();
     store.stop("second").await.unwrap();
@@ -489,11 +489,11 @@ async fn keeps_one_stop_in_force_and_lifts_it_once() {
     assert!(latest.active());
     assert_eq!(latest.reason, "first");
 
-    let lifted = store
-        .lift(None, &lifted_by_jay("corrected"))
-        .await
-        .unwrap()
-        .unwrap();
+    let Legacy::Written(Some(lifted)) =
+        store.lift(None, &lifted_by_jay("corrected")).await.unwrap()
+    else {
+        panic!("the stop was not lifted");
+    };
     assert_eq!(gauge.get(), 0);
     assert!(!lifted.active());
     assert_eq!(lifted.reason, "first");
@@ -504,7 +504,7 @@ async fn keeps_one_stop_in_force_and_lifts_it_once() {
     );
     assert_eq!(
         store.lift(None, &lifted_by_jay("again")).await.unwrap(),
-        None
+        Legacy::Written(None)
     );
     assert_eq!(store.latest().await.unwrap(), Some(lifted));
 

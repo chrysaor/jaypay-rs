@@ -31,19 +31,20 @@ use crate::{
     PaymentApprovals,
     adapter::{approvals, settlement_site},
     application::{
-        ActionRefused, ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
-        PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, ScheduleRefused,
-        SessionRefused, SettlementRefused, StaffRefundAction, StatisticsRefused, StopRefused,
-        Swept,
+        ActionRefused, ApprovalRefused, ControlNow, KeyRefused, LiftCommand, LiftRefused,
+        MerchantRefused, MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused,
+        RefundRefused, ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused,
+        StaffRefundAction, StatisticsRefused, StopRefused, Stopped, Swept,
     },
     domain::{
         ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId,
         Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus,
-        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus,
-        PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales,
-        ScheduleChange, SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
+        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
+        PayoutAuthorityState, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
+        UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -54,9 +55,11 @@ use crate::{
         RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
     domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
+    domain::{ControlBlock, ControlSeen, MoneyControl},
 };
 
 mod exports;
+mod handover;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;
@@ -205,6 +208,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             get(refund_control_changes::<S>),
         )
         .merge(settlement_routes::<S>())
+        .merge(handover::routes::<S>())
         .with_state(Arc::new(Web {
             payments,
             amount_max,
@@ -496,6 +500,10 @@ struct ChangeList<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutStopDetail<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authority: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_id: Option<i64>,
     stop_id: Option<i64>,
     stopped: bool,
     reason: Option<&'a str>,
@@ -506,7 +514,7 @@ struct PayoutStopDetail<'a> {
     cause: Option<&'static str>,
     merchant_id: Option<&'a str>,
     stopped_by: Option<&'a str>,
-    reason_code: Option<&'static str>,
+    reason_code: Option<&'a str>,
     reference: Option<&'a str>,
     lift_reason_code: Option<&'static str>,
     lift_reference: Option<&'a str>,
@@ -517,6 +525,8 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
         let lift = latest.and_then(|stop| stop.lift.as_ref());
         let by = latest.and_then(|stop| stop.stopped_by.as_ref());
         Self {
+            authority: None,
+            block_id: None,
             stop_id: latest.map(|stop| stop.id),
             stopped: latest.is_some_and(PayoutStop::active),
             reason: latest.map(|stop| stop.reason.as_str()),
@@ -534,6 +544,195 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
         }
     }
 }
+
+impl<'a> PayoutStopDetail<'a> {
+    fn under(mut self, authority: PayoutAuthorityState) -> Self {
+        self.authority = Some(authority.as_str());
+        self
+    }
+
+    fn of_a_block(block: &'a ControlBlock) -> Self {
+        Self {
+            authority: Some(PayoutAuthorityState::Money.as_str()),
+            block_id: Some(block.block_id),
+            stop_id: None,
+            stopped: true,
+            reason: block.reason.as_deref(),
+            stopped_at: Some(block.opened_at.clone()),
+            lifted_by: None,
+            lift_reason: None,
+            lifted_at: None,
+            cause: Some(match block.cause.as_str() {
+                "STAFF" => "STAFF",
+                "LEDGER" => "LEDGER_DOES_NOT_RECONCILE",
+                "EVIDENCE_GAP" => "EVIDENCE_GAP",
+                _ => "UNKNOWN",
+            }),
+            merchant_id: block.merchant_id.as_deref(),
+            stopped_by: block.staff.as_deref(),
+            reason_code: block.reason_code.as_deref(),
+            reference: block.reference.as_deref(),
+            lift_reason_code: None,
+            lift_reference: None,
+        }
+    }
+
+    fn of_money(control: Option<&'a MoneyControl>) -> Self {
+        let blocks = control.map(|control| control.blocks.as_slice());
+        let of_all = |by_staff: bool| {
+            blocks.and_then(|blocks| {
+                blocks
+                    .iter()
+                    .find(|block| block.of_every_merchant() && block.by_staff() == by_staff)
+            })
+        };
+        match of_all(true).or_else(|| of_all(false)) {
+            Some(block) => Self::of_a_block(block),
+            None => Self {
+                stopped: control.is_none(),
+                ..Self::from(None).under(PayoutAuthorityState::Money)
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlBlockDetail<'a> {
+    block_id: i64,
+    scope: &'a str,
+    merchant_id: Option<&'a str>,
+    cause: &'a str,
+    opened_at: &'a str,
+    staff: Option<&'a str>,
+    reason_code: Option<&'a str>,
+    reason: Option<&'a str>,
+    reference: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlDetail<'a> {
+    read: bool,
+    incarnation: Option<&'a str>,
+    revision: Option<i64>,
+    evidence_read_at: Option<&'a str>,
+    evidence_max_age_seconds: Option<i32>,
+    blocks: Vec<ControlBlockDetail<'a>>,
+}
+
+impl<'a> From<Option<&'a MoneyControl>> for ControlDetail<'a> {
+    fn from(control: Option<&'a MoneyControl>) -> Self {
+        Self {
+            read: control.is_some(),
+            incarnation: control.map(|control| control.incarnation.as_str()),
+            revision: control.map(|control| control.revision),
+            evidence_read_at: control.and_then(|control| control.evidence_read_at.as_deref()),
+            evidence_max_age_seconds: control.and_then(|control| control.evidence_max_age_seconds),
+            blocks: control
+                .map(|control| {
+                    control
+                        .blocks
+                        .iter()
+                        .map(|block| ControlBlockDetail {
+                            block_id: block.block_id,
+                            scope: &block.scope,
+                            merchant_id: block.merchant_id.as_deref(),
+                            cause: &block.cause,
+                            opened_at: &block.opened_at,
+                            staff: block.staff.as_deref(),
+                            reason_code: block.reason_code.as_deref(),
+                            reason: block.reason.as_deref(),
+                            reference: block.reference.as_deref(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutStopNow<'a> {
+    #[serde(flatten)]
+    stop: PayoutStopDetail<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_payouts_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control: Option<ControlDetail<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandedDetail<'a> {
+    authority: &'static str,
+    command_key: &'a str,
+    outcome: &'a str,
+    stopped: bool,
+    block_id: i64,
+    scope: &'a str,
+    merchant_id: Option<&'a str>,
+    cause: &'a str,
+    incarnation: &'a str,
+    revision: i64,
+}
+
+fn stopped_answer(stopped: &Stopped) -> Response {
+    match stopped {
+        Stopped::Here(stop) => {
+            Json(PayoutStopDetail::from(Some(stop)).under(PayoutAuthorityState::Legacy))
+                .into_response()
+        }
+        Stopped::ByMoney(receipt) => Json(CommandedDetail {
+            authority: PayoutAuthorityState::Money.as_str(),
+            command_key: &receipt.command_key,
+            outcome: &receipt.outcome,
+            stopped: receipt.outcome == "OPENED",
+            block_id: receipt.block_id,
+            scope: &receipt.scope,
+            merchant_id: receipt.merchant_id.as_deref(),
+            cause: &receipt.cause,
+            incarnation: &receipt.incarnation,
+            revision: receipt.revision,
+        })
+        .into_response(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedByMoney<'a> {
+    error: &'static str,
+    message: &'static str,
+    answered_status: u16,
+    answered_error: &'a str,
+    answered_message: &'a str,
+}
+
+fn refused_by_money(refusal: &MoneyRefusal) -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(RefusedByMoney {
+            error: "PAYOUT_CONTROL_REFUSED",
+            message: "money-service holds the authority over the stops of the payouts and refused this command, so nothing changed here. answeredError names why.",
+            answered_status: refusal.status,
+            answered_error: &refusal.error,
+            answered_message: &refusal.message,
+        }),
+    )
+        .into_response()
+}
+
+const CONTROL_NOT_READ: Answer = Answer {
+    error: "PAYOUT_CONTROL_NOT_READ",
+    message: "money-service holds the authority over the stops of the payouts and did not answer its control in a form that is read, so nothing changed and nothing new of a payout starts. Send the same request again.",
+};
+
+const COMMAND_NOT_NAMED: Answer = Answer {
+    error: "PAYOUT_COMMAND_NOT_NAMED",
+    message: "money-service holds the authority over the stops of the payouts. Send commandKey, one for each stop or lift a staff member means, and for a lift the blockId, and for a block of staff the revision and the incarnation of the control as they were read.",
+};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1470,6 +1669,22 @@ impl PayoutAction {
     }
 }
 
+fn in_cutover() -> Answer {
+    Answer {
+        error: "PAYOUT_AUTHORITY_IN_CUTOVER",
+        message: "The authority over the stops of the payouts is being handed over to money-service, so no stop is written or lifted and nothing new is recorded or sent until an admin ends the handover.",
+    }
+}
+
+fn not_the_authority(state: PayoutAuthorityState, path: &str) -> Response {
+    match state {
+        PayoutAuthorityState::Cutover => in_cutover().answer(StatusCode::CONFLICT),
+        PayoutAuthorityState::Legacy | PayoutAuthorityState::Money => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+        }
+    }
+}
+
 fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Response {
     match refused {
         ActionRefused::NotWaiting => not_waiting.answer(StatusCode::CONFLICT),
@@ -1483,6 +1698,8 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
             message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
         }
         .answer(StatusCode::CONFLICT),
+        ActionRefused::AuthorityInCutover => in_cutover().answer(StatusCode::CONFLICT),
+        ActionRefused::ControlNotRead => CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         ActionRefused::LedgerNotRead => Answer {
             error: "LEDGER_NOT_READ",
             message: "The reconciliation of the ledger could not be read, so nothing was sent to the bank. Send the same request again.",
@@ -2803,10 +3020,34 @@ async fn merchant_changes<S: PaymentUseCases>(
 }
 
 async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    match web.payments.payout_stop().await {
-        Ok(latest) => Json(PayoutStopDetail::from(latest.as_ref())).into_response(),
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-    }
+    let (latest, now) = match (
+        web.payments.payout_stop().await,
+        web.payments.payout_control_now().await,
+    ) {
+        (Ok(latest), Ok(now)) => (latest, now),
+        _ => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    };
+    Json(match &now {
+        ControlNow::Legacy => PayoutStopNow {
+            stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Legacy),
+            new_payouts_start: None,
+            control: None,
+        },
+        ControlNow::Cutover => PayoutStopNow {
+            stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Cutover),
+            new_payouts_start: Some(false),
+            control: None,
+        },
+        ControlNow::Money(control) => {
+            let stop = PayoutStopDetail::of_money(control.as_deref());
+            PayoutStopNow {
+                new_payouts_start: Some(!stop.stopped),
+                stop,
+                control: Some(ControlDetail::from(control.as_deref())),
+            }
+        }
+    })
+    .into_response()
 }
 
 #[derive(Serialize)]
@@ -2822,6 +3063,30 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
     let asked = Asked(asked);
+    match web.payments.payout_control_now().await {
+        Ok(ControlNow::Money(Some(control))) => {
+            let stops: Vec<_> = control
+                .blocks
+                .iter()
+                .filter(|block| !block.of_every_merchant())
+                .map(PayoutStopDetail::of_a_block)
+                .collect();
+            return if asked.sends_no_page() {
+                Json(stops).into_response()
+            } else {
+                Json(PayoutStopList {
+                    stops,
+                    next_before: None,
+                })
+                .into_response()
+            };
+        }
+        Ok(ControlNow::Money(None)) => {
+            return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        Ok(ControlNow::Legacy | ControlNow::Cutover) => {}
+        Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
     if asked.sends_no_page() {
         return match web.payments.merchant_payout_stops().await {
             Ok(stops) => Json(
@@ -2879,13 +3144,24 @@ async fn stop_payouts<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(refused) => return *refused,
     };
-    match web.payments.stop_payouts(merchant, reason).await {
-        Ok(stopped) => Json(PayoutStopDetail::from(Some(&stopped))).into_response(),
+    let command_key = fields.command_key.read().ok().flatten();
+    match web
+        .payments
+        .stop_payouts(merchant, reason, command_key)
+        .await
+    {
+        Ok(stopped) => stopped_answer(&stopped),
+        Err(StopRefused::CommandNotNamed) => COMMAND_NOT_NAMED.answer(StatusCode::BAD_REQUEST),
+        Err(StopRefused::ControlNotRead) => {
+            CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(StopRefused::RefusedByMoney(refusal)) => refused_by_money(&refusal),
         Err(StopRefused::AlreadyStopped) => Answer {
             error: "PAYOUTS_ALREADY_STOPPED",
             message: "A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason.",
         }
         .answer(StatusCode::CONFLICT),
+        Err(StopRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(StopRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
@@ -2911,8 +3187,31 @@ async fn lift<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let whole = merchant.is_none();
-    match web.payments.lift_payout_stop(merchant, reason).await {
-        Ok(lifted) => Json(PayoutStopDetail::from(Some(&lifted))).into_response(),
+    let command = LiftCommand {
+        key: fields.command_key.read().ok().flatten(),
+        block_id: fields.block_id.read().ok().flatten(),
+        seen: match (
+            fields.incarnation.read().ok().flatten(),
+            fields.revision.read().ok().flatten(),
+        ) {
+            (Some(incarnation), Some(revision)) => Some(ControlSeen {
+                incarnation,
+                revision,
+            }),
+            _ => None,
+        },
+    };
+    match web
+        .payments
+        .lift_payout_stop(merchant, reason, command)
+        .await
+    {
+        Ok(lifted) => stopped_answer(&lifted),
+        Err(LiftRefused::CommandNotNamed) => COMMAND_NOT_NAMED.answer(StatusCode::BAD_REQUEST),
+        Err(LiftRefused::ControlNotRead) => {
+            CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(LiftRefused::RefusedByMoney(refusal)) => refused_by_money(&refusal),
         Err(LiftRefused::NotStopped) => Answer {
             error: "PAYOUTS_NOT_STOPPED",
             message: if whole {
@@ -2922,6 +3221,7 @@ async fn lift<S: PaymentUseCases>(
             },
         }
         .answer(StatusCode::CONFLICT),
+        Err(LiftRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(LiftRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
@@ -3856,6 +4156,14 @@ struct MerchantSent {
 struct StopSent {
     #[serde(default)]
     merchant_id: Sent<String>,
+    #[serde(default)]
+    command_key: Sent<String>,
+    #[serde(default)]
+    block_id: Sent<i64>,
+    #[serde(default)]
+    revision: Sent<i64>,
+    #[serde(default)]
+    incarnation: Sent<String>,
     #[serde(flatten)]
     reason: ReasonSent,
 }

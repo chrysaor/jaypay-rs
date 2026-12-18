@@ -9,8 +9,8 @@ use tracing::error;
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
-        ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, PayoutStops, Payouts,
-        RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
+        ApiKeys, Claimed, Legacy, MerchantReconciliations, Merchants, Payments, PayoutStops,
+        Payouts, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -27,15 +27,16 @@ use crate::{
         KeyAction, KeyChange, KeyDigest, LastPayout, Lift, MembershipId, Merchant,
         MerchantPayments, MerchantPayout, MerchantPayouts, MerchantReconciliation,
         MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, PaidTwice,
-        Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutSituation, PayoutStatus,
-        PayoutStop, PayoutsToHandle, Period, Price, Reason, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales,
-        ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StopCause, StoppedBy,
-        StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment, UnpaidReason,
-        unpaid_by_reason,
+        Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityState,
+        PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price, Reason,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
+        StopCause, StoppedBy, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
+        UnpaidReason, unpaid_by_reason,
     },
 };
 
+mod authority;
 mod exports;
 mod public_ids;
 mod webhooks;
@@ -165,7 +166,8 @@ macro_rules! merchant_stopped {
             "EXISTS (SELECT 1 FROM payout_stop stopped \
              WHERE stopped.merchant_id = ",
             $merchant,
-            " AND stopped.lifted_at IS NULL)"
+            " AND stopped.lifted_at IS NULL \
+               AND (SELECT state FROM payout_authority) <> 'MONEY')"
         )
     };
 }
@@ -355,6 +357,7 @@ pub struct PgStore {
     payouts_stopped: Gauge,
     unpaid: UnpaidGauges,
     reconciliation: MerchantReconciliationGauges,
+    executor: String,
 }
 
 impl PgStore {
@@ -369,6 +372,11 @@ impl PgStore {
             payouts_stopped,
             unpaid,
             reconciliation,
+            executor: format!(
+                "{}/{}",
+                std::env::var("HOSTNAME").unwrap_or_else(|_| "payment-service".to_owned()),
+                uuid::Uuid::now_v7()
+            ),
         }
     }
 
@@ -3888,7 +3896,15 @@ impl PayoutStops for PgStore {
             .as_ref()
             .map(payout_stop)
             .transpose()?;
-        self.report(&latest);
+        let of_money = self
+            .row(sqlx::query(
+                "SELECT 1 FROM payout_authority WHERE state = 'MONEY'",
+            ))
+            .await?
+            .is_some();
+        if !of_money {
+            self.report(&latest);
+        }
         Ok(latest)
     }
 
@@ -3917,73 +3933,89 @@ impl PayoutStops for PgStore {
         .collect()
     }
 
-    async fn stop(&self, reason: &str) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "INSERT INTO payout_stop (reason, stopped_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
-            )
-            .bind(reason),
+    async fn stop(&self, reason: &str) -> Result<Legacy<()>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let state = authority::state_held(&mut transaction, authority::Held::Shared).await?;
+        if state != PayoutAuthorityState::Legacy {
+            return Ok(Legacy::NotTheAuthority(state));
+        }
+        sqlx::query(
+            "INSERT INTO payout_stop (reason, stopped_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
         )
-        .await?;
+        .bind(reason)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
         self.payouts_stopped.set(1);
-        Ok(())
+        Ok(Legacy::Written(()))
     }
 
     async fn stop_by_staff(
         &self,
         merchant: Option<&MembershipId>,
         reason: &Reason,
-    ) -> Result<Option<PayoutStop>, StoreFailed> {
-        let stopped = self
-            .row(
-                sqlx::query(concat!(
-                    "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
-                     VALUES ($1, now(), 'STAFF', $2::bigint, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING ",
-                    stop_columns!()
-                ))
-                .bind(&reason.note)
-                .bind(merchant.map(MembershipId::number))
-                .bind(&reason.staff)
-                .bind(reason.code.as_str())
-                .bind(&reason.reference),
-            )
-            .await?
-            .as_ref()
-            .map(payout_stop)
-            .transpose()?;
+    ) -> Result<Legacy<Option<PayoutStop>>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let state = authority::state_held(&mut transaction, authority::Held::Shared).await?;
+        if state != PayoutAuthorityState::Legacy {
+            return Ok(Legacy::NotTheAuthority(state));
+        }
+        let stopped = sqlx::query(concat!(
+            "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
+             VALUES ($1, now(), 'STAFF', $2::bigint, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING ",
+            stop_columns!()
+        ))
+        .bind(&reason.note)
+        .bind(merchant.map(MembershipId::number))
+        .bind(&reason.staff)
+        .bind(reason.code.as_str())
+        .bind(&reason.reference)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        .as_ref()
+        .map(payout_stop)
+        .transpose()?;
+        transaction.commit().await.map_err(failed)?;
         if stopped.is_some() && merchant.is_none() {
             self.payouts_stopped.set(1);
         }
-        Ok(stopped)
+        Ok(Legacy::Written(stopped))
     }
 
     async fn lift(
         &self,
         merchant: Option<&MembershipId>,
         reason: &Reason,
-    ) -> Result<Option<PayoutStop>, StoreFailed> {
-        let lifted = self
-            .row(
-                sqlx::query(concat!(
-                    "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now(), \
-                     lift_reason_code = $4, lift_reference = $5 \
-                     WHERE lifted_at IS NULL AND merchant_id IS NOT DISTINCT FROM $3::bigint \
-                     RETURNING ",
-                    stop_columns!()
-                ))
-                .bind(&reason.staff)
-                .bind(&reason.note)
-                .bind(merchant.map(MembershipId::number))
-                .bind(reason.code.as_str())
-                .bind(&reason.reference),
-            )
-            .await?
-            .as_ref()
-            .map(payout_stop)
-            .transpose()?;
+    ) -> Result<Legacy<Option<PayoutStop>>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let state = authority::state_held(&mut transaction, authority::Held::Shared).await?;
+        if state != PayoutAuthorityState::Legacy {
+            return Ok(Legacy::NotTheAuthority(state));
+        }
+        let lifted = sqlx::query(concat!(
+            "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now(), \
+             lift_reason_code = $4, lift_reference = $5 \
+             WHERE lifted_at IS NULL AND merchant_id IS NOT DISTINCT FROM $3::bigint \
+             RETURNING ",
+            stop_columns!()
+        ))
+        .bind(&reason.staff)
+        .bind(&reason.note)
+        .bind(merchant.map(MembershipId::number))
+        .bind(reason.code.as_str())
+        .bind(&reason.reference)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        .as_ref()
+        .map(payout_stop)
+        .transpose()?;
+        transaction.commit().await.map_err(failed)?;
         if merchant.is_none() {
             self.payouts_stopped.set(0);
         }
-        Ok(lifted)
+        Ok(Legacy::Written(lifted))
     }
 }

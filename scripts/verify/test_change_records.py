@@ -61,6 +61,18 @@ class ChangeRecordsTest(unittest.TestCase):
         self.assertIn(("payment-service", "DELETE", "/merchants/{merchantId}/api-keys/{keyId}"), routes)
         self.assertNotIn(("membership-service", "GET", "/memberships/{id}"), routes)
 
+    def test_a_route_in_a_module_under_web_is_seen(self):
+        root = self.repository()
+        module = os.path.join(root, "backend", "services", "thing-service", "src", "adapter", "web")
+        os.makedirs(module)
+        with open(os.path.join(module, "parts.rs"), "w", encoding="utf-8") as handle:
+            handle.write('Router::new().route("/things/{id}/parts", post(add_part))')
+
+        self.assertEqual(
+            change_records.problems(root),
+            ["thing-service POST /things/{id}/parts changes data and has no row in docs/change-records.md"],
+        )
+
     def test_a_route_written_over_several_lines_is_read_with_each_method(self):
         self.assertEqual(
             change_records.routes_of(WEB),

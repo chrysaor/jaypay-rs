@@ -400,6 +400,10 @@ pub fn groups_held(headers: &HeaderMap) -> Vec<&'static str> {
         .collect()
 }
 
+pub fn roles_named(headers: &HeaderMap) -> Vec<String> {
+    listed(headers, ROLES_HEADER)
+}
+
 pub fn highest_role(headers: &HeaderMap) -> Option<SettlementRole> {
     listed(headers, ROLES_HEADER)
         .iter()

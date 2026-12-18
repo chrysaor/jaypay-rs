@@ -267,8 +267,12 @@ impl Payment {
     }
 
     pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
+        Self::start_beside(postgres, policy, Router::new()).await
+    }
+
+    pub async fn start_beside(postgres: Postgres, policy: Policy, beside: Router) -> Self {
         let jaypay = JayPay::default();
-        let url = jaypay.start().await;
+        let url = jaypay.start_beside(beside).await;
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await

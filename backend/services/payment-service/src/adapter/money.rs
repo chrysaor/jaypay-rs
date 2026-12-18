@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 
 use crate::{
-    application::{LedgerPage, Wallet},
+    application::{LedgerPage, PayoutControl, Wallet},
     domain::{
-        Debit, DebitVoiding, ENTRY_NOT_POSTABLE, LedgerAnswer, MerchantLedger, PaidTwice, Payment,
-        Reason, Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold,
+        Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
+        Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
+        MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Reason, Reconciliation,
+        Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold, StopCause,
     },
 };
 
@@ -595,6 +597,541 @@ impl Wallet for MoneyService {
                 None
             }
         }
+    }
+}
+
+const HANDOVER_WAITS_AT_MOST: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptAnswer {
+    block_id: i64,
+    outcome: String,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+    incarnation: String,
+    revision: i64,
+}
+
+impl ReceiptAnswer {
+    fn of(self, command_key: &str) -> ControlReceipt {
+        ControlReceipt {
+            command_key: command_key.to_owned(),
+            block_id: self.block_id,
+            outcome: self.outcome,
+            scope: self.scope,
+            merchant_id: self.merchant_id,
+            cause: self.cause,
+            incarnation: self.incarnation,
+            revision: self.revision,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KeptReceiptAnswer {
+    block_id: Option<i64>,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+}
+
+impl KeptReceiptAnswer {
+    fn of(self, command_key: &str) -> Option<ControlReceipt> {
+        Some(
+            ReceiptAnswer {
+                block_id: self.block_id?,
+                outcome: self.outcome,
+                scope: self.scope?,
+                merchant_id: self.merchant_id,
+                cause: self.cause?,
+                incarnation: self.incarnation,
+                revision: self.revision,
+            }
+            .of(command_key),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunAnswer {
+    run_id: i64,
+    outcome: String,
+    result: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationAnswer {
+    activation_key: String,
+    cutover_id: String,
+    source_digest: String,
+    environment: String,
+    incarnation: String,
+    activation_revision: i64,
+    run_id: i64,
+    evidence_max_age_seconds: i32,
+    activated_at: String,
+}
+
+impl ActivationAnswer {
+    fn read(self) -> Option<Activation> {
+        let answer = self;
+        Some(Activation {
+            activation_key: answer.activation_key,
+            cutover_id: uuid::Uuid::parse_str(&answer.cutover_id).ok()?,
+            source_digest: answer.source_digest,
+            environment: answer.environment,
+            incarnation: answer.incarnation,
+            activation_revision: answer.activation_revision,
+            run_id: answer.run_id,
+            evidence_max_age_seconds: answer.evidence_max_age_seconds,
+            activated_at: answer.activated_at,
+        })
+    }
+}
+
+fn read<T>(asked: Asked<Option<T>>) -> Asked<T> {
+    match asked {
+        Asked::Answered(Some(answer)) => Asked::Answered(answer),
+        Asked::Answered(None) | Asked::NotAnswered => Asked::NotAnswered,
+        Asked::Refused {
+            status,
+            error,
+            message,
+        } => Asked::Refused {
+            status,
+            error,
+            message,
+        },
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BlockAnswer {
+    block_id: i64,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+    opened_at: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlAnswer {
+    incarnation: String,
+    revision: i64,
+    enforced_since: Option<String>,
+    evidence_max_age_seconds: Option<i32>,
+    evidence_read_at: Option<String>,
+    blocks: Vec<BlockAnswer>,
+    activation: Option<ActivationAnswer>,
+}
+
+#[derive(Deserialize)]
+struct RefusalAnswer {
+    error: Option<String>,
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ByStaff<'a> {
+    staff: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
+}
+
+impl<'a> ByStaff<'a> {
+    fn of(by: &'a Reason) -> Self {
+        Self {
+            staff: &by.staff,
+            reason_code: by.code.as_str(),
+            reason: &by.note,
+            reference: by.reference.as_deref(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeenSent<'a> {
+    incarnation: &'a str,
+    revision: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandSent<'a> {
+    command_key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_id: Option<&'a str>,
+    #[serde(flatten)]
+    seen: Option<SeenSent<'a>>,
+    #[serde(flatten)]
+    by: ByStaff<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportSource<'a> {
+    stop_id: i64,
+    stopped_at: &'a str,
+    stopped_by: Option<&'a str>,
+    reason_code: Option<&'a str>,
+    reason: &'a str,
+    reference: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportAsked<'a> {
+    command_key: &'a str,
+    cause: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_id: Option<String>,
+    source: ImportSource<'a>,
+    #[serde(flatten)]
+    by: ByStaff<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoverNamed<'a> {
+    cutover_id: String,
+    source_digest: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoveredStop<'a> {
+    command_key: &'a str,
+    block_id: i64,
+    scope: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merchant_id: Option<&'a str>,
+    cause: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationSent<'a> {
+    command_key: &'a str,
+    #[serde(flatten)]
+    handover: HandoverNamed<'a>,
+    environment: &'a str,
+    run_id: i64,
+    evidence_max_age_seconds: i32,
+    empty_ledger_accepted: bool,
+    covered: Vec<CoveredStop<'a>>,
+    preflight: serde_json::Value,
+    #[serde(flatten)]
+    by: ByStaff<'a>,
+}
+
+impl MoneyService {
+    async fn control_asked<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        route: &'static str,
+        variables: &[&str],
+        request: Option<&(impl Serialize + Sync)>,
+    ) -> Asked<T> {
+        let read = method == Method::GET;
+        let reply = self
+            .client
+            .exchange(method, &self.base, route, variables, |builder| {
+                let builder = if read {
+                    builder
+                } else {
+                    builder.timeout(HANDOVER_WAITS_AT_MOST)
+                };
+                match request {
+                    Some(request) => builder.json(request),
+                    None => builder,
+                }
+            })
+            .await;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(route, error = %unanswered, "money-service did not answer about the payout control");
+                return Asked::NotAnswered;
+            }
+        };
+        if reply.status.as_u16() == 429 || reply.status.is_server_error() {
+            warn!(
+                route,
+                status = reply.status.as_u16(),
+                "money-service did not take the request about the payout control now, so it is sent again"
+            );
+            return Asked::NotAnswered;
+        }
+        if reply.status.is_success() {
+            return match serde_json::from_slice::<T>(&reply.body) {
+                Ok(answer) => Asked::Answered(answer),
+                Err(_) => {
+                    warn!(
+                        route,
+                        "money-service answered about the payout control in a form that is not read"
+                    );
+                    Asked::NotAnswered
+                }
+            };
+        }
+        let refusal = serde_json::from_slice::<RefusalAnswer>(&reply.body).ok();
+        let (error, message) = refusal
+            .map(|refusal| (refusal.error, refusal.message))
+            .unwrap_or_default();
+        Asked::Refused {
+            status: reply.status.as_u16(),
+            error: error.unwrap_or_default(),
+            message: message.unwrap_or_default(),
+        }
+    }
+}
+
+fn mapped<T, U>(asked: Asked<T>, map: impl FnOnce(T) -> U) -> Asked<U> {
+    match asked {
+        Asked::Answered(answer) => Asked::Answered(map(answer)),
+        Asked::Refused {
+            status,
+            error,
+            message,
+        } => Asked::Refused {
+            status,
+            error,
+            message,
+        },
+        Asked::NotAnswered => Asked::NotAnswered,
+    }
+}
+
+const NOTHING_SENT: Option<&()> = None;
+
+impl PayoutControl for MoneyService {
+    async fn control(&self) -> Asked<MoneyControl> {
+        read(mapped(
+            self.control_asked::<ControlAnswer>(
+                Method::GET,
+                "/ledger/payout-control",
+                &[],
+                NOTHING_SENT,
+            )
+            .await,
+            |answer| {
+                let activation = match answer.activation {
+                    Some(kept) => Some(kept.read()?),
+                    None => None,
+                };
+                Some(MoneyControl {
+                    incarnation: answer.incarnation,
+                    revision: answer.revision,
+                    enforced: answer.enforced_since.is_some(),
+                    activation,
+                    evidence_max_age_seconds: answer.evidence_max_age_seconds,
+                    evidence_read_at: answer.evidence_read_at,
+                    blocks: answer
+                        .blocks
+                        .into_iter()
+                        .map(|block| ControlBlock {
+                            block_id: block.block_id,
+                            scope: block.scope,
+                            merchant_id: block.merchant_id,
+                            cause: block.cause,
+                            opened_at: block.opened_at,
+                            staff: block.staff,
+                            reason_code: block.reason_code,
+                            reason: block.reason,
+                            reference: block.reference,
+                        })
+                        .collect(),
+                })
+            },
+        ))
+    }
+
+    async fn receipt(&self, command_key: &str) -> Asked<Option<ControlReceipt>> {
+        match self
+            .control_asked::<KeptReceiptAnswer>(
+                Method::GET,
+                "/ledger/payout-control/commands/{commandKey}",
+                &[command_key],
+                NOTHING_SENT,
+            )
+            .await
+        {
+            Asked::Refused { status: 404, .. } => Asked::Answered(None),
+            asked => mapped(asked, |answer| answer.of(command_key)),
+        }
+    }
+
+    async fn import(&self, stop: &FrozenStop, by: &Reason) -> Asked<ControlReceipt> {
+        let command_key = stop.command_key();
+        let asked = ImportAsked {
+            command_key: &command_key,
+            cause: match stop.cause {
+                StopCause::Staff => "STAFF",
+                StopCause::LedgerDoesNotReconcile => "LEDGER",
+            },
+            merchant_id: stop.merchant_id.map(|id| id.to_string()),
+            source: ImportSource {
+                stop_id: stop.stop_id,
+                stopped_at: &stop.stopped_at,
+                stopped_by: stop.stopped_by.as_deref(),
+                reason_code: stop.reason_code.as_deref(),
+                reason: &stop.reason,
+                reference: stop.reference.as_deref(),
+            },
+            by: ByStaff::of(by),
+        };
+        mapped(
+            self.control_asked::<ReceiptAnswer>(
+                Method::POST,
+                "/ledger/payout-blocks/imported",
+                &[],
+                Some(&asked),
+            )
+            .await,
+            |answer| answer.of(&command_key),
+        )
+    }
+
+    async fn stop(
+        &self,
+        command_key: &str,
+        merchant: Option<&MembershipId>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let merchant_id = merchant.map(|merchant| merchant.number().to_string());
+        mapped(
+            self.control_asked::<ReceiptAnswer>(
+                Method::POST,
+                "/ledger/payout-blocks",
+                &[],
+                Some(&CommandSent {
+                    command_key,
+                    merchant_id: merchant_id.as_deref(),
+                    seen: None,
+                    by: ByStaff::of(by),
+                }),
+            )
+            .await,
+            |answer| answer.of(command_key),
+        )
+    }
+
+    async fn lift(
+        &self,
+        command_key: &str,
+        block_id: i64,
+        seen: Option<&ControlSeen>,
+        by: &Reason,
+    ) -> Asked<ControlReceipt> {
+        let block = block_id.to_string();
+        let sent = CommandSent {
+            command_key,
+            merchant_id: None,
+            seen: seen.map(|seen| SeenSent {
+                incarnation: &seen.incarnation,
+                revision: seen.revision,
+            }),
+            by: ByStaff::of(by),
+        };
+        let asked = match seen {
+            Some(_) => {
+                self.control_asked::<ReceiptAnswer>(
+                    Method::POST,
+                    "/ledger/payout-blocks/{blockId}/lift",
+                    &[&block],
+                    Some(&sent),
+                )
+                .await
+            }
+            None => {
+                self.control_asked::<ReceiptAnswer>(
+                    Method::POST,
+                    "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
+                    &[&block],
+                    Some(&sent),
+                )
+                .await
+            }
+        };
+        mapped(asked, |answer| answer.of(command_key))
+    }
+
+    async fn reconcile_for(&self, cutover: &Cutover) -> Asked<HandoverRun> {
+        mapped(
+            self.control_asked::<RunAnswer>(
+                Method::POST,
+                "/ledger/payout-control/handover-reconciliations",
+                &[],
+                Some(&HandoverNamed {
+                    cutover_id: cutover.id.to_string(),
+                    source_digest: &cutover.source_digest,
+                }),
+            )
+            .await,
+            |answer| HandoverRun {
+                run_id: answer.run_id,
+                outcome: answer.outcome,
+                result: answer.result,
+            },
+        )
+    }
+
+    async fn activate(&self, asked: &ActivationAsked<'_>) -> Asked<Activation> {
+        let Ok(preflight) = serde_json::from_str::<serde_json::Value>(asked.preflight) else {
+            return Asked::NotAnswered;
+        };
+        let sent = ActivationSent {
+            command_key: asked.command_key,
+            handover: HandoverNamed {
+                cutover_id: asked.cutover.id.to_string(),
+                source_digest: &asked.cutover.source_digest,
+            },
+            environment: &asked.cutover.environment,
+            run_id: asked.run_id,
+            evidence_max_age_seconds: asked.evidence_max_age_seconds,
+            empty_ledger_accepted: asked.empty_ledger_accepted,
+            covered: asked
+                .covered
+                .iter()
+                .map(|receipt| CoveredStop {
+                    command_key: &receipt.command_key,
+                    block_id: receipt.block_id,
+                    scope: &receipt.scope,
+                    merchant_id: receipt.merchant_id.as_deref(),
+                    cause: &receipt.cause,
+                })
+                .collect(),
+            preflight,
+            by: ByStaff::of(asked.by),
+        };
+        read(mapped(
+            self.control_asked::<ActivationAnswer>(
+                Method::POST,
+                "/ledger/payout-control/activation",
+                &[],
+                Some(&sent),
+            )
+            .await,
+            ActivationAnswer::read,
+        ))
     }
 }
 

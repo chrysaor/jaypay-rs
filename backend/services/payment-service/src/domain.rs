@@ -3788,3 +3788,257 @@ mod tests {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutAuthorityState {
+    Legacy,
+    Cutover,
+    Money,
+}
+
+impl PayoutAuthorityState {
+    pub const ALL: [Self; 3] = [Self::Legacy, Self::Cutover, Self::Money];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "LEGACY",
+            Self::Cutover => "CUTOVER",
+            Self::Money => "MONEY",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutEffect {
+    LedgerEntry,
+    BankSend,
+}
+
+impl PayoutEffect {
+    pub const ALL: [Self; 2] = [Self::LedgerEntry, Self::BankSend];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LedgerEntry => "LEDGER_ENTRY",
+            Self::BankSend => "BANK_SEND",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|effect| effect.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenStop {
+    pub stop_id: i64,
+    pub cause: StopCause,
+    pub merchant_id: Option<i64>,
+    pub stopped_at: String,
+    pub stopped_by: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: String,
+    pub reference: Option<String>,
+}
+
+impl FrozenStop {
+    pub fn command_key(&self) -> String {
+        format!("payment-stop-{}", self.stop_id)
+    }
+}
+
+const BETWEEN_FIELDS: char = '\u{1f}';
+const BETWEEN_STOPS: char = '\u{1e}';
+
+pub fn digest_of_the_stops(stops: &[FrozenStop]) -> String {
+    let mut hasher = Sha256::new();
+    for stop in stops {
+        let fields = [
+            stop.stop_id.to_string(),
+            stop.cause.as_str().to_owned(),
+            stop.merchant_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            stop.stopped_at.clone(),
+            stop.stopped_by.clone().unwrap_or_default(),
+            stop.reason_code.clone().unwrap_or_default(),
+            stop.reason.clone(),
+            stop.reference.clone().unwrap_or_default(),
+        ];
+        for field in fields {
+            hasher.update(field.as_bytes());
+            hasher.update(BETWEEN_FIELDS.to_string().as_bytes());
+        }
+        hasher.update(BETWEEN_STOPS.to_string().as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cutover {
+    pub id: uuid::Uuid,
+    pub source: Vec<FrozenStop>,
+    pub source_digest: String,
+    pub environment: String,
+    pub paused_at: OffsetDateTime,
+    pub paused_by: String,
+    pub held_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutAuthorityNow {
+    pub state: PayoutAuthorityState,
+    pub cutover: Option<Cutover>,
+    pub activation: Option<Activation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPermit {
+    pub id: i64,
+    pub effect: PayoutEffect,
+    pub payment_id: i64,
+    pub request_id: String,
+    pub executor: String,
+    pub opened_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlReceipt {
+    pub command_key: String,
+    pub block_id: i64,
+    pub outcome: String,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+    pub incarnation: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverRun {
+    pub run_id: i64,
+    pub outcome: String,
+    pub result: String,
+}
+
+impl HandoverRun {
+    pub fn completed(&self) -> bool {
+        self.outcome == "COMPLETED"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub activation_key: String,
+    pub cutover_id: uuid::Uuid,
+    pub source_digest: String,
+    pub environment: String,
+    pub incarnation: String,
+    pub activation_revision: i64,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub activated_at: String,
+}
+
+impl Activation {
+    pub fn of(&self, cutover: &Cutover) -> bool {
+        self.cutover_id == cutover.id
+            && self.source_digest == cutover.source_digest
+            && self.environment == cutover.environment
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlBlock {
+    pub block_id: i64,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+    pub opened_at: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+}
+
+impl ControlBlock {
+    pub fn of_every_merchant(&self) -> bool {
+        self.merchant_id.is_none()
+    }
+
+    pub fn by_staff(&self) -> bool {
+        self.cause == "STAFF"
+    }
+
+    pub fn of_merchant(&self, merchant: &MembershipId) -> bool {
+        self.merchant_id
+            .as_deref()
+            .and_then(|named| named.parse::<i64>().ok())
+            == Some(merchant.number())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSeen {
+    pub incarnation: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyControl {
+    pub incarnation: String,
+    pub revision: i64,
+    pub enforced: bool,
+    pub activation: Option<Activation>,
+    pub evidence_max_age_seconds: Option<i32>,
+    pub evidence_read_at: Option<String>,
+    pub blocks: Vec<ControlBlock>,
+}
+
+impl MoneyControl {
+    pub fn in_force(&self, activation: &Activation) -> bool {
+        self.enforced && self.incarnation == activation.incarnation
+    }
+
+    pub fn stops_every_merchant(&self) -> bool {
+        self.blocks.iter().any(ControlBlock::of_every_merchant)
+    }
+
+    pub fn stops(&self, merchant: &MembershipId) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.of_every_merchant() || block.of_merchant(merchant))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked<T> {
+    Answered(T),
+    Refused {
+        status: u16,
+        error: String,
+        message: String,
+    },
+    NotAnswered,
+}
+
+pub struct ActivationAsked<'a> {
+    pub command_key: &'a str,
+    pub cutover: &'a Cutover,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub empty_ledger_accepted: bool,
+    pub covered: &'a [ControlReceipt],
+    pub preflight: &'a str,
+    pub by: &'a Reason,
+}

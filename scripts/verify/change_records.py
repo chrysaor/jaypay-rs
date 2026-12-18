@@ -22,8 +22,9 @@ def routes_of(source):
 
 def changing_routes(root):
     found = set()
-    for path in glob.glob(os.path.join(root, "backend", "services", "*", "src", "adapter", "web.rs")):
-        service = path.split(os.sep)[-4]
+    adapters = os.path.join(root, "backend", "services", "*", "src", "adapter")
+    for path in glob.glob(os.path.join(adapters, "web.rs")) + glob.glob(os.path.join(adapters, "web", "*.rs")):
+        service = os.path.relpath(path, os.path.join(root, "backend", "services")).split(os.sep)[0]
         with open(path, encoding="utf-8") as handle:
             for method, route in routes_of(handle.read()):
                 if method in CHANGING:
