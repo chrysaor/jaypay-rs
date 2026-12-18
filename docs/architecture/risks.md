@@ -17,6 +17,8 @@ JayPay is not safe to run with real money: the bank is a stand-in inside banking
 | Comparisons read a whole table at every run | They slow down as the ledger grows and once stopped the outbox | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
 | Flow steps are best effort | The Event flow page misses steps while Kafka is down. No money depends on it | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | A merchant owes more than it is owed | It waits for new sales, with no action to collect or write off | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| The handover of the payout authority has no way back | A fault after it is fixed forward, and the release before it is not deployed again | [0175](../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |
+| A payout that passed its checks before a stop still reaches the bank | A stop keeps new payouts from starting and recalls none | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | payment-service holds three concerns | A change of one touches files of several thousand lines | [#483](https://github.com/chrysaor/jaypay-rs/issues/483), [#506](https://github.com/chrysaor/jaypay-rs/issues/506) |
 | The release workflow runs only on a release branch | A change of it is first tried at the next release | No issue yet |
 | An image of others has an open finding | The daily scan fails | [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |

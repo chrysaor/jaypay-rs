@@ -18,7 +18,69 @@ groups:
           service: payment-service
         expr: jaypay_settlement_payouts_stopped == 1
         annotations:
-          summary: Settlement on {{ $labels.instance }} pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
+          summary: Settlement on {{ $labels.instance }} starts no new payout for any merchant, because a stop of every merchant is open or the payout control of money-service was not read, and the Payout stop page of the settlement site names which
+      - alert: PayoutsBlockedByTheLedger
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_blocks_open{cause="LEDGER"}) > 0
+        annotations:
+          summary: "{{ $value }} blocks of the ledger keep new payout entries from being recorded, and each is lifted only by a reconciliation that balances, which a settlement manager asks for on the Payout stop page of the settlement site"
+      - alert: PayoutEvidenceGapOpen
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP"}) > 300
+        annotations:
+          summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for {{ $value | humanizeDuration }}, until the next reconciliation completes
+      - alert: PayoutEvidenceGettingOld
+        labels:
+          severity: warning
+          service: money-service
+        expr: >-
+          max by (namespace) (jaypay_payout_evidence_age_seconds) > 150
+          and on (namespace) max by (namespace) (jaypay_payout_control_enforced) == 1
+        annotations:
+          summary: The last completed reconciliation of the ledger read it {{ $value | humanizeDuration }} ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
+      - alert: PayoutReconciliationPastItsDeadline
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_runs_past_their_deadline) > 0
+        annotations:
+          summary: "{{ $value }} scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends"
+      - alert: PayoutControlNotRead
+        labels:
+          severity: critical
+          service: money-service
+        expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="not_read"}[10m])) > 0
+        annotations:
+          summary: money-service could not read the control row of the payouts for {{ $value | printf "%.0f" }} new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
+      - alert: PayoutAuthorityInHandoverTooLong
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace) (jaypay_settlement_payout_authority{state="CUTOVER"}) == 1
+        for: 30m
+        annotations:
+          summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
+      - alert: PayoutAuthorityReadDifferently
+        labels:
+          severity: critical
+          service: payment-service
+        expr: count by (namespace) (count by (namespace, state) (jaypay_settlement_payout_authority == 1)) > 1
+        for: 5m
+        annotations:
+          summary: The instances of payment-service have read {{ $value }} different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
+      - alert: PayoutAuthorityWithoutEnforcement
+        labels:
+          severity: critical
+          service: payment-service
+        expr: >-
+          max by (namespace) (jaypay_settlement_payout_authority{state="MONEY"}) == 1
+          and on (namespace) max by (namespace) (jaypay_payout_control_enforced) == 0
+        annotations:
+          summary: payment-service handed the stops of the payouts over to money-service, and money-service does not enforce its payout control, so payment-service starts no new payout until the two agree again
       - alert: PaidPaymentNotPaidOut
         labels:
           severity: warning

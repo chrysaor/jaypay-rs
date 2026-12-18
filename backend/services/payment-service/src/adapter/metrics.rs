@@ -13,7 +13,7 @@ use prometheus_client::{
 
 use crate::{
     application::SettlementRun,
-    domain::{PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
+    domain::{PayoutAuthorityState, PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
 };
 
 pub const SETTLEMENT_RUNS: &str = "jaypay_settlement_runs";
@@ -71,10 +71,14 @@ pub const OLDEST_UNPAID_PAYMENT_AGE_HELP: &str = "Seconds since the oldest paid 
 pub const PAYOUTS_TO_HANDLE: &str = "jaypay_settlement_payouts_to_handle";
 pub const PAYOUTS_TO_HANDLE_HELP: &str = "Payouts a person has to look at, by situation: CLOSED_BUT_PAID a person closed it as not paid without the bank and the bank paid it later and nobody acknowledged it, PROCESSING_OVERDUE the bank has processed longer than PAYOUT_PROCESSING_ALERT_SECONDS, NEEDS_REVIEW nobody could ask the bank for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, PAID_DESPITE_REFUSAL the bank refused although the money moved and nobody acknowledged it";
 
+pub const PAYOUT_AUTHORITY: &str = "jaypay_settlement_payout_authority";
+pub const PAYOUT_AUTHORITY_HELP: &str = "1 for the state of the payout authority at the last read and 0 for the others: LEGACY the stops of payment-service decide, CUTOVER the handover is paused and no new payout starts, MONEY the payout control of money-service decides";
+
 #[derive(Clone, Debug, Default)]
 struct Read {
     unpaid: Vec<UnpaidOfReason>,
     to_handle: Vec<PayoutsToHandle>,
+    authority: Option<PayoutAuthorityState>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,6 +98,13 @@ impl UnpaidGauges {
             .unpaid = unpaid;
     }
 
+    pub fn report_authority(&self, state: PayoutAuthorityState) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .authority = Some(state);
+    }
+
     pub fn report_to_handle(&self, to_handle: Vec<PayoutsToHandle>) {
         self.0
             .lock()
@@ -108,6 +119,18 @@ impl Collector for UnpaidGauges {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(now) = read.authority {
+            let mut authority = encoder.encode_descriptor(
+                PAYOUT_AUTHORITY,
+                PAYOUT_AUTHORITY_HELP,
+                None,
+                MetricType::Gauge,
+            )?;
+            for state in PayoutAuthorityState::ALL {
+                ConstGauge::new(i64::from(state == now))
+                    .encode(authority.encode_family(&[("state", state.as_str())])?)?;
+            }
+        }
         if !read.to_handle.is_empty() {
             let mut payouts = encoder.encode_descriptor(
                 PAYOUTS_TO_HANDLE,

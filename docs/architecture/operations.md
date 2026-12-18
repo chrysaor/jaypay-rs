@@ -21,7 +21,7 @@ Current.
 
 - **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request.
 - **Alerts**: every rule has a severity. `critical` means money moved wrongly or stopped for everyone and a person acts now, `warning` means work waits for a person. Alertmanager groups, holds back what another alert explains, and delivers to Slack and Discord.
-- **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of the ledger, the reconciliation of a merchant, refund controls and approval by amount.
+- **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of the ledger, the reconciliation of a merchant, refund controls, approval by amount, the handover of the payout authority and a payout control after a recovery.
 - **Health**: readiness follows PostgreSQL and liveness does not, so a database that stops takes a pod out of traffic without a restart.
 - **Protection**: a service refuses work over 64 requests at once, and a request that gets no connection or no lock is told to come again.
 - **Traffic**: a generator keeps making top-ups, remittances and payments in every environment but production, so the dashboards and alerts have something to show.
@@ -34,6 +34,7 @@ Current.
 | Every alert rule fires when it should | Verified | `promtool` runs a test for each rule in the `charts` step |
 | An alert is delivered by severity | Verified | `scripts/verify/check-alert-delivery.sh` against a local server that records the messages. No check sends to a real workspace |
 | Every state a flow can stop in has a list and an action | Partial | The Gaps of [flow states](../flow-states.md#gaps): one is open, [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| The payout control is recovered after a restore of money-service | Partial | The statement that adopts the new incarnation runs in `tests/payout_handover.rs` of payment-service. Nothing was rehearsed on a restored database, [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | The stack follows 300 top-ups a second | Verified | The measurement of 2026-12-11 in [load](../load.md): one instance of each service, Compose, one machine |
 | A database that stops for 5 seconds fails no request | Verified | The same page, at 160 top-ups a second, with a caller that tries again |
 | Payments to one merchant at 500 a second | Partial | Not followed, [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |

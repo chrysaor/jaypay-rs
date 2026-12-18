@@ -55,7 +55,7 @@ use crate::{
         RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
     domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
-    domain::{ControlBlock, ControlSeen, MoneyControl},
+    domain::{ControlBlock, ControlSeen, MoneyControl, NewPayoutsHeldBy},
 };
 
 mod exports;
@@ -618,6 +618,7 @@ struct ControlDetail<'a> {
     revision: Option<i64>,
     evidence_read_at: Option<&'a str>,
     evidence_max_age_seconds: Option<i32>,
+    runs_past_their_deadline: Option<i64>,
     blocks: Vec<ControlBlockDetail<'a>>,
 }
 
@@ -629,6 +630,7 @@ impl<'a> From<Option<&'a MoneyControl>> for ControlDetail<'a> {
             revision: control.map(|control| control.revision),
             evidence_read_at: control.and_then(|control| control.evidence_read_at.as_deref()),
             evidence_max_age_seconds: control.and_then(|control| control.evidence_max_age_seconds),
+            runs_past_their_deadline: control.map(|control| control.runs_past_their_deadline),
             blocks: control
                 .map(|control| {
                     control
@@ -659,6 +661,8 @@ struct PayoutStopNow<'a> {
     stop: PayoutStopDetail<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_payouts_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_payouts_held_by: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     control: Option<ControlDetail<'a>>,
 }
@@ -3031,18 +3035,21 @@ async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Ur
         ControlNow::Legacy => PayoutStopNow {
             stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Legacy),
             new_payouts_start: None,
+            new_payouts_held_by: None,
             control: None,
         },
         ControlNow::Cutover => PayoutStopNow {
             stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Cutover),
             new_payouts_start: Some(false),
+            new_payouts_held_by: None,
             control: None,
         },
         ControlNow::Money(control) => {
-            let stop = PayoutStopDetail::of_money(control.as_deref());
+            let held_by = NewPayoutsHeldBy::of(control.as_deref(), OffsetDateTime::now_utc());
             PayoutStopNow {
-                new_payouts_start: Some(!stop.stopped),
-                stop,
+                new_payouts_start: Some(held_by.is_none()),
+                new_payouts_held_by: held_by.map(NewPayoutsHeldBy::as_str),
+                stop: PayoutStopDetail::of_money(control.as_deref()),
                 control: Some(ControlDetail::from(control.as_deref())),
             }
         }

@@ -48,6 +48,10 @@
       {
         "name": "settlement-manager",
         "description": "Also reads member ids and acts on payouts, reconciliation and the payout stop"
+      },
+      {
+        "name": "settlement-admin",
+        "description": "Also pauses, holds and ends the handover of the payout authority, held by nobody outside a handover"
       }
     ]
   },

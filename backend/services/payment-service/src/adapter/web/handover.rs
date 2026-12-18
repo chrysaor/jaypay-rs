@@ -5,6 +5,7 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri},
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -18,14 +19,13 @@ use serde_json::Value;
 
 use super::{Web, instant, read, review_reason};
 use crate::{
-    adapter::settlement_site::roles_named,
+    adapter::settlement_site::{self, SettlementRole},
     application::{HandedOver, HandoverTerms, Paused, PaymentUseCases},
     domain::{
         Activation, Cutover, FrozenStop, OpenPermit, PayoutAuthorityNow, PayoutAuthorityState,
     },
 };
 
-pub const ADMIN_OF_THE_SETTLEMENT: &str = "settlement-admin";
 const LONGEST_ENVIRONMENT: usize = 64;
 
 const NOT_AN_ADMIN: Answer = Answer {
@@ -35,21 +35,26 @@ const NOT_AN_ADMIN: Answer = Answer {
 
 pub(super) fn routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
     Router::new()
-        .route("/payout-authority", get(authority::<S>))
-        .route("/payout-authority/pause", post(pause::<S>))
-        .route("/payout-authority/activation", post(activation::<S>))
-        .route("/payout-authority/hold", post(hold::<S>))
-        .route("/payout-authority/hold/release", post(release::<S>))
+        .route("/settlement/payout-authority", get(authority::<S>))
+        .route("/settlement/payout-authority/pause", post(pause::<S>))
         .route(
-            "/payout-authority/permits/{permitId}/retirement",
+            "/settlement/payout-authority/activation",
+            post(activation::<S>),
+        )
+        .route("/settlement/payout-authority/hold", post(hold::<S>))
+        .route(
+            "/settlement/payout-authority/hold/release",
+            post(release::<S>),
+        )
+        .route(
+            "/settlement/payout-authority/permits/{permitId}/retirement",
             post(retirement::<S>),
         )
+        .route_layer(middleware::from_fn(settlement_site::admit))
 }
 
 fn admin(headers: &HeaderMap) -> Result<(), Box<Response>> {
-    let named = roles_named(headers)
-        .iter()
-        .any(|role| role == ADMIN_OF_THE_SETTLEMENT);
+    let named = settlement_site::highest_role(headers) == Some(SettlementRole::Admin);
     if staff::requester(headers) == Requester::AdminConsole && named {
         Ok(())
     } else {

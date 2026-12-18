@@ -569,6 +569,23 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
     for (method, path) in payment_service::adapter::reports::routes_served() {
         served.insert((method.to_owned(), path.to_owned()));
     }
+    let handover = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/adapter/web/handover.rs"),
+    )
+    .unwrap();
+    let routed = &handover[handover.find("fn routes<").unwrap()..];
+    for routed in routed[..routed.find(".route_layer(").unwrap()]
+        .split(".route(")
+        .skip(1)
+    {
+        let path = routed.split('"').nth(1).unwrap();
+        let method = if routed.contains("get(") {
+            "GET"
+        } else {
+            "POST"
+        };
+        served.insert((method.to_owned(), path.to_owned()));
+    }
     let registered: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_owned(), route.path.to_owned()))

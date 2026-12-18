@@ -5,8 +5,9 @@ use super::{PgStore, failed, unreadable};
 use crate::{
     application::{Finalized, Pause, Paused, PayoutAuthority, PermitClosed, StoreFailed},
     domain::{
-        Activation, ControlReceipt, Cutover, FrozenStop, OpenPermit, PayoutAuthorityNow,
-        PayoutAuthorityState, PayoutEffect, Reason, StopCause, digest_of_the_stops,
+        Activation, ControlBlock, ControlReceipt, Cutover, FrozenStop, MoneyControl, OpenPermit,
+        PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason, StopCause,
+        digest_of_the_stops,
     },
 };
 
@@ -233,7 +234,9 @@ async fn stops_in_force(connection: &mut PgConnection) -> Result<Vec<FrozenStop>
 impl PayoutAuthority for PgStore {
     async fn authority(&self) -> Result<PayoutAuthorityNow, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        authority_now(&mut connection).await
+        let now = authority_now(&mut connection).await?;
+        self.unpaid.report_authority(now.state);
+        Ok(now)
     }
 
     async fn permit(
@@ -265,6 +268,69 @@ impl PayoutAuthority for PgStore {
 
     fn every_payout_stopped_by_money(&self, stopped: bool) {
         self.payouts_stopped.set(i64::from(stopped));
+    }
+
+    async fn blocks_read(&self, control: &MoneyControl) -> Result<(), StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let newer = sqlx::query(
+            "UPDATE payout_control_read SET incarnation = $1, revision = $2, read_at = now() \
+             WHERE incarnation IS DISTINCT FROM $1 OR revision <= $2",
+        )
+        .bind(&control.incarnation)
+        .bind(control.revision)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?
+        .rows_affected()
+            == 1;
+        if !newer {
+            return Ok(());
+        }
+        let of_merchants: Vec<(&ControlBlock, i64)> = control
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let number = block.merchant_id.as_deref()?.parse::<i64>().ok()?;
+                Some((block, number))
+            })
+            .collect();
+        let ids: Vec<i64> = of_merchants
+            .iter()
+            .map(|(block, _)| block.block_id)
+            .collect();
+        sqlx::query("DELETE FROM payout_block_read")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO payout_block_read (block_id, merchant_number, cause, opened_at) \
+             SELECT read.block_id, read.merchant_number, read.cause, read.opened_at::timestamptz \
+             FROM unnest($1::bigint[], $2::bigint[], $3::text[], $4::text[]) \
+                  AS read (block_id, merchant_number, cause, opened_at)",
+        )
+        .bind(&ids)
+        .bind(
+            of_merchants
+                .iter()
+                .map(|(_, number)| *number)
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            of_merchants
+                .iter()
+                .map(|(block, _)| block.cause.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            of_merchants
+                .iter()
+                .map(|(block, _)| block.opened_at.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)
     }
 
     async fn returned(&self, permit: i64) -> Result<(), StoreFailed> {

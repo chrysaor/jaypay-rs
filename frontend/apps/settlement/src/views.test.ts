@@ -8,6 +8,7 @@ import * as payout from './api/payout'
 import * as refund from './api/refund'
 import * as report from './api/report'
 import * as webhook from './api/webhook'
+import { atLeast } from './roles'
 import { groups, opens, settlementRoles, views, type Group, type SettlementRole } from './views'
 
 const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'CASE-1' }
@@ -41,8 +42,8 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findPayoutStop(),
     () => payout.findMerchantPayoutStops(null),
     () => exportCsv(exportPaths.merchantPayoutStops),
-    () => payout.stopPayouts({ ...evidence, merchantId: '1009001' }),
-    () => payout.liftPayoutStop({ ...evidence, merchantId: '1009001' }),
+    () => payout.stopPayouts({ ...evidence, commandKey: 'stop-1', merchantId: '1009001' }),
+    () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001' }),
   ],
   approvals: [
     () => approval.findApprovals(null),
@@ -95,7 +96,7 @@ function gatewayRoles() {
   )
 }
 
-function routes(): Route[] {
+function everyRoute(): Route[] {
   return [
     ...settlementSite().matchAll(
       /^ {4}- \{ view: ([a-z-]+), role: ([a-z-]+), service: ([a-z-]+), method: ([A-Z]+), path: "?([^",}]+)"? \}/gm,
@@ -107,6 +108,10 @@ function routes(): Route[] {
     read: method === 'GET',
     pattern: new RegExp(`^${method} /api/${service}${path}$`),
   }))
+}
+
+function routes() {
+  return everyRoute().filter((route) => route.role !== 'settlement-admin')
 }
 
 function admits(route: Route, role: SettlementRole, held: Group[]) {
@@ -150,14 +155,15 @@ describe('the registry of the views of the settlement site', () => {
 
   it('ranks the roles of the gateway the way the site does', () => {
     expect(gatewayRoles()).toEqual({
-      'settlement-viewer': ['settlement-viewer', 'settlement-operator', 'settlement-manager'],
-      'settlement-operator': ['settlement-operator', 'settlement-manager'],
-      'settlement-manager': ['settlement-manager'],
+      'settlement-viewer': ['settlement-viewer', 'settlement-operator', 'settlement-manager', 'settlement-admin'],
+      'settlement-operator': ['settlement-operator', 'settlement-manager', 'settlement-admin'],
+      'settlement-manager': ['settlement-manager', 'settlement-admin'],
+      'settlement-admin': ['settlement-admin'],
     })
     expect([...settlementRoles]).toEqual(Object.keys(gatewayRoles()))
   })
 
-  it('sends each call of a view to exactly one gateway route of that view, and the gateway has no other route', async () => {
+  it('sends each call of a view to exactly one gateway route of that view, and the gateway has no other route below a settlement admin', async () => {
     const table = routes()
     expect(Object.keys(screenCalls).sort()).toEqual(views.map((view) => view.name).sort())
     const used = new Set<string>()
@@ -182,7 +188,7 @@ describe('the registry of the views of the settlement site', () => {
           }
           for (const route of table.filter((each) => each.view === view.name && !each.read)) {
             expect(admits(route, role, held), `${role} ${held.join(',')} ${route.key}`).toBe(
-              role === 'settlement-manager' && opens(view, { role, groups: held }),
+              atLeast(role, 'settlement-manager') && opens(view, { role, groups: held }),
             )
           }
         }
@@ -190,8 +196,29 @@ describe('the registry of the views of the settlement site', () => {
     }
   })
 
+  it('keeps the handover of the payout authority for a settlement admin, and no screen calls it', async () => {
+    const handover = everyRoute().filter((route) => route.role === 'settlement-admin')
+    expect(handover.map((route) => route.key)).toEqual([
+      'GET /settlement/payout-authority',
+      'POST /settlement/payout-authority/pause',
+      'POST /settlement/payout-authority/activation',
+      'POST /settlement/payout-authority/hold',
+      'POST /settlement/payout-authority/hold/release',
+      'POST /settlement/payout-authority/permits/[0-9]+/retirement',
+    ])
+    expect(handover.map((route) => route.view)).toEqual(handover.map(() => 'payout-stop'))
+    for (const request of await requestsOf(Object.values(screenCalls).flat())) {
+      expect(handover.filter((route) => route.pattern.test(request)), request).toEqual([])
+    }
+    for (const role of settlementRoles) {
+      for (const route of handover) {
+        expect(admits(route, role, [...groups]), `${role} ${route.key}`).toBe(role === 'settlement-admin')
+      }
+    }
+  })
+
   it('opens no view to a role of the admin console', () => {
-    for (const route of routes()) {
+    for (const route of everyRoute()) {
       for (const role of ['admin', 'operator', 'viewer']) {
         expect(gatewayRoles()[route.role], route.key).not.toContain(role)
       }

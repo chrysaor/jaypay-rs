@@ -21,7 +21,7 @@ flowchart LR
 
 - **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다.
 - **알림**: 모든 규칙에 심각도가 있습니다. `critical`은 돈이 잘못 움직였거나 모두에게 멈췄다는 뜻이고 사람이 바로 움직입니다. `warning`은 사람의 처리를 기다리는 일이 있다는 뜻입니다. Alertmanager는 알림을 묶고, 다른 알림으로 설명되는 것은 누르고, Slack과 Discord로 보냅니다.
-- **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인을 다룹니다.
+- **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인, 지급 권한 이관, 복구 뒤의 지급 제어를 다룹니다.
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
 - **보호**: 서비스는 동시에 64개를 넘는 요청을 거절하고, 연결이나 잠금을 얻지 못한 요청에는 다시 오라고 답합니다.
 - **트래픽**: 운영을 뺀 모든 환경에서 생성기가 충전, 송금, 결제를 계속 만들어서 대시보드와 알림이 보여 줄 것이 있습니다.
@@ -34,6 +34,7 @@ flowchart LR
 | 모든 알림 규칙이 울려야 할 때 울린다 | Verified | `charts` 단계에서 `promtool`이 규칙마다 테스트를 실행합니다 |
 | 알림이 심각도에 따라 전달된다 | Verified | `scripts/verify/check-alert-delivery.sh`가 메시지를 기록하는 로컬 서버를 상대로 확인합니다. 실제 workspace로 보내 보는 검사는 없습니다 |
 | 흐름이 멈출 수 있는 모든 상태에 목록과 조치가 있다 | Partial | [흐름별 상태](../../flow-states.md#gaps)의 Gaps 표: 하나가 열려 있습니다. [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| money-service를 복구한 뒤 지급 제어를 되살린다 | Partial | 새 incarnation을 받아들이는 SQL은 payment-service의 `tests/payout_handover.rs`에서 실행합니다. 복구한 데이터베이스에서 예행한 적은 없습니다. [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | 스택이 초당 충전 300건을 따라간다 | Verified | [부하](../../load.md)의 2026-12-11 측정: 서비스마다 인스턴스 하나, Compose, 컴퓨터 한 대 |
 | 데이터베이스가 5초 멈춰도 실패하는 요청이 없다 | Verified | 같은 문서. 초당 충전 160건, 다시 시도하는 호출자 기준 |
 | 한 가맹점에 초당 500건 결제 | Partial | 따라가지 못합니다. [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
