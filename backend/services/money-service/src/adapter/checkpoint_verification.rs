@@ -9,7 +9,7 @@ use crate::{
     adapter::{
         checkpoint::{Failed, FoundBy, findings_kept},
         sum_verification::{
-            LEDGER_CLOSED_AT_A_CHECKPOINT, lock_of_the_comparison, waited_too_long,
+            Fence, LEDGER_CLOSED_AT_A_CHECKPOINT, lock_of_the_comparison, waited_too_long,
         },
     },
     domain::checkpoint::{Eligibility, LedgerVector, Lineage, Verdict},
@@ -308,12 +308,20 @@ pub(super) enum SumsVerified {
     NothingKept,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeadRun {
+    Recorded,
+    NothingToVerify,
+    NotRecorded,
+    Superseded,
+}
+
 pub(super) async fn verify_head(
     database: &Database,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
     sums_verified: SumsVerified,
-) -> Result<(), Failed> {
+) -> Result<HeadRun, Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -329,7 +337,7 @@ pub(super) async fn verify_head(
                 .await?)
     {
         transaction.rollback().await?;
-        return Ok(());
+        return Ok(HeadRun::NothingToVerify);
     }
     let head: Option<HeadRow> = sqlx::query_as(HEAD)
         .fetch_optional(&mut *transaction)
@@ -338,7 +346,7 @@ pub(super) async fn verify_head(
         head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
     else {
         transaction.rollback().await?;
-        return Ok(());
+        return Ok(HeadRun::NothingToVerify);
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
     let read = match read(&mut transaction, checkpoint_id).await {
@@ -359,22 +367,27 @@ pub(super) async fn verify_head(
             .await;
         }
     };
-    if let Err(not_locked) = lock_of_the_comparison(
+    match lock_of_the_comparison(
         &mut transaction,
         waits_for_a_comparison_for_at_most,
         at_most,
     )
     .await
     {
-        if !waited_too_long(&not_locked) {
-            return Err(not_locked.into());
+        Ok(Fence::Ours) => {}
+        Ok(Fence::Superseded) => {
+            transaction.rollback().await?;
+            return Ok(HeadRun::Superseded);
         }
-        warn!(
-            checkpoint_id,
-            "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
-        );
-        transaction.rollback().await?;
-        return Ok(());
+        Err(not_locked) if waited_too_long(&not_locked) => {
+            warn!(
+                checkpoint_id,
+                "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
+            );
+            transaction.rollback().await?;
+            return Ok(HeadRun::NotRecorded);
+        }
+        Err(not_locked) => return Err(not_locked.into()),
     }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
@@ -425,7 +438,7 @@ pub(super) async fn verify_head(
         found.unwrap_or_default(),
         &judged,
     );
-    Ok(())
+    Ok(HeadRun::Recorded)
 }
 
 fn report(
@@ -474,43 +487,49 @@ async fn not_verified(
     failure: &Failed,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
-) -> Result<(), Failed> {
+) -> Result<HeadRun, Failed> {
     error!(
         checkpoint_id,
         error = %failure.0,
         "The ledger closed at the checkpoint of the bank balance was not summed again, so the checkpoint is not verified"
     );
     let reason = failure.reason();
-    savepoint(&mut transaction, "SAVEPOINT the_lock").await?;
-    let judged = match lock_of_the_comparison(
+    match lock_of_the_comparison(
         &mut transaction,
         waits_for_a_comparison_for_at_most,
         at_most,
     )
     .await
     {
-        Ok(()) => Some(
-            judged(
-                &mut transaction,
-                checkpoint_id,
-                Verdict::Failed,
-                None,
-                Some(0),
-            )
-            .await?,
-        ),
+        Ok(Fence::Ours) => {}
+        Ok(Fence::Superseded) => {
+            transaction.rollback().await?;
+            return Ok(HeadRun::Superseded);
+        }
         Err(not_locked) if waited_too_long(&not_locked) => {
-            savepoint(&mut transaction, "ROLLBACK TO SAVEPOINT the_lock").await?;
-            None
+            warn!(
+                checkpoint_id,
+                "The failure of the verification of the checkpoint of the bank balance was not written because a comparison held its lock for too long; it is verified again at the next look"
+            );
+            transaction.rollback().await?;
+            return Ok(HeadRun::NotRecorded);
         }
         Err(not_locked) => return Err(not_locked.into()),
-    };
+    }
+    let judged = judged(
+        &mut transaction,
+        checkpoint_id,
+        Verdict::Failed,
+        None,
+        Some(0),
+    )
+    .await?;
     recorded(
         &mut *transaction,
         checkpoint_id,
         Outcome {
             verdict: Verdict::Failed,
-            judged: judged.as_ref(),
+            judged: Some(&judged),
             counted: None,
             lines_not_of_their_entry: None,
             scan_failure: None,
@@ -520,5 +539,5 @@ async fn not_verified(
     )
     .await?;
     transaction.commit().await?;
-    Ok(())
+    Ok(HeadRun::Recorded)
 }

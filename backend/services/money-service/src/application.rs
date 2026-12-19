@@ -15,12 +15,12 @@ use uuid::Uuid;
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
-    ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DeadlineRunAgain, DebitMismatch,
-    Entry, Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead, LegacyNotice,
-    LegacyNotices, LiftOf, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
-    MessageSentAgain, MessageSetAside, NotPosted, NotRefundable, ObligationProvenance,
-    ObligationUnproven, OldTopUp, OpenedTopUp, PaidTwice, PayableCover, Payee, PaymentRefund,
-    PayoutFact, PayoutGate, PayoutObligation, PayoutRecordedWhen, Posting,
+    ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DayCompared, DeadlineRunAgain,
+    DebitMismatch, Entry, Finding, KeptRun, LateDeadline, LateMessage, LateWork, LedgerRead,
+    LegacyNotice, LegacyNotices, LiftOf, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
+    MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable,
+    ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp, PaidTwice, PayableCover,
+    Payee, PaymentRefund, PayoutFact, PayoutGate, PayoutObligation, PayoutRecordedWhen, Posting,
     RETIREMENT_OF_THE_TOP_UPS, Reason, RechargeFailure, Reconciliation, RefundAsked,
     RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKept,
     ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, Scoped, SetAsideMessage, SumsRun,
@@ -3956,7 +3956,7 @@ pub trait BalanceBooks: Send + Sync {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> impl Future<Output = Result<Option<BalanceComparison>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<DayCompared, StoreFailed>> + Send;
 
     fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
@@ -4025,9 +4025,13 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
                     break;
                 }
                 Ok(BankDay::Reconciled { day, cut_off, bank }) => {
-                    if let Some(comparison) = self.store.compare(day, cut_off, bank).await? {
-                        info!(%day, outcome = comparison.outcome.name(), unexplained = comparison.unexplained, "Compared the balance of the bank with the ledger");
-                        compared.push(comparison);
+                    match self.store.compare(day, cut_off, bank).await? {
+                        DayCompared::Compared(comparison) => {
+                            info!(%day, outcome = comparison.outcome.name(), unexplained = comparison.unexplained, "Compared the balance of the bank with the ledger");
+                            compared.push(comparison);
+                        }
+                        DayCompared::AlreadyCompared => {}
+                        DayCompared::Superseded => break,
                     }
                 }
             }

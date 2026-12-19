@@ -6,13 +6,14 @@ use sqlx::{Connection, FromRow, Postgres, Transaction};
 use time::{Date, Month, OffsetDateTime};
 use tracing::{error, info, warn};
 
+use crate::domain::checkpoint as rules;
 use crate::{
     NAME,
     adapter::{
         banking::BankingService,
         checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
-        sum_verification,
+        sum_verification::{self, Fence},
     },
     application::{
         BalanceActFailed, BalanceBooks, BankBalanceSource, BankingNotAnswered, StoreFailed,
@@ -20,12 +21,13 @@ use crate::{
     domain::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
-        ComparisonOutcome, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming, VerifyWhen,
-        checkpoint::LedgerVector, compare_balances,
+        ComparisonOutcome, DayCompared, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming,
+        VerifyWhen, checkpoint::LedgerVector, compare_balances,
     },
 };
 
 pub const IN_FLIGHT_WINDOW: time::Duration = time::Duration::days(2);
+const A_PENDING_DAY_IS_WRITTEN_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BalanceTiming {
@@ -37,7 +39,10 @@ pub struct BalanceTiming {
 
 pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
-    error!(error = %failure, "The store of the bank balance comparison failed");
+    let constraint = failure
+        .as_database_error()
+        .and_then(|database| database.constraint());
+    error!(error = %failure, constraint, "The store of the bank balance comparison failed");
     StoreFailed
 }
 
@@ -163,6 +168,9 @@ impl PgBalances {
         day: Date,
         built_on: Option<BuiltOn>,
     ) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("LEDGER_NOT_READ").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, built_on_comparison_id, \
                built_on_sums_state, built_on_verification_id) \
@@ -184,10 +192,23 @@ impl PgBalances {
         .bind(built_on.map(|on| on.comparison_id))
         .bind(built_on.map(|on| on.sums.name()))
         .bind(built_on.and_then(|on| on.verification_id))
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
+    }
+
+    async fn fenced(
+        &self,
+        what: &str,
+    ) -> Result<Option<Transaction<'static, Postgres>>, StoreFailed> {
+        sum_verification::fenced(
+            &self.database,
+            A_PENDING_DAY_IS_WRITTEN_WITHIN,
+            A_PENDING_DAY_IS_WRITTEN_WITHIN,
+            what,
+        )
+        .await
     }
 
     async fn compared(
@@ -195,15 +216,19 @@ impl PgBalances {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> Result<Option<BalanceComparison>, NotRead> {
+    ) -> Result<DayCompared, NotRead> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        sum_verification::lock_of_the_comparison(
+        let fence = sum_verification::lock_of_the_comparison(
             &mut transaction,
             self.timing.reads_the_ledger_for_at_most,
             self.timing.reads_the_ledger_for_at_most,
         )
         .await
         .map_err(failed)?;
+        if fence == Fence::Superseded {
+            transaction.rollback().await.map_err(failed)?;
+            return Ok(DayCompared::Superseded);
+        }
         let compared: Option<bool> = sqlx::query_scalar(
             "SELECT compared_at IS NOT NULL FROM bank_balance_comparison WHERE day = $1",
         )
@@ -212,7 +237,7 @@ impl PgBalances {
         .await
         .map_err(failed)?;
         if compared == Some(true) {
-            return Ok(None);
+            return Ok(DayCompared::AlreadyCompared);
         }
         let before: Option<Summed> = sqlx::query_as(LAST_SUM)
             .bind(day)
@@ -254,24 +279,32 @@ impl PgBalances {
             .await
             .map_err(|StoreFailed| NotRead(built_on))?,
         };
-        let (comparison, ledger) = Self::compared_on(
+        let figures = Figures::of(day, cut_off, &bank, before, built_on, read);
+        let observation_id = Self::observed(
             &mut transaction,
-            Day { day, cut_off, bank },
-            before,
-            built_on,
-            read,
+            day,
+            cut_off,
+            &figures.ledger,
+            shadow,
+            quarantined,
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
-        Self::observed(&mut transaction, day, cut_off, &ledger, shadow)
-            .await
-            .map_err(|StoreFailed| NotRead(built_on))?;
+        let comparison = Self::compared_on(
+            &mut transaction,
+            Day { day, cut_off, bank },
+            built_on,
+            figures,
+            observation_id,
+        )
+        .await
+        .map_err(|StoreFailed| NotRead(built_on))?;
         transaction
             .commit()
             .await
             .map_err(failed)
             .map_err(|StoreFailed| NotRead(built_on))?;
-        Ok(Some(comparison))
+        Ok(DayCompared::Compared(comparison))
     }
 
     async fn shadow_read(
@@ -335,16 +368,26 @@ impl PgBalances {
         cut_off: OffsetDateTime,
         ledger: &LedgerSide,
         shadow: Result<checkpoint::Shadow, checkpoint::Failed>,
-    ) -> Result<(), StoreFailed> {
+        quarantined: bool,
+    ) -> Result<i64, StoreFailed> {
         let failure = match shadow {
             Ok(shadow) => {
                 let mut savepoint = Connection::begin(&mut **transaction)
                     .await
                     .map_err(failed)?;
-                match checkpoint::recorded(&mut savepoint, day, cut_off, ledger, &shadow).await {
-                    Ok(_) => {
+                match checkpoint::recorded(
+                    &mut savepoint,
+                    day,
+                    cut_off,
+                    ledger,
+                    &shadow,
+                    quarantined,
+                )
+                .await
+                {
+                    Ok(observation_id) => {
                         savepoint.commit().await.map_err(failed)?;
-                        return Ok(());
+                        return Ok(observation_id);
                     }
                     Err(failure) => {
                         savepoint.rollback().await.map_err(failed)?;
@@ -357,15 +400,20 @@ impl PgBalances {
         let mut savepoint = Connection::begin(&mut **transaction)
             .await
             .map_err(failed)?;
-        match checkpoint::not_observed(&mut savepoint, day, cut_off, ledger, &failure).await {
-            Ok(()) => savepoint.commit().await.map_err(failed),
+        match checkpoint::not_observed(&mut savepoint, day, cut_off, ledger, &failure, quarantined)
+            .await
+        {
+            Ok(observation_id) => {
+                savepoint.commit().await.map_err(failed)?;
+                Ok(observation_id)
+            }
             Err(not_written) => {
                 error!(
                     %day,
                     error = %not_written.0,
-                    "The comparison of the bank balance kept no observation of its day"
+                    "The comparison of the bank balance kept no observation of its day, so the day is not completed and is tried again"
                 );
-                savepoint.rollback().await.map_err(failed)
+                Err(StoreFailed)
             }
         }
     }
@@ -373,41 +421,22 @@ impl PgBalances {
     async fn compared_on(
         transaction: &mut Transaction<'_, Postgres>,
         Day { day, cut_off, bank }: Day,
-        before: Summed,
         built_on: Option<BuiltOn>,
-        read: Read,
-    ) -> Result<(BalanceComparison, LedgerSide), StoreFailed> {
-        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        Figures {
+            comparison, summed, ..
+        }: Figures,
+        observation_id: i64,
+    ) -> Result<BalanceComparison, StoreFailed> {
         let sums = built_on.map(|on| on.sums);
-        let (ledger, summed) = match read {
-            Read::Again(summed_again) => {
-                warn!(
-                    %day,
-                    built_on = ?built_on,
-                    "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
-                );
-                (summed_again.ledger(), None)
-            }
-            Read::Since(since) => {
-                let summed = before.with_the_settled_of(
-                    &since,
-                    before
-                        .summed_until
-                        .map_or(in_flight_since, |until| until.max(in_flight_since)),
-                );
-                (before.ledger_with(&since), Some(summed))
-            }
-        };
-        let comparison = compare_balances(&bank, &ledger);
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, ledger_balance, \
                bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
                payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at, \
                statement_revision, summed_until, openings_summed, remittances_summed, payouts_summed, \
                other_summed, recharges_held_summed, held_summed_by_suspense, built_on_comparison_id, \
-               built_on_sums_state, built_on_verification_id) \
+               built_on_sums_state, built_on_verification_id, completion_mode, observation_id) \
              VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $14, $15, $16, \
-               $17, $18, $19, true, $20, $21, $22) \
+               $17, $18, $19, true, $20, $21, $22, $23, $24) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
                ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
@@ -426,7 +455,8 @@ impl PgBalances {
                held_summed_by_suspense = EXCLUDED.held_summed_by_suspense, \
                built_on_comparison_id = EXCLUDED.built_on_comparison_id, \
                built_on_sums_state = EXCLUDED.built_on_sums_state, \
-               built_on_verification_id = EXCLUDED.built_on_verification_id",
+               built_on_verification_id = EXCLUDED.built_on_verification_id, \
+               completion_mode = EXCLUDED.completion_mode, observation_id = EXCLUDED.observation_id",
         )
         .bind(day)
         .bind(comparison.outcome.name())
@@ -450,6 +480,8 @@ impl PgBalances {
         .bind(built_on.map(|on| on.comparison_id))
         .bind(built_on.map(|on| on.sums.name()))
         .bind(built_on.and_then(|on| on.verification_id))
+        .bind(checkpoint::LEGACY_WITH_SHADOW)
+        .bind(observation_id)
         .execute(&mut **transaction)
         .await
         .map_err(failed)?;
@@ -504,7 +536,51 @@ impl PgBalances {
                 "The day agrees on sums that are not verified, so it closes no difference of an earlier day"
             );
         }
-        Ok((comparison, ledger))
+        Ok(comparison)
+    }
+}
+
+struct Figures {
+    ledger: LedgerSide,
+    summed: Option<Summed>,
+    comparison: BalanceComparison,
+}
+
+impl Figures {
+    fn of(
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: &BankSide,
+        before: Summed,
+        built_on: Option<BuiltOn>,
+        read: Read,
+    ) -> Self {
+        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        let (ledger, summed) = match read {
+            Read::Again(summed_again) => {
+                warn!(
+                    %day,
+                    built_on = ?built_on,
+                    "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
+                );
+                (summed_again.ledger(), None)
+            }
+            Read::Since(since) => {
+                let summed = before.with_the_settled_of(
+                    &since,
+                    before
+                        .summed_until
+                        .map_or(in_flight_since, |until| until.max(in_flight_since)),
+                );
+                (before.ledger_with(&since), Some(summed))
+            }
+        };
+        let comparison = compare_balances(bank, &ledger);
+        Self {
+            ledger,
+            summed,
+            comparison,
+        }
     }
 }
 
@@ -695,6 +771,19 @@ macro_rules! comparison_columns {
     };
 }
 
+macro_rules! bound_original_columns {
+    () => {
+        "completion_mode, \
+         (SELECT evidence FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) AS original_evidence, \
+         (SELECT baseline_generation_id FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) \
+           AS original_baseline_generation_id, \
+         (SELECT observed_watermark::text FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) AS original_watermark"
+    };
+}
+
 macro_rules! difference_columns {
     () => {
         "difference_id, day, amount, state, resolution, closed_by_day, found_at, resolved_at"
@@ -724,6 +813,10 @@ struct ComparisonRow {
     built_on_comparison_id: Option<i64>,
     built_on_sums_state: Option<String>,
     built_on_verification_id: Option<i64>,
+    completion_mode: Option<String>,
+    original_evidence: Option<String>,
+    original_baseline_generation_id: Option<i64>,
+    original_watermark: Option<String>,
 }
 
 impl TryFrom<ComparisonRow> for ComparedDay {
@@ -755,6 +848,25 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             }),
             _ => None,
         };
+        let completion_mode = row
+            .completion_mode
+            .map(|mode| {
+                rules::CompletionMode::named(&mode).ok_or_else(|| unknown("completion mode", &mode))
+            })
+            .transpose()?;
+        let original = match row.original_evidence {
+            Some(evidence) => Some(rules::BoundOriginal {
+                evidence: rules::ShadowEvidence::named(&evidence)
+                    .ok_or_else(|| unknown("evidence", &evidence))?,
+                revisable: rules::revisable(
+                    row.original_baseline_generation_id,
+                    row.original_watermark
+                        .as_deref()
+                        .and_then(rules::PostingXid::named),
+                ),
+            }),
+            None => None,
+        };
         Ok(Self {
             comparison_id: row.comparison_id,
             day: row.day,
@@ -764,6 +876,8 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             statement_revision: row.statement_revision,
             figures,
             built_on,
+            completion_mode,
+            original,
             first_tried_at: row.first_tried_at,
             last_tried_at: row.last_tried_at,
             compared_at: row.compared_at,
@@ -871,6 +985,9 @@ impl BalanceBooks for PgBalances {
     }
 
     async fn not_reconciled(&self, day: Date) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("STATEMENT_NOT_RECONCILED").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts) \
              VALUES ($1, 'STATEMENT_NOT_RECONCILED', 1) \
@@ -879,22 +996,25 @@ impl BalanceBooks for PgBalances {
              WHERE bank_balance_comparison.compared_at IS NULL",
         )
         .bind(day)
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
     }
 
     async fn banking_did_not_answer(&self) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("BANKING_DID_NOT_ANSWER").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "UPDATE bank_balance_comparison SET outcome = 'BANKING_DID_NOT_ANSWER', \
                attempts = attempts + 1, last_tried_at = now() \
              WHERE compared_at IS NULL",
         )
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
     }
 
     async fn compare(
@@ -902,7 +1022,7 @@ impl BalanceBooks for PgBalances {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> Result<Option<BalanceComparison>, StoreFailed> {
+    ) -> Result<DayCompared, StoreFailed> {
         match self.compared(day, cut_off, bank).await {
             Err(NotRead(built_on)) => {
                 self.ledger_not_read(day, built_on).await?;
@@ -912,9 +1032,17 @@ impl BalanceBooks for PgBalances {
         }
     }
     async fn recount(&self) -> Result<(), StoreFailed> {
-        let (unresolved, not_compared): (i64, i64) = sqlx::query_as(
+        let (unresolved, not_compared, last_compared_seconds, superseded): (i64, i64, f64, bool) =
+            sqlx::query_as(
             "SELECT (SELECT count(*) FROM bank_balance_difference WHERE state <> 'RESOLVED'), \
-               (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL)",
+               (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL), \
+               greatest(coalesce( \
+                 (SELECT extract(epoch FROM now() - max(cut_off)) FROM bank_balance_comparison \
+                   WHERE compared_at IS NOT NULL), \
+                 (SELECT extract(epoch FROM now() - min(first_tried_at)) FROM bank_balance_comparison \
+                   WHERE compared_at IS NULL), \
+                 0), 0)::float8, \
+               EXISTS (SELECT 1 FROM bank_balance_checkpoint_activation)",
         )
         .fetch_one(self.database.pool())
         .await
@@ -932,6 +1060,8 @@ impl BalanceBooks for PgBalances {
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
+            last_compared_seconds,
+            superseded,
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
             checkpoint,
@@ -949,6 +1079,9 @@ impl BalanceBooks for PgBalances {
             when,
         )
         .await?;
+        if run == SumsRun::Superseded {
+            return Ok(run);
+        }
         let due = matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
             || checkpoint_verification::due(&self.database)
                 .await
@@ -959,24 +1092,30 @@ impl BalanceBooks for PgBalances {
                     );
                     false
                 });
-        if due
-            && let Err(failure) = checkpoint_verification::verify_head(
-                &self.database,
-                self.timing.verifies_the_sums_for_at_most,
-                self.timing
-                    .a_verification_waits_for_a_comparison_for_at_most,
-                if run == SumsRun::NothingKept {
-                    checkpoint_verification::SumsVerified::NothingKept
-                } else {
-                    checkpoint_verification::SumsVerified::Yes
-                },
-            )
-            .await
+        if !due {
+            return Ok(run);
+        }
+        match checkpoint_verification::verify_head(
+            &self.database,
+            self.timing.verifies_the_sums_for_at_most,
+            self.timing
+                .a_verification_waits_for_a_comparison_for_at_most,
+            if run == SumsRun::NothingKept {
+                checkpoint_verification::SumsVerified::NothingKept
+            } else {
+                checkpoint_verification::SumsVerified::Yes
+            },
+        )
+        .await
         {
-            warn!(
+            Ok(checkpoint_verification::HeadRun::NotRecorded) => {
+                self.gauges.a_checkpoint_verification_not_recorded();
+            }
+            Ok(_) => {}
+            Err(failure) => warn!(
                 error = %failure.0,
                 "The checkpoint of the bank balance was not verified, and it is verified again at the next look"
-            );
+            ),
         }
         Ok(run)
     }
@@ -989,6 +1128,8 @@ impl BalanceBooks for PgBalances {
         sqlx::query_as::<_, ComparisonRow>(concat!(
             "SELECT ",
             comparison_columns!(),
+            ", ",
+            bound_original_columns!(),
             " FROM bank_balance_comparison WHERE $1::bigint IS NULL OR comparison_id < $1 \
              ORDER BY comparison_id DESC LIMIT $2"
         ))

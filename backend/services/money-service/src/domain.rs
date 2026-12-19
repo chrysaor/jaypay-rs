@@ -2185,6 +2185,8 @@ pub struct ComparedDay {
     pub statement_revision: Option<i32>,
     pub figures: Option<BalanceComparison>,
     pub built_on: Option<BuiltOn>,
+    pub completion_mode: Option<checkpoint::CompletionMode>,
+    pub original: Option<checkpoint::BoundOriginal>,
     pub first_tried_at: OffsetDateTime,
     pub last_tried_at: OffsetDateTime,
     pub compared_at: Option<OffsetDateTime>,
@@ -2337,7 +2339,15 @@ pub enum SumsRun {
     NotDue,
     AnotherRuns,
     ComparisonRuns,
+    Superseded,
     Ended(SumsState),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DayCompared {
+    Compared(BalanceComparison),
+    AlreadyCompared,
+    Superseded,
 }
 
 pub const RECONCILIATION_ALGORITHM: i32 = 3;
