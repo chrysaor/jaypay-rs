@@ -99,6 +99,7 @@ impl CountedRow {
 }
 
 const REVISION_NOW: &str = "SELECT revision FROM bank_balance_checkpoint_state";
+const UNSEEN_NOW: &str = "SELECT lines_unseen FROM bank_balance_checkpoint_state";
 
 #[derive(FromRow)]
 struct NotOfTheirEntry {
@@ -396,6 +397,10 @@ pub(super) async fn verify_head(
                         error = %failure.0,
                         "The ledger was not scanned again in time under the lock of the comparison, so the lines the first scan found are written as they were seen"
                     );
+                    let unseen_now: i64 = sqlx::query_scalar(UNSEEN_NOW)
+                        .fetch_one(&mut *transaction)
+                        .await?;
+                    scan.unseen = scan.unseen.max(unseen_now);
                     scan.revision = revision_now;
                 }
             }
