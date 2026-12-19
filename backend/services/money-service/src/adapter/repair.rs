@@ -503,12 +503,11 @@ async fn walked(
     timing: RepairTiming,
     run: Run,
 ) -> Result<Result<Run, RepairRun>, Failed> {
-    let mut connection = database.pool().acquire().await?;
     let rows: Vec<LinkRow> = sqlx::query_as(LINKS)
         .bind(run.head_checkpoint_id)
         .bind(run.cursor_checkpoint_id)
         .bind(LINKS_A_RUN + 1)
-        .fetch_all(&mut *connection)
+        .fetch_all(database.pool())
         .await?;
     let mut links = rows.iter().map(LinkRow::link);
     let mut parent: Option<(Link, LedgerVector)> = match (run.cursor_checkpoint_id, &run.validated)
@@ -539,19 +538,13 @@ async fn walked(
             )
             .await?));
         };
-        sqlx::query("SELECT set_config('statement_timeout', $1, false)")
+        let mut reading = database.begin().await?;
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
             .bind(timing.statements_take_at_most.as_millis().to_string())
-            .execute(&mut *connection)
+            .execute(&mut *reading)
             .await?;
-        let counted = recounted(
-            &mut connection,
-            &link,
-            parent.as_ref().map(|(link, _)| link),
-        )
-        .await;
-        sqlx::query("SELECT set_config('statement_timeout', '0', false)")
-            .execute(&mut *connection)
-            .await?;
+        let counted = recounted(&mut reading, &link, parent.as_ref().map(|(link, _)| link)).await;
+        reading.rollback().await?;
         let counted = match counted {
             Ok(counted) => counted,
             Err(failure) if waited_too_long(&failure) => {

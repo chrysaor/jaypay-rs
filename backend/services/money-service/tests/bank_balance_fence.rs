@@ -889,6 +889,34 @@ struct Basis {
 }
 
 #[tokio::test]
+async fn the_repair_counts_the_lines_no_finding_holds_before_it_locks_and_derives_the_eligibility()
+{
+    let schema = Schema::before(REPAIR).await;
+    for sql in [
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('top-up-1', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 10), ('top-up-1', 'WALLET', '7', -10)",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 1), ('top-up-1', 'WALLET', '7', -1)",
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'VERIFIED'",
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(schema.pool())
+            .await
+            .unwrap();
+    }
+
+    schema.fenced().await;
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(schema.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 2));
+}
+
+#[tokio::test]
 async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revision_the_next_and_keeps_the_stopped_history()
  {
     let schema = Schema::before(REPAIR).await;

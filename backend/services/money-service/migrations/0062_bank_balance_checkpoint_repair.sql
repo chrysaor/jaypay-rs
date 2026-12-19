@@ -1,3 +1,10 @@
+CREATE TEMPORARY TABLE bank_balance_lines_unseen_before_0062 ON COMMIT DROP AS
+SELECT count(*) AS lines FROM ledger_line line
+JOIN ledger_entry entry ON entry.entry_key = line.entry_key
+WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid
+  AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found
+    WHERE found.line_id = line.line_id);
+
 SET LOCAL lock_timeout = '5s';
 SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'));
 LOCK TABLE bank_balance_checkpoint_state IN ACCESS EXCLUSIVE MODE;
@@ -50,11 +57,7 @@ UPDATE bank_balance_checkpoint_state state SET
               AND verified.eligibility_after IS NOT NULL
               AND verified.state IN ('VERIFIED', 'VERIFICATION_FAILED')
             ORDER BY verified.verification_id DESC LIMIT 1), 'UNVERIFIED') END,
-    lines_unseen = (SELECT count(*) FROM ledger_line line
-        JOIN ledger_entry entry ON entry.entry_key = line.entry_key
-        WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid
-          AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found
-            WHERE found.line_id = line.line_id));
+    lines_unseen = (SELECT lines FROM bank_balance_lines_unseen_before_0062);
 
 UPDATE bank_balance_checkpoint_state state SET
     eligibility = derived.eligibility,

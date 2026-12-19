@@ -3,7 +3,12 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, workers::Workers};
+use jaypay_common::{
+    database::{Database, Pool},
+    http_client::Url,
+    metrics::Metrics,
+    workers::Workers,
+};
 use money_service::{
     BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, web},
@@ -5168,6 +5173,48 @@ async fn the_checkpoint_answers_the_latest_reads_of_a_repair_and_its_complete_on
     assert_eq!(reads.len(), 20);
     assert_eq!(reads[0]["ordinal"], 41);
     assert_eq!(reads[19]["ordinal"], 60);
+}
+
+#[tokio::test]
+async fn a_repair_walks_on_a_pool_of_two_and_leaves_each_connection_its_statement_timeout() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let pool = Pool {
+        size: 2,
+        wait: Duration::from_secs(2),
+        ..Pool::default()
+    };
+    let configured = format!("{}ms", pool.statement.as_millis());
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        pool,
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+
+    assert_eq!(
+        balances.repair().await.unwrap(),
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+
+    let mut first = small.pool().acquire().await.unwrap();
+    let mut second = small.pool().acquire().await.unwrap();
+    for connection in [&mut first, &mut second] {
+        let timeout: String = sqlx::query_scalar(
+            "SELECT setting || unit FROM pg_settings WHERE name = 'statement_timeout'",
+        )
+        .fetch_one(&mut **connection)
+        .await
+        .unwrap();
+        assert_eq!(timeout, configured);
+    }
 }
 
 #[tokio::test]
