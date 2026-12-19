@@ -359,14 +359,12 @@ ALTER TABLE bank_balance_comparison_revision
     RENAME COLUMN changed_from_the_original_reference TO changed_from_the_original;
 
 ALTER TABLE bank_balance_comparison_revision
-    ADD COLUMN original_basis text,
+    ADD COLUMN original_basis text NOT NULL DEFAULT 'REFERENCE',
     ADD COLUMN recount_work_id bigint REFERENCES bank_balance_recount_work,
     ALTER COLUMN work_id DROP NOT NULL;
 
-UPDATE bank_balance_comparison_revision SET original_basis = 'REFERENCE';
-
 ALTER TABLE bank_balance_comparison_revision
-    ALTER COLUMN original_basis SET NOT NULL,
+    ALTER COLUMN original_basis DROP DEFAULT,
     ADD CONSTRAINT bank_balance_comparison_revision_original_basis_is_named
         CHECK (original_basis IN ('REFERENCE', 'PUBLISHED')),
     ADD CONSTRAINT bank_balance_comparison_revision_has_one_work CHECK (

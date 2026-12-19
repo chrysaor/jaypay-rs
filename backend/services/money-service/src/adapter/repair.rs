@@ -287,7 +287,7 @@ pub(super) async fn repair(database: &Database, timing: RepairTiming) -> Result<
     {
         return Ok(RepairRun::AnotherInstance);
     }
-    let run = repaired(database, timing).await;
+    let run = repaired(database, &mut alone, timing).await;
     if let Err(failure) = sqlx::query(LET_GO).execute(&mut alone).await {
         warn!(
             error = %failure,
@@ -459,7 +459,11 @@ async fn writer_stopped(
     Ok(Some(stopped_by(transaction, &stored, held).await?))
 }
 
-async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun, Failed> {
+async fn repaired(
+    database: &Database,
+    alone: &mut PgConnection,
+    timing: RepairTiming,
+) -> Result<RepairRun, Failed> {
     let run = match started(database, timing).await? {
         Ok(run) => run,
         Err(nothing) => return Ok(nothing),
@@ -471,7 +475,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
         return Ok(RepairRun::Confirmed);
     }
     let mut run = if run.scope.is_none() {
-        match walked(database, timing, run).await? {
+        match walked(database, alone, timing, run).await? {
             Ok(run) => run,
             Err(reached) => return Ok(reached),
         }
@@ -482,7 +486,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
         if let Some(stopped) = writer_stopped(database, timing, &run).await? {
             return Ok(stopped);
         }
-        match read_once(database, timing, &run).await? {
+        match read_once(database, alone, timing, &run).await? {
             RepairRun::Reading => "READING".clone_into(&mut run.state),
             reached => return Ok(reached),
         }
@@ -576,6 +580,7 @@ fn scope_located(run: &Run, scope: Scope) -> RepairRun {
 
 async fn walked(
     database: &Database,
+    alone: &mut PgConnection,
     timing: RepairTiming,
     mut run: Run,
 ) -> Result<Result<Run, RepairRun>, Failed> {
@@ -633,7 +638,7 @@ async fn walked(
             )
             .await?));
         };
-        let mut reading = database.begin().await?;
+        let mut reading = alone.begin().await?;
         sqlx::query("SELECT set_config('statement_timeout', $1, true)")
             .bind(timing.statements_take_at_most.as_millis().to_string())
             .execute(&mut *reading)
@@ -742,11 +747,11 @@ async fn note_failure(
 }
 
 async fn candidate_read(
-    database: &Database,
+    alone: &mut PgConnection,
     timing: RepairTiming,
     run: &Run,
 ) -> Result<CandidateRead, Failed> {
-    let mut transaction = database.begin().await?;
+    let mut transaction = alone.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *transaction)
         .await?;
@@ -803,12 +808,13 @@ async fn candidate_read(
 
 async fn read_once(
     database: &Database,
+    alone: &mut PgConnection,
     timing: RepairTiming,
     run: &Run,
 ) -> Result<RepairRun, Failed> {
     let watermark = PostingXid::named(&run.watermark)
         .ok_or_else(|| Failed(format!("watermark of repair {}", run.repair_id)))?;
-    let read = candidate_read(database, timing, run).await?;
+    let read = candidate_read(alone, timing, run).await?;
     let complete = read.complete(watermark);
     let (bound, transaction) = bound(database, timing, run).await?;
     let (stored, mut transaction) = match (bound, transaction) {

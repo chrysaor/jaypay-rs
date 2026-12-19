@@ -5853,6 +5853,43 @@ async fn a_repair_waiting_on_a_pool_of_two_leaves_a_connection_to_the_postings()
 }
 
 #[tokio::test]
+async fn a_repair_reading_beside_a_verification_on_a_pool_of_two_leaves_a_connection_to_the_postings()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        Pool {
+            size: 2,
+            wait: Duration::from_secs(2),
+            ..Pool::default()
+        },
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+    let verifying = small.pool().acquire().await.unwrap();
+    let holder = books.locked("ledger_line").await;
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+
+    let posting = tokio::time::timeout(Duration::from_millis(300), small.pool().acquire()).await;
+    let posted = matches!(posting, Ok(Ok(_)));
+    drop(posting);
+    holder.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+    drop(verifying);
+
+    assert!(posted);
+}
+
+#[tokio::test]
 async fn a_repair_cancelled_while_it_waits_gives_its_lock_back() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
