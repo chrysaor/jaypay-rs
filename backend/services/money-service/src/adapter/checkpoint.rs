@@ -13,7 +13,7 @@ use crate::{
         BankSums, LedgerSide,
         checkpoint::{
             ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, Head, LedgerVector,
-            Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
+            Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
         },
     },
 };
@@ -328,7 +328,12 @@ pub(super) async fn recorded(
     shadow: &Shadow,
 ) -> Result<ShadowEvidence, Failed> {
     let chain = &shadow.chain;
-    let step = Step::settled(chain.plan, shadow.watermark, &shadow.parts);
+    let step = Step::settled(chain.plan, shadow.watermark, &shadow.parts).map_err(|Overflow| {
+        Failed("the sums of the checkpoint do not fit in a bigint".to_owned())
+    })?;
+    let new_total = step.total_with(shadow.parts.tail).map_err(|Overflow| {
+        Failed("the checkpoint and its tail do not fit in a bigint".to_owned())
+    })?;
     let boundary = Boundary {
         watermark: shadow.watermark,
         cut_off,
@@ -453,7 +458,6 @@ pub(super) async fn recorded(
         }
     };
     let compared = sums_of(ledger);
-    let new_total = step.total_with(shadow.parts.tail);
     let evidence = ShadowEvidence::of(&compared, new_total, Some(shadow.reference));
     match evidence {
         ShadowEvidence::NewDiffers => error!(

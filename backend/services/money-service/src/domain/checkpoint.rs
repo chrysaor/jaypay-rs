@@ -1,5 +1,3 @@
-use std::ops::{Add, Sub};
-
 use time::OffsetDateTime;
 
 use super::BankSums;
@@ -92,34 +90,21 @@ impl LedgerVector {
         ]
     }
 
-    fn combined(self, other: Self, sign: i64) -> Self {
-        Self {
+    pub fn plus(self, other: Self) -> Option<Self> {
+        Some(Self {
             sums: BankSums {
-                openings: self.sums.openings + sign * other.sums.openings,
-                remittances: self.sums.remittances + sign * other.sums.remittances,
-                payouts: self.sums.payouts + sign * other.sums.payouts,
-                other: self.sums.other + sign * other.sums.other,
-                recharges_held: self.sums.recharges_held + sign * other.sums.recharges_held,
+                openings: self.sums.openings.checked_add(other.sums.openings)?,
+                remittances: self.sums.remittances.checked_add(other.sums.remittances)?,
+                payouts: self.sums.payouts.checked_add(other.sums.payouts)?,
+                other: self.sums.other.checked_add(other.sums.other)?,
+                recharges_held: self
+                    .sums
+                    .recharges_held
+                    .checked_add(other.sums.recharges_held)?,
             },
-            entries: self.entries + sign * other.entries,
-            lines: self.lines + sign * other.lines,
-        }
-    }
-}
-
-impl Add for LedgerVector {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        self.combined(other, 1)
-    }
-}
-
-impl Sub for LedgerVector {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        self.combined(other, -1)
+            entries: self.entries.checked_add(other.entries)?,
+            lines: self.lines.checked_add(other.lines)?,
+        })
     }
 }
 
@@ -340,6 +325,9 @@ pub struct Parts {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overflow;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Root {
         vector: LedgerVector,
@@ -355,8 +343,8 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn settled(plan: Plan, watermark: PostingXid, parts: &Parts) -> Self {
-        match plan {
+    pub fn settled(plan: Plan, watermark: PostingXid, parts: &Parts) -> Result<Self, Overflow> {
+        Ok(match plan {
             Plan::Root { new_generation } => Self::Root {
                 vector: parts.prefix,
                 new_generation,
@@ -368,16 +356,22 @@ impl Step {
                 on: head,
                 closed_since: parts.closed_since,
                 dated_since: parts.dated_since,
-                vector: head.vector + parts.closed_since + parts.dated_since,
+                vector: head
+                    .vector
+                    .plus(parts.closed_since)
+                    .and_then(|vector| vector.plus(parts.dated_since))
+                    .ok_or(Overflow)?,
             },
             Plan::Observe(held) => Self::Held(held),
-        }
+        })
     }
 
-    pub fn total_with(&self, tail: LedgerVector) -> Option<LedgerVector> {
+    pub fn total_with(&self, tail: LedgerVector) -> Result<Option<LedgerVector>, Overflow> {
         match self {
-            Self::Root { vector, .. } | Self::Increment { vector, .. } => Some(*vector + tail),
-            Self::Held(_) => None,
+            Self::Root { vector, .. } | Self::Increment { vector, .. } => {
+                vector.plus(tail).map(Some).ok_or(Overflow)
+            }
+            Self::Held(_) => Ok(None),
         }
     }
 }
@@ -536,7 +530,7 @@ mod tests {
         let mut reference = LedgerVector::default();
         for (xid, recorded_at, vector) in visible_at(all, time) {
             if recorded_at < cut_off {
-                reference = reference + vector;
+                reference = reference.plus(vector).unwrap();
             }
             let part = match part_of(xid, recorded_at, head, watermark, cut_off) {
                 Part::Prefix => &mut parts.prefix,
@@ -545,7 +539,7 @@ mod tests {
                 Part::Tail => &mut parts.tail,
                 Part::AfterTheCutOff => continue,
             };
-            *part = *part + vector;
+            *part = part.plus(vector).unwrap();
         }
         (watermark, parts, reference)
     }
@@ -597,11 +591,11 @@ mod tests {
                 let plan = Plan::of(&chain, GenerationSeen::Same, cut_off);
                 let (watermark, parts, reference) = read(&all, time, plan.head(), cut_off);
                 watermarks.push(watermark);
-                let step = Step::settled(plan, watermark, &parts);
+                let step = Step::settled(plan, watermark, &parts).unwrap();
                 match step {
                     Step::Root { vector, .. } | Step::Increment { vector, .. } => {
-                        prop_assert_eq!(vector + parts.tail, reference, "comparison {}", number);
-                        prop_assert_eq!(step.total_with(parts.tail), Some(reference));
+                        prop_assert_eq!(vector.plus(parts.tail), Some(reference), "comparison {}", number);
+                        prop_assert_eq!(step.total_with(parts.tail), Ok(Some(reference)));
                         chain.head = Some(Head {
                             checkpoint_id: number as i64,
                             boundary: Boundary { watermark, cut_off },
@@ -664,14 +658,48 @@ mod tests {
         };
         let plan = Plan::of(&chain, GenerationSeen::Same, at(10));
 
-        let step = Step::settled(plan, PostingXid::new(99), &Parts::default());
+        let step = Step::settled(plan, PostingXid::new(99), &Parts::default()).unwrap();
 
         assert_eq!(step, Step::Held(Held::WatermarkRegressed));
         assert_eq!(
             Held::WatermarkRegressed.eligibility_after(Eligibility::Verified),
             Eligibility::WatermarkRegressed
         );
-        assert_eq!(step.total_with(LedgerVector::default()), None);
+        assert_eq!(step.total_with(LedgerVector::default()), Ok(None));
+    }
+
+    #[test]
+    fn sums_that_do_not_fit_are_an_overflow_and_no_step() {
+        let full = LedgerVector::of_entry(Category::Other, false, i64::MAX, 1);
+        let one = LedgerVector::of_entry(Category::Other, false, 1, 1);
+        let chain = ChainState {
+            head: Some(Head {
+                checkpoint_id: 1,
+                boundary: Boundary {
+                    watermark: PostingXid::new(100),
+                    cut_off: at(0),
+                },
+                vector: full,
+            }),
+            eligibility: Eligibility::Unverified,
+            revision: 1,
+        };
+        let plan = Plan::of(&chain, GenerationSeen::Same, at(10));
+        let parts = Parts {
+            closed_since: one,
+            ..Parts::default()
+        };
+        let root = Step::Root {
+            vector: full,
+            new_generation: false,
+        };
+
+        assert_eq!(full.plus(one), None);
+        assert_eq!(
+            Step::settled(plan, PostingXid::new(100), &parts),
+            Err(Overflow)
+        );
+        assert_eq!(root.total_with(one), Err(Overflow));
     }
 
     #[test]

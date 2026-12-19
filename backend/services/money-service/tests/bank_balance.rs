@@ -2773,3 +2773,32 @@ async fn two_instances_comparing_at_once_write_one_root() {
         [("2026-01-10", Some("ROOT"), "BOTH_MATCH")]
     );
 }
+
+#[tokio::test]
+async fn a_checkpoint_whose_sums_overflow_is_a_failure_of_the_shadow_and_the_day_is_compared_by_the_kept_sums()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = 9223372036854775807")
+        .await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-11T10:00:00Z", 200)
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1200).await;
+
+    let observations = books.observations().await;
+    assert_eq!(
+        days_and_evidence(&observations)[1],
+        ("2026-01-11", None, "NOT_COMPARABLE")
+    );
+    assert!(observations[1].failure.is_some(), "{observations:?}");
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "AGREES", "{compared:?}");
+    assert_eq!(compared[0]["ledgerBalance"], 1200);
+    assert_eq!(books.checkpoints().await.len(), 1);
+}
