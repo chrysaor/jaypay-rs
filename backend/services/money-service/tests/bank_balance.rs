@@ -3528,3 +3528,70 @@ async fn a_database_restored_into_another_cluster_or_promoted_starts_the_checkpo
         assert_eq!(books.eligibility().await, "UNVERIFIED", "{what}");
     }
 }
+
+#[tokio::test]
+async fn a_verification_keeps_the_lines_not_of_their_entry_that_an_earlier_one_left_over() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'top-up-1', 'WALLET', '8', 1 FROM generate_series(1, 1002)",
+        )
+        .await;
+
+    books.verify().await;
+    assert_eq!(books.findings().await.len(), 1000);
+    books.verify().await;
+
+    assert_eq!(books.findings().await.len(), 1002);
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(
+        verified[1].lines_not_of_their_entry,
+        Some(1002),
+        "{verified:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_mismatch_counted_again_holds_though_the_scan_of_the_lines_does_not_end() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let corrupted = books.head().await.unwrap();
+    let holder = books.locked("bank_balance_integrity_finding").await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_secs(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books
+        .until(
+            "the state read after the scan gave up",
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+               AND query LIKE '%FROM bank_balance_checkpoint_state state%')",
+        )
+        .await;
+    drop(holder);
+
+    verifying.await.unwrap().unwrap();
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified[0].state, "SUM_MISMATCH", "{verified:?}");
+    assert_eq!(verified[0].lines_not_of_their_entry, None);
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.quarantined_from().await, Some(corrupted));
+}

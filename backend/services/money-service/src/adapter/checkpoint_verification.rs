@@ -27,7 +27,9 @@ FROM bank_balance_checkpoint WHERE checkpoint_id = $1";
 
 const LINES_NOT_OF_THEIR_ENTRY: &str = "\
 SELECT count(*) AS lines, \
-  coalesce((array_agg(line.line_id ORDER BY line.line_id))[1:$1], '{}') AS line_ids \
+  coalesce((array_agg(line.line_id ORDER BY line.line_id) FILTER (WHERE NOT EXISTS ( \
+    SELECT 1 FROM bank_balance_integrity_finding found WHERE found.line_id = line.line_id)))[1:$1], \
+    '{}') AS line_ids \
 FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
 WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid";
 
@@ -47,10 +49,10 @@ WHERE revision = $1";
 
 const RECORDED: &str = "\
 INSERT INTO bank_balance_checkpoint_verification (checkpoint_id, watermark, cut_off, state, \
-  eligibility_before, eligibility_after, kept, counted, lines_not_of_their_entry, snapshot_xmin, failure, \
-  started_at, ended_at) \
-SELECT checkpoint_id, watermark, cut_off, $2, $3, $4, summed, $5, $6, $7::text::xid8, $8, $9, \
-  greatest(clock_timestamp(), $9) \
+  eligibility_before, eligibility_after, kept, counted, lines_not_of_their_entry, scan_failure, \
+  snapshot_xmin, failure, started_at, ended_at) \
+SELECT checkpoint_id, watermark, cut_off, $2, $3, $4, summed, $5, $6, $7, $8::text::xid8, $9, $10, \
+  greatest(clock_timestamp(), $10) \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING verification_id";
 
@@ -114,7 +116,7 @@ struct Read {
     lineage: Lineage,
     kept: LedgerVector,
     counted: CountedRow,
-    not_of_their_entry: NotOfTheirEntry,
+    scan: Result<NotOfTheirEntry, Failed>,
 }
 
 struct Judged {
@@ -137,10 +139,7 @@ async fn read(connection: &mut PgConnection, checkpoint_id: i64) -> Result<Read,
     .bind(&checkpoint.watermark)
     .fetch_one(&mut *connection)
     .await?;
-    let not_of_their_entry: NotOfTheirEntry = sqlx::query_as(LINES_NOT_OF_THEIR_ENTRY)
-        .bind(FINDINGS_KEPT_AT_ONCE)
-        .fetch_one(&mut *connection)
-        .await?;
+    let scan = scanned(&mut *connection).await?;
     Ok(Read {
         lineage: Lineage {
             root_checkpoint_id: checkpoint.root_checkpoint_id,
@@ -148,8 +147,32 @@ async fn read(connection: &mut PgConnection, checkpoint_id: i64) -> Result<Read,
         },
         kept,
         counted,
-        not_of_their_entry,
+        scan,
     })
+}
+
+async fn scanned(connection: &mut PgConnection) -> Result<Result<NotOfTheirEntry, Failed>, Failed> {
+    sqlx::query("SAVEPOINT lines_not_of_their_entry")
+        .execute(&mut *connection)
+        .await?;
+    match sqlx::query_as(LINES_NOT_OF_THEIR_ENTRY)
+        .bind(FINDINGS_KEPT_AT_ONCE)
+        .fetch_one(&mut *connection)
+        .await
+    {
+        Ok(found) => {
+            sqlx::query("RELEASE SAVEPOINT lines_not_of_their_entry")
+                .execute(&mut *connection)
+                .await?;
+            Ok(Ok(found))
+        }
+        Err(failure) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT lines_not_of_their_entry")
+                .execute(&mut *connection)
+                .await?;
+            Ok(Err(failure.into()))
+        }
+    }
 }
 
 async fn judged(
@@ -206,6 +229,7 @@ struct Outcome<'a> {
     judged: Option<&'a Judged>,
     counted: Option<&'a CountedRow>,
     lines_not_of_their_entry: Option<i64>,
+    scan_failure: Option<String>,
     failure: Option<&'a str>,
     started_at: OffsetDateTime,
 }
@@ -226,6 +250,7 @@ async fn recorded(
                 .map(|counted| counted.vector().columns().to_vec()),
         )
         .bind(outcome.lines_not_of_their_entry)
+        .bind(outcome.scan_failure)
         .bind(outcome.counted.map(|counted| counted.snapshot_xmin.clone()))
         .bind(outcome.failure)
         .bind(outcome.started_at)
@@ -288,13 +313,13 @@ pub(super) async fn verify_head(
     }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
-    let found = read.not_of_their_entry.lines;
+    let found = read.scan.as_ref().ok().map(|scan| scan.lines);
     let judged = judged(
         &mut transaction,
         checkpoint_id,
         verdict,
         Some(read.lineage),
-        found,
+        found.unwrap_or_default(),
     )
     .await?;
     let verification_id = recorded(
@@ -304,20 +329,37 @@ pub(super) async fn verify_head(
             verdict,
             judged: Some(&judged),
             counted: Some(&read.counted),
-            lines_not_of_their_entry: Some(found),
+            lines_not_of_their_entry: found,
+            scan_failure: read.scan.as_ref().err().map(Failed::reason),
             failure: None,
             started_at,
         },
     )
     .await?;
-    findings_kept(
-        &mut transaction,
-        &read.not_of_their_entry.line_ids,
-        FoundBy::Verification(verification_id),
-    )
-    .await?;
+    if let Ok(scan) = &read.scan {
+        findings_kept(
+            &mut transaction,
+            &scan.line_ids,
+            FoundBy::Verification(verification_id),
+        )
+        .await?;
+    }
     transaction.commit().await?;
-    report(checkpoint_id, verdict, &read.kept, &counted, found, &judged);
+    if let Err(failure) = &read.scan {
+        error!(
+            checkpoint_id,
+            error = %failure.0,
+            "The lines of the ledger were not scanned for a transaction id other than the one of their entry, and the checkpoint was verified without that scan"
+        );
+    }
+    report(
+        checkpoint_id,
+        verdict,
+        &read.kept,
+        &counted,
+        found.unwrap_or_default(),
+        &judged,
+    );
     Ok(Some(verdict))
 }
 
@@ -393,6 +435,7 @@ async fn not_verified(
             judged: judged.as_ref(),
             counted: None,
             lines_not_of_their_entry: None,
+            scan_failure: None,
             failure: Some(&reason),
             started_at,
         },

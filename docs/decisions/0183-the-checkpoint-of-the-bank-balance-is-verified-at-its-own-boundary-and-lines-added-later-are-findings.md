@@ -25,7 +25,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
 - The verification reads the head, then sums the entries whose id is below its `W`, or that have none, and that are recorded before its `C`, without the lock of the comparison. That set no longer changes, so the read needs no lock. It writes its result under the lock against the checkpoint it read, not against the head of that moment:
   - Equal sums make the checkpoint `VERIFIED` only while it is still the head. A head that moved stays `UNVERIFIED` until it is verified itself.
   - Different sums make the state `SUM_MISMATCH` and quarantine from that checkpoint, which covers every checkpoint built on it. A later verification or step does not lift that. The repair comes with PR D of the design.
-  - A verification that does not end in time makes the head `VERIFICATION_FAILED`.
+  - A verification whose sums are not counted again in time makes the head `VERIFICATION_FAILED`. The scan of the lines below runs after the sums in a savepoint of its own: when it does not end, the result of the sums still holds, and the row keeps why the scan failed in `scan_failure`.
   - A checkpoint of a generation that is no longer the head's is recorded and changes nothing.
   - A stopped chain, `WATERMARK_REGRESSED` or `GENERATION_UNKNOWN`, stays stopped.
 - Money migration `0059` adds `bank_balance_integrity_finding`: one row per line whose transaction id is not the one of its entry, with the entry, the line, both ids, and the step or the verification that found it. Two scans write it:
@@ -38,7 +38,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
 ## What we gave up
 
 - A finding stays until a person records an outcome, and the steps that do that come with PR D. Until then the eligibility stays `INTEGRITY_FINDING`. The checkpoint decides nothing yet, so this changes no comparison.
-- A scan keeps at most 1000 lines a run. A larger count is still counted in the verification row.
+- A scan keeps at most 1000 lines a run, chosen from the lines with no finding yet, so the next run keeps the rest. The verification row counts them all.
 - The cohort of a logical import, section 7 of the design, moves imported ids before the service starts. It belongs to the migration Job of PR E, which runs before the service, and comes with it.
 
 ## When to decide again

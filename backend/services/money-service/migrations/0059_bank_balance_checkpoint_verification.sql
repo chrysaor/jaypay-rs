@@ -9,12 +9,14 @@ CREATE TABLE bank_balance_checkpoint_verification (
     kept bigint[] NOT NULL CHECK (cardinality(kept) = 7),
     counted bigint[] CHECK (cardinality(counted) = 7),
     lines_not_of_their_entry bigint CHECK (lines_not_of_their_entry >= 0),
+    scan_failure text,
     snapshot_xmin xid8,
     failure text,
     started_at timestamptz NOT NULL,
     ended_at timestamptz NOT NULL,
-    CHECK ((failure IS NULL) = (counted IS NOT NULL AND snapshot_xmin IS NOT NULL
-        AND lines_not_of_their_entry IS NOT NULL)),
+    CHECK ((failure IS NULL) = (counted IS NOT NULL AND snapshot_xmin IS NOT NULL)),
+    CHECK ((failure IS NOT NULL AND lines_not_of_their_entry IS NULL AND scan_failure IS NULL)
+        OR (failure IS NULL AND (lines_not_of_their_entry IS NULL) <> (scan_failure IS NULL))),
     CHECK ((eligibility_before IS NULL) = (eligibility_after IS NULL))
 );
 

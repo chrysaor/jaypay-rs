@@ -254,6 +254,8 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
              WHERE line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()) \
                AND ($4::text IS NULL OR line.posting_xid >= $4::text::xid8) \
                AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+                 WHERE found.line_id = line.line_id) \
              ORDER BY line.line_id LIMIT {FINDINGS_KEPT_AT_ONCE}) closed) found"
     )
 });
