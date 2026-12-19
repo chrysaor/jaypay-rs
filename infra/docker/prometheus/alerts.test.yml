@@ -1856,7 +1856,7 @@ tests:
   - name: a repair that has not moved for an hour while it reads raises the alert, and a confirmed one does not
     interval: 10m
     input_series:
-      - series: 'jaypay_bank_balance_checkpoint_repair_unchanged_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
         values: '0+600x20'
       - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service:9080", job="jaypay", service="money-service", state="READING"}'
         values: '1x10 0x10'

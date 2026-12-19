@@ -755,7 +755,7 @@ struct CountedRow {
     verification_owed: bool,
     lines_unseen: i64,
     repair_state: Option<String>,
-    repair_unchanged_seconds: f64,
+    repair_without_progress_seconds: f64,
     candidate_seconds: f64,
     verification_owed_seconds: f64,
     recount_work_open: i64,
@@ -781,7 +781,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            coalesce(run.state = 'CONFIRMED', false) AS candidate_confirmed, \
            state.verification_owed_for_checkpoint_id IS NOT NULL AS verification_owed, \
            state.lines_unseen, run.state AS repair_state, \
-           coalesce(extract(epoch FROM now() - run.changed_at), 0)::float8 AS repair_unchanged_seconds, \
+           coalesce(extract(epoch FROM now() - run.progressed_at), 0)::float8 AS repair_without_progress_seconds, \
            coalesce(extract(epoch FROM now() - candidate.confirmed_at), 0)::float8 AS candidate_seconds, \
            coalesce(extract(epoch FROM now() - state.verification_owed_since), 0)::float8 AS verification_owed_seconds, \
            (SELECT count(*) FROM bank_balance_recount_work WHERE ended_at IS NULL) AS recount_work_open, \
@@ -801,7 +801,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            ON candidate.repair_id = run.repair_id AND run.state = 'CONFIRMED' \
          LEFT JOIN latest ON true \
          GROUP BY state.eligibility, state.history_stopped, state.quarantined_from_checkpoint_id, \
-           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.changed_at, \
+           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.progressed_at, \
            candidate.confirmed_at, state.verification_owed_since",
     )
     .bind(DAYS_COUNTED)
@@ -826,7 +826,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
             ("VERIFICATION_OWED", row.verification_owed),
         ],
         repair_state: row.repair_state.as_deref().and_then(RepairState::named),
-        repair_unchanged_seconds: row.repair_unchanged_seconds,
+        repair_without_progress_seconds: row.repair_without_progress_seconds,
         candidate_seconds: row.candidate_seconds,
         verification_owed_seconds: row.verification_owed_seconds,
         recount_work_open: row.recount_work_open,

@@ -10,7 +10,7 @@ use money_service::{
     bank_balances,
     domain::{
         SumsRun, SumsState, VerificationTiming, VerifyWhen,
-        repair::{RepairRun, Scope},
+        repair::{Broken, RepairRun, Scope},
     },
     start_bank_balance_workers,
 };
@@ -4955,6 +4955,68 @@ async fn a_second_mismatch_at_the_same_boundary_leaves_the_candidate_and_its_rev
         Some(pending)
     );
     assert_eq!(books.repairs().await[0].state, "CONFIRMED");
+}
+
+#[tokio::test]
+async fn a_repair_that_stopped_after_its_last_step_and_before_its_scope_locates_again() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] - 5")
+        .await;
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::NothingFound))
+    );
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_repair SET scope = NULL, scope_reason = NULL, \
+               earliest_invalid_checkpoint_id = NULL",
+        )
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::NothingFound))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(books.head().await, Some(chain[2]));
+}
+
+#[tokio::test]
+async fn an_incomplete_read_or_a_failure_is_no_progress_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Reading);
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours', \
+               last_failure = 'a statement timed out'",
+        )
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    let without_progress: f64 = books
+        .gauge("jaypay_bank_balance_checkpoint_repair_without_progress_seconds")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(without_progress >= 7200.0, "{without_progress}");
 }
 
 #[tokio::test]

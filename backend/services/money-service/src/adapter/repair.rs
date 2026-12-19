@@ -39,7 +39,7 @@ RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpo
 
 const SUPERSEDED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET state = 'SUPERSEDED', superseded_why = $2, \
-  changed_at = now(), ended_at = now() \
+  changed_at = now(), progressed_at = now(), ended_at = now() \
 WHERE repair_id = $1";
 
 const LINKS: &str = "\
@@ -54,12 +54,12 @@ ORDER BY checkpoint_id LIMIT $3";
 
 const WALKED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = $2, validated = $3, \
-  last_failure = NULL, changed_at = now() \
+  last_failure = NULL, changed_at = now(), progressed_at = now() \
 WHERE repair_id = $1";
 
 const LOCATED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET earliest_invalid_checkpoint_id = $2, scope = $3, \
-  scope_reason = $4, last_failure = NULL, changed_at = now() \
+  scope_reason = $4, last_failure = NULL, changed_at = now(), progressed_at = now() \
 WHERE repair_id = $1";
 
 const FAILED: &str = "\
@@ -98,7 +98,13 @@ SELECT read_id, vector FROM bank_balance_checkpoint_repair_read \
 WHERE repair_id = $1 AND complete AND read_id < $2 ORDER BY read_id DESC LIMIT 1";
 
 const MOVED_TO: &str = "\
-UPDATE bank_balance_checkpoint_repair SET state = $2, last_failure = NULL, changed_at = now() \
+UPDATE bank_balance_checkpoint_repair SET state = $2, last_failure = NULL, changed_at = now(), \
+  progressed_at = now() \
+WHERE repair_id = $1";
+
+const READ_AGAIN: &str = "\
+UPDATE bank_balance_checkpoint_repair SET state = 'READING', last_failure = $2, changed_at = now(), \
+  progressed_at = CASE WHEN $3 OR state <> 'READING' THEN now() ELSE progressed_at END \
 WHERE repair_id = $1";
 
 const CANDIDATE: &str = "\
@@ -456,18 +462,25 @@ async fn located(
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
-    let (earliest, reason) = match scope {
-        Scope::FromStep(step) => (Some(step), None),
-        Scope::Root(broken) => (None, Some(broken.name())),
-    };
+    scope_kept(&mut transaction, run, scope).await?;
+    transaction.commit().await?;
+    Ok(scope_located(run, scope))
+}
+
+async fn scope_kept(connection: &mut PgConnection, run: &Run, scope: Scope) -> Result<(), Failed> {
+    let (earliest, reason) = scope.located();
     sqlx::query(LOCATED)
         .bind(run.repair_id)
         .bind(earliest)
         .bind(scope.name())
         .bind(reason)
-        .execute(&mut *transaction)
+        .execute(connection)
         .await?;
-    transaction.commit().await?;
+    Ok(())
+}
+
+fn scope_located(run: &Run, scope: Scope) -> RepairRun {
+    let (earliest, reason) = scope.located();
     warn!(
         repair_id = run.repair_id,
         scope = scope.name(),
@@ -475,7 +488,7 @@ async fn located(
         reason,
         "The repair of the checkpoint of the bank balance located how far back the chain is wrong"
     );
-    Ok(RepairRun::Located(scope))
+    RepairRun::Located(scope)
 }
 
 async fn walked(
@@ -565,16 +578,13 @@ async fn walked(
                     .bind(prefix.columns().to_vec())
                     .execute(&mut *transaction)
                     .await?;
-                transaction.commit().await?;
                 if link.checkpoint_id == run.head_checkpoint_id {
-                    return Ok(Err(located(
-                        database,
-                        timing,
-                        &run,
-                        Scope::Root(Broken::NothingFound),
-                    )
-                    .await?));
+                    let scope = Scope::Root(Broken::NothingFound);
+                    scope_kept(&mut transaction, &run, scope).await?;
+                    transaction.commit().await?;
+                    return Ok(Err(scope_located(&run, scope)));
                 }
+                transaction.commit().await?;
                 parent = Some((link, prefix));
             }
             Walked::Invalid => {
@@ -594,7 +604,13 @@ async fn walked(
         }
     }
     match parent {
-        Some((last, _)) if last.checkpoint_id == run.head_checkpoint_id => Ok(Ok(run)),
+        Some((last, _)) if last.checkpoint_id == run.head_checkpoint_id => Ok(Err(located(
+            database,
+            timing,
+            &run,
+            Scope::Root(Broken::NothingFound),
+        )
+        .await?)),
         Some(_) => Ok(Err(RepairRun::Locating)),
         None => Ok(Err(located(
             database,
@@ -753,14 +769,12 @@ async fn read_once(
             RepairRun::ReadsDiffer
         }
         _ => {
-            sqlx::query(
-                "UPDATE bank_balance_checkpoint_repair SET state = 'READING', last_failure = $2, \
-                   changed_at = now() WHERE repair_id = $1",
-            )
-            .bind(run.repair_id)
-            .bind(&read.failure)
-            .execute(&mut *transaction)
-            .await?;
+            sqlx::query(READ_AGAIN)
+                .bind(run.repair_id)
+                .bind(&read.failure)
+                .bind(complete)
+                .execute(&mut *transaction)
+                .await?;
             RepairRun::Reading
         }
     };

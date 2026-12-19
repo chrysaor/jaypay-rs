@@ -229,7 +229,7 @@ pub struct CheckpointCounts {
     pub lines_unseen: i64,
     pub facts: [(&'static str, bool); 5],
     pub repair_state: Option<RepairState>,
-    pub repair_unchanged_seconds: f64,
+    pub repair_without_progress_seconds: f64,
     pub candidate_seconds: f64,
     pub verification_owed_seconds: f64,
     pub recount_work_open: i64,
@@ -1005,9 +1005,9 @@ fn checkpoint_repair_gauges(
     }
     gauge(
         encoder,
-        "jaypay_bank_balance_checkpoint_repair_unchanged_seconds",
-        "Seconds since the open repair of the checkpoint of the bank balance last changed, 0 without one",
-        checkpoint.repair_unchanged_seconds,
+        "jaypay_bank_balance_checkpoint_repair_without_progress_seconds",
+        "Seconds since the open repair of the checkpoint of the bank balance last moved forward, a failure or an incomplete read aside, 0 without one",
+        checkpoint.repair_without_progress_seconds,
     )?;
     gauge(
         encoder,

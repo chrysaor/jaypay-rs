@@ -121,6 +121,7 @@ CREATE TABLE bank_balance_checkpoint_repair (
     last_failure text,
     started_at timestamptz NOT NULL DEFAULT now(),
     changed_at timestamptz NOT NULL DEFAULT now(),
+    progressed_at timestamptz NOT NULL DEFAULT now(),
     ended_at timestamptz,
     CONSTRAINT bank_balance_checkpoint_repair_cursor_has_its_prefix
         CHECK ((cursor_checkpoint_id IS NULL) = (validated IS NULL)),

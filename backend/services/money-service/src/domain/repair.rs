@@ -65,6 +65,13 @@ impl Scope {
             Self::Root(_) => "ROOT",
         }
     }
+
+    pub fn located(self) -> (Option<i64>, Option<&'static str>) {
+        match self {
+            Self::FromStep(step) => (Some(step), None),
+            Self::Root(broken) => (None, Some(broken.name())),
+        }
+    }
 }
 
 impl Link {

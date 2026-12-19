@@ -23,6 +23,6 @@ The worker `repair-bank-balance-checkpoint` runs every minute on one instance at
 
 ## When it does not move
 
-- `BankBalanceCheckpointRepairStuck`: read `repair.lastFailure` and the log of `repair-bank-balance-checkpoint`. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
+- `BankBalanceCheckpointRepairStuck`: read `repair.lastFailure` and the log of `repair-bank-balance-checkpoint`. A failed attempt or an incomplete read does not count as progress, so the alert holds while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
 - `BankBalanceRecountStuck`: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `revise-bank-balance`. A day waits while a finding dated before it is unsettled.
 - `BankBalanceCheckpointVerificationOwed`: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
