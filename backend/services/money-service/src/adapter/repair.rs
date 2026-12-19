@@ -32,7 +32,7 @@ FROM bank_balance_checkpoint_repair WHERE ended_at IS NULL FOR UPDATE";
 const STARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, head_checkpoint_id, \
   watermark, cut_off, quarantined_from_checkpoint_id, bound_at_revision, state) \
-SELECT generation_id, algorithm_version, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
+SELECT $4, algorithm_version, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
   watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
@@ -356,8 +356,9 @@ async fn started(
     let open: Option<Run> = sqlx::query_as(OPEN)
         .fetch_optional(&mut *transaction)
         .await?;
-    let (Some(head), Some(quarantined_from), true) = (
+    let (Some(head), Some(generation_id), Some(quarantined_from), true) = (
         stored.head,
+        stored.generation_id,
         stored.facts.quarantined_from,
         stored.facts.repairs(),
     ) else {
@@ -382,6 +383,7 @@ async fn started(
         .bind(head)
         .bind(quarantined_from)
         .bind(stored.revision)
+        .bind(generation_id)
         .fetch_one(&mut *transaction)
         .await?;
     transaction.commit().await?;
@@ -567,6 +569,18 @@ async fn walked(
         .bind(LINKS_A_RUN + i64::from(run.cursor_checkpoint_id.is_some()))
         .fetch_all(database.pool())
         .await?;
+    if rows
+        .iter()
+        .any(|row| row.generation_id != run.generation_id)
+    {
+        return Ok(Err(located(
+            database,
+            timing,
+            &run,
+            Scope::Root(Broken::Lineage),
+        )
+        .await?));
+    }
     let mut links = rows.iter().map(LinkRow::link);
     let mut parent: Option<(Link, LedgerVector)> = match (run.cursor_checkpoint_id, &run.validated)
     {

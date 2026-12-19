@@ -1895,6 +1895,22 @@ tests:
         alertname: BankBalanceCheckpointRepairStuck
         exp_alerts: []
 
+  - name: an old age on one instance and a new repair on another do not raise the repair alert together
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '7200x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-a:9080", job="jaypay", service="money-service", state="CONFIRMED"}'
+        values: '1x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '60x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-b:9080", job="jaypay", service="money-service", state="LOCATING"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+
   - name: two reads of the candidate that differ raise the alert at once
     interval: 1m
     input_series:

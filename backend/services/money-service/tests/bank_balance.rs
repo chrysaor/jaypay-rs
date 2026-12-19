@@ -5134,6 +5134,35 @@ async fn a_step_whose_boundary_goes_back_breaks_the_lineage_and_the_scope_is_the
 }
 
 #[tokio::test]
+async fn a_chain_kept_under_another_generation_than_the_state_breaks_the_lineage_once() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by(
+            "INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()); \
+             UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 1, \
+               generation_id = (SELECT max(generation_id) FROM bank_balance_generation)",
+        )
+        .await;
+
+    books.repair().await;
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 1, "{repairs:?}");
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    let bound: bool = sqlx::query_scalar(
+        "SELECT run.generation_id = state.generation_id FROM bank_balance_checkpoint_repair run, \
+         bank_balance_checkpoint_state state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(bound);
+}
+
+#[tokio::test]
 async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_closes_the_repair_goes_on()
  {
     let books = Books::start().await;

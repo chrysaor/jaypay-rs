@@ -625,7 +625,7 @@ groups:
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_repair_without_progress_seconds) > 3600 and on (namespace) max by (namespace) (jaypay_bank_balance_checkpoint_repair_state{state=~"LOCATING|READING"}) > 0
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_repair_without_progress_seconds and ignoring (state) jaypay_bank_balance_checkpoint_repair_state{state=~"LOCATING|READING"} > 0) > 3600
         annotations:
           summary: 'The repair of the checkpoint of the bank balance has not moved for {{ $value | humanizeDuration }} while it locates the wrong step or reads the candidate'
       - alert: BankBalanceCheckpointReadsDiffer
