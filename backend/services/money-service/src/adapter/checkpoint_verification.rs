@@ -114,6 +114,7 @@ struct Read {
 }
 
 struct Judged {
+    scan_current: bool,
     before: Eligibility,
     after: Eligibility,
     stored: Stored,
@@ -208,6 +209,7 @@ async fn judged(
         unseen_after_the_scan(scan.unseen, &scan.line_ids)
     });
     Ok(Judged {
+        scan_current: scan.is_some(),
         before: stored.eligibility,
         after: seen_now.eligibility(),
         stored,
@@ -390,7 +392,9 @@ pub(super) async fn verify_head(
     )
     .await?;
     let mut moved = judged.moved;
-    if let Ok(scan) = &read.scan {
+    if let Ok(scan) = read.scan.as_ref()
+        && judged.scan_current
+    {
         moved.findings_added = findings_kept(
             &mut transaction,
             &scan.line_ids,
