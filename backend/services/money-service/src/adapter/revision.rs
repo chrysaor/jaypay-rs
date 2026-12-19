@@ -421,6 +421,18 @@ FROM bank_balance_accepted_basis latest \
 JOIN bank_balance_accepted_basis original ON original.day = latest.day AND original.number = 1 \
 WHERE latest.day = $1 ORDER BY latest.number DESC LIMIT 1";
 
+const SET_ASIDE_WITHOUT_A_BASIS: &str = "\
+SELECT work.work_id, comparison.day FROM bank_balance_revision_work work \
+JOIN bank_balance_comparison comparison ON comparison.day = (SELECT min(due.day) \
+  FROM bank_balance_comparison due WHERE due.day >= work.next_day AND due.day <= work.last_day \
+    AND due.compared_at IS NOT NULL) \
+JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
+WHERE work.ended_at IS NULL AND work.generation_id = $1 AND work.algorithm_version = $2 \
+  AND original.baseline_generation_id = $1 AND original.observed_watermark IS NOT NULL \
+  AND NOT EXISTS (SELECT 1 FROM bank_balance_accepted_basis basis \
+    WHERE basis.day = comparison.day AND basis.number = 1) \
+ORDER BY work.work_id";
+
 const DEFERRED_BEFORE: &str = "\
 (EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
   JOIN ledger_entry entry ON entry.entry_key = found.entry_key \
@@ -445,6 +457,18 @@ pub(super) async fn days_revised(
     let Some(generation_id) = generation_trusted_now(connection).await? else {
         return Ok(0);
     };
+    let set_aside: Vec<(i64, Date)> = sqlx::query_as(SET_ASIDE_WITHOUT_A_BASIS)
+        .bind(generation_id)
+        .bind(ALGORITHM_VERSION)
+        .fetch_all(&mut *connection)
+        .await?;
+    for (work_id, day) in set_aside {
+        error!(
+            work_id,
+            %day,
+            "A day of the bank balance the chain completed has no accepted basis number 1, so its late work is set aside there and stays open until the basis is written again"
+        );
+    }
     let work: Option<WorkRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT work.work_id, work.reason, work.last_day, work.next_day \
          FROM bank_balance_revision_work work \

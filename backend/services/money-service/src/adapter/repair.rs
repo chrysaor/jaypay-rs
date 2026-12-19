@@ -375,6 +375,9 @@ async fn started(
             .execute(&mut *transaction)
             .await?;
     }
+    let stored =
+        checkpoint_state::written_by_the_repair(&mut transaction, &stored, stored.unmoved())
+            .await?;
     let run: Run = sqlx::query_as(STARTED)
         .bind(head)
         .bind(quarantined_from)

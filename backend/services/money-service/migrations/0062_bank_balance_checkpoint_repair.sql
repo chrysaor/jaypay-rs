@@ -92,7 +92,7 @@ ALTER TABLE bank_balance_checkpoint_state
         (history_stopped IS NOT NULL AND eligibility = history_stopped)
         OR (history_stopped IS NULL AND (
             eligibility = 'INTEGRITY_FINDING'
-            OR (quarantined_from_checkpoint_id IS NOT NULL
+            OR (quarantined_from_checkpoint_id IS NOT NULL AND lines_unseen = 0
                 AND eligibility IN ('SUM_MISMATCH', 'REBUILD_PENDING'))
             OR (quarantined_from_checkpoint_id IS NULL AND lines_unseen = 0
                 AND eligibility = head_standing)))

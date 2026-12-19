@@ -5409,6 +5409,63 @@ async fn the_checkpoint_is_not_answered_with_findings_it_could_not_count() {
 }
 
 #[tokio::test]
+async fn a_confirmed_repair_superseded_at_its_start_leaves_the_state_without_its_candidate() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    for _ in 0..5 {
+        if books.eligibility().await == "REBUILD_PENDING" {
+            break;
+        }
+        books.repair().await;
+    }
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    books
+        .sql("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .await;
+    let mut holding = books.database.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+
+    let _ = books.balances.repair().await;
+    holding.rollback().await.unwrap();
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].state, "SUPERSEDED", "{repairs:?}");
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    let bound: bool = sqlx::query_scalar(
+        "SELECT run.bound_at_revision = state.revision FROM bank_balance_checkpoint_repair run, \
+         bank_balance_checkpoint_state state WHERE run.ended_at IS NULL",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(bound);
+}
+
+#[tokio::test]
+async fn a_quarantine_with_lines_unseen_cannot_stand_as_a_mismatch() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+
+    let refused = books
+        .sql_fails("UPDATE bank_balance_checkpoint_state SET lines_unseen = 1")
+        .await;
+
+    assert!(
+        refused.contains("bank_balance_checkpoint_state_eligibility_follows_its_facts"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
