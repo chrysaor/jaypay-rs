@@ -509,6 +509,7 @@ pub(super) async fn recorded(
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
                     facts: before.facts.after_a_root(),
+                    findings_added: 0,
                 },
             )
         }
@@ -541,6 +542,7 @@ pub(super) async fn recorded(
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
                     facts: before.facts.after_an_increment(checkpoint_id),
+                    findings_added: 0,
                 },
             )
         }
@@ -561,6 +563,7 @@ pub(super) async fn recorded(
     .await?;
     let mut moved = moved;
     moved.facts.incident.lines_unseen = lines_unseen;
+    moved.findings_added = found;
     let after = checkpoint_state::written(connection, before, moved, chain_name(step)).await?;
     if let Step::Held(held) = step {
         if after.facts.stopped != before.facts.stopped {

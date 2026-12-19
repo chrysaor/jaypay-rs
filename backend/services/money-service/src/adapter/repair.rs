@@ -759,9 +759,12 @@ async fn read_once(
                 .bind("CONFIRMED")
                 .execute(&mut *transaction)
                 .await?;
-            let pending =
-                checkpoint_state::written(&mut transaction, &stored, stored.unmoved(), "REPAIR")
-                    .await?;
+            let pending = checkpoint_state::written_by_the_repair(
+                &mut transaction,
+                &stored,
+                stored.unmoved(),
+            )
+            .await?;
             sqlx::query(REBOUND)
                 .bind(run.repair_id)
                 .bind(pending.revision)
@@ -783,9 +786,12 @@ async fn read_once(
                 .bind("READS_DIFFER")
                 .execute(&mut *transaction)
                 .await?;
-            let differing =
-                checkpoint_state::written(&mut transaction, &stored, stored.unmoved(), "REPAIR")
-                    .await?;
+            let differing = checkpoint_state::written_by_the_repair(
+                &mut transaction,
+                &stored,
+                stored.unmoved(),
+            )
+            .await?;
             sqlx::query(REBOUND)
                 .bind(run.repair_id)
                 .bind(differing.revision)

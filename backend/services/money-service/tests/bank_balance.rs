@@ -5274,6 +5274,50 @@ async fn a_step_whose_sums_cannot_be_read_repairs_from_the_root() {
 }
 
 #[tokio::test]
+async fn a_verification_that_keeps_findings_but_cannot_count_them_keeps_the_incident() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "VERIFIED");
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+    let holder = books.locked("bank_balance_integrity_event").await;
+
+    books.verify().await;
+    drop(holder);
+
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM bank_balance_integrity_finding")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(found, 2);
+}
+
+#[tokio::test]
+async fn a_state_written_elsewhere_under_a_confirmed_candidate_supersedes_it_at_once() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let pending = books.state_revision().await;
+    let holder = books.locked("ledger_line").await;
+
+    books.balances.verify_sums(VerifyWhen::Now).await.unwrap();
+    drop(holder);
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.last().unwrap().state, "VERIFICATION_FAILED");
+    assert!(books.state_revision().await > pending);
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
 async fn a_second_repair_worker_does_nothing_while_the_first_holds_its_lock() {
     let books = Books::start().await;
     books.chain_of_three_days().await;

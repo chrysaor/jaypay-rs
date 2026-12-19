@@ -384,21 +384,16 @@ pub(super) async fn verify_head(
         },
     )
     .await?;
+    let mut moved = judged.moved;
     if let Ok(scan) = &read.scan {
-        findings_kept(
+        moved.findings_added = findings_kept(
             &mut transaction,
             &scan.line_ids,
             FoundBy::Verification(verification_id),
         )
         .await?;
     }
-    checkpoint_state::written(
-        &mut transaction,
-        &judged.stored,
-        judged.moved,
-        "VERIFICATION",
-    )
-    .await?;
+    checkpoint_state::written(&mut transaction, &judged.stored, moved, "VERIFICATION").await?;
     transaction.commit().await?;
     if let Err(failure) = &read.scan {
         error!(

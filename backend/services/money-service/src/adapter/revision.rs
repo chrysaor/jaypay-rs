@@ -595,8 +595,8 @@ async fn day_revised(
     let now = tail_now(connection, deadline, &watermark, cut_off).await?;
     if !now.lines_added_later.is_empty() {
         deadline.next_statement(connection).await?;
-        findings_kept(connection, &now.lines_added_later, FoundBy::Revision).await?;
-        incident_noted(connection).await?;
+        let added = findings_kept(connection, &now.lines_added_later, FoundBy::Revision).await?;
+        incident_noted(connection, added).await?;
         return Ok(Day::Deferred);
     }
     let tail_now = vector(&now.tail, "the tail of the revision")?;
@@ -672,9 +672,13 @@ async fn day_revised(
     Ok(Day::Inspected { revised: true })
 }
 
-async fn incident_noted(connection: &mut PgConnection) -> Result<(), Failed> {
+async fn incident_noted(connection: &mut PgConnection, added: u64) -> Result<(), Failed> {
     let stored = checkpoint_state::read(&mut *connection).await?;
-    checkpoint_state::written(connection, &stored, stored.unmoved(), "REVISION").await?;
+    let moved = checkpoint_state::Moved {
+        findings_added: added,
+        ..stored.unmoved()
+    };
+    checkpoint_state::written(connection, &stored, moved, "REVISION").await?;
     Ok(())
 }
 

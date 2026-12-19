@@ -70,6 +70,7 @@ pub(super) struct Moved {
     pub(super) head: Option<i64>,
     pub(super) generation_id: Option<i64>,
     pub(super) facts: Facts,
+    pub(super) findings_added: u64,
 }
 
 type Columns = (
@@ -102,6 +103,7 @@ impl Stored {
             head: self.head,
             generation_id: self.generation_id,
             facts: self.facts,
+            findings_added: 0,
         }
     }
 }
@@ -171,11 +173,35 @@ pub(super) async fn read(connection: &mut PgConnection) -> Result<Stored, Failed
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    Repair,
+    Other,
+}
+
 pub(super) async fn written(
     connection: &mut PgConnection,
     before: &Stored,
     moved: Moved,
     why: &str,
+) -> Result<Stored, Failed> {
+    stored(connection, before, moved, why, Writer::Other).await
+}
+
+pub(super) async fn written_by_the_repair(
+    connection: &mut PgConnection,
+    before: &Stored,
+    moved: Moved,
+) -> Result<Stored, Failed> {
+    stored(connection, before, moved, "REPAIR", Writer::Repair).await
+}
+
+async fn stored(
+    connection: &mut PgConnection,
+    before: &Stored,
+    moved: Moved,
+    why: &str,
+    writer: Writer,
 ) -> Result<Stored, Failed> {
     let unsettled = if before.findings_read {
         findings_unsettled(&mut *connection).await?
@@ -184,13 +210,29 @@ pub(super) async fn written(
     };
     let mut facts = moved.facts.with_incident(Incident {
         lines_unseen: moved.facts.incident.lines_unseen,
-        findings_unsettled: unsettled.unwrap_or(before.facts.incident.findings_unsettled),
+        findings_unsettled: unsettled.unwrap_or_else(|| {
+            before
+                .facts
+                .incident
+                .findings_unsettled
+                .saturating_add(i64::try_from(moved.findings_added).unwrap_or(i64::MAX))
+        }),
         reads_differ: repairs(&mut *connection).await?.reads_differ,
     });
     let bound_elsewhere = moved.head != before.head
         || moved.generation_id != before.generation_id
         || facts.quarantined_from != before.facts.quarantined_from;
-    if bound_elsewhere || !facts.repairs() {
+    let derived = |facts: Facts| Stored {
+        revision: before.revision,
+        eligibility: facts.eligibility(),
+        head: moved.head,
+        generation_id: moved.generation_id,
+        facts,
+        findings_read: unsettled.is_some(),
+    };
+    facts.candidate_confirmed = repairs(&mut *connection).await?.candidate_confirmed;
+    let moves_the_revision = derived(facts).columns() != before.columns();
+    if bound_elsewhere || !facts.repairs() || (writer == Writer::Other && moves_the_revision) {
         let superseded: Vec<i64> = sqlx::query_scalar(SUPERSEDED)
             .bind(why)
             .fetch_all(&mut *connection)
@@ -201,17 +243,10 @@ pub(super) async fn written(
                 why,
                 "The repair of the checkpoint of the bank balance no longer fits the state of the chain, so it is superseded and starts again at the next look"
             );
+            facts.candidate_confirmed = repairs(&mut *connection).await?.candidate_confirmed;
         }
     }
-    facts.candidate_confirmed = repairs(&mut *connection).await?.candidate_confirmed;
-    let after = Stored {
-        revision: before.revision,
-        eligibility: facts.eligibility(),
-        head: moved.head,
-        generation_id: moved.generation_id,
-        facts,
-        findings_read: unsettled.is_some(),
-    };
+    let after = derived(facts);
     if after.columns() == before.columns() {
         return Ok(after);
     }
