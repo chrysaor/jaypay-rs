@@ -3955,6 +3955,74 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_un
 }
 
 #[tokio::test]
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_unseen_lines_the_state_counted_beside_the_findings_written_since()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'move-' || n, '2026-01-09T11:00:00Z'::timestamptz FROM generate_series(1, 50000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'move-' || n, 'WALLET', side.owner, side.amount \
+             FROM generate_series(1, 50000) n, (VALUES ('7', 1), ('8', -1)) side (owner, amount)",
+        )
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            reads_the_ledger_for_at_most: Duration::from_millis(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, account_type, amount, \
+           line_posting_xid, entry_posting_xid, found_by) \
+         SELECT line.line_id, line.entry_key, line.account_type, line.amount, line.posting_xid, \
+           entry.posting_xid, 'VERIFICATION' \
+         FROM ledger_line line JOIN ledger_entry entry USING (entry_key) \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid; \
+         UPDATE bank_balance_checkpoint_state SET lines_unseen = 3, \
+           eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 3);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
 async fn a_verification_whose_scan_the_state_moved_past_scans_again_under_the_lock_and_writes_the_lines_as_findings()
  {
     let books = Books::start().await;

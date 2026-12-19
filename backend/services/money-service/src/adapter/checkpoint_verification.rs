@@ -376,6 +376,7 @@ pub(super) async fn verify_head(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
+    let mut unseen_at_least = 0;
     if let Ok(scan) = &mut read.scan {
         let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
             .fetch_one(&mut *transaction)
@@ -397,10 +398,9 @@ pub(super) async fn verify_head(
                         error = %failure.0,
                         "The ledger was not scanned again in time under the lock of the comparison, so the lines the first scan found are written as they were seen"
                     );
-                    let unseen_now: i64 = sqlx::query_scalar(UNSEEN_NOW)
+                    unseen_at_least = sqlx::query_scalar(UNSEEN_NOW)
                         .fetch_one(&mut *transaction)
                         .await?;
-                    scan.unseen = scan.unseen.max(unseen_now);
                     scan.revision = revision_now;
                 }
             }
@@ -421,6 +421,8 @@ pub(super) async fn verify_head(
         read.scan.as_ref().ok(),
     )
     .await?;
+    let unseen = &mut judged.moved.facts.incident.lines_unseen;
+    *unseen = (*unseen).max(unseen_at_least);
     let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,
