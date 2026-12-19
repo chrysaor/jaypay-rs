@@ -1,3 +1,4 @@
+SET LOCAL lock_timeout = '5s';
 CREATE TEMPORARY TABLE bank_balance_lines_unseen_before_0062 ON COMMIT DROP AS
 SELECT line.line_id FROM ledger_line line
 JOIN ledger_entry entry ON entry.entry_key = line.entry_key
@@ -5,7 +6,6 @@ WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid
   AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found
     WHERE found.line_id = line.line_id);
 
-SET LOCAL lock_timeout = '5s';
 SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'));
 LOCK TABLE bank_balance_checkpoint_state IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE bank_balance_observation IN ACCESS EXCLUSIVE MODE;

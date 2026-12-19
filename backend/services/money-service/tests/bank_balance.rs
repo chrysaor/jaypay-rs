@@ -5423,6 +5423,32 @@ async fn a_chain_kept_under_another_generation_than_the_state_breaks_the_lineage
 }
 
 #[tokio::test]
+async fn a_chain_of_another_algorithm_is_repaired_from_its_root_under_the_current_one() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .quarantined_by(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5, algorithm_version = 2",
+        )
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    let version: i32 =
+        sqlx::query_scalar("SELECT algorithm_version FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[tokio::test]
 async fn a_head_of_another_generation_past_the_steps_one_run_walks_breaks_the_lineage() {
     let books = Books::start().await;
     let chain = books.chain_of_three_days().await;

@@ -698,6 +698,32 @@ async fn the_fence_that_waits_too_long_for_a_worker_fails_whole_and_runs_again_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_repair_migration_that_cannot_read_the_ledger_in_time_fails_whole_and_runs_again_after_it()
+ {
+    use sqlx::{Connection, PgConnection};
+    let schema = Schema::before(REPAIR).await;
+    let mut holding = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    let mut holder = holding.begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let mut alone = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    sqlx::raw_sql("SET lock_timeout = 0; SET statement_timeout = 0")
+        .execute(&mut alone)
+        .await
+        .unwrap();
+    let mut migrator = schema.postgres.migrations();
+    migrator.set_locking(false);
+
+    let failed = tokio::time::timeout(FENCE_LOCKS_FOR_AT_MOST * 3, migrator.run(&mut alone)).await;
+    holder.rollback().await.unwrap();
+
+    assert!(matches!(failed, Ok(Err(_))), "{failed:?}");
+    schema.fenced().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_worker_queued_behind_the_fence_cannot_complete_its_day_after_it() {
     let schema = Schema::before_the_fence().await;
     let tenth = day("2026-01-10");

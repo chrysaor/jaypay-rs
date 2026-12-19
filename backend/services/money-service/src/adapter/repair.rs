@@ -13,7 +13,7 @@ use super::{
     },
 };
 use crate::domain::{
-    checkpoint::{Boundary, GenerationSeen, Held, LedgerVector, PostingXid},
+    checkpoint::{ALGORITHM_VERSION, Boundary, GenerationSeen, Held, LedgerVector, PostingXid},
     repair::{Broken, Increment, Link, Recounted, RepairRun, Scope, Walked},
 };
 
@@ -33,7 +33,7 @@ FROM bank_balance_checkpoint_repair WHERE ended_at IS NULL FOR UPDATE";
 const STARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, head_checkpoint_id, \
   watermark, cut_off, quarantined_from_checkpoint_id, bound_at_revision, state) \
-SELECT $4, algorithm_version, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
+SELECT $4, $5, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
   watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
@@ -57,16 +57,18 @@ ORDER BY checkpoint_id LIMIT $3";
 const LEADS_TO_ITS_ROOT: &str = "\
 WITH RECURSIVE head AS (SELECT checkpoint_id, coalesce(root_checkpoint_id, checkpoint_id) AS root \
     FROM bank_balance_checkpoint WHERE checkpoint_id = $1), \
-  steps (checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, depth) AS ( \
-    SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, 1 \
+  steps (checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, \
+    algorithm_version, depth) AS ( \
+    SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, \
+      algorithm_version, 1 \
     FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
     UNION ALL \
     SELECT parent.checkpoint_id, parent.built_on_checkpoint_id, parent.root_checkpoint_id, \
-      parent.generation_id, steps.depth + 1 \
+      parent.generation_id, parent.algorithm_version, steps.depth + 1 \
     FROM bank_balance_checkpoint parent JOIN steps ON parent.checkpoint_id = steps.built_on_checkpoint_id \
     WHERE steps.depth <= (SELECT count(*) FROM bank_balance_checkpoint)) \
 SELECT coalesce(bool_and(coalesce(steps.root_checkpoint_id, steps.checkpoint_id) = head.root \
-      AND steps.generation_id = $2) \
+      AND steps.generation_id = $2 AND steps.algorithm_version = $3) \
     AND bool_or(steps.built_on_checkpoint_id IS NULL AND steps.checkpoint_id = head.root) \
     AND count(*) = (SELECT count(*) FROM bank_balance_checkpoint chained \
       WHERE coalesce(chained.root_checkpoint_id, chained.checkpoint_id) = head.root \
@@ -441,6 +443,7 @@ async fn started(
         .bind(quarantined_from)
         .bind(stored.revision)
         .bind(generation_id)
+        .bind(ALGORITHM_VERSION)
         .fetch_one(&mut *transaction)
         .await?;
     transaction.commit().await?;
@@ -644,6 +647,7 @@ async fn walked(
         || sqlx::query_scalar::<_, bool>(LEADS_TO_ITS_ROOT)
             .bind(run.head_checkpoint_id)
             .bind(run.generation_id)
+            .bind(ALGORITHM_VERSION)
             .fetch_optional(&mut *alone)
             .await?
             .unwrap_or(false);
