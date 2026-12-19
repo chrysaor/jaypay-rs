@@ -917,6 +917,51 @@ async fn the_repair_counts_the_lines_no_finding_holds_before_it_locks_and_derive
 }
 
 #[tokio::test]
+async fn the_repair_does_not_count_as_unseen_the_lines_a_verification_found_while_it_waited_for_the_lock()
+ {
+    let schema = Schema::before(REPAIR).await;
+    for sql in [
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('top-up-1', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 10), ('top-up-1', 'WALLET', '7', -10)",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 1), ('top-up-1', 'WALLET', '7', -1)",
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'VERIFIED'",
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(schema.pool())
+            .await
+            .unwrap();
+    }
+    let mut worker = schema.holding_the_lock_of_the_comparison().await;
+    let fencing = schema.fencing();
+    schema
+        .until_the_fence_waits_for_the_lock_of_the_comparison()
+        .await;
+    sqlx::query(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, line_posting_xid, \
+           entry_posting_xid, account_type, amount, found_by) \
+         SELECT line.line_id, line.entry_key, line.posting_xid, entry.posting_xid, \
+           line.account_type, line.amount, 'VERIFICATION' \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid",
+    )
+    .execute(&mut *worker)
+    .await
+    .unwrap();
+    worker.commit().await.unwrap();
+
+    fencing.await.unwrap().unwrap();
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(schema.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 0));
+}
+
+#[tokio::test]
 async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revision_the_next_and_keeps_the_stopped_history()
  {
     let schema = Schema::before(REPAIR).await;

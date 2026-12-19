@@ -1,5 +1,5 @@
 CREATE TEMPORARY TABLE bank_balance_lines_unseen_before_0062 ON COMMIT DROP AS
-SELECT count(*) AS lines FROM ledger_line line
+SELECT line.line_id FROM ledger_line line
 JOIN ledger_entry entry ON entry.entry_key = line.entry_key
 WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid
   AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found
@@ -65,7 +65,9 @@ UPDATE bank_balance_checkpoint_state state SET
               AND verified.eligibility_after IS NOT NULL
               AND verified.state IN ('VERIFIED', 'VERIFICATION_FAILED')
             ORDER BY verified.verification_id DESC LIMIT 1), 'UNVERIFIED') END,
-    lines_unseen = (SELECT lines FROM bank_balance_lines_unseen_before_0062);
+    lines_unseen = (SELECT count(*) FROM bank_balance_lines_unseen_before_0062 unseen
+        WHERE NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found
+            WHERE found.line_id = unseen.line_id));
 
 UPDATE bank_balance_checkpoint_state state SET
     eligibility = derived.eligibility,

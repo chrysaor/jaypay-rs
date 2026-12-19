@@ -945,9 +945,9 @@ async fn read_once(
             RepairRun::Reading
         }
     };
-    if held_by(generation_held_now(&mut kept).await?).is_some() {
+    if let Some(held) = held_by(generation_held_now(&mut kept).await?) {
         kept.rollback().await?;
-        return stopped_if_still_held(transaction, &stored).await;
+        return stopped_by(transaction, &stored, held).await;
     }
     kept.commit().await?;
     transaction.commit().await?;
