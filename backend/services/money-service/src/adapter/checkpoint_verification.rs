@@ -40,12 +40,22 @@ SELECT (SELECT count(*) FROM ledger_line line \
         WHERE found.line_id = line.line_id) \
     ORDER BY line.line_id LIMIT $1) batch), '{}') AS line_ids";
 
-const STATE: &str = "\
-SELECT state.head_checkpoint_id, state.eligibility, state.revision, \
-  coalesce(head.root_checkpoint_id, head.checkpoint_id) AS head_root_checkpoint_id, \
-  EXISTS (SELECT 1 FROM bank_balance_integrity_finding) AS findings_open \
-FROM bank_balance_checkpoint_state state \
-LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id";
+macro_rules! state_with {
+    ($findings_open:literal) => {
+        concat!(
+            "SELECT state.head_checkpoint_id, state.eligibility, state.revision, \
+               coalesce(head.root_checkpoint_id, head.checkpoint_id) AS head_root_checkpoint_id, ",
+            $findings_open,
+            " AS findings_open \
+             FROM bank_balance_checkpoint_state state \
+             LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id"
+        )
+    };
+}
+
+const STATE: &str = state_with!("EXISTS (SELECT 1 FROM bank_balance_integrity_finding)");
+
+const STATE_WITHOUT_THE_FINDINGS: &str = state_with!("false");
 
 const STATE_JUDGED: &str = "\
 UPDATE bank_balance_checkpoint_state SET eligibility = $2, \
@@ -187,9 +197,14 @@ async fn judged(
     checkpoint_id: i64,
     verdict: Verdict,
     lineage: Option<Lineage>,
-    lines_not_of_their_entry: i64,
+    lines_not_of_their_entry: Option<i64>,
 ) -> Result<Judged, Failed> {
-    let state: StateRow = sqlx::query_as(STATE).fetch_one(&mut *connection).await?;
+    let state: StateRow = sqlx::query_as(match lines_not_of_their_entry {
+        Some(_) => STATE,
+        None => STATE_WITHOUT_THE_FINDINGS,
+    })
+    .fetch_one(&mut *connection)
+    .await?;
     let before = Eligibility::named(&state.eligibility)
         .ok_or_else(|| Failed(format!("eligibility {}", state.eligibility)))?;
     let head = match (state.head_checkpoint_id, state.head_root_checkpoint_id) {
@@ -211,7 +226,9 @@ async fn judged(
     } else {
         before
     }
-    .with_findings_open(state.findings_open || lines_not_of_their_entry > 0);
+    .with_findings_open(
+        state.findings_open || lines_not_of_their_entry.is_some_and(|lines| lines > 0),
+    );
     if after != before || quarantines {
         let changed = sqlx::query(STATE_JUDGED)
             .bind(state.revision)
@@ -343,7 +360,7 @@ pub(super) async fn verify_head(
         checkpoint_id,
         verdict,
         Some(read.lineage),
-        found.unwrap_or_default(),
+        found,
     )
     .await?;
     let verification_id = recorded(
@@ -448,7 +465,16 @@ async fn not_verified(
     )
     .await
     {
-        Ok(()) => Some(judged(&mut transaction, checkpoint_id, Verdict::Failed, None, 0).await?),
+        Ok(()) => Some(
+            judged(
+                &mut transaction,
+                checkpoint_id,
+                Verdict::Failed,
+                None,
+                Some(0),
+            )
+            .await?,
+        ),
         Err(not_locked) if waited_too_long(&not_locked) => {
             savepoint(&mut transaction, "ROLLBACK TO SAVEPOINT the_lock").await?;
             None
@@ -470,5 +496,8 @@ async fn not_verified(
     )
     .await?;
     transaction.commit().await?;
-    Ok(HeadRun::Written(Verdict::Failed))
+    Ok(match judged {
+        Some(_) => HeadRun::Written(Verdict::Failed),
+        None => HeadRun::NotWritten,
+    })
 }

@@ -3580,9 +3580,8 @@ async fn a_mismatch_counted_again_holds_though_the_scan_of_the_lines_does_not_en
     let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
     books
         .until(
-            "the state read after the scan gave up",
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
-               AND query LIKE '%FROM bank_balance_checkpoint_state state%')",
+            "the verification written while the findings stay locked",
+            "SELECT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification)",
         )
         .await;
     drop(holder);
@@ -3712,4 +3711,48 @@ async fn a_checkpoint_verification_that_found_another_instance_verifying_runs_ag
     );
     let verified = books.checkpoint_verifications().await;
     assert_eq!(verified.len(), 1, "{verified:?}");
+}
+
+#[tokio::test]
+async fn a_checkpoint_failure_written_without_its_eligibility_runs_again_at_the_next_look() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    ));
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let waiting = hurried.clone();
+    let verifying = tokio::spawn(async move { waiting.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    let lines = books.locked("ledger_line").await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+    drop(holder);
+
+    let ran = verifying.await.unwrap();
+    assert_eq!(ran, Ok(SumsRun::Ended(SumsState::Verified)));
+    let failed = books.checkpoint_verifications().await;
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].state, "VERIFICATION_FAILED");
+    lines.rollback().await.unwrap();
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(
+        hurried.verify_sums(VerifyWhen::Now.after(&ran)).await,
+        Ok(SumsRun::NotDue)
+    );
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].state, "VERIFIED");
 }
