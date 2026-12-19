@@ -783,7 +783,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            state.lines_unseen, run.state AS repair_state, \
            coalesce(extract(epoch FROM now() - run.changed_at), 0)::float8 AS repair_unchanged_seconds, \
            coalesce(extract(epoch FROM now() - candidate.confirmed_at), 0)::float8 AS candidate_seconds, \
-           coalesce(extract(epoch FROM now() - owed.written_at), 0)::float8 AS verification_owed_seconds, \
+           coalesce(extract(epoch FROM now() - state.verification_owed_since), 0)::float8 AS verification_owed_seconds, \
            (SELECT count(*) FROM bank_balance_recount_work WHERE ended_at IS NULL) AS recount_work_open, \
            coalesce((SELECT extract(epoch FROM now() - min(detected_at)) FROM bank_balance_recount_work \
              WHERE ended_at IS NULL), 0)::float8 AS recount_work_oldest_seconds, \
@@ -799,12 +799,10 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
          LEFT JOIN bank_balance_checkpoint_repair run ON run.ended_at IS NULL \
          LEFT JOIN bank_balance_checkpoint_candidate candidate \
            ON candidate.repair_id = run.repair_id AND run.state = 'CONFIRMED' \
-         LEFT JOIN bank_balance_checkpoint owed \
-           ON owed.checkpoint_id = state.verification_owed_for_checkpoint_id \
          LEFT JOIN latest ON true \
          GROUP BY state.eligibility, state.history_stopped, state.quarantined_from_checkpoint_id, \
            state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.changed_at, \
-           candidate.confirmed_at, owed.written_at",
+           candidate.confirmed_at, state.verification_owed_since",
     )
     .bind(DAYS_COUNTED)
     .fetch_one(pool)

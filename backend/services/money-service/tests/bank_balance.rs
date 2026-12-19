@@ -3653,7 +3653,7 @@ async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
 
     let verified = books.checkpoint_verifications().await;
     assert_eq!(verified.len(), 1, "{verified:?}");
-    assert_eq!(verified[0].state, "VERIFIED");
+    assert_eq!(verified[0].state, "VERIFIED", "{verified:?}");
 }
 
 #[tokio::test]
@@ -5101,12 +5101,13 @@ async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_hea
     books
         .sql(&format!(
             "UPDATE bank_balance_checkpoint_state SET verification_owed_for_checkpoint_id = {}, \
-               head_standing = 'UNVERIFIED', eligibility = 'UNVERIFIED', revision = revision + 1",
+               verification_owed_since = now(), head_standing = 'UNVERIFIED', \
+               eligibility = 'UNVERIFIED', revision = revision + 1",
             chain[2]
         ))
         .await;
 
-    books.balances.verify_sums(VerifyWhen::Now).await.unwrap();
+    books.balances.verify_sums(VerifyWhen::WhenDue).await.unwrap();
 
     assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
     assert_eq!(books.eligibility().await, "VERIFIED");
@@ -5117,4 +5118,5 @@ async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_hea
     .await
     .unwrap();
     assert_eq!(owed, None);
+    assert!(books.gauge_line("jaypay_bank_balance_checkpoint_verification_owed_seconds 0.0"));
 }

@@ -25,6 +25,8 @@ UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = $2, generation_id 
   algorithm_version = $4, eligibility = $5, history_stopped = $6, \
   quarantined_from_checkpoint_id = $7, head_standing = $8, \
   verification_owed_for_checkpoint_id = $9, lines_unseen = $10, \
+  verification_owed_since = CASE WHEN $9::bigint IS NULL THEN NULL \
+    ELSE coalesce(verification_owed_since, now()) END, \
   revision = revision + 1, changed_at = now() \
 WHERE revision = $1";
 
