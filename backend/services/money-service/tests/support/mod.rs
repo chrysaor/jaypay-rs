@@ -367,6 +367,7 @@ impl Money {
             holds_open: false,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -385,6 +386,7 @@ impl Money {
             holds_open: true,
             top_ups_open: false,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -403,6 +405,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: false,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -420,6 +423,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
@@ -438,6 +442,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -462,6 +467,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         let pool = Pool {
@@ -489,6 +495,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         let (money, steps) = Self::start_woken(

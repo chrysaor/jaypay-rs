@@ -13,11 +13,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, workers::Workers};
 use money_service::{
     BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, web},
+    bank_balances,
     domain::{SumsRun, SumsState, VerificationTiming, VerifyWhen},
+    start_bank_balance_workers,
 };
 use proptest::{
     collection::vec,
@@ -153,6 +155,7 @@ impl Books {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         let metrics = Metrics::default();
@@ -4253,5 +4256,83 @@ async fn a_verification_of_the_checkpoint_that_waits_too_long_for_the_lock_write
             .encode()
             .lines()
             .any(|line| line == "jaypay_bank_balance_checkpoint_verifications_not_recorded_total 1")
+    );
+}
+
+impl Books {
+    fn workers_started_with(&self, compares_bank_balances: bool) -> Metrics {
+        let metrics = Metrics::default();
+        let settings = Settings {
+            compares_bank_balances,
+            ..self.settings.clone()
+        };
+        let gauges = BankBalanceGauges::new(&metrics);
+        let balances = Arc::new(
+            bank_balances(
+                self.database.clone(),
+                &settings,
+                gauges.clone(),
+                metrics.clone(),
+                BALANCE_TIMING,
+            )
+            .unwrap(),
+        );
+        start_bank_balance_workers(&Workers::new(&metrics), &balances, &gauges, &settings);
+        metrics
+    }
+
+    async fn until_a_day_is_compared(&self) {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while self.days().await.iter().all(|day| !day.compared) {
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+fn started(metrics: &Metrics) -> Vec<String> {
+    metrics
+        .encode()
+        .lines()
+        .filter(|line| {
+            line.starts_with("jaypay_worker_panics_total{")
+                || line.starts_with("jaypay_bank_balance_comparison_enabled ")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_instance_told_not_to_compare_starts_neither_the_comparison_nor_the_verification_and_says_so()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+
+    let off = books.workers_started_with(false);
+    sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(
+        started(&off),
+        ["jaypay_bank_balance_comparison_enabled 0.0"]
+    );
+    assert!(books.days().await.is_empty());
+
+    let on = books.workers_started_with(true);
+    books.until_a_day_is_compared().await;
+
+    assert_eq!(
+        started(&on),
+        [
+            "jaypay_worker_panics_total{worker=\"compare-bank-balance\"} 0",
+            "jaypay_worker_panics_total{worker=\"verify-bank-balance-sums\"} 0",
+            "jaypay_bank_balance_comparison_enabled 1.0",
+        ]
     );
 }

@@ -135,6 +135,7 @@ impl Stack {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;

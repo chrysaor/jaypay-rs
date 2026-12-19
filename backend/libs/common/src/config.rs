@@ -29,9 +29,18 @@ pub fn switch(name: &str) -> Result<bool, ConfigError> {
     parse_switch(name, env::var(name).ok())
 }
 
+pub fn switch_on_unless_false(name: &str) -> Result<bool, ConfigError> {
+    parse_switch_or(name, env::var(name).ok(), true)
+}
+
 fn parse_switch(name: &str, value: Option<String>) -> Result<bool, ConfigError> {
+    parse_switch_or(name, value, false)
+}
+
+fn parse_switch_or(name: &str, value: Option<String>, absent: bool) -> Result<bool, ConfigError> {
     match value.as_deref().map(str::trim) {
-        None | Some("false") => Ok(false),
+        None => Ok(absent),
+        Some("false") => Ok(false),
         Some("true") => Ok(true),
         Some(_) => Err(ConfigError(format!("{name} must be true or false"))),
     }
@@ -97,6 +106,14 @@ mod tests {
         assert_eq!(parse_switch("A", Some("true".into())), Ok(true));
         assert!(parse_switch("A", Some("yes".into())).is_err());
         assert!(parse_switch("A", Some(String::new())).is_err());
+    }
+
+    #[test]
+    fn a_switch_on_unless_false_is_on_when_it_is_not_set() {
+        assert_eq!(parse_switch_or("A", None, true), Ok(true));
+        assert_eq!(parse_switch_or("A", Some("true".into()), true), Ok(true));
+        assert_eq!(parse_switch_or("A", Some(" false".into()), true), Ok(false));
+        assert!(parse_switch_or("A", Some("off".into()), true).is_err());
     }
 
     #[test]

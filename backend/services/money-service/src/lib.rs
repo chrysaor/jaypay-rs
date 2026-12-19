@@ -183,6 +183,7 @@ pub struct Settings {
     pub holds_open: bool,
     pub top_ups_open: bool,
     pub starts_top_ups: bool,
+    pub compares_bank_balances: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -203,6 +204,7 @@ impl Settings {
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
             top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
+            compares_bank_balances: config::switch_on_unless_false("BANK_BALANCE_COMPARISON")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -292,21 +294,15 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
     });
+    let bank_balance_gauges = BankBalanceGauges::new(&metrics);
     let balances = Arc::new(bank_balances(
         database.clone(),
         &settings,
-        BankBalanceGauges::new(&metrics),
+        bank_balance_gauges.clone(),
         metrics.clone(),
         BALANCE_TIMING,
     )?);
-    let comparing = balances.clone();
-    workers.start("compare-bank-balance", RESTART_AFTER, move || {
-        compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
-    });
-    let verifying = balances.clone();
-    workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
-        verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
-    });
+    start_bank_balance_workers(&workers, &balances, &bank_balance_gauges, &settings);
     let gave_up = GaveUpGauges::new(&metrics);
     let watched = pool.clone();
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
@@ -396,6 +392,30 @@ pub fn bank_balances(
         PgBalances::new(database, gauges, timing),
         BankingService::new(client, settings.banking.clone()),
     ))
+}
+
+pub fn start_bank_balance_workers(
+    workers: &Workers,
+    balances: &Arc<Balances>,
+    gauges: &BankBalanceGauges,
+    settings: &Settings,
+) {
+    gauges.comparison_enabled(settings.compares_bank_balances);
+    if !settings.compares_bank_balances {
+        tracing::warn!(
+            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance nor verifies its sums"
+        );
+        return;
+    }
+    tracing::info!("This instance compares the bank balance and verifies its sums");
+    let comparing = balances.clone();
+    workers.start("compare-bank-balance", RESTART_AFTER, move || {
+        compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
+    });
+    let verifying = balances.clone();
+    workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
+        verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
+    });
 }
 
 pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration) {
