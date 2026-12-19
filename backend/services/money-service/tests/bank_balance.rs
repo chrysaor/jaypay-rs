@@ -5954,6 +5954,19 @@ async fn a_read_of_the_candidate_holds_the_incarnation_it_checked_until_it_is_ke
 }
 
 #[tokio::test]
+async fn a_repair_with_nothing_quarantined_does_not_wait_on_the_findings_under_the_lock_of_the_comparison()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let holder = books.locked("bank_balance_integrity_event").await;
+
+    let idle = tokio::time::timeout(Duration::from_secs(2), books.repair()).await;
+    holder.rollback().await.unwrap();
+
+    assert_eq!(idle.ok(), Some(RepairRun::NothingToRepair));
+}
+
+#[tokio::test]
 async fn a_repair_cancelled_while_it_waits_gives_its_lock_back() {
     let books = Books::start().await;
     books.chain_of_three_days().await;

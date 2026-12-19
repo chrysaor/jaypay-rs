@@ -102,6 +102,10 @@ SELECT (SELECT count(*) FROM ledger_line line \
     WHERE NOT EXISTS (SELECT 1 FROM bank_balance_integrity_event event \
       WHERE event.finding_id = found.finding_id AND event.closes)) AS findings_unsettled";
 
+const QUARANTINED_AND_GOING: &str = "\
+SELECT quarantined_from_checkpoint_id IS NOT NULL AND history_stopped IS NULL \
+FROM bank_balance_checkpoint_state";
+
 const INCARNATION_HELD: &str = "SELECT the_only_row FROM payout_control FOR SHARE";
 
 const READ_KEPT: &str = "\
@@ -371,6 +375,12 @@ async fn started(
     alone: &mut PgConnection,
     timing: RepairTiming,
 ) -> Result<Result<Run, RepairRun>, Failed> {
+    let quarantined: bool = sqlx::query_scalar(QUARANTINED_AND_GOING)
+        .fetch_one(&mut *alone)
+        .await?;
+    if !quarantined {
+        return Ok(Err(RepairRun::NothingToRepair));
+    }
     let Some(mut transaction) = fenced(alone, timing).await? else {
         return Ok(Err(RepairRun::Fenced));
     };
