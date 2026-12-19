@@ -1859,7 +1859,7 @@ async fn a_day_on_mismatched_sums_whose_whole_ledger_is_not_summed_in_time_is_no
     assert!(before_the_state_is_read.is_err());
     let compared = books.comparisons().await;
     assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
-    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(compared[0]["attempts"], 1);
     assert_eq!(
         built_on(&compared[0]),
         json!([tenth, "SUM_MISMATCH", mismatch])
@@ -1869,7 +1869,7 @@ async fn a_day_on_mismatched_sums_whose_whole_ledger_is_not_summed_in_time_is_no
 
     let compared = books.comparisons().await;
     assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
-    assert_eq!(compared[0]["attempts"], 3);
+    assert_eq!(compared[0]["attempts"], 2);
     assert_eq!(compared[0]["unexplained"], -500);
     assert_eq!(books.rows_with_kept_sums().await, 1);
 }
@@ -3051,7 +3051,7 @@ async fn an_incarnation_replaced_between_the_read_of_the_chain_and_the_read_of_t
     assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, PartialEq, sqlx::FromRow)]
 struct CheckpointVerification {
     checkpoint_id: i64,
     state: String,
@@ -3754,7 +3754,8 @@ async fn a_checkpoint_verification_that_found_another_instance_verifying_runs_ag
 }
 
 #[tokio::test]
-async fn a_checkpoint_failure_written_without_its_eligibility_runs_again_at_the_next_look() {
+async fn a_checkpoint_failure_kept_from_its_write_by_a_comparison_writes_nothing_and_runs_again_at_the_next_look()
+ {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
@@ -3782,9 +3783,7 @@ async fn a_checkpoint_failure_written_without_its_eligibility_runs_again_at_the_
 
     let ran = verifying.await.unwrap();
     assert_eq!(ran, Ok(SumsRun::Ended(SumsState::Verified)));
-    let failed = books.checkpoint_verifications().await;
-    assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0].state, "VERIFICATION_FAILED");
+    assert!(books.checkpoint_verifications().await.is_empty());
     lines.rollback().await.unwrap();
     comparison.rollback().await.unwrap();
 
@@ -3793,8 +3792,8 @@ async fn a_checkpoint_failure_written_without_its_eligibility_runs_again_at_the_
         Ok(SumsRun::NotDue)
     );
     let verified = books.checkpoint_verifications().await;
-    assert_eq!(verified.len(), 2, "{verified:?}");
-    assert_eq!(verified[1].state, "VERIFIED");
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "VERIFIED");
 }
 
 #[tokio::test]
@@ -3997,5 +3996,262 @@ async fn a_watermark_behind_the_last_trusted_original_is_not_trusted_though_it_i
             original("2026-01-11", "CHAIN_STOPPED", true),
             original("2026-01-12", "CHAIN_STOPPED", false)
         ]
+    );
+}
+
+const ACTIVATED_BY_A_NEWER_RELEASE: &str = "\
+INSERT INTO bank_balance_checkpoint_activation (generation_id, algorithm_version, \
+  head_checkpoint_id, state_revision, observation_ids, drills, activated_by, reason, request_id) \
+SELECT generation_id, algorithm_version, head_checkpoint_id, revision, '{}', 'drills of a newer release', \
+  'a-newer-release', 'the checkpoint decides from now on', gen_random_uuid() \
+FROM bank_balance_checkpoint_state";
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct PendingDay {
+    day: String,
+    outcome: String,
+    attempts: i32,
+    compared: bool,
+}
+
+impl Books {
+    async fn activated_by_a_newer_release(&self) {
+        self.sql(ACTIVATED_BY_A_NEWER_RELEASE).await;
+    }
+
+    async fn days(&self) -> Vec<PendingDay> {
+        sqlx::query_as(
+            "SELECT day::text, outcome, attempts, compared_at IS NOT NULL AS compared \
+             FROM bank_balance_comparison ORDER BY day",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn a_day_a_newer_release_left_pending(&self) -> Vec<PendingDay> {
+        self.sql(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts) \
+             VALUES ('2026-01-11', 'LEDGER_NOT_READ', 5)",
+        )
+        .await;
+        self.days().await
+    }
+}
+
+async fn compared_and_activated() -> Books {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+}
+
+#[tokio::test]
+async fn after_an_activation_a_comparison_completes_no_day_and_opens_no_difference() {
+    let books = compared_and_activated().await;
+    books.activated_by_a_newer_release().await;
+    let before = books.days().await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T20:00:00Z", 7)
+        .await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+
+    books.compare().await;
+
+    assert_eq!(books.days().await, before);
+    assert!(books.differences("all").await.is_empty());
+    assert_eq!(books.observations().await.len(), 1);
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_superseded"),
+        "jaypay_bank_balance_superseded 1.0"
+    );
+}
+
+#[tokio::test]
+async fn after_an_activation_the_writes_of_a_pending_day_leave_the_row_of_a_newer_release_as_it_is()
+{
+    let books = compared_and_activated().await;
+    books.activated_by_a_newer_release().await;
+    let before = books.a_day_a_newer_release_left_pending().await;
+
+    books.banking.answer(
+        "2026-01-10",
+        json!({ "state": "NOT_RECONCILED", "day": "2026-01-11" }),
+    );
+    books.compare().await;
+    books.banking.silent(true);
+    books.compare().await;
+
+    assert_eq!(books.days().await, before);
+}
+
+#[tokio::test]
+async fn a_comparison_that_did_not_read_the_ledger_writes_nothing_once_an_activation_committed_meanwhile()
+ {
+    let books = compared_and_activated().await;
+    let before = books.a_day_a_newer_release_left_pending().await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    let hurried = Arc::new(Books::balances_reading_for(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        Duration::from_millis(300),
+    ));
+    let ledger = books.locked("ledger_line").await;
+    let comparing = {
+        let hurried = hurried.clone();
+        tokio::spawn(async move { hurried.compare_due_days().await })
+    };
+    books.until_a_statement_waits_for("ledger_line").await;
+    books.activated_by_a_newer_release().await;
+
+    let compared = comparing.await.unwrap();
+    drop(ledger);
+
+    assert!(compared.is_err());
+    assert_eq!(books.days().await, before);
+}
+
+#[tokio::test]
+async fn a_verification_of_the_sums_that_takes_the_lock_after_an_activation_changes_nothing() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let eligibility = books.eligibility().await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    books.activated_by_a_newer_release().await;
+
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(verifying.await.unwrap(), Ok(SumsRun::Superseded));
+    assert!(books.verifications().await.is_empty());
+    assert!(books.checkpoint_verifications().await.is_empty());
+    assert_eq!(books.eligibility().await, eligibility);
+}
+
+#[tokio::test]
+async fn a_failed_verification_of_the_sums_writes_nothing_once_an_activation_committed_meanwhile() {
+    let books = Books::start().await;
+    books.a_ledger_of_every_kind_compared_on_the_tenth().await;
+    let eligibility = books.eligibility().await;
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    ));
+    let ledger = books.locked("ledger_line").await;
+    let verifying = {
+        let hurried = hurried.clone();
+        tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await })
+    };
+    books.until_a_statement_waits_for("ledger_line").await;
+    books.activated_by_a_newer_release().await;
+
+    let verified = verifying.await.unwrap();
+    drop(ledger);
+
+    assert_eq!(verified, Ok(SumsRun::Superseded));
+    assert!(books.verifications().await.is_empty());
+    assert_eq!(books.eligibility().await, eligibility);
+}
+
+#[tokio::test]
+async fn a_failed_verification_of_the_checkpoint_writes_nothing_once_an_activation_committed_meanwhile()
+ {
+    let books = compared_and_activated().await;
+    let eligibility = books.eligibility().await;
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    ));
+    let checkpoints = books.locked("bank_balance_checkpoint").await;
+    let verifying = {
+        let hurried = hurried.clone();
+        tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await })
+    };
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    drop(checkpoints);
+    books.activated_by_a_newer_release().await;
+    comparison.rollback().await.unwrap();
+
+    let verified = verifying.await.unwrap();
+
+    assert_eq!(verified, Ok(SumsRun::Ended(SumsState::Verified)));
+    assert!(books.checkpoint_verifications().await.is_empty());
+    assert!(books.findings().await.is_empty());
+    assert_eq!(books.eligibility().await, eligibility);
+}
+
+#[tokio::test]
+async fn a_verification_of_the_checkpoint_that_waits_too_long_for_the_lock_writes_nothing_and_counts_it()
+ {
+    let books = compared_and_activated().await;
+    let metrics = Metrics::default();
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &metrics,
+        BalanceTiming {
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    ));
+    let checkpoints = books.locked("bank_balance_checkpoint").await;
+    let verifying = {
+        let hurried = hurried.clone();
+        tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await })
+    };
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    let mut activation = books.holding_the_lock_of_the_comparison().await;
+    drop(checkpoints);
+
+    let first = verifying.await.unwrap();
+    let counted = metrics.encode();
+    sqlx::query(ACTIVATED_BY_A_NEWER_RELEASE)
+        .execute(&mut *activation)
+        .await
+        .unwrap();
+    activation.commit().await.unwrap();
+    let next = hurried.verify_sums(VerifyWhen::Now.after(&first)).await;
+
+    assert_eq!(first, Ok(SumsRun::Ended(SumsState::Verified)));
+    assert_eq!(next, Ok(SumsRun::NotDue));
+    assert!(books.checkpoint_verifications().await.is_empty());
+    assert!(
+        counted
+            .lines()
+            .any(|line| line == "jaypay_bank_balance_checkpoint_verifications_not_recorded_total 1"),
+        "{counted}"
+    );
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_bank_balance_checkpoint_verifications_not_recorded_total 1")
     );
 }

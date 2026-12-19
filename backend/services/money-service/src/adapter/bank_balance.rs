@@ -12,7 +12,7 @@ use crate::{
         banking::BankingService,
         checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
-        sum_verification,
+        sum_verification::{self, Fence},
     },
     application::{
         BalanceActFailed, BalanceBooks, BankBalanceSource, BankingNotAnswered, StoreFailed,
@@ -20,12 +20,13 @@ use crate::{
     domain::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
-        ComparisonOutcome, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming, VerifyWhen,
-        checkpoint::LedgerVector, compare_balances,
+        ComparisonOutcome, DayCompared, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming,
+        VerifyWhen, checkpoint::LedgerVector, compare_balances,
     },
 };
 
 pub const IN_FLIGHT_WINDOW: time::Duration = time::Duration::days(2);
+const A_PENDING_DAY_IS_WRITTEN_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug)]
 pub struct BalanceTiming {
@@ -163,6 +164,9 @@ impl PgBalances {
         day: Date,
         built_on: Option<BuiltOn>,
     ) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("LEDGER_NOT_READ").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, built_on_comparison_id, \
                built_on_sums_state, built_on_verification_id) \
@@ -184,10 +188,23 @@ impl PgBalances {
         .bind(built_on.map(|on| on.comparison_id))
         .bind(built_on.map(|on| on.sums.name()))
         .bind(built_on.and_then(|on| on.verification_id))
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
+    }
+
+    async fn fenced(
+        &self,
+        what: &str,
+    ) -> Result<Option<Transaction<'static, Postgres>>, StoreFailed> {
+        sum_verification::fenced(
+            &self.database,
+            A_PENDING_DAY_IS_WRITTEN_WITHIN,
+            A_PENDING_DAY_IS_WRITTEN_WITHIN,
+            what,
+        )
+        .await
     }
 
     async fn compared(
@@ -195,15 +212,19 @@ impl PgBalances {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> Result<Option<BalanceComparison>, NotRead> {
+    ) -> Result<DayCompared, NotRead> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        sum_verification::lock_of_the_comparison(
+        let fence = sum_verification::lock_of_the_comparison(
             &mut transaction,
             self.timing.reads_the_ledger_for_at_most,
             self.timing.reads_the_ledger_for_at_most,
         )
         .await
         .map_err(failed)?;
+        if fence == Fence::Superseded {
+            transaction.rollback().await.map_err(failed)?;
+            return Ok(DayCompared::Superseded);
+        }
         let compared: Option<bool> = sqlx::query_scalar(
             "SELECT compared_at IS NOT NULL FROM bank_balance_comparison WHERE day = $1",
         )
@@ -212,7 +233,7 @@ impl PgBalances {
         .await
         .map_err(failed)?;
         if compared == Some(true) {
-            return Ok(None);
+            return Ok(DayCompared::AlreadyCompared);
         }
         let before: Option<Summed> = sqlx::query_as(LAST_SUM)
             .bind(day)
@@ -279,7 +300,7 @@ impl PgBalances {
             .await
             .map_err(failed)
             .map_err(|StoreFailed| NotRead(built_on))?;
-        Ok(Some(comparison))
+        Ok(DayCompared::Compared(comparison))
     }
 
     async fn shadow_read(
@@ -922,6 +943,9 @@ impl BalanceBooks for PgBalances {
     }
 
     async fn not_reconciled(&self, day: Date) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("STATEMENT_NOT_RECONCILED").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts) \
              VALUES ($1, 'STATEMENT_NOT_RECONCILED', 1) \
@@ -930,22 +954,25 @@ impl BalanceBooks for PgBalances {
              WHERE bank_balance_comparison.compared_at IS NULL",
         )
         .bind(day)
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
     }
 
     async fn banking_did_not_answer(&self) -> Result<(), StoreFailed> {
+        let Some(mut transaction) = self.fenced("BANKING_DID_NOT_ANSWER").await? else {
+            return Ok(());
+        };
         sqlx::query(
             "UPDATE bank_balance_comparison SET outcome = 'BANKING_DID_NOT_ANSWER', \
                attempts = attempts + 1, last_tried_at = now() \
              WHERE compared_at IS NULL",
         )
-        .execute(self.database.pool())
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        Ok(())
+        transaction.commit().await.map_err(failed)
     }
 
     async fn compare(
@@ -953,7 +980,7 @@ impl BalanceBooks for PgBalances {
         day: Date,
         cut_off: OffsetDateTime,
         bank: BankSide,
-    ) -> Result<Option<BalanceComparison>, StoreFailed> {
+    ) -> Result<DayCompared, StoreFailed> {
         match self.compared(day, cut_off, bank).await {
             Err(NotRead(built_on)) => {
                 self.ledger_not_read(day, built_on).await?;
@@ -963,9 +990,17 @@ impl BalanceBooks for PgBalances {
         }
     }
     async fn recount(&self) -> Result<(), StoreFailed> {
-        let (unresolved, not_compared): (i64, i64) = sqlx::query_as(
+        let (unresolved, not_compared, last_compared_seconds, superseded): (i64, i64, f64, bool) =
+            sqlx::query_as(
             "SELECT (SELECT count(*) FROM bank_balance_difference WHERE state <> 'RESOLVED'), \
-               (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL)",
+               (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL), \
+               greatest(coalesce( \
+                 (SELECT extract(epoch FROM now() - max(cut_off)) FROM bank_balance_comparison \
+                   WHERE compared_at IS NOT NULL), \
+                 (SELECT extract(epoch FROM now() - min(first_tried_at)) FROM bank_balance_comparison \
+                   WHERE compared_at IS NULL), \
+                 0), 0)::float8, \
+               EXISTS (SELECT 1 FROM bank_balance_checkpoint_activation)",
         )
         .fetch_one(self.database.pool())
         .await
@@ -983,6 +1018,8 @@ impl BalanceBooks for PgBalances {
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
+            last_compared_seconds,
+            superseded,
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
             checkpoint,
@@ -1000,6 +1037,9 @@ impl BalanceBooks for PgBalances {
             when,
         )
         .await?;
+        if run == SumsRun::Superseded {
+            return Ok(run);
+        }
         let due = matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
             || checkpoint_verification::due(&self.database)
                 .await
@@ -1010,24 +1050,30 @@ impl BalanceBooks for PgBalances {
                     );
                     false
                 });
-        if due
-            && let Err(failure) = checkpoint_verification::verify_head(
-                &self.database,
-                self.timing.verifies_the_sums_for_at_most,
-                self.timing
-                    .a_verification_waits_for_a_comparison_for_at_most,
-                if run == SumsRun::NothingKept {
-                    checkpoint_verification::SumsVerified::NothingKept
-                } else {
-                    checkpoint_verification::SumsVerified::Yes
-                },
-            )
-            .await
+        if !due {
+            return Ok(run);
+        }
+        match checkpoint_verification::verify_head(
+            &self.database,
+            self.timing.verifies_the_sums_for_at_most,
+            self.timing
+                .a_verification_waits_for_a_comparison_for_at_most,
+            if run == SumsRun::NothingKept {
+                checkpoint_verification::SumsVerified::NothingKept
+            } else {
+                checkpoint_verification::SumsVerified::Yes
+            },
+        )
+        .await
         {
-            warn!(
+            Ok(checkpoint_verification::HeadRun::NotRecorded) => {
+                self.gauges.a_checkpoint_verification_not_recorded();
+            }
+            Ok(_) => {}
+            Err(failure) => warn!(
                 error = %failure.0,
                 "The checkpoint of the bank balance was not verified, and it is verified again at the next look"
-            );
+            ),
         }
         Ok(run)
     }

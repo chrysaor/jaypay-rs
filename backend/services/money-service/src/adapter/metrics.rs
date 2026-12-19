@@ -1,7 +1,10 @@
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -156,6 +159,8 @@ impl Collector for LedgerGauges {
 pub struct BankBalanceCounts {
     pub unresolved: i64,
     pub not_compared: i64,
+    pub last_compared_seconds: f64,
+    pub superseded: bool,
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
     pub checkpoint: Option<CheckpointCounts>,
@@ -169,8 +174,15 @@ pub struct CheckpointCounts {
     pub integrity_findings: i64,
 }
 
+#[derive(Debug, Default)]
+struct BankBalanceSeen {
+    counts: Mutex<Option<BankBalanceCounts>>,
+    comparison_enabled: Mutex<Option<bool>>,
+    checkpoint_verifications_not_recorded: AtomicU64,
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct BankBalanceGauges(Arc<Mutex<Option<BankBalanceCounts>>>);
+pub struct BankBalanceGauges(Arc<BankBalanceSeen>);
 
 impl BankBalanceGauges {
     pub fn new(metrics: &Metrics) -> Self {
@@ -182,15 +194,55 @@ impl BankBalanceGauges {
     pub fn counted(&self, counts: BankBalanceCounts) {
         *self
             .0
+            .counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
+    }
+
+    pub fn comparison_enabled(&self, enabled: bool) {
+        *self
+            .0
+            .comparison_enabled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(enabled);
+    }
+
+    pub fn a_checkpoint_verification_not_recorded(&self) {
+        self.0
+            .checkpoint_verifications_not_recorded
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 
 impl Collector for BankBalanceGauges {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let enabled = *self
+            .0
+            .comparison_enabled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(enabled) = enabled {
+            gauge(
+                &mut encoder,
+                "jaypay_bank_balance_comparison_enabled",
+                "1 when this instance runs the comparison of the bank balance and the verification of its sums, 0 when BANK_BALANCE_COMPARISON turned them off",
+                f64::from(u8::from(enabled)),
+            )?;
+        }
+        ConstCounter::new(
+            self.0
+                .checkpoint_verifications_not_recorded
+                .load(Ordering::Relaxed),
+        )
+        .encode(encoder.encode_descriptor(
+            "jaypay_bank_balance_checkpoint_verifications_not_recorded",
+            "Verifications of the checkpoint of the bank balance that wrote nothing because a comparison held its lock for too long; each runs again at the next look",
+            None,
+            MetricType::Counter,
+        )?)?;
         let latest = *self
             .0
+            .counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(counts) = latest else {
@@ -207,6 +259,18 @@ impl Collector for BankBalanceGauges {
             "jaypay_bank_balance_days_not_compared",
             "Days whose bank balance is due and not yet compared with the ledger, because the statement is not reconciled or banking-service did not answer",
             counts.not_compared as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_last_compared_seconds",
+            "Seconds since the cut-off of the last day whose bank balance was compared, since the first attempt of the oldest day not compared while none was, and 0 while no day was tried",
+            counts.last_compared_seconds,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_superseded",
+            "1 when a newer release activated the checkpoint of the bank balance, so this instance writes nothing to the comparison of the bank balance",
+            f64::from(u8::from(counts.superseded)),
         )?;
         gauge(
             &mut encoder,

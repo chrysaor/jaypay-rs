@@ -2337,7 +2337,15 @@ pub enum SumsRun {
     NotDue,
     AnotherRuns,
     ComparisonRuns,
+    Superseded,
     Ended(SumsState),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DayCompared {
+    Compared(BalanceComparison),
+    AlreadyCompared,
+    Superseded,
 }
 
 pub const RECONCILIATION_ALGORITHM: i32 = 3;
