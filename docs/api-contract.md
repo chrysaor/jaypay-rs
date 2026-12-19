@@ -1284,7 +1284,7 @@ Every change of a balance takes a JSON body with `requestId`, `targetMembershipI
 
 ### GET `/ledger/bank-balance/checkpoint`
 
-`GET /ledger/bank-balance/checkpoint` answers the state of the checkpoint of the comparison of the bank balance: the facts it keeps, the eligibility that follows from them, what keeps it from being trusted, its head, the open repair with its reads and its candidate, the open works of coverage, revision and recount, and a page of the lines found added to an entry after it was posted, newest first.
+`GET /ledger/bank-balance/checkpoint` answers the state of the checkpoint of the comparison of the bank balance: the facts it keeps, the eligibility that follows from them, what keeps it from being trusted, its head, whose `summed` is null when its sums cannot be read, the open repair with its reads and its candidate, the open works of coverage, revision and recount, and a page of the lines found added to an entry after it was posted, newest first.
 
 Query parameters:
 

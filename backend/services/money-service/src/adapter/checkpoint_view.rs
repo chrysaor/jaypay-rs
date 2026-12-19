@@ -69,7 +69,7 @@ struct HeadRow {
     origin: String,
     watermark: String,
     cut_off: OffsetDateTime,
-    summed: Vec<i64>,
+    summed: Vec<Option<i64>>,
 }
 
 #[derive(FromRow)]
@@ -162,7 +162,12 @@ pub(super) async fn viewed(
                 origin: row.origin,
                 watermark: row.watermark,
                 cut_off: row.cut_off,
-                summed: vector(&row.summed, "the head")?,
+                summed: row
+                    .summed
+                    .into_iter()
+                    .collect::<Option<Vec<i64>>>()
+                    .as_deref()
+                    .and_then(LedgerVector::from_columns),
             })
         }
         None => None,

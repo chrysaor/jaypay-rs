@@ -17,6 +17,7 @@ use crate::{
         checkpoint::{
             ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, GenerationSeen, Head,
             LedgerVector, Original, Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
+            Tip,
         },
         repair::RepairState,
     },
@@ -160,7 +161,7 @@ struct ChainRow {
     checkpoint_id: Option<i64>,
     watermark: Option<String>,
     cut_off: Option<OffsetDateTime>,
-    summed: Option<Vec<i64>>,
+    summed: Option<Vec<Option<i64>>>,
     root_checkpoint_id: Option<i64>,
 }
 
@@ -185,15 +186,26 @@ impl Chain {
         let stored = checkpoint_state::read(&mut *connection).await?;
         let head = match (row.checkpoint_id, row.watermark, row.cut_off, row.summed) {
             (Some(checkpoint_id), Some(watermark), Some(head_cut_off), Some(summed)) => {
-                Some(Head {
-                    checkpoint_id,
-                    boundary: Boundary {
-                        watermark: PostingXid::named(&watermark)
-                            .ok_or_else(|| Failed(format!("watermark {watermark}")))?,
-                        cut_off: head_cut_off,
-                    },
-                    vector: LedgerVector::from_columns(&summed)
-                        .ok_or_else(|| Failed(format!("sums of checkpoint {checkpoint_id}")))?,
+                let boundary = Boundary {
+                    watermark: PostingXid::named(&watermark)
+                        .ok_or_else(|| Failed(format!("watermark {watermark}")))?,
+                    cut_off: head_cut_off,
+                };
+                Some(if stored.facts.quarantined_from.is_some() {
+                    Tip::Quarantined {
+                        checkpoint_id,
+                        boundary,
+                    }
+                } else {
+                    let summed: Option<Vec<i64>> = summed.into_iter().collect();
+                    Tip::Open(Head {
+                        checkpoint_id,
+                        boundary,
+                        vector: summed
+                            .as_deref()
+                            .and_then(LedgerVector::from_columns)
+                            .ok_or_else(|| Failed(format!("sums of checkpoint {checkpoint_id}")))?,
+                    })
                 })
             }
             _ => None,
@@ -574,7 +586,7 @@ pub(super) async fn recorded(
             )
         }
         Step::Held(held) => (
-            chain.state.head.map(|head| head.checkpoint_id),
+            chain.state.head.map(Tip::checkpoint_id),
             chain.generation_id,
             Moved {
                 facts: before.facts.after_held(held),

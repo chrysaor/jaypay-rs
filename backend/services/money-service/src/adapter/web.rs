@@ -5924,7 +5924,7 @@ struct CheckpointHeadView {
     origin: String,
     watermark: String,
     cut_off: String,
-    summed: SumsView,
+    summed: Option<SumsView>,
 }
 
 #[derive(Serialize)]
@@ -6090,7 +6090,7 @@ impl CheckpointStateView {
                 origin: head.origin,
                 watermark: head.watermark,
                 cut_off: text(head.cut_off),
-                summed: head.summed.into(),
+                summed: head.summed.map(Into::into),
             }),
             repair: view.repair.map(Into::into),
             works: view

@@ -5101,6 +5101,90 @@ async fn a_writer_that_changes_while_the_head_is_frozen_stops_the_history_and_su
 }
 
 #[tokio::test]
+async fn a_writer_that_changes_during_the_second_read_of_the_candidate_stops_the_history_and_confirms_nothing()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let first = books.locked("ledger_line").await;
+
+    let (run, ()) = tokio::join!(books.balances.repair(), async {
+        books.until_a_statement_waits_for("ledger_line").await;
+        let (second, ()) = tokio::join!(books.locked("ledger_line"), async {
+            books
+                .until(
+                    "two waiting for ledger_line",
+                    "SELECT count(*) = 2 FROM pg_locks WHERE NOT granted AND relation = 'ledger_line'::regclass",
+                )
+                .await;
+            first.commit().await.unwrap();
+        });
+        books.until_a_statement_waits_for("ledger_line").await;
+        books
+            .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+            .await;
+        second.commit().await.unwrap();
+    });
+
+    assert_eq!(run.unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    let candidates: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bank_balance_checkpoint_candidate")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(candidates, 0);
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn a_quarantined_head_whose_sums_cannot_be_read_is_shown_and_a_watermark_behind_it_stops_the_history()
+ {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let answer = books.checkpoint_answer().await;
+    assert_eq!(answer["head"]["summed"], Value::Null, "{answer}");
+    assert_eq!(answer["repair"]["state"], "CONFIRMED", "{answer}");
+    books
+        .booked_into_the_bank("top-up-4", "2026-01-12T10:00:00Z", 4)
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1234).await;
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET watermark = '999999999999'::xid8 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+
+    books.compared_on("2026-01-13", "2026-01-14", 1234).await;
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await)[4],
+        ("2026-01-14", Some("WATERMARK_REGRESSED"), "NOT_COMPARABLE")
+    );
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
 async fn a_writer_that_changes_while_a_candidate_waits_stops_the_history_and_supersedes_it() {
     let books = Books::start().await;
     books.chain_of_three_days().await;

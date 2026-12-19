@@ -383,6 +383,30 @@ async fn started(
     Ok(Ok(run))
 }
 
+fn held_by(seen: GenerationSeen) -> Option<Held> {
+    match seen {
+        GenerationSeen::Same => None,
+        GenerationSeen::Changed => Some(Held::GenerationChanged),
+        GenerationSeen::Unreadable => Some(Held::GenerationUnreadable),
+    }
+}
+
+async fn stopped_by(
+    mut transaction: Transaction<'static, Postgres>,
+    stored: &Stored,
+    held: Held,
+) -> Result<RepairRun, Failed> {
+    let mut moved = stored.unmoved();
+    moved.facts = moved.facts.after_held(held);
+    checkpoint_state::written(&mut transaction, stored, moved, "REPAIR").await?;
+    transaction.commit().await?;
+    error!(
+        seen = held.name(),
+        "The repair of the checkpoint of the bank balance saw the writer of the ledger change or become unreadable, so the history of the checkpoint stops and the repair ends"
+    );
+    Ok(RepairRun::Stopped)
+}
+
 async fn writer_stopped(
     database: &Database,
     timing: RepairTiming,
@@ -390,24 +414,14 @@ async fn writer_stopped(
     let mut reading = database.begin().await?;
     let seen = generation_seen_now(&mut reading).await?;
     reading.rollback().await?;
-    let held = match seen {
-        GenerationSeen::Same => return Ok(None),
-        GenerationSeen::Changed => Held::GenerationChanged,
-        GenerationSeen::Unreadable => Held::GenerationUnreadable,
+    let Some(held) = held_by(seen) else {
+        return Ok(None);
     };
     let Some(mut transaction) = fenced(database, timing).await? else {
         return Ok(Some(RepairRun::Fenced));
     };
     let stored = checkpoint_state::read(&mut transaction).await?;
-    let mut moved = stored.unmoved();
-    moved.facts = moved.facts.after_held(held);
-    checkpoint_state::written(&mut transaction, &stored, moved, "REPAIR").await?;
-    transaction.commit().await?;
-    error!(
-        seen = held.name(),
-        "The repair of the checkpoint of the bank balance saw the writer of the ledger change or become unreadable, so the history of the checkpoint stops and the repair ends"
-    );
-    Ok(Some(RepairRun::Stopped))
+    Ok(Some(stopped_by(transaction, &stored, held).await?))
 }
 
 async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun, Failed> {
@@ -744,6 +758,9 @@ async fn read_once(
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
+    if let Some(held) = held_by(generation_seen_now(&mut transaction).await?) {
+        return stopped_by(transaction, &stored, held).await;
+    }
     let read_id: i64 = sqlx::query_scalar(READ_KEPT)
         .bind(run.repair_id)
         .bind(&run.watermark)

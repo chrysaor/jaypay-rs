@@ -163,7 +163,7 @@ pub struct HeadView {
     pub origin: String,
     pub watermark: String,
     pub cut_off: OffsetDateTime,
-    pub summed: LedgerVector,
+    pub summed: Option<LedgerVector>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

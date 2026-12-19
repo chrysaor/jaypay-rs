@@ -576,8 +576,33 @@ pub struct Head {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tip {
+    Open(Head),
+    Quarantined {
+        checkpoint_id: i64,
+        boundary: Boundary,
+    },
+}
+
+impl Tip {
+    pub fn checkpoint_id(self) -> i64 {
+        match self {
+            Self::Open(head) => head.checkpoint_id,
+            Self::Quarantined { checkpoint_id, .. } => checkpoint_id,
+        }
+    }
+
+    pub fn boundary(self) -> Boundary {
+        match self {
+            Self::Open(head) => head.boundary,
+            Self::Quarantined { boundary, .. } => boundary,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainState {
-    pub head: Option<Head>,
+    pub head: Option<Tip>,
     pub facts: Facts,
     pub revision: i64,
 }
@@ -618,42 +643,40 @@ pub enum Plan {
     Root { new_generation: bool },
     Extend(Head),
     Behind(Head),
+    Quarantined(Boundary),
     Observe(Held),
 }
 
 impl Plan {
     pub fn of(chain: &ChainState, seen: GenerationSeen, cut_off: OffsetDateTime) -> Self {
-        if chain.head.is_some() {
-            if let Some(stop) = chain.facts.stopped {
-                return Self::Observe(Held::Stopped(stop));
-            }
-            if chain.facts.quarantined_from.is_some() {
-                return Self::Observe(match seen {
-                    GenerationSeen::Same => Held::Quarantined,
-                    GenerationSeen::Changed => Held::GenerationChanged,
-                    GenerationSeen::Unreadable => Held::GenerationUnreadable,
-                });
-            }
+        if let (Some(_), Some(stop)) = (chain.head, chain.facts.stopped) {
+            return Self::Observe(Held::Stopped(stop));
         }
         match (seen, chain.head) {
             (GenerationSeen::Unreadable, _) => Self::Observe(Held::GenerationUnreadable),
+            (GenerationSeen::Changed, Some(Tip::Quarantined { .. })) => {
+                Self::Observe(Held::GenerationChanged)
+            }
             (GenerationSeen::Changed, _) => Self::Root {
                 new_generation: true,
             },
             (GenerationSeen::Same, None) => Self::Root {
                 new_generation: false,
             },
-            (GenerationSeen::Same, Some(head)) if cut_off < head.boundary.cut_off => {
+            (GenerationSeen::Same, Some(Tip::Quarantined { boundary, .. })) => {
+                Self::Quarantined(boundary)
+            }
+            (GenerationSeen::Same, Some(Tip::Open(head))) if cut_off < head.boundary.cut_off => {
                 Self::Behind(head)
             }
-            (GenerationSeen::Same, Some(head)) => Self::Extend(head),
+            (GenerationSeen::Same, Some(Tip::Open(head))) => Self::Extend(head),
         }
     }
 
     pub fn head(self) -> Option<Boundary> {
         match self {
             Self::Extend(head) => Some(head.boundary),
-            Self::Root { .. } | Self::Behind(_) | Self::Observe(_) => None,
+            Self::Root { .. } | Self::Behind(_) | Self::Quarantined(_) | Self::Observe(_) => None,
         }
     }
 }
@@ -694,6 +717,10 @@ impl Step {
             Plan::Extend(head) | Plan::Behind(head) if watermark < head.boundary.watermark => {
                 Self::Held(Held::WatermarkRegressed)
             }
+            Plan::Quarantined(boundary) if watermark < boundary.watermark => {
+                Self::Held(Held::WatermarkRegressed)
+            }
+            Plan::Quarantined(_) => Self::Held(Held::Quarantined),
             Plan::Behind(_) => Self::Held(Held::CutOffBehind),
             Plan::Extend(head) => Self::Increment {
                 on: head,
@@ -1119,16 +1146,16 @@ mod tests {
                     Step::Root { vector, .. } | Step::Increment { vector, .. } => {
                         prop_assert_eq!(vector.plus(parts.tail), Some(reference), "comparison {}", number);
                         prop_assert_eq!(step.total_with(parts.tail), Ok(Some(reference)));
-                        chain.head = Some(Head {
+                        chain.head = Some(Tip::Open(Head {
                             checkpoint_id: number as i64,
                             boundary: Boundary { watermark, cut_off },
                             vector,
-                        });
+                        }));
                         chain.revision += 1;
                     }
                     Step::Held(held) => {
                         prop_assert_eq!(held, Held::CutOffBehind);
-                        prop_assert!(chain.head.is_some_and(|head| cut_off < head.boundary.cut_off));
+                        prop_assert!(chain.head.is_some_and(|head| cut_off < head.boundary().cut_off));
                     }
                 }
                 if let Plan::Extend(head) = plan {
@@ -1233,7 +1260,7 @@ mod tests {
             vector: LedgerVector::default(),
         };
         let chain = ChainState {
-            head: Some(head),
+            head: Some(Tip::Open(head)),
             facts: Facts {
                 standing: Standing::Verified,
                 ..Facts::FIRST
@@ -1270,14 +1297,14 @@ mod tests {
         let full = LedgerVector::of_entry(Category::Other, false, i64::MAX, 1);
         let one = LedgerVector::of_entry(Category::Other, false, 1, 1);
         let chain = ChainState {
-            head: Some(Head {
+            head: Some(Tip::Open(Head {
                 checkpoint_id: 1,
                 boundary: Boundary {
                     watermark: PostingXid::new(100),
                     cut_off: at(0),
                 },
                 vector: full,
-            }),
+            })),
             facts: Facts::FIRST,
             revision: 1,
         };
@@ -1347,14 +1374,14 @@ mod tests {
             }
         );
         let stopped = ChainState {
-            head: Some(Head {
+            head: Some(Tip::Open(Head {
                 checkpoint_id: 1,
                 boundary: Boundary {
                     watermark: PostingXid::new(100),
                     cut_off: at(0),
                 },
                 vector: LedgerVector::default(),
-            }),
+            })),
             facts: Facts {
                 stopped: Some(Stop::WatermarkRegressed),
                 ..Facts::FIRST
@@ -1588,14 +1615,14 @@ mod tests {
 
     #[test]
     fn a_quarantined_chain_is_observed_and_not_extended_and_a_writer_that_changed_stops_it() {
+        let boundary = Boundary {
+            watermark: PostingXid::new(100),
+            cut_off: at(0),
+        };
         let quarantined = ChainState {
-            head: Some(Head {
+            head: Some(Tip::Quarantined {
                 checkpoint_id: 4,
-                boundary: Boundary {
-                    watermark: PostingXid::new(100),
-                    cut_off: at(0),
-                },
-                vector: LedgerVector::default(),
+                boundary,
             }),
             facts: Facts {
                 quarantined_from: Some(4),
@@ -1603,11 +1630,18 @@ mod tests {
             },
             revision: 5,
         };
+        let plan = Plan::of(&quarantined, GenerationSeen::Same, at(10));
 
+        assert_eq!(plan, Plan::Quarantined(boundary));
         assert_eq!(
-            Plan::of(&quarantined, GenerationSeen::Same, at(10)),
-            Plan::Observe(Held::Quarantined)
+            Step::settled(plan, PostingXid::new(100), &Parts::default()),
+            Ok(Step::Held(Held::Quarantined))
         );
+        assert_eq!(
+            Step::settled(plan, PostingXid::new(99), &Parts::default()),
+            Ok(Step::Held(Held::WatermarkRegressed))
+        );
+        assert_eq!(plan.head(), None);
         assert_eq!(
             Plan::of(&quarantined, GenerationSeen::Changed, at(10)),
             Plan::Observe(Held::GenerationChanged)
