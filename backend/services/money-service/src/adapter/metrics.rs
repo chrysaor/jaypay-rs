@@ -30,7 +30,10 @@ use crate::{
         persistence::legacy_top_up_work,
     },
     application::{Freshness, ReadRefused, TopUpDrain},
-    domain::{Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState},
+    domain::{
+        Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState,
+        checkpoint::{Eligibility, ShadowEvidence},
+    },
 };
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
@@ -155,6 +158,9 @@ pub struct BankBalanceCounts {
     pub not_compared: i64,
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
+    pub checkpoint: Option<Eligibility>,
+    pub days_by_evidence: [(ShadowEvidence, i64); 4],
+    pub days_the_shadow_failed: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -212,7 +218,33 @@ impl Collector for BankBalanceGauges {
             let value = f64::from(u8::from(counts.sums == Some(state)));
             ConstGauge::new(value).encode(states.encode_family(&[("state", state.name())])?)?;
         }
-        Ok(())
+        let mut eligibility = encoder.encode_descriptor(
+            "jaypay_bank_balance_checkpoint_eligibility",
+            "1 for the eligibility of the checkpoint of the bank balance, by eligibility, and 0 for every other one",
+            None,
+            MetricType::Gauge,
+        )?;
+        for state in Eligibility::ALL {
+            let value = f64::from(u8::from(counts.checkpoint == Some(state)));
+            ConstGauge::new(value)
+                .encode(eligibility.encode_family(&[("eligibility", state.name())])?)?;
+        }
+        let mut evidence = encoder.encode_descriptor(
+            "jaypay_bank_balance_shadow_days",
+            "Days observed in the last 35 days whose latest comparison of the bank balance gave this evidence about the checkpoint against the whole ledger read in the same snapshot",
+            None,
+            MetricType::Gauge,
+        )?;
+        for (kind, days) in counts.days_by_evidence {
+            ConstGauge::new(days as f64)
+                .encode(evidence.encode_family(&[("evidence", kind.name())])?)?;
+        }
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_shadow_failed_days",
+            "Days observed in the last 35 days whose latest comparison of the bank balance could not read or write the checkpoint and was compared by the kept sums alone",
+            counts.days_the_shadow_failed as f64,
+        )
     }
 }
 

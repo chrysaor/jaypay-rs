@@ -3,6 +3,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+pub mod checkpoint;
+
 use jaypay_top_up_review::RefundObserved;
 use sha2::{Digest, Sha256};
 use time::{Date, OffsetDateTime};

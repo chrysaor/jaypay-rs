@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use jaypay_common::{database::Database, http_client::Reply, instant};
 use serde::Deserialize;
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Connection, FromRow, Postgres, Transaction};
 use time::{Date, Month, OffsetDateTime};
 use tracing::{error, info, warn};
 
@@ -10,6 +10,7 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
+        checkpoint,
         metrics::{BankBalanceCounts, BankBalanceGauges},
         sum_verification,
     },
@@ -20,7 +21,7 @@ use crate::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
         ComparisonOutcome, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming, VerifyWhen,
-        compare_balances,
+        checkpoint::LedgerVector, compare_balances,
     },
 };
 
@@ -229,14 +230,42 @@ impl PgBalances {
             }
             None => None,
         };
-        let comparison = Self::compared_on(
+        let before = before.unwrap_or_default();
+        let quarantined = built_on.is_some_and(|on| on.sums.quarantines());
+        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        let since = if quarantined {
+            Some(in_flight_since)
+        } else {
+            before.summed_until
+        };
+        let shadow = Self::shadow_read(&mut transaction, cut_off, in_flight_since, since).await;
+        let read = match &shadow {
+            Ok(shadow) if quarantined => {
+                Read::Again(SummedAgainRow::of(&shadow.reference, &shadow.since))
+            }
+            Ok(shadow) => Read::Since(shadow.since),
+            Err(_) => Self::read_alone(
+                &mut transaction,
+                cut_off,
+                in_flight_since,
+                since,
+                quarantined,
+            )
+            .await
+            .map_err(|StoreFailed| NotRead(built_on))?,
+        };
+        let (comparison, ledger) = Self::compared_on(
             &mut transaction,
             Day { day, cut_off, bank },
-            before.unwrap_or_default(),
+            before,
             built_on,
+            read,
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
+        Self::observed(&mut transaction, day, cut_off, &ledger, shadow)
+            .await
+            .map_err(|StoreFailed| NotRead(built_on))?;
         transaction
             .commit()
             .await
@@ -245,20 +274,35 @@ impl PgBalances {
         Ok(Some(comparison))
     }
 
-    async fn compared_on(
+    async fn shadow_read(
         transaction: &mut Transaction<'_, Postgres>,
-        Day { day, cut_off, bank }: Day,
-        before: Summed,
-        built_on: Option<BuiltOn>,
-    ) -> Result<BalanceComparison, StoreFailed> {
-        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
-        let sums = built_on.map(|on| on.sums);
-        let (ledger, summed) = if sums.is_some_and(SumsState::quarantines) {
-            warn!(
-                %day,
-                built_on = ?built_on,
-                "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
-            );
+        cut_off: OffsetDateTime,
+        in_flight_since: OffsetDateTime,
+        since: Option<OffsetDateTime>,
+    ) -> Result<checkpoint::Shadow, checkpoint::Failed> {
+        let mut savepoint = Connection::begin(&mut **transaction).await?;
+        match checkpoint::read_with_the_shadow(&mut savepoint, cut_off, in_flight_since, since)
+            .await
+        {
+            Ok(shadow) => {
+                savepoint.commit().await?;
+                Ok(shadow)
+            }
+            Err(failure) => {
+                savepoint.rollback().await?;
+                Err(failure)
+            }
+        }
+    }
+
+    async fn read_alone(
+        transaction: &mut Transaction<'_, Postgres>,
+        cut_off: OffsetDateTime,
+        in_flight_since: OffsetDateTime,
+        since: Option<OffsetDateTime>,
+        quarantined: bool,
+    ) -> Result<Read, StoreFailed> {
+        if quarantined {
             let summed_again: SummedAgainRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT again.openings, again.remittances, again.payouts, again.other, \
                    again.recharges_held, since.payouts_not_confirmed, since.remittances_not_sent, \
@@ -268,26 +312,91 @@ impl PgBalances {
             )))
             .bind(cut_off)
             .bind(in_flight_since)
-            .bind(in_flight_since)
+            .bind(since)
             .fetch_one(&mut **transaction)
             .await
             .map_err(failed)?;
-            (summed_again.ledger(), None)
+            Ok(Read::Again(summed_again))
         } else {
             let since: LedgerRow = sqlx::query_as(LEDGER_SINCE_THE_LAST_SUM)
                 .bind(cut_off)
                 .bind(in_flight_since)
-                .bind(before.summed_until)
+                .bind(since)
                 .fetch_one(&mut **transaction)
                 .await
                 .map_err(failed)?;
-            let summed = before.with_the_settled_of(
-                &since,
-                before
-                    .summed_until
-                    .map_or(in_flight_since, |until| until.max(in_flight_since)),
-            );
-            (before.ledger_with(&since), Some(summed))
+            Ok(Read::Since(since))
+        }
+    }
+
+    async fn observed(
+        transaction: &mut Transaction<'_, Postgres>,
+        day: Date,
+        cut_off: OffsetDateTime,
+        ledger: &LedgerSide,
+        shadow: Result<checkpoint::Shadow, checkpoint::Failed>,
+    ) -> Result<(), StoreFailed> {
+        let failure = match shadow {
+            Ok(shadow) => {
+                let mut savepoint = Connection::begin(&mut **transaction)
+                    .await
+                    .map_err(failed)?;
+                match checkpoint::recorded(&mut savepoint, day, cut_off, ledger, &shadow).await {
+                    Ok(_) => {
+                        savepoint.commit().await.map_err(failed)?;
+                        return Ok(());
+                    }
+                    Err(failure) => {
+                        savepoint.rollback().await.map_err(failed)?;
+                        failure
+                    }
+                }
+            }
+            Err(failure) => failure,
+        };
+        let mut savepoint = Connection::begin(&mut **transaction)
+            .await
+            .map_err(failed)?;
+        match checkpoint::not_observed(&mut savepoint, day, cut_off, ledger, &failure).await {
+            Ok(()) => savepoint.commit().await.map_err(failed),
+            Err(not_written) => {
+                error!(
+                    %day,
+                    error = %not_written.0,
+                    "The comparison of the bank balance kept no observation of its day"
+                );
+                savepoint.rollback().await.map_err(failed)
+            }
+        }
+    }
+
+    async fn compared_on(
+        transaction: &mut Transaction<'_, Postgres>,
+        Day { day, cut_off, bank }: Day,
+        before: Summed,
+        built_on: Option<BuiltOn>,
+        read: Read,
+    ) -> Result<(BalanceComparison, LedgerSide), StoreFailed> {
+        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        let sums = built_on.map(|on| on.sums);
+        let (ledger, summed) = match read {
+            Read::Again(summed_again) => {
+                warn!(
+                    %day,
+                    built_on = ?built_on,
+                    "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
+                );
+                (summed_again.ledger(), None)
+            }
+            Read::Since(since) => {
+                let summed = before.with_the_settled_of(
+                    &since,
+                    before
+                        .summed_until
+                        .map_or(in_flight_since, |until| until.max(in_flight_since)),
+                );
+                (before.ledger_with(&since), Some(summed))
+            }
         };
         let comparison = compare_balances(&bank, &ledger);
         sqlx::query(
@@ -395,8 +504,13 @@ impl PgBalances {
                 "The day agrees on sums that are not verified, so it closes no difference of an earlier day"
             );
         }
-        Ok(comparison)
+        Ok((comparison, ledger))
     }
+}
+
+enum Read {
+    Since(LedgerRow),
+    Again(SummedAgainRow),
 }
 
 struct Day {
@@ -427,6 +541,20 @@ struct SummedAgainRow {
 }
 
 impl SummedAgainRow {
+    fn of(reference: &LedgerVector, since: &LedgerRow) -> Self {
+        Self {
+            openings: reference.sums.openings,
+            remittances: reference.sums.remittances,
+            payouts: reference.sums.payouts,
+            other: reference.sums.other,
+            recharges_held: reference.sums.recharges_held,
+            payouts_not_confirmed: since.payouts_not_confirmed,
+            remittances_not_sent: since.remittances_not_sent,
+            remittances_not_confirmed: since.remittances_not_confirmed,
+            top_ups_not_credited: since.top_ups_not_credited,
+        }
+    }
+
     fn ledger(&self) -> LedgerSide {
         LedgerSide {
             openings: self.openings,
@@ -442,8 +570,8 @@ impl SummedAgainRow {
     }
 }
 
-#[derive(FromRow)]
-struct LedgerRow {
+#[derive(Clone, Copy, FromRow)]
+pub(super) struct LedgerRow {
     openings: i64,
     openings_settled: i64,
     remittances: i64,
@@ -505,7 +633,7 @@ SELECT comparison_id, summed_until, openings_summed AS openings, remittances_sum
 FROM bank_balance_comparison WHERE summed_until IS NOT NULL AND held_summed_by_suspense AND day < $1 \
 ORDER BY day DESC LIMIT 1";
 
-const LEDGER_SINCE_THE_LAST_SUM: &str = "\
+pub(super) const LEDGER_SINCE_THE_LAST_SUM: &str = "\
 WITH bank AS ( \
   SELECT line.entry_key, line.amount, entry.recorded_at < $2 AS settled, \
     CASE WHEN line.entry_key LIKE 'opening:%' THEN 'OPENING' \
@@ -792,11 +920,17 @@ impl BalanceBooks for PgBalances {
         .await
         .map_err(failed)?;
         let sums = sum_verification::state_of_the_kept_sums(self.database.pool(), None).await?;
+        let shadow = checkpoint::counted(self.database.pool())
+            .await
+            .map_err(|_| StoreFailed)?;
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
+            checkpoint: shadow.eligibility,
+            days_by_evidence: shadow.days_by_evidence,
+            days_the_shadow_failed: shadow.days_failed,
         });
         Ok(())
     }
