@@ -99,14 +99,14 @@ struct WriterRow {
     known_incarnation: Option<String>,
     known_system_identifier: Option<String>,
     known_timeline: Option<i64>,
-    incarnation: String,
+    incarnation: Option<String>,
     reads_the_system: bool,
     reads_the_checkpoint: bool,
 }
 
 struct Writer {
     generation_id: Option<i64>,
-    observed: Generation,
+    observed: Option<Generation>,
     seen: GenerationSeen,
 }
 
@@ -136,14 +136,18 @@ impl Writer {
             system_identifier: row.known_system_identifier,
             timeline: row.known_timeline,
         });
-        let observed = Generation {
-            incarnation: row.incarnation,
+        let observed = row.incarnation.map(|incarnation| Generation {
+            incarnation,
             system_identifier,
             timeline,
-        };
+        });
         Ok(Self {
             generation_id: row.generation_id,
-            seen: observed.seen_against(known.as_ref()),
+            seen: observed
+                .as_ref()
+                .map_or(GenerationSeen::Unreadable, |observed| {
+                    observed.seen_against(known.as_ref())
+                }),
             observed,
         })
     }
@@ -182,6 +186,9 @@ pub(super) struct Chain {
 impl Chain {
     async fn read(connection: &mut PgConnection, cut_off: OffsetDateTime) -> Result<Self, Failed> {
         let writer = Writer::read(&mut *connection).await?;
+        let observed = writer
+            .observed
+            .ok_or_else(|| Failed("the control of the payouts names no incarnation".to_owned()))?;
         let row: ChainRow = sqlx::query_as(CHAIN).fetch_one(&mut *connection).await?;
         let stored = checkpoint_state::read(&mut *connection).await?;
         let head = match (row.checkpoint_id, row.watermark, row.cut_off, row.summed) {
@@ -221,7 +228,7 @@ impl Chain {
             stored,
             generation_id: row.generation_id,
             root_of_the_head: row.root_checkpoint_id,
-            observed: writer.observed,
+            observed,
             seen: writer.seen,
             plan,
         })
@@ -548,7 +555,7 @@ pub(super) async fn recorded(
                 Moved {
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
-                    facts: before.facts.after_a_root(),
+                    facts: before.facts.after_a_root(checkpoint_id),
                     findings_added: 0,
                 },
             )

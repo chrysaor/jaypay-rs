@@ -422,12 +422,12 @@ impl Facts {
         self.eligibility() == Eligibility::Verified
     }
 
-    pub fn after_a_root(self) -> Self {
+    pub fn after_a_root(self, head: i64) -> Self {
         Self {
             quarantined_from: None,
             candidate_confirmed: false,
             standing: Standing::Unverified,
-            verification_owed_for: None,
+            verification_owed_for: self.verification_owed_for.map(|_| head),
             ..self
         }
     }
@@ -1749,8 +1749,8 @@ mod tests {
                 match event {
                     Event::Root if facts.stopped.is_none() => {
                         head = Some(next_id);
+                        facts = facts.after_a_root(next_id);
                         next_id += 1;
-                        facts = facts.after_a_root();
                         verified_head = None;
                     }
                     Event::Increment if head.is_some() && facts.extends_the_chain() => {

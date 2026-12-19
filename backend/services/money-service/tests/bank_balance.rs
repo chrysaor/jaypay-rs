@@ -2696,6 +2696,40 @@ async fn another_incarnation_of_the_database_starts_the_checkpoint_again_from_a_
 }
 
 #[tokio::test]
+async fn a_root_of_another_incarnation_passes_an_owed_verification_on_with_the_time_it_was_owed_since()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verification_owed_again().await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_state \
+               SET verification_owed_since = '2026-01-10T00:00:00Z', revision = revision + 1",
+        )
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+    let (head, owed_for, owed_since): (i64, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT head_checkpoint_id, verification_owed_for_checkpoint_id, \
+           to_char(verification_owed_since AT TIME ZONE 'UTC', 'YYYY-MM-DD') \
+         FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(books.checkpoints().await[1].origin, "REBUILT");
+    assert_eq!(owed_for, Some(head));
+    assert_eq!(owed_since.as_deref(), Some("2026-01-10"));
+}
+
+#[tokio::test]
 async fn a_shadow_that_cannot_be_read_leaves_the_day_to_the_kept_sums_and_keeps_why() {
     let books = Books::start().await;
     books
@@ -5447,6 +5481,23 @@ async fn two_complete_reads_that_differ_keep_both_and_open_an_incident() {
     assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
     assert!(books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"READS_DIFFER\"} 1.0"));
     assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+}
+
+#[tokio::test]
+async fn a_writer_that_names_no_incarnation_after_a_confirmed_candidate_stops_the_history() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    books.sql("DELETE FROM payout_control").await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
 }
 
 #[tokio::test]
