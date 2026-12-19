@@ -679,27 +679,6 @@
       ]
     },
     {
-      "image": "valkey/valkey",
-      "severity": "HIGH",
-      "reason": "valkey/valkey 8.1.12-alpine is the newest Valkey 8 image, pinned at its latest rebuild, so the Alpine packages of its image stay until upstream publishes a rebuild.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-03-01",
-      "findings": [
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "ssl_client"
-        }
-      ]
-    },
-    {
       "image": "reg.kyverno.io/kyverno/kyverno",
       "severity": "HIGH",
       "reason": "Kyverno v1.20.0, the newest release on 2026-12-14, is built with go-jose v4.1.5 and golang.org/x/net v0.60.0. The main branch of kyverno/kyverno already takes go-jose v4.1.6 and x/net v0.64.0, and the release-1.20 branch takes x/net v0.62.0, so the next patch release removes them.",
@@ -1027,6 +1006,226 @@
         {
           "id": "CVE-2026-97050",
           "package": "stdlib"
+        }
+      ]
+    },
+    {
+      "image": "adorsys/keycloak-config-cli",
+      "severity": "HIGH",
+      "reason": "The latest CLI for Keycloak 26.8, 6.6.0-26.8.1, ships login.defs and passwd from Ubuntu before 1:4.17.4-2ubuntu3.2. A fixed realm import image awaits an upstream rebuild.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-150246",
+          "package": "login.defs"
+        },
+        {
+          "id": "CVE-2026-150246",
+          "package": "passwd"
+        }
+      ]
+    },
+    {
+      "image": "apache/kafka",
+      "severity": "HIGH",
+      "reason": "Kafka 4.4.0 is the latest 4.x image. Its Alpine BusyBox packages are at 1.37.0-r31 and both fixes require a rebuild with r35 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "hashicorp/vault",
+      "severity": "HIGH",
+      "reason": "Vault 2.2.2 is the latest 2.2 image. Its Alpine BusyBox packages are at 1.37.0-r31 and both fixes require a rebuild with r35 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "kafbat/kafka-ui",
+      "severity": "HIGH",
+      "reason": "Kafka UI v1.5.1 is the latest 1.x image. Its Alpine BusyBox packages are at 1.37.0-r30 and both fixes require a rebuild with r34 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "postgres",
+      "severity": "HIGH",
+      "reason": "The latest PostgreSQL 18.7 image for Alpine 3.24 ships BusyBox 1.37.0-r31. Both fixes require a rebuild with r35 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "valkey/valkey",
+      "severity": "HIGH",
+      "reason": "The Envoy Gateway rate limiter uses Valkey 8.1.13-alpine. This update fixes the earlier BusyBox findings but still ships 1.38.0-r9. The latest 8.1 Alpine image needs a rebuild with r12 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "public.ecr.aws/docker/library/redis",
+      "severity": "HIGH",
+      "reason": "Argo CD pins Redis 8.10.1-alpine in its install manifest. Redis 8.10.5-alpine also ships BusyBox 1.37.0-r30. Both fixes require r34 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-124747",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-38754",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "quay.io/argoproj/argocd",
+      "severity": "HIGH",
+      "reason": "Argo CD v3.6.6 and v3.6.7 both ship login.defs and passwd from Ubuntu 1:4.17.4-2ubuntu3.1. The 3.6 image needs a rebuild with 1:4.17.4-2ubuntu3.2 or later.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
+      "expires": "2027-01-03",
+      "findings": [
+        {
+          "id": "CVE-2026-150246",
+          "package": "login.defs"
+        },
+        {
+          "id": "CVE-2026-150246",
+          "package": "passwd"
         }
       ]
     }
