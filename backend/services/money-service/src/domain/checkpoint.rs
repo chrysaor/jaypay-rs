@@ -285,6 +285,7 @@ impl Held {
 pub enum Plan {
     Root { new_generation: bool },
     Extend(Head),
+    Behind(Head),
     Observe(Held),
 }
 
@@ -302,7 +303,7 @@ impl Plan {
                 new_generation: false,
             },
             (GenerationSeen::Same, Some(head)) if cut_off < head.boundary.cut_off => {
-                Self::Observe(Held::CutOffBehind)
+                Self::Behind(head)
             }
             (GenerationSeen::Same, Some(head)) => Self::Extend(head),
         }
@@ -311,7 +312,7 @@ impl Plan {
     pub fn head(self) -> Option<Boundary> {
         match self {
             Self::Extend(head) => Some(head.boundary),
-            Self::Root { .. } | Self::Observe(_) => None,
+            Self::Root { .. } | Self::Behind(_) | Self::Observe(_) => None,
         }
     }
 }
@@ -349,9 +350,10 @@ impl Step {
                 vector: parts.prefix,
                 new_generation,
             },
-            Plan::Extend(head) if watermark < head.boundary.watermark => {
+            Plan::Extend(head) | Plan::Behind(head) if watermark < head.boundary.watermark => {
                 Self::Held(Held::WatermarkRegressed)
             }
+            Plan::Behind(_) => Self::Held(Held::CutOffBehind),
             Plan::Extend(head) => Self::Increment {
                 on: head,
                 closed_since: parts.closed_since,
@@ -666,6 +668,16 @@ mod tests {
             Eligibility::WatermarkRegressed
         );
         assert_eq!(step.total_with(LedgerVector::default()), Ok(None));
+        let behind = Plan::of(&chain, GenerationSeen::Same, at(-10));
+        assert_eq!(behind, Plan::Behind(head));
+        assert_eq!(
+            Step::settled(behind, PostingXid::new(99), &Parts::default()),
+            Ok(Step::Held(Held::WatermarkRegressed))
+        );
+        assert_eq!(
+            Step::settled(behind, PostingXid::new(100), &Parts::default()),
+            Ok(Step::Held(Held::CutOffBehind))
+        );
     }
 
     #[test]

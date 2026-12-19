@@ -2952,3 +2952,26 @@ async fn a_comparison_that_kept_no_observation_counts_as_a_day_the_shadow_failed
     assert!(books.observations().await.is_empty());
     assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 1.0"));
 }
+
+#[tokio::test]
+async fn a_watermark_behind_the_head_stops_the_checkpoint_though_the_cut_off_is_before_the_head() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint SET watermark = '999999999999'::xid8, \
+               cut_off = '2026-02-01T00:00:00Z'",
+        )
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await)[1],
+        ("2026-01-11", Some("WATERMARK_REGRESSED"), "NOT_COMPARABLE")
+    );
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+}
