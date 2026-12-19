@@ -7,6 +7,7 @@ use tracing::{error, info, warn};
 use crate::{
     adapter::{
         bank_balance::{LEDGER_SINCE_THE_LAST_SUM, LedgerRow},
+        checkpoint_state::{self, Moved, Stored},
         metrics::CheckpointCounts,
         revision,
         sum_verification::LEDGER_SUMMED_FROM_ITS_START,
@@ -17,6 +18,7 @@ use crate::{
             ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, GenerationSeen, Head,
             LedgerVector, Original, Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
         },
+        repair::RepairState,
     },
 };
 
@@ -81,23 +83,19 @@ impl Failed {
 }
 
 const CHAIN: &str = "\
-SELECT state.eligibility, state.revision, state.generation_id, \
-  head.checkpoint_id, head.watermark::text AS watermark, head.cut_off, head.summed, \
+SELECT state.generation_id, head.checkpoint_id, head.watermark::text AS watermark, head.cut_off, head.summed, \
   coalesce(head.root_checkpoint_id, head.checkpoint_id) AS root_checkpoint_id, \
   generation.incarnation::text AS known_incarnation, \
   generation.system_identifier AS known_system_identifier, generation.timeline AS known_timeline, \
   (SELECT incarnation::text FROM payout_control) AS incarnation, \
   has_function_privilege('pg_control_system()', 'EXECUTE') AS reads_the_system, \
-  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint, \
-  EXISTS (SELECT 1 FROM bank_balance_integrity_finding) AS findings_open \
+  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint \
 FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id \
 LEFT JOIN bank_balance_generation generation ON generation.generation_id = state.generation_id";
 
 #[derive(FromRow)]
 struct ChainRow {
-    eligibility: String,
-    revision: i64,
     generation_id: Option<i64>,
     checkpoint_id: Option<i64>,
     watermark: Option<String>,
@@ -110,7 +108,6 @@ struct ChainRow {
     incarnation: String,
     reads_the_system: bool,
     reads_the_checkpoint: bool,
-    findings_open: bool,
 }
 
 const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
@@ -119,12 +116,12 @@ const TIMELINE: &str = "SELECT timeline_id::bigint FROM pg_control_checkpoint()"
 #[derive(Clone, Debug)]
 pub(super) struct Chain {
     state: ChainState,
+    stored: Stored,
     generation_id: Option<i64>,
     root_of_the_head: Option<i64>,
     observed: Generation,
     seen: GenerationSeen,
     plan: Plan,
-    findings_open: bool,
 }
 
 impl Chain {
@@ -148,8 +145,7 @@ impl Chain {
         } else {
             None
         };
-        let eligibility = Eligibility::named(&row.eligibility)
-            .ok_or_else(|| Failed(format!("eligibility {}", row.eligibility)))?;
+        let stored = checkpoint_state::read(&mut *connection).await?;
         let head = match (row.checkpoint_id, row.watermark, row.cut_off, row.summed) {
             (Some(checkpoint_id), Some(watermark), Some(head_cut_off), Some(summed)) => {
                 Some(Head {
@@ -177,21 +173,29 @@ impl Chain {
         };
         let state = ChainState {
             head,
-            eligibility,
-            revision: row.revision,
+            facts: stored.facts,
+            revision: stored.revision,
         };
         let seen = observed.seen_against(known.as_ref());
         let plan = Plan::of(&state, seen, cut_off);
         Ok(Self {
             state,
+            stored,
             generation_id: row.generation_id,
             root_of_the_head: row.root_checkpoint_id,
             observed,
             seen,
             plan,
-            findings_open: row.findings_open,
         })
     }
+}
+
+pub(super) async fn generation_seen_now(
+    connection: &mut PgConnection,
+) -> Result<GenerationSeen, Failed> {
+    Ok(Chain::read(connection, OffsetDateTime::now_utc())
+        .await?
+        .seen)
 }
 
 pub(super) async fn generation_trusted_now(
@@ -244,12 +248,36 @@ pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {
            (SELECT coalesce(array_agg(line.line_id ORDER BY line.line_id), '{{}}') \
              FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
              WHERE entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2 \
-               AND line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines_added_later, \
+               AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+                 JOIN bank_balance_integrity_event event ON event.finding_id = found.finding_id \
+                 WHERE found.line_id = line.line_id AND event.closes)) AS lines_added_later, \
            pg_snapshot_xmin(pg_current_snapshot())::text AS read_xmin, statement_timestamp() AS read_at \
          FROM placed",
         of_the_bank = of_the_bank("entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2"),
         tail = Part::Tail.name(),
         tail_vector = vector_of(Part::Tail),
+    )
+});
+
+pub(super) static INCREMENT_COUNTED_NOW: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH of_the_bank AS ({of_the_bank}), placed AS ( \
+           SELECT {PLACED}, \
+             CASE WHEN posting_xid >= $1::text::xid8 THEN '{closed}' \
+               WHEN recorded_at >= $2 THEN '{dated}' ELSE '{prefix}' END AS part \
+           FROM of_the_bank) \
+         SELECT {closed_vector} AS closed_since, {dated_vector} AS dated_since FROM placed",
+        of_the_bank = of_the_bank(
+            "entry.recorded_at < $4 \
+             AND (entry.posting_xid IS NULL OR entry.posting_xid < $3::text::xid8) \
+             AND (entry.posting_xid >= $1::text::xid8 OR entry.recorded_at >= $2)"
+        ),
+        closed = Part::ClosedSince.name(),
+        dated = Part::DatedSince.name(),
+        prefix = Part::Prefix.name(),
+        closed_vector = vector_of(Part::ClosedSince),
+        dated_vector = vector_of(Part::DatedSince),
     )
 });
 
@@ -282,20 +310,22 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT (SELECT incarnation::text FROM payout_control) AS incarnation, \
            parts.watermark, parts.read_at, parts.prefix, parts.closed_since, parts.dated_since, \
-           parts.tail, found.lines_not_of_their_entry, ARRAY[reference.openings, reference.remittances, reference.payouts, \
+           parts.tail, found.lines_not_of_their_entry, found.lines_unseen, ARRAY[reference.openings, reference.remittances, reference.payouts, \
              reference.other, reference.recharges_held, reference.entries, reference.lines]::bigint[] \
              AS reference, \
            since.* \
          FROM ({parts}) parts CROSS JOIN ({LEDGER_SUMMED_FROM_ITS_START}) reference \
          CROSS JOIN ({LEDGER_SINCE_THE_LAST_SUM}) since \
-         CROSS JOIN (SELECT coalesce(array_agg(line_id ORDER BY line_id), '{{}}') AS lines_not_of_their_entry \
-           FROM (SELECT line.line_id FROM ledger_line line \
+         CROSS JOIN (SELECT coalesce(array_agg(line_id ORDER BY line_id) \
+             FILTER (WHERE ordinal <= {FINDINGS_KEPT_AT_ONCE}), '{{}}') AS lines_not_of_their_entry, \
+           count(*) AS lines_unseen \
+           FROM (SELECT line.line_id, row_number() OVER (ORDER BY line.line_id) AS ordinal \
+             FROM ledger_line line \
              JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
              WHERE line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()) \
                AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
                AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
-                 WHERE found.line_id = line.line_id) \
-             ORDER BY line.line_id LIMIT {FINDINGS_KEPT_AT_ONCE}) closed) found"
+                 WHERE found.line_id = line.line_id)) closed) found"
     )
 });
 
@@ -309,6 +339,7 @@ struct ShadowRow {
     dated_since: Vec<i64>,
     tail: Vec<i64>,
     lines_not_of_their_entry: Vec<i64>,
+    lines_unseen: i64,
     reference: Vec<i64>,
     #[sqlx(flatten)]
     since: LedgerRow,
@@ -320,6 +351,7 @@ pub(super) struct Shadow {
     read_at: OffsetDateTime,
     parts: Parts,
     lines_not_of_their_entry: Vec<i64>,
+    lines_unseen: i64,
     pub(super) reference: LedgerVector,
     pub(super) since: LedgerRow,
 }
@@ -361,6 +393,7 @@ pub(super) async fn read_with_the_shadow(
             tail: vector(&row.tail, "tail")?,
         },
         reference: vector(&row.reference, "reference")?,
+        lines_unseen: row.lines_unseen,
         lines_not_of_their_entry: row.lines_not_of_their_entry,
         since: row.since,
         chain,
@@ -376,13 +409,6 @@ INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id,
   cut_off, generation_id, algorithm_version, summed, closed_since, dated_since, read_at) \
 VALUES ($1, $2, $3, $4::text::xid8, $5, $6, $7, $8, $9, $10, $11) RETURNING checkpoint_id";
 
-const STATE_MOVED: &str = "\
-UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = $2, generation_id = $3, \
-  algorithm_version = $4, eligibility = $5, \
-  quarantined_from_checkpoint_id = CASE WHEN $6 THEN NULL ELSE quarantined_from_checkpoint_id END, \
-  revision = revision + 1, changed_at = now() \
-WHERE revision = $1";
-
 const OBSERVED: &str = "\
 INSERT INTO bank_balance_observation (day, mode, chain, checkpoint_id, observed_watermark, cut_off, \
   generation_id, algorithm_version, compared, new_total, tail, reference, payouts_not_confirmed, \
@@ -395,35 +421,10 @@ RETURNING observation_id";
 const LAST_TRUSTED: &str = "\
 SELECT max(observed_watermark)::text FROM bank_balance_observation WHERE baseline_generation_id = $1";
 
-struct Moved {
-    head: Option<i64>,
-    generation_id: Option<i64>,
-    eligibility: Eligibility,
-    clears_the_quarantine: bool,
-}
-
-async fn state_moved(
-    connection: &mut PgConnection,
-    revision: i64,
-    moved: Moved,
-) -> Result<(), Failed> {
-    let changed = sqlx::query(STATE_MOVED)
-        .bind(revision)
-        .bind(moved.head)
-        .bind(moved.generation_id)
-        .bind(ALGORITHM_VERSION)
-        .bind(moved.eligibility.name())
-        .bind(moved.clears_the_quarantine)
-        .execute(connection)
-        .await?
-        .rows_affected();
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(Failed(format!(
-            "the state of the checkpoint is no longer at revision {revision}"
-        )))
-    }
+pub(super) fn unseen_after_the_scan(unseen: i64, kept: &[i64]) -> i64 {
+    unseen
+        .saturating_sub(i64::try_from(kept.len()).unwrap_or(i64::MAX))
+        .max(0)
 }
 
 fn sums_of(ledger: &LedgerSide) -> BankSums {
@@ -465,8 +466,9 @@ pub(super) async fn recorded(
         watermark: shadow.watermark,
         cut_off,
     };
-    let findings_open = chain.findings_open || !shadow.lines_not_of_their_entry.is_empty();
-    let (checkpoint_id, generation_id) = match step {
+    let lines_unseen = unseen_after_the_scan(shadow.lines_unseen, &shadow.lines_not_of_their_entry);
+    let before = &chain.stored;
+    let (checkpoint_id, generation_id, moved) = match step {
         Step::Root {
             vector,
             new_generation,
@@ -495,17 +497,6 @@ pub(super) async fn recorded(
                 shadow.read_at,
             )
             .await?;
-            state_moved(
-                connection,
-                chain.state.revision,
-                Moved {
-                    head: Some(checkpoint_id),
-                    generation_id: Some(generation_id),
-                    eligibility: Eligibility::Unverified.with_findings_open(findings_open),
-                    clears_the_quarantine: true,
-                },
-            )
-            .await?;
             info!(
                 %day,
                 checkpoint_id,
@@ -514,7 +505,16 @@ pub(super) async fn recorded(
                 watermark = %shadow.watermark.text(),
                 "The checkpoint of the bank balance starts again from a root summed from the whole ledger"
             );
-            (Some(checkpoint_id), Some(generation_id))
+            (
+                Some(checkpoint_id),
+                Some(generation_id),
+                Moved {
+                    head: Some(checkpoint_id),
+                    generation_id: Some(generation_id),
+                    facts: before.facts.after_a_root(),
+                    findings_added: 0,
+                },
+            )
         }
         Step::Increment {
             on,
@@ -538,61 +538,25 @@ pub(super) async fn recorded(
                 shadow.read_at,
             )
             .await?;
-            state_moved(
-                connection,
-                chain.state.revision,
+            (
+                Some(checkpoint_id),
+                Some(generation_id),
                 Moved {
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
-                    eligibility: chain
-                        .state
-                        .eligibility
-                        .after_a_step()
-                        .with_findings_open(findings_open),
-                    clears_the_quarantine: false,
+                    facts: before.facts.after_an_increment(checkpoint_id),
+                    findings_added: 0,
                 },
             )
-            .await?;
-            (Some(checkpoint_id), Some(generation_id))
         }
-        Step::Held(held) => {
-            let after = held
-                .eligibility_after(chain.state.eligibility)
-                .with_findings_open(findings_open);
-            if after != chain.state.eligibility {
-                state_moved(
-                    connection,
-                    chain.state.revision,
-                    Moved {
-                        head: chain.state.head.map(|head| head.checkpoint_id),
-                        generation_id: chain.generation_id,
-                        eligibility: after,
-                        clears_the_quarantine: false,
-                    },
-                )
-                .await?;
-                error!(
-                    %day,
-                    held = held.name(),
-                    eligibility = after.name(),
-                    watermark = %shadow.watermark.text(),
-                    head = ?chain.state.head,
-                    observed = ?chain.observed,
-                    "The checkpoint of the bank balance stops here until a person looks at why"
-                );
-            } else {
-                warn!(
-                    %day,
-                    held = held.name(),
-                    eligibility = after.name(),
-                    "The checkpoint of the bank balance does not move for this day"
-                );
-            }
-            (
-                chain.state.head.map(|head| head.checkpoint_id),
-                chain.generation_id,
-            )
-        }
+        Step::Held(held) => (
+            chain.state.head.map(|head| head.checkpoint_id),
+            chain.generation_id,
+            Moved {
+                facts: before.facts.after_held(held),
+                ..before.unmoved()
+            },
+        ),
     };
     let found = findings_kept(
         connection,
@@ -600,10 +564,35 @@ pub(super) async fn recorded(
         FoundBy::Step(checkpoint_id),
     )
     .await?;
-    if found > 0 {
+    let mut moved = moved;
+    moved.facts.incident.lines_unseen = lines_unseen;
+    moved.findings_added = found;
+    let after = checkpoint_state::written(connection, before, moved, chain_name(step)).await?;
+    if let Step::Held(held) = step {
+        if after.facts.stopped != before.facts.stopped {
+            error!(
+                %day,
+                held = held.name(),
+                eligibility = after.eligibility.name(),
+                watermark = %shadow.watermark.text(),
+                head = ?chain.state.head,
+                observed = ?chain.observed,
+                "The checkpoint of the bank balance stops here until a person looks at why"
+            );
+        } else {
+            warn!(
+                %day,
+                held = held.name(),
+                eligibility = after.eligibility.name(),
+                "The checkpoint of the bank balance does not move for this day"
+            );
+        }
+    }
+    if found > 0 || lines_unseen > 0 {
         error!(
             %day,
             lines = found,
+            lines_unseen,
             checkpoint_id = ?checkpoint_id,
             "Lines of the ledger closed by this step carry a transaction id other than the one of their entry, so they were added to an entry after it was posted; the checkpoint is not trusted until a person looks"
         );
@@ -765,6 +754,18 @@ pub(super) async fn not_observed(
 #[derive(FromRow)]
 struct CountedRow {
     eligibility: String,
+    history_stopped: bool,
+    quarantined: bool,
+    reads_differ: bool,
+    candidate_confirmed: bool,
+    verification_owed: bool,
+    lines_unseen: i64,
+    repair_state: Option<String>,
+    repair_without_progress_seconds: f64,
+    candidate_seconds: f64,
+    verification_owed_seconds: f64,
+    recount_work_open: i64,
+    recount_work_oldest_seconds: f64,
     both_match: i64,
     old_differs: i64,
     new_differs: i64,
@@ -780,14 +781,34 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
            WHERE original.observed_at >= now() - make_interval(days => $1) \
          ) \
-         SELECT (SELECT eligibility FROM bank_balance_checkpoint_state) AS eligibility, \
-           (SELECT count(*) FROM bank_balance_integrity_finding) AS integrity_findings, \
+         SELECT state.eligibility, state.history_stopped IS NOT NULL AS history_stopped, \
+           state.quarantined_from_checkpoint_id IS NOT NULL AS quarantined, \
+           coalesce(run.state = 'READS_DIFFER', false) AS reads_differ, \
+           coalesce(run.state = 'CONFIRMED', false) AS candidate_confirmed, \
+           state.verification_owed_for_checkpoint_id IS NOT NULL AS verification_owed, \
+           state.lines_unseen, run.state AS repair_state, \
+           coalesce(extract(epoch FROM now() - run.progressed_at), 0)::float8 AS repair_without_progress_seconds, \
+           coalesce(extract(epoch FROM now() - candidate.confirmed_at), 0)::float8 AS candidate_seconds, \
+           coalesce(extract(epoch FROM now() - state.verification_owed_since), 0)::float8 AS verification_owed_seconds, \
+           (SELECT count(*) FROM bank_balance_recount_work WHERE ended_at IS NULL) AS recount_work_open, \
+           coalesce((SELECT extract(epoch FROM now() - min(detected_at)) FROM bank_balance_recount_work \
+             WHERE ended_at IS NULL), 0)::float8 AS recount_work_oldest_seconds, \
+           (SELECT count(*) FROM bank_balance_integrity_finding found \
+             WHERE NOT EXISTS (SELECT 1 FROM bank_balance_integrity_event event \
+               WHERE event.finding_id = found.finding_id AND event.closes)) AS integrity_findings, \
            count(*) FILTER (WHERE evidence = 'BOTH_MATCH') AS both_match, \
            count(*) FILTER (WHERE evidence = 'OLD_DIFFERS') AS old_differs, \
            count(*) FILTER (WHERE evidence = 'NEW_DIFFERS') AS new_differs, \
            count(*) FILTER (WHERE evidence = 'NOT_COMPARABLE') AS not_comparable, \
            count(*) FILTER (WHERE failure IS NOT NULL) AS failed \
-         FROM latest",
+         FROM bank_balance_checkpoint_state state \
+         LEFT JOIN bank_balance_checkpoint_repair run ON run.ended_at IS NULL \
+         LEFT JOIN bank_balance_checkpoint_candidate candidate \
+           ON candidate.repair_id = run.repair_id AND run.state = 'CONFIRMED' \
+         LEFT JOIN latest ON true \
+         GROUP BY state.eligibility, state.history_stopped, state.quarantined_from_checkpoint_id, \
+           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.progressed_at, \
+           candidate.confirmed_at, state.verification_owed_since",
     )
     .bind(DAYS_COUNTED)
     .fetch_one(pool)
@@ -802,5 +823,19 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
         ],
         days_failed: row.failed,
         integrity_findings: row.integrity_findings,
+        lines_unseen: row.lines_unseen,
+        facts: [
+            ("HISTORY_STOPPED", row.history_stopped),
+            ("QUARANTINED", row.quarantined),
+            ("READS_DIFFER", row.reads_differ),
+            ("CANDIDATE_CONFIRMED", row.candidate_confirmed),
+            ("VERIFICATION_OWED", row.verification_owed),
+        ],
+        repair_state: row.repair_state.as_deref().and_then(RepairState::named),
+        repair_without_progress_seconds: row.repair_without_progress_seconds,
+        candidate_seconds: row.candidate_seconds,
+        verification_owed_seconds: row.verification_owed_seconds,
+        recount_work_open: row.recount_work_open,
+        recount_work_oldest_seconds: row.recount_work_oldest_seconds,
     })
 }

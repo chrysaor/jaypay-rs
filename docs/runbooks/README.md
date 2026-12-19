@@ -11,6 +11,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
+| [bank-balance-checkpoint.md](bank-balance-checkpoint.md) | The checkpoint of the bank balance is not trusted or its repair does not move, `BankBalanceCheckpointMismatch`, `BankBalanceCheckpointRepairStuck`, `BankBalanceCheckpointReadsDiffer`, `BankBalanceCheckpointRebuildWaits`, `BankBalanceRecountStuck`, `BankBalanceCheckpointVerificationOwed` |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [payout-obligation-unproven.md](payout-obligation-unproven.md) | A payout has no proved obligation, `PayoutObligationUnproven`, a refund the ledger cannot place, `RefundLineUnproven`, or a refund was recorded on the other side of the payout, `RefundLineAskedOtherwise` |
 | [refund-line-by-ledger.md](refund-line-by-ledger.md) | The ledger is to decide whether a refund is before or after the payout, once in each environment, `RefundLineActivationWaits` |

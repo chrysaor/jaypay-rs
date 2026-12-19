@@ -11,8 +11,9 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
-        checkpoint, checkpoint_verification,
+        checkpoint, checkpoint_verification, checkpoint_view,
         metrics::{BankBalanceCounts, BankBalanceGauges},
+        repair,
         revision::{self, RevisionTiming},
         sum_verification::{self, Fence},
     },
@@ -23,7 +24,10 @@ use crate::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
         ComparisonOutcome, DayCompared, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming,
-        VerifyWhen, checkpoint::LedgerVector, compare_balances,
+        VerifyWhen,
+        checkpoint::LedgerVector,
+        compare_balances,
+        repair::{CheckpointView, RepairRun},
     },
 };
 
@@ -316,6 +320,13 @@ impl PgBalances {
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
+        revision::original_accepted(&mut transaction, day)
+            .await
+            .map_err(|failure| {
+                warn!(%day, error = %failure.0, "The accepted basis of the day of the bank balance was not written, so the day is compared again");
+                StoreFailed
+            })
+            .map_err(|StoreFailed| NotRead(built_on))?;
         Self::late_entries_checked(&mut transaction, day, observation_id)
             .await
             .map_err(|StoreFailed| NotRead(built_on))?;
@@ -1174,6 +1185,26 @@ impl BalanceBooks for PgBalances {
         }
     }
 
+    async fn repair(&self) -> Result<RepairRun, StoreFailed> {
+        repair::repair(
+            &self.database,
+            repair::RepairTiming {
+                statements_take_at_most: self.timing.verifies_the_sums_for_at_most,
+                waits_for_a_comparison_for_at_most: self
+                    .timing
+                    .a_verification_waits_for_a_comparison_for_at_most,
+            },
+        )
+        .await
+        .map_err(|failure| {
+            warn!(
+                error = %failure.0,
+                "The checkpoint of the bank balance was not repaired, and the repair goes on at the next look"
+            );
+            StoreFailed
+        })
+    }
+
     async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
         let run = sum_verification::verify(
             &self.database,
@@ -1223,6 +1254,19 @@ impl BalanceBooks for PgBalances {
             ),
         }
         Ok(run)
+    }
+
+    async fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> Result<CheckpointView, StoreFailed> {
+        checkpoint_view::viewed(&self.database, findings_before, findings_at_most)
+            .await
+            .map_err(|failure| {
+                warn!(error = %failure.0, "Could not read the state of the checkpoint of the bank balance");
+                StoreFailed
+            })
     }
 
     async fn comparisons(
