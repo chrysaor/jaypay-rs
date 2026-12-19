@@ -5397,6 +5397,26 @@ async fn a_writer_replaced_while_a_step_is_recounted_keeps_no_progress_of_the_wa
 }
 
 #[tokio::test]
+async fn a_writer_that_changes_while_a_finding_holds_the_repair_stops_the_history() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books.finding_opened().await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
 async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_closes_the_repair_goes_on()
  {
     let books = Books::start().await;
@@ -5757,31 +5777,21 @@ async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
         .fetch_one(books.database.pool())
         .await
         .unwrap();
-    books
-        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
-        .await;
     let lock = "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
     let mut first = books.database.pool().begin().await.unwrap();
     sqlx::query(lock).execute(&mut *first).await.unwrap();
     let balances = books.balances.clone();
     let repairing = tokio::spawn(async move { balances.repair().await });
     books.until_waiting_for_the_lock_of_the_comparison(1).await;
-    let mut second = books.database.pool().begin().await.unwrap();
-    let queued = tokio::spawn(async move {
-        sqlx::query(lock).execute(&mut *second).await.unwrap();
-        second
-    });
-    books.until_waiting_for_the_lock_of_the_comparison(2).await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE payout_control SET incarnation = '{incarnation}'"
+        ))
+        .await;
     first.commit().await.unwrap();
-    let mut second = queued.await.unwrap();
-    books.until_waiting_for_the_lock_of_the_comparison(1).await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE payout_control SET incarnation = '{incarnation}'"
-    )))
-    .execute(&mut *second)
-    .await
-    .unwrap();
-    second.commit().await.unwrap();
 
     let run = repairing.await.unwrap().unwrap();
 

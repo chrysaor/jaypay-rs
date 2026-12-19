@@ -404,6 +404,12 @@ async fn started(
         return Ok(Err(RepairRun::Fenced));
     };
     let stored = checkpoint_state::read(&mut transaction).await?;
+    if stored.facts.quarantined_from.is_some()
+        && stored.facts.stopped.is_none()
+        && let Some(held) = held_by(generation_seen_now(&mut transaction).await?)
+    {
+        return Ok(Err(stopped_by(transaction, &stored, held).await?));
+    }
     let open: Option<Run> = sqlx::query_as(OPEN)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -476,19 +482,6 @@ async fn stopped_by(
         "The repair of the checkpoint of the bank balance saw the writer of the ledger change or become unreadable, so the history of the checkpoint stops and the repair ends"
     );
     Ok(RepairRun::Stopped)
-}
-
-async fn stopped_if_still_held(
-    mut transaction: Transaction<'_, Postgres>,
-    stored: &Stored,
-) -> Result<RepairRun, Failed> {
-    match held_by(generation_held_now(&mut transaction).await?) {
-        Some(held) => stopped_by(transaction, stored, held).await,
-        None => {
-            transaction.rollback().await?;
-            Ok(RepairRun::Reading)
-        }
-    }
 }
 
 async fn writer_stopped(
@@ -889,8 +882,8 @@ async fn read_once(
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
-    if held_by(generation_seen_now(&mut transaction).await?).is_some() {
-        return stopped_if_still_held(transaction, &stored).await;
+    if let Some(held) = held_by(generation_seen_now(&mut transaction).await?) {
+        return stopped_by(transaction, &stored, held).await;
     }
     let mut kept = transaction.begin().await?;
     let read_id: i64 = sqlx::query_scalar(READ_KEPT)
