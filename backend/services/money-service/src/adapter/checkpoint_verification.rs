@@ -180,6 +180,12 @@ async fn judged(
     scan: Option<&NotOfTheirEntry>,
 ) -> Result<Judged, Failed> {
     let stored = checkpoint_state::read(&mut *connection).await?;
+    let unseen_now = match scan {
+        Some(scan) if scan.revision != stored.revision => {
+            stored.facts.incident.lines_unseen.max(scan.unseen)
+        }
+        _ => stored.facts.incident.lines_unseen,
+    };
     let scan = scan.filter(|scan| scan.revision == stored.revision);
     let head = match stored.head {
         Some(head) => Some(Lineage {
@@ -196,7 +202,7 @@ async fn judged(
         .after_verification(checkpoint_id, verdict, lineage, head);
     let seen_now = Facts {
         incident: Incident {
-            lines_unseen: scan.map_or(stored.facts.incident.lines_unseen, |scan| scan.unseen),
+            lines_unseen: scan.map_or(unseen_now, |scan| scan.unseen),
             ..facts.incident
         },
         ..facts
@@ -205,7 +211,7 @@ async fn judged(
         facts,
         ..stored.unmoved()
     };
-    moved.facts.incident.lines_unseen = scan.map_or(stored.facts.incident.lines_unseen, |scan| {
+    moved.facts.incident.lines_unseen = scan.map_or(unseen_now, |scan| {
         unseen_after_the_scan(scan.unseen, &scan.line_ids)
     });
     Ok(Judged {
@@ -372,18 +378,6 @@ pub(super) async fn verify_head(
         read.scan.as_ref().ok(),
     )
     .await?;
-    if let Ok(scan) = read.scan.as_ref()
-        && !judged.scan_current
-        && scan.unseen > 0
-    {
-        warn!(
-            checkpoint_id,
-            lines = scan.unseen,
-            "The scan of the checkpoint of the bank balance saw lines without a finding, but the state moved before its result was written, so nothing is recorded and the checkpoint is verified again at the next look"
-        );
-        transaction.rollback().await?;
-        return Ok(HeadRun::NotRecorded);
-    }
     let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,

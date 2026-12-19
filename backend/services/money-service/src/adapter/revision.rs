@@ -455,7 +455,7 @@ pub(super) async fn days_revised(
                WHERE due.day >= work.next_day AND due.day <= work.last_day AND due.compared_at IS NOT NULL) \
                AND original.baseline_generation_id = $1 AND original.observed_watermark IS NOT NULL \
                AND ({DEFERRED_BEFORE} OR NOT EXISTS (SELECT 1 FROM bank_balance_accepted_basis basis \
-                 WHERE basis.day = comparison.day))) \
+                 WHERE basis.day = comparison.day AND basis.number = 1))) \
          ORDER BY work.work_id LIMIT 1"
     )))
     .bind(generation_id)

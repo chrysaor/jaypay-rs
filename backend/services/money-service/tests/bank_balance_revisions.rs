@@ -1346,3 +1346,32 @@ async fn a_work_stopped_at_a_day_with_no_accepted_basis_lets_a_later_work_go_on(
     assert!(days.contains(&D2.to_owned()), "{days:?}");
     assert!(!days.contains(&D1.to_owned()), "{days:?}");
 }
+
+#[tokio::test]
+async fn a_work_stopped_at_a_revised_day_without_its_first_basis_lets_a_later_work_go_on() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.completed(D2).await;
+    books.booked("late-0", BEFORE_D1, 3).await;
+    books.completed(D3).await;
+    books.revise().await;
+    let revised_before = books.days_revised().await.len();
+    assert!(revised_before > 0);
+    books
+        .sql(&format!(
+            "DELETE FROM bank_balance_accepted_basis WHERE day = '{D1}' AND number = 1"
+        ))
+        .await;
+    books.booked("late-1", BEFORE_D1, 15).await;
+    books.completed(D4).await;
+    books.revise().await;
+    assert_eq!(books.days_revised().await.len(), revised_before);
+    books.booked("late-2", BEFORE_D2, 4).await;
+    books.completed("2026-01-14").await;
+
+    books.revise().await;
+    books.revise().await;
+
+    assert!(books.days_revised().await.len() > revised_before);
+}
