@@ -134,7 +134,7 @@ const REBOUND: &str =
 
 const READ_AGAIN: &str = "\
 UPDATE bank_balance_checkpoint_repair SET state = 'READING', last_failure = $2, changed_at = now(), \
-  progressed_at = CASE WHEN $3 OR state <> 'READING' THEN now() ELSE progressed_at END \
+  progressed_at = CASE WHEN $3 THEN now() ELSE progressed_at END \
 WHERE repair_id = $1";
 
 const CANDIDATE: &str = "\

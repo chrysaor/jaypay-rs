@@ -3767,6 +3767,66 @@ async fn a_verification_scans_again_the_lines_added_after_its_scan_once_the_stat
 }
 
 #[tokio::test]
+async fn a_mismatch_a_verification_read_before_a_comparison_moved_the_head_quarantines_the_checkpoint_it_read()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    let read: i64 =
+        sqlx::query_scalar("SELECT head_checkpoint_id FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.verification_owed_again().await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "WITH next AS ( \
+           INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, origin, \
+             watermark, cut_off, generation_id, algorithm_version, summed, closed_since, \
+             dated_since, read_at) \
+           SELECT coalesce(root_checkpoint_id, checkpoint_id), checkpoint_id, 'INCREMENT', \
+             watermark, cut_off, generation_id, algorithm_version, \
+             summed[1:3] || ARRAY[summed[4] - 5] || summed[5:7], \
+             '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+           FROM bank_balance_checkpoint WHERE checkpoint_id = {read} \
+           RETURNING checkpoint_id) \
+         UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = (SELECT checkpoint_id FROM next), \
+           verification_owed_for_checkpoint_id = (SELECT checkpoint_id FROM next), \
+           revision = revision + 1"
+    )))
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(quarantined, Some(read));
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+}
+
+#[tokio::test]
 async fn a_verification_whose_scan_the_state_moved_past_scans_again_without_the_lock_of_the_comparison()
  {
     let books = Books::start().await;
@@ -5618,6 +5678,34 @@ async fn an_incomplete_read_or_a_failure_is_no_progress_of_the_repair() {
             "UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours', \
                last_failure = 'TIMED_OUT'",
         )
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    let without_progress: f64 = books
+        .gauge("jaypay_bank_balance_checkpoint_repair_without_progress_seconds")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(without_progress >= 7200.0, "{without_progress}");
+}
+
+#[tokio::test]
+async fn a_first_read_that_is_incomplete_after_the_scope_is_located_is_no_progress_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert!(matches!(books.repair().await, RepairRun::Located(_)));
+    assert_eq!(books.repairs().await[0].state, "LOCATING");
+    books
+        .sql("UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours'")
+        .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
         .await;
 
     assert_eq!(books.repair().await, RepairRun::Reading);

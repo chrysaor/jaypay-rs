@@ -295,7 +295,13 @@ const SCANS_A_HEAD_AT_MOST: usize = 3;
 
 enum Scanned {
     Done(HeadRun),
-    MovedPast,
+    MovedPast(Pinned),
+}
+
+#[derive(Clone, Copy)]
+struct Pinned {
+    checkpoint_id: i64,
+    started_at: OffsetDateTime,
 }
 
 pub(super) async fn verify_head(
@@ -304,21 +310,22 @@ pub(super) async fn verify_head(
     waits_for_a_comparison_for_at_most: Duration,
     sums_verified: SumsVerified,
 ) -> Result<HeadRun, Failed> {
-    for _ in 0..SCANS_A_HEAD_AT_MOST {
-        if let Scanned::Done(run) = verified_once(
+    let mut pinned = None;
+    for attempt in 1..=SCANS_A_HEAD_AT_MOST {
+        match verified_once(
             database,
             at_most,
             waits_for_a_comparison_for_at_most,
             sums_verified,
+            pinned,
+            attempt == SCANS_A_HEAD_AT_MOST,
         )
         .await?
         {
-            return Ok(run);
+            Scanned::Done(run) => return Ok(run),
+            Scanned::MovedPast(read) => pinned = Some(read),
         }
     }
-    warn!(
-        "The head of the bank balance was scanned again each time a comparison moved the state past the scan; it is verified again at the next look"
-    );
     Ok(HeadRun::NotRecorded)
 }
 
@@ -327,6 +334,8 @@ async fn verified_once(
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
     sums_verified: SumsVerified,
+    pinned: Option<Pinned>,
+    last: bool,
 ) -> Result<Scanned, Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
@@ -337,7 +346,8 @@ async fn verified_once(
         .fetch_one(&mut *transaction)
         .await?;
     if !alone
-        || (sums_verified == SumsVerified::Yes
+        || (pinned.is_none()
+            && sums_verified == SumsVerified::Yes
             && !sqlx::query_scalar::<_, bool>(THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS)
                 .fetch_one(&mut *transaction)
                 .await?)
@@ -345,11 +355,22 @@ async fn verified_once(
         transaction.rollback().await?;
         return Ok(Scanned::Done(HeadRun::NothingToVerify));
     }
-    let head: Option<HeadRow> = sqlx::query_as(HEAD)
-        .fetch_optional(&mut *transaction)
-        .await?;
-    let Some((checkpoint_id, started_at)) =
-        head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
+    let head = match pinned {
+        Some(pinned) => Some(pinned),
+        None => sqlx::query_as::<_, HeadRow>(HEAD)
+            .fetch_optional(&mut *transaction)
+            .await?
+            .and_then(|head| {
+                head.head_checkpoint_id.map(|checkpoint_id| Pinned {
+                    checkpoint_id,
+                    started_at: head.started_at,
+                })
+            }),
+    };
+    let Some(Pinned {
+        checkpoint_id,
+        started_at,
+    }) = head
     else {
         transaction.rollback().await?;
         return Ok(Scanned::Done(HeadRun::NothingToVerify));
@@ -400,9 +421,12 @@ async fn verified_once(
         let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
             .fetch_one(&mut *transaction)
             .await?;
-        if scan.revision != revision_now {
+        if scan.revision != revision_now && !last {
             transaction.rollback().await?;
-            return Ok(Scanned::MovedPast);
+            return Ok(Scanned::MovedPast(Pinned {
+                checkpoint_id,
+                started_at,
+            }));
         }
     }
     let counted = read.counted.vector();
