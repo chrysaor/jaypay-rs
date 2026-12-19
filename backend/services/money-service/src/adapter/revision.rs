@@ -116,6 +116,7 @@ struct OriginalRow {
 struct TailRow {
     tail: Vec<i64>,
     earliest_recorded_at: Option<OffsetDateTime>,
+    a_line_added_later: bool,
     read_xmin: String,
     read_at: OffsetDateTime,
 }
@@ -579,6 +580,9 @@ async fn day_revised(
         None => (1, original_tail, None),
     };
     let now = tail_now(connection, deadline, &watermark, cut_off).await?;
+    if now.a_line_added_later {
+        return Ok(Day::Deferred);
+    }
     let tail_now = vector(&now.tail, "the tail of the revision")?;
     if tail_now == accepted_tail {
         return Ok(Day::Inspected { revised: false });

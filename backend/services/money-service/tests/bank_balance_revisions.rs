@@ -881,6 +881,28 @@ async fn a_line_added_later_to_an_entry_dated_within_a_later_day_revises_the_day
 }
 
 #[tokio::test]
+async fn a_line_added_later_to_a_late_entry_holds_the_day_before_any_finding_is_written() {
+    let books = Books::start().await;
+    books.completed(D1).await;
+    let late = books.open("top-up-late", BEFORE_D1, 10).await;
+    books.completed(D2).await;
+    late.commit().await.unwrap();
+    books.completed(D3).await;
+    books
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             VALUES ('top-up-late', 'BANK', '', 5), ('top-up-late', 'WALLET', '7', -5)",
+        )
+        .await;
+
+    let run = books.revise().await;
+
+    assert_eq!(run.days, RevisionBatch::Ran(0));
+    assert!(books.revisions().await.is_empty());
+    assert_eq!(books.works().await, [work((D1, D3), D1, 0, 0, false)]);
+}
+
+#[tokio::test]
 async fn work_of_another_generation_is_not_run_and_is_counted_while_the_current_work_runs() {
     let books = Books::start().await;
     books.completed(D1).await;
