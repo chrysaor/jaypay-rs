@@ -99,11 +99,11 @@ ALTER TABLE bank_balance_checkpoint_state
             OR (quarantined_from_checkpoint_id IS NULL AND lines_unseen = 0
                 AND eligibility = head_standing)))
     ),
-    ADD CONSTRAINT bank_balance_checkpoint_state_owes_a_verification_of_its_head CHECK (
+    ADD CONSTRAINT bank_balance_checkpoint_state_owes_a_verification_of_its_head CHECK ((
         verification_owed_for_checkpoint_id IS NULL
         OR (verification_owed_for_checkpoint_id = head_checkpoint_id
             AND head_standing <> 'VERIFIED')
-    ),
+    ) IS TRUE),
     ADD CONSTRAINT bank_balance_checkpoint_state_owes_a_verification_since_it_was_asked CHECK (
         (verification_owed_for_checkpoint_id IS NULL) = (verification_owed_since IS NULL)
     );

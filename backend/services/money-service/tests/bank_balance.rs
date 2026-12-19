@@ -4064,6 +4064,25 @@ async fn a_head_that_owes_a_verification_cannot_be_verified() {
 }
 
 #[tokio::test]
+async fn a_verification_cannot_be_owed_without_a_head() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verification_owed_again().await;
+
+    let refused = books
+        .sql_fails("UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = NULL")
+        .await;
+
+    assert!(
+        refused.contains("bank_balance_checkpoint_state_owes_a_verification_of_its_head"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
     let books = Books::start().await;
     let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
