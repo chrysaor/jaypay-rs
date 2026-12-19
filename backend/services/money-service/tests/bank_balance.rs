@@ -3208,6 +3208,15 @@ async fn a_verification_that_ends_after_the_head_moved_certifies_only_the_checkp
     assert_eq!(verified[0].state, "VERIFIED");
     assert_ne!(books.head().await, Some(read));
     assert_eq!(books.eligibility().await, "UNVERIFIED");
+
+    assert_eq!(
+        books.balances.verify_sums(VerifyWhen::WhenDue).await,
+        Ok(SumsRun::NotDue)
+    );
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].checkpoint_id, books.head().await.unwrap());
+    assert_eq!(books.eligibility().await, "VERIFIED");
 }
 
 #[tokio::test]

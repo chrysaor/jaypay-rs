@@ -965,6 +965,11 @@ impl BalanceBooks for PgBalances {
                 self.timing.verifies_the_sums_for_at_most,
                 self.timing
                     .a_verification_waits_for_a_comparison_for_at_most,
+                if run == SumsRun::NothingKept {
+                    checkpoint_verification::SumsVerified::NothingKept
+                } else {
+                    checkpoint_verification::SumsVerified::Yes
+                },
             )
             .await
         {

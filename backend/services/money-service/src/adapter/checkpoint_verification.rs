@@ -286,16 +286,33 @@ const DUE: &str = "\
 SELECT EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
   AND NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
     WHERE verified.eligibility_after IS NOT NULL \
-      AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification))";
+      AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification) \
+      AND (verified.checkpoint_id = head.checkpoint_id OR head.written_at > verified.ended_at)) \
+FROM bank_balance_checkpoint_state state \
+LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id";
+
+const THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS: &str = "\
+SELECT NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
+  WHERE verified.eligibility_after IS NOT NULL \
+    AND verified.checkpoint_id = state.head_checkpoint_id \
+    AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification)) \
+FROM bank_balance_checkpoint_state state";
 
 pub(super) async fn due(database: &Database) -> Result<bool, Failed> {
     Ok(sqlx::query_scalar(DUE).fetch_one(database.pool()).await?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SumsVerified {
+    Yes,
+    NothingKept,
 }
 
 pub(super) async fn verify_head(
     database: &Database,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
+    sums_verified: SumsVerified,
 ) -> Result<(), Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
@@ -305,7 +322,12 @@ pub(super) async fn verify_head(
     let alone: bool = sqlx::query_scalar(ALONE)
         .fetch_one(&mut *transaction)
         .await?;
-    if !alone {
+    if !alone
+        || (sums_verified == SumsVerified::Yes
+            && !sqlx::query_scalar::<_, bool>(THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS)
+                .fetch_one(&mut *transaction)
+                .await?)
+    {
         transaction.rollback().await?;
         return Ok(());
     }
