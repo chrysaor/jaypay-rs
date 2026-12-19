@@ -2802,3 +2802,24 @@ async fn a_checkpoint_whose_sums_overflow_is_a_failure_of_the_shadow_and_the_day
     assert_eq!(compared[0]["ledgerBalance"], 1200);
     assert_eq!(books.checkpoints().await.len(), 1);
 }
+
+#[tokio::test]
+async fn the_gauges_of_the_comparison_are_counted_though_the_checkpoint_cannot_be_counted() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.sql("DELETE FROM bank_balance_checkpoint_state").await;
+
+    books.compared_on("", "2026-01-10", 900).await;
+
+    assert_eq!(books.comparisons().await[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_differences_unresolved"),
+        "jaypay_bank_balance_differences_unresolved 1.0"
+    );
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_checkpoint_eligibility"),
+        ""
+    );
+}

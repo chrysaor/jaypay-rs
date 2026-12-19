@@ -920,17 +920,21 @@ impl BalanceBooks for PgBalances {
         .await
         .map_err(failed)?;
         let sums = sum_verification::state_of_the_kept_sums(self.database.pool(), None).await?;
-        let shadow = checkpoint::counted(self.database.pool())
+        let checkpoint = checkpoint::counted(self.database.pool())
             .await
-            .map_err(|_| StoreFailed)?;
+            .inspect_err(|failure| {
+                warn!(
+                    error = %failure.0,
+                    "The checkpoint of the bank balance was not counted, so its gauges are left out"
+                );
+            })
+            .ok();
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
-            checkpoint: shadow.eligibility,
-            days_by_evidence: shadow.days_by_evidence,
-            days_the_shadow_failed: shadow.days_failed,
+            checkpoint,
         });
         Ok(())
     }

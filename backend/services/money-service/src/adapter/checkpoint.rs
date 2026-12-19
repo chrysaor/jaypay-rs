@@ -7,6 +7,7 @@ use tracing::{error, info, warn};
 use crate::{
     adapter::{
         bank_balance::{LEDGER_SINCE_THE_LAST_SUM, LedgerRow},
+        metrics::CheckpointCounts,
         sum_verification::LEDGER_SUMMED_FROM_ITS_START,
     },
     domain::{
@@ -574,12 +575,6 @@ pub(super) async fn not_observed(
     Ok(())
 }
 
-pub(super) struct Counted {
-    pub(super) eligibility: Option<Eligibility>,
-    pub(super) days_by_evidence: [(ShadowEvidence, i64); 4],
-    pub(super) days_failed: i64,
-}
-
 #[derive(FromRow)]
 struct CountedRow {
     eligibility: String,
@@ -590,7 +585,7 @@ struct CountedRow {
     failed: i64,
 }
 
-pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<Counted, Failed> {
+pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Failed> {
     let row: CountedRow = sqlx::query_as(
         "WITH latest AS ( \
            SELECT DISTINCT ON (day) evidence, failure FROM bank_balance_observation \
@@ -608,7 +603,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<Counted, Failed> {
     .bind(DAYS_COUNTED)
     .fetch_one(pool)
     .await?;
-    Ok(Counted {
+    Ok(CheckpointCounts {
         eligibility: Eligibility::named(&row.eligibility),
         days_by_evidence: [
             (ShadowEvidence::BothMatch, row.both_match),

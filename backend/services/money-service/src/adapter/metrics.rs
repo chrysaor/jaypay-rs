@@ -158,9 +158,14 @@ pub struct BankBalanceCounts {
     pub not_compared: i64,
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
-    pub checkpoint: Option<Eligibility>,
+    pub checkpoint: Option<CheckpointCounts>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CheckpointCounts {
+    pub eligibility: Option<Eligibility>,
     pub days_by_evidence: [(ShadowEvidence, i64); 4],
-    pub days_the_shadow_failed: i64,
+    pub days_failed: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -218,6 +223,9 @@ impl Collector for BankBalanceGauges {
             let value = f64::from(u8::from(counts.sums == Some(state)));
             ConstGauge::new(value).encode(states.encode_family(&[("state", state.name())])?)?;
         }
+        let Some(checkpoint) = counts.checkpoint else {
+            return Ok(());
+        };
         let mut eligibility = encoder.encode_descriptor(
             "jaypay_bank_balance_checkpoint_eligibility",
             "1 for the eligibility of the checkpoint of the bank balance, by eligibility, and 0 for every other one",
@@ -225,7 +233,7 @@ impl Collector for BankBalanceGauges {
             MetricType::Gauge,
         )?;
         for state in Eligibility::ALL {
-            let value = f64::from(u8::from(counts.checkpoint == Some(state)));
+            let value = f64::from(u8::from(checkpoint.eligibility == Some(state)));
             ConstGauge::new(value)
                 .encode(eligibility.encode_family(&[("eligibility", state.name())])?)?;
         }
@@ -235,7 +243,7 @@ impl Collector for BankBalanceGauges {
             None,
             MetricType::Gauge,
         )?;
-        for (kind, days) in counts.days_by_evidence {
+        for (kind, days) in checkpoint.days_by_evidence {
             ConstGauge::new(days as f64)
                 .encode(evidence.encode_family(&[("evidence", kind.name())])?)?;
         }
@@ -243,7 +251,7 @@ impl Collector for BankBalanceGauges {
             &mut encoder,
             "jaypay_bank_balance_shadow_failed_days",
             "Days observed in the last 35 days whose latest comparison of the bank balance could not read or write the checkpoint and was compared by the kept sums alone",
-            counts.days_the_shadow_failed as f64,
+            checkpoint.days_failed as f64,
         )
     }
 }
