@@ -30,7 +30,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
   - A checkpoint of a generation that is no longer the head's is recorded and changes nothing.
   - A stopped chain, `WATERMARK_REGRESSED` or `GENERATION_UNKNOWN`, stays stopped.
 - Money migration `0059` adds `bank_balance_integrity_finding`: one row per line whose transaction id is not the one of its entry, with the entry, the line, both ids, and the step or the verification that found it. Two scans write it:
-  - Each step of the chain checks the lines whose id it closes, so a late line is found the first time a step closes its id.
+  - Each step of the chain checks every line closed below its watermark that has no finding yet, so a late line is found the first time a step closes its id, and lines one step left over are kept by the next.
   - Each verification checks every line of every account type.
   - While a finding exists, the eligibility is `INTEGRITY_FINDING`, unless the chain stopped, and the gauge `jaypay_bank_balance_integrity_findings` raises `BankBalanceLedgerIntegrityFinding`. Payouts and postings go on.
 - `SUM_MISMATCH` of the eligibility raises `BankBalanceCheckpointMismatch`.
@@ -40,7 +40,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
 
 - A finding stays until a person records an outcome, and the steps that do that come with PR D. Until then the eligibility stays `INTEGRITY_FINDING`. The checkpoint decides nothing yet, so this changes no comparison.
 - The scan of each step selects the lines of `ledger_line` by `posting_xid`, which has no index, so it reads every line, as the whole ledger summed in the same statement already does each day during the shadow. Section 3.4 of the design leaves that index out, and PR F measures the scan at 1 and 10 million entries before an index is added. A scan that runs over the 30 seconds of the comparison fails the shadow of that day, and the day is compared with the sums.
-- A scan keeps at most 1000 lines a run, chosen from the lines with no finding yet, so the next run keeps the rest. The verification row counts them all.
+- A scan keeps at most 1000 lines a run, chosen from the lines with no finding yet and limited before their ids are gathered, so the next run keeps the rest. The verification row counts them all.
 - The cohort of a logical import, section 7 of the design, moves imported ids before the service starts. It belongs to the migration Job of PR E, which runs before the service, and comes with it.
 
 ## When to decide again

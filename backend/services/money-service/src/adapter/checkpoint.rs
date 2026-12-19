@@ -252,7 +252,6 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
            FROM (SELECT line.line_id FROM ledger_line line \
              JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
              WHERE line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()) \
-               AND ($4::text IS NULL OR line.posting_xid >= $4::text::xid8) \
                AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
                AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
                  WHERE found.line_id = line.line_id) \

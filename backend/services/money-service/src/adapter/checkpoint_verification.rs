@@ -29,12 +29,16 @@ SELECT watermark::text AS watermark, cut_off, summed, \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1";
 
 const LINES_NOT_OF_THEIR_ENTRY: &str = "\
-SELECT count(*) AS lines, \
-  coalesce((array_agg(line.line_id ORDER BY line.line_id) FILTER (WHERE NOT EXISTS ( \
-    SELECT 1 FROM bank_balance_integrity_finding found WHERE found.line_id = line.line_id)))[1:$1], \
-    '{}') AS line_ids \
-FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid";
+SELECT (SELECT count(*) FROM ledger_line line \
+    JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+    WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines, \
+  coalesce((SELECT array_agg(line_id ORDER BY line_id) FROM ( \
+    SELECT line.line_id FROM ledger_line line \
+    JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+    WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid \
+      AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+        WHERE found.line_id = line.line_id) \
+    ORDER BY line.line_id LIMIT $1) batch), '{}') AS line_ids";
 
 const STATE: &str = "\
 SELECT state.head_checkpoint_id, state.eligibility, state.revision, \

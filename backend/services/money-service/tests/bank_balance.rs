@@ -3622,3 +3622,24 @@ async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
     assert_eq!(verified.len(), 1, "{verified:?}");
     assert_eq!(verified[0].state, "VERIFIED");
 }
+
+#[tokio::test]
+async fn a_step_keeps_the_lines_not_of_their_entry_that_an_earlier_step_left_over() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'top-up-1', 'WALLET', '8', 1 FROM generate_series(1, 1002)",
+        )
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    assert_eq!(books.findings().await.len(), 1000);
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    assert_eq!(books.findings().await.len(), 1002);
+}
