@@ -2975,3 +2975,43 @@ async fn a_watermark_behind_the_head_stops_the_checkpoint_though_the_cut_off_is_
     );
     assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
 }
+
+#[tokio::test]
+async fn an_incarnation_replaced_between_the_read_of_the_chain_and_the_read_of_the_ledger_fails_the_shadow()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    let holder = books.locked("ledger_line").await;
+
+    let (compared, ()) = tokio::join!(books.balances.compare_due_days(), async {
+        books.until_a_statement_waits_for("ledger_line").await;
+        books
+            .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+            .await;
+        holder.commit().await.unwrap();
+    });
+
+    compared.unwrap();
+    let observations = books.observations().await;
+    assert_eq!(
+        days_and_evidence(&observations)[1],
+        ("2026-01-11", None, "NOT_COMPARABLE"),
+        "{observations:?}"
+    );
+    assert!(
+        observations[1]
+            .failure
+            .as_deref()
+            .unwrap()
+            .contains("incarnation")
+    );
+    assert_eq!(books.checkpoints().await.len(), 1);
+    assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
+}

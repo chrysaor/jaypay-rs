@@ -198,7 +198,8 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
         tail_vector = vector_of(Part::Tail),
     );
     format!(
-        "SELECT parts.watermark, parts.read_at, parts.prefix, parts.closed_since, parts.dated_since, \
+        "SELECT (SELECT incarnation::text FROM payout_control) AS incarnation, \
+           parts.watermark, parts.read_at, parts.prefix, parts.closed_since, parts.dated_since, \
            parts.tail, ARRAY[reference.openings, reference.remittances, reference.payouts, \
              reference.other, reference.recharges_held, reference.entries, reference.lines]::bigint[] \
              AS reference, \
@@ -210,6 +211,7 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
 
 #[derive(FromRow)]
 struct ShadowRow {
+    incarnation: Option<String>,
     watermark: String,
     read_at: OffsetDateTime,
     prefix: Vec<i64>,
@@ -250,6 +252,12 @@ pub(super) async fn read_with_the_shadow(
         .bind(head.map(|head| head.cut_off))
         .fetch_one(connection)
         .await?;
+    if row.incarnation.as_ref() != Some(&chain.observed.incarnation) {
+        return Err(Failed(format!(
+            "the incarnation changed from {} to {:?} between the read of the chain and the read of the ledger",
+            chain.observed.incarnation, row.incarnation
+        )));
+    }
     Ok(Shadow {
         watermark: PostingXid::named(&row.watermark)
             .ok_or_else(|| Failed(format!("watermark {}", row.watermark)))?,
