@@ -573,7 +573,9 @@ async fn day_revised(
     let reference = vector(&reference, "the reference of the original")?;
     let (number, accepted_tail, accepted_total) = match &last {
         Some(last) => (
-            last.number + 1,
+            last.number
+                .checked_add(1)
+                .ok_or_else(|| Failed(format!("the revisions of {day} ran out of numbers")))?,
             vector(&last.tail, "the tail of the last revision")?,
             Some(vector(&last.total, "the total of the last revision")?),
         ),

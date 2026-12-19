@@ -1718,7 +1718,7 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: 1 revisions in the last 24 hours changed days of the bank balance whose difference a person resolved, so the resolution may need another look
+              summary: 1 revisions changed days of the bank balance whose difference a person resolved, and the revision or the resolution happened in the last 24 hours, so the resolution may need another look
 
   - name: kept sums of the bank balance that differ from the ledger raise the alert at once
     interval: 1m

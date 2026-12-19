@@ -674,7 +674,7 @@ groups:
           service: money-service
         expr: max by (namespace) (jaypay_bank_balance_revisions_of_resolved_days) > 0
         annotations:
-          summary: '{{ $value }} revisions in the last 24 hours changed days of the bank balance whose difference a person resolved, so the resolution may need another look'
+          summary: '{{ $value }} revisions changed days of the bank balance whose difference a person resolved, and the revision or the resolution happened in the last 24 hours, so the resolution may need another look'
       - alert: FlowStepsDropped
         labels:
           severity: warning
