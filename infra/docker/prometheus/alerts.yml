@@ -622,6 +622,30 @@ groups:
         for: 1d
         annotations:
           summary: 'On {{ $value }} of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it'
+      - alert: BankBalanceComparisonBehind
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_last_compared_seconds) > 194400
+        for: 10m
+        annotations:
+          summary: 'The last day whose bank balance was compared ended {{ $value | humanizeDuration }} ago, more than two bank days and the usual delay of the statement'
+      - alert: BankBalanceComparisonNotReported
+        labels:
+          severity: critical
+          service: money-service
+        expr: absent(jaypay_bank_balance_last_compared_seconds)
+        for: 30m
+        annotations:
+          summary: No money-service reports how long ago the bank balance was last compared, so no running instance compares it or every instance runs a release that does not report it
+      - alert: BankBalanceComparisonOff
+        labels:
+          severity: warning
+          service: money-service
+        expr: jaypay_bank_balance_comparison_enabled == 0
+        for: 24h
+        annotations:
+          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance nor verifies its sums'
       - alert: FlowStepsDropped
         labels:
           severity: warning

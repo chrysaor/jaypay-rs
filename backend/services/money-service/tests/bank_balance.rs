@@ -4336,3 +4336,51 @@ async fn an_instance_told_not_to_compare_starts_neither_the_comparison_nor_the_v
         ]
     );
 }
+
+impl Books {
+    fn last_compared_seconds(&self) -> f64 {
+        self.gauge("jaypay_bank_balance_last_compared_seconds ")
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_age_of_the_last_comparison_runs_from_the_first_attempt_until_a_day_is_compared() {
+    let books = Books::start().await;
+    books.compare().await;
+    assert_eq!(books.last_compared_seconds(), 0.0);
+
+    books
+        .sql(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts, first_tried_at) \
+             VALUES ('2026-01-10', 'STATEMENT_NOT_RECONCILED', 9, now() - interval '3 days')",
+        )
+        .await;
+    books.compare().await;
+    let pending = books.last_compared_seconds();
+    assert!(
+        (259_200.0..259_200.0 + 600.0).contains(&pending),
+        "{pending}"
+    );
+
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let since_the_cut_off: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM now() - cut_off)::float8 FROM bank_balance_comparison \
+         WHERE day = '2026-01-10'",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    let compared = books.last_compared_seconds();
+    assert!(
+        (since_the_cut_off - 600.0..=since_the_cut_off).contains(&compared),
+        "{compared} {since_the_cut_off}"
+    );
+}
