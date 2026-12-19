@@ -82,26 +82,19 @@ impl Failed {
     }
 }
 
-const CHAIN: &str = "\
-SELECT state.generation_id, head.checkpoint_id, head.watermark::text AS watermark, head.cut_off, head.summed, \
-  coalesce(head.root_checkpoint_id, head.checkpoint_id) AS root_checkpoint_id, \
+const WRITER: &str = "\
+SELECT state.generation_id, \
   generation.incarnation::text AS known_incarnation, \
   generation.system_identifier AS known_system_identifier, generation.timeline AS known_timeline, \
   (SELECT incarnation::text FROM payout_control) AS incarnation, \
   has_function_privilege('pg_control_system()', 'EXECUTE') AS reads_the_system, \
   has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint \
 FROM bank_balance_checkpoint_state state \
-LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id \
 LEFT JOIN bank_balance_generation generation ON generation.generation_id = state.generation_id";
 
 #[derive(FromRow)]
-struct ChainRow {
+struct WriterRow {
     generation_id: Option<i64>,
-    checkpoint_id: Option<i64>,
-    watermark: Option<String>,
-    cut_off: Option<OffsetDateTime>,
-    summed: Option<Vec<i64>>,
-    root_checkpoint_id: Option<i64>,
     known_incarnation: Option<String>,
     known_system_identifier: Option<String>,
     known_timeline: Option<i64>,
@@ -110,23 +103,15 @@ struct ChainRow {
     reads_the_checkpoint: bool,
 }
 
-const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
-const TIMELINE: &str = "SELECT timeline_id::bigint FROM pg_control_checkpoint()";
-
-#[derive(Clone, Debug)]
-pub(super) struct Chain {
-    state: ChainState,
-    stored: Stored,
+struct Writer {
     generation_id: Option<i64>,
-    root_of_the_head: Option<i64>,
     observed: Generation,
     seen: GenerationSeen,
-    plan: Plan,
 }
 
-impl Chain {
-    async fn read(connection: &mut PgConnection, cut_off: OffsetDateTime) -> Result<Self, Failed> {
-        let row: ChainRow = sqlx::query_as(CHAIN).fetch_one(&mut *connection).await?;
+impl Writer {
+    async fn read(connection: &mut PgConnection) -> Result<Self, Failed> {
+        let row: WriterRow = sqlx::query_as(WRITER).fetch_one(&mut *connection).await?;
         let system_identifier = if row.reads_the_system {
             Some(
                 sqlx::query_scalar(SYSTEM_IDENTIFIER)
@@ -145,6 +130,58 @@ impl Chain {
         } else {
             None
         };
+        let known = row.known_incarnation.map(|incarnation| Generation {
+            incarnation,
+            system_identifier: row.known_system_identifier,
+            timeline: row.known_timeline,
+        });
+        let observed = Generation {
+            incarnation: row.incarnation,
+            system_identifier,
+            timeline,
+        };
+        Ok(Self {
+            generation_id: row.generation_id,
+            seen: observed.seen_against(known.as_ref()),
+            observed,
+        })
+    }
+}
+
+const CHAIN: &str = "\
+SELECT state.generation_id, head.checkpoint_id, head.watermark::text AS watermark, head.cut_off, head.summed, \
+  coalesce(head.root_checkpoint_id, head.checkpoint_id) AS root_checkpoint_id \
+FROM bank_balance_checkpoint_state state \
+LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id";
+
+#[derive(FromRow)]
+struct ChainRow {
+    generation_id: Option<i64>,
+    checkpoint_id: Option<i64>,
+    watermark: Option<String>,
+    cut_off: Option<OffsetDateTime>,
+    summed: Option<Vec<i64>>,
+    root_checkpoint_id: Option<i64>,
+}
+
+const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
+const TIMELINE: &str = "SELECT timeline_id::bigint FROM pg_control_checkpoint()";
+
+#[derive(Clone, Debug)]
+pub(super) struct Chain {
+    state: ChainState,
+    stored: Stored,
+    generation_id: Option<i64>,
+    root_of_the_head: Option<i64>,
+    observed: Generation,
+    seen: GenerationSeen,
+    plan: Plan,
+}
+
+impl Chain {
+    async fn read(connection: &mut PgConnection, cut_off: OffsetDateTime) -> Result<Self, Failed> {
+        let writer = Writer::read(&mut *connection).await?;
+        let row: ChainRow = sqlx::query_as(CHAIN).fetch_one(&mut *connection).await?;
         let stored = checkpoint_state::read(&mut *connection).await?;
         let head = match (row.checkpoint_id, row.watermark, row.cut_off, row.summed) {
             (Some(checkpoint_id), Some(watermark), Some(head_cut_off), Some(summed)) => {
@@ -161,30 +198,19 @@ impl Chain {
             }
             _ => None,
         };
-        let known = row.known_incarnation.map(|incarnation| Generation {
-            incarnation,
-            system_identifier: row.known_system_identifier,
-            timeline: row.known_timeline,
-        });
-        let observed = Generation {
-            incarnation: row.incarnation,
-            system_identifier,
-            timeline,
-        };
         let state = ChainState {
             head,
             facts: stored.facts,
             revision: stored.revision,
         };
-        let seen = observed.seen_against(known.as_ref());
-        let plan = Plan::of(&state, seen, cut_off);
+        let plan = Plan::of(&state, writer.seen, cut_off);
         Ok(Self {
             state,
             stored,
             generation_id: row.generation_id,
             root_of_the_head: row.root_checkpoint_id,
-            observed,
-            seen,
+            observed: writer.observed,
+            seen: writer.seen,
             plan,
         })
     }
@@ -193,17 +219,15 @@ impl Chain {
 pub(super) async fn generation_seen_now(
     connection: &mut PgConnection,
 ) -> Result<GenerationSeen, Failed> {
-    Ok(Chain::read(connection, OffsetDateTime::now_utc())
-        .await?
-        .seen)
+    Ok(Writer::read(connection).await?.seen)
 }
 
 pub(super) async fn generation_trusted_now(
     connection: &mut PgConnection,
 ) -> Result<Option<i64>, Failed> {
-    let chain = Chain::read(connection, OffsetDateTime::now_utc()).await?;
-    Ok(match chain.seen {
-        GenerationSeen::Same => chain.generation_id,
+    let writer = Writer::read(connection).await?;
+    Ok(match writer.seen {
+        GenerationSeen::Same => writer.generation_id,
         GenerationSeen::Changed | GenerationSeen::Unreadable => None,
     })
 }

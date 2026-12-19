@@ -5274,6 +5274,30 @@ async fn a_step_whose_sums_cannot_be_read_repairs_from_the_root() {
 }
 
 #[tokio::test]
+async fn a_head_whose_sums_cannot_be_read_repairs_from_the_root_and_a_candidate_is_confirmed() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Unreadable))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+}
+
+#[tokio::test]
 async fn a_verification_that_keeps_findings_but_cannot_count_them_keeps_the_incident() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
