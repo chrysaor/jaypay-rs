@@ -22,6 +22,44 @@ use crate::{
 const LONGEST_FAILURE: usize = 1000;
 const DAYS_COUNTED: i32 = 35;
 const LEGACY_WITH_SHADOW: &str = "LEGACY_WITH_SHADOW";
+pub(super) const FINDINGS_KEPT_AT_ONCE: i64 = 1000;
+
+const FINDINGS_KEPT: &str = "\
+INSERT INTO bank_balance_integrity_finding (line_id, entry_key, line_posting_xid, entry_posting_xid, \
+  account_type, amount, found_by, found_in_checkpoint_id, found_by_verification_id) \
+SELECT line.line_id, line.entry_key, line.posting_xid, entry.posting_xid, line.account_type, line.amount, \
+  $2, $3, $4 \
+FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+WHERE line.line_id = ANY($1) AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+ON CONFLICT (line_id) DO NOTHING";
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FoundBy {
+    Step(Option<i64>),
+    Verification(i64),
+}
+
+pub(super) async fn findings_kept(
+    connection: &mut PgConnection,
+    line_ids: &[i64],
+    by: FoundBy,
+) -> Result<u64, Failed> {
+    if line_ids.is_empty() {
+        return Ok(0);
+    }
+    let (name, checkpoint_id, verification_id) = match by {
+        FoundBy::Step(checkpoint_id) => ("STEP", checkpoint_id, None),
+        FoundBy::Verification(verification_id) => ("VERIFICATION", None, Some(verification_id)),
+    };
+    Ok(sqlx::query(FINDINGS_KEPT)
+        .bind(line_ids)
+        .bind(name)
+        .bind(checkpoint_id)
+        .bind(verification_id)
+        .execute(connection)
+        .await?
+        .rows_affected())
+}
 
 #[derive(Debug)]
 pub(super) struct Failed(pub String);
@@ -47,7 +85,8 @@ SELECT state.eligibility, state.revision, state.generation_id, \
   generation.system_identifier AS known_system_identifier, generation.timeline AS known_timeline, \
   (SELECT incarnation::text FROM payout_control) AS incarnation, \
   has_function_privilege('pg_control_system()', 'EXECUTE') AS reads_the_system, \
-  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint \
+  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint, \
+  EXISTS (SELECT 1 FROM bank_balance_integrity_finding) AS findings_open \
 FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id \
 LEFT JOIN bank_balance_generation generation ON generation.generation_id = state.generation_id";
@@ -68,6 +107,7 @@ struct ChainRow {
     incarnation: String,
     reads_the_system: bool,
     reads_the_checkpoint: bool,
+    findings_open: bool,
 }
 
 const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
@@ -80,6 +120,7 @@ pub(super) struct Chain {
     root_of_the_head: Option<i64>,
     observed: Generation,
     plan: Plan,
+    findings_open: bool,
 }
 
 impl Chain {
@@ -142,6 +183,7 @@ impl Chain {
             root_of_the_head: row.root_checkpoint_id,
             observed,
             plan,
+            findings_open: row.findings_open,
         })
     }
 }
@@ -200,12 +242,20 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT (SELECT incarnation::text FROM payout_control) AS incarnation, \
            parts.watermark, parts.read_at, parts.prefix, parts.closed_since, parts.dated_since, \
-           parts.tail, ARRAY[reference.openings, reference.remittances, reference.payouts, \
+           parts.tail, found.lines_not_of_their_entry, ARRAY[reference.openings, reference.remittances, reference.payouts, \
              reference.other, reference.recharges_held, reference.entries, reference.lines]::bigint[] \
              AS reference, \
            since.* \
          FROM ({parts}) parts CROSS JOIN ({LEDGER_SUMMED_FROM_ITS_START}) reference \
-         CROSS JOIN ({LEDGER_SINCE_THE_LAST_SUM}) since"
+         CROSS JOIN ({LEDGER_SINCE_THE_LAST_SUM}) since \
+         CROSS JOIN (SELECT coalesce(array_agg(line_id ORDER BY line_id), '{{}}') AS lines_not_of_their_entry \
+           FROM (SELECT line.line_id FROM ledger_line line \
+             JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+             WHERE line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()) \
+               AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+                 WHERE found.line_id = line.line_id) \
+             ORDER BY line.line_id LIMIT {FINDINGS_KEPT_AT_ONCE}) closed) found"
     )
 });
 
@@ -218,6 +268,7 @@ struct ShadowRow {
     closed_since: Vec<i64>,
     dated_since: Vec<i64>,
     tail: Vec<i64>,
+    lines_not_of_their_entry: Vec<i64>,
     reference: Vec<i64>,
     #[sqlx(flatten)]
     since: LedgerRow,
@@ -228,6 +279,7 @@ pub(super) struct Shadow {
     watermark: PostingXid,
     read_at: OffsetDateTime,
     parts: Parts,
+    lines_not_of_their_entry: Vec<i64>,
     pub(super) reference: LedgerVector,
     pub(super) since: LedgerRow,
 }
@@ -269,6 +321,7 @@ pub(super) async fn read_with_the_shadow(
             tail: vector(&row.tail, "tail")?,
         },
         reference: vector(&row.reference, "reference")?,
+        lines_not_of_their_entry: row.lines_not_of_their_entry,
         since: row.since,
         chain,
     })
@@ -366,6 +419,7 @@ pub(super) async fn recorded(
         watermark: shadow.watermark,
         cut_off,
     };
+    let findings_open = chain.findings_open || !shadow.lines_not_of_their_entry.is_empty();
     let (checkpoint_id, generation_id) = match step {
         Step::Root {
             vector,
@@ -398,7 +452,7 @@ pub(super) async fn recorded(
                 Moved {
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
-                    eligibility: Eligibility::Unverified,
+                    eligibility: Eligibility::Unverified.with_findings_open(findings_open),
                     clears_the_quarantine: true,
                 },
             )
@@ -441,7 +495,11 @@ pub(super) async fn recorded(
                 Moved {
                     head: Some(checkpoint_id),
                     generation_id: Some(generation_id),
-                    eligibility: chain.state.eligibility.after_a_step(),
+                    eligibility: chain
+                        .state
+                        .eligibility
+                        .after_a_step()
+                        .with_findings_open(findings_open),
                     clears_the_quarantine: false,
                 },
             )
@@ -449,7 +507,9 @@ pub(super) async fn recorded(
             (Some(checkpoint_id), Some(generation_id))
         }
         Step::Held(held) => {
-            let after = held.eligibility_after(chain.state.eligibility);
+            let after = held
+                .eligibility_after(chain.state.eligibility)
+                .with_findings_open(findings_open);
             if after != chain.state.eligibility {
                 state_moved(
                     connection,
@@ -485,6 +545,20 @@ pub(super) async fn recorded(
             )
         }
     };
+    let found = findings_kept(
+        connection,
+        &shadow.lines_not_of_their_entry,
+        FoundBy::Step(checkpoint_id),
+    )
+    .await?;
+    if found > 0 {
+        error!(
+            %day,
+            lines = found,
+            checkpoint_id = ?checkpoint_id,
+            "Lines of the ledger closed by this step carry a transaction id other than the one of their entry, so they were added to an entry after it was posted; the checkpoint is not trusted until a person looks"
+        );
+    }
     let compared = sums_of(ledger);
     let evidence = ShadowEvidence::of(&compared, new_total, Some(shadow.reference));
     match evidence {
@@ -610,6 +684,7 @@ struct CountedRow {
     new_differs: i64,
     not_comparable: i64,
     failed: i64,
+    integrity_findings: i64,
 }
 
 pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Failed> {
@@ -626,6 +701,7 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
              AND NOT EXISTS (SELECT 1 FROM bank_balance_observation seen WHERE seen.day = comparison.day) \
          ) \
          SELECT (SELECT eligibility FROM bank_balance_checkpoint_state) AS eligibility, \
+           (SELECT count(*) FROM bank_balance_integrity_finding) AS integrity_findings, \
            count(*) FILTER (WHERE evidence = 'BOTH_MATCH') AS both_match, \
            count(*) FILTER (WHERE evidence = 'OLD_DIFFERS') AS old_differs, \
            count(*) FILTER (WHERE evidence = 'NEW_DIFFERS') AS new_differs, \
@@ -645,5 +721,6 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
             (ShadowEvidence::NotComparable, row.not_comparable),
         ],
         days_failed: row.failed,
+        integrity_findings: row.integrity_findings,
     })
 }

@@ -10,7 +10,7 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
-        checkpoint,
+        checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
         sum_verification,
     },
@@ -940,7 +940,7 @@ impl BalanceBooks for PgBalances {
     }
 
     async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
-        sum_verification::verify(
+        let run = sum_verification::verify(
             &self.database,
             self.timing.verifies_the_sums,
             self.timing.verifies_the_sums_for_at_most,
@@ -948,7 +948,37 @@ impl BalanceBooks for PgBalances {
                 .a_verification_waits_for_a_comparison_for_at_most,
             when,
         )
-        .await
+        .await?;
+        let due = matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
+            || checkpoint_verification::due(&self.database)
+                .await
+                .unwrap_or_else(|failure| {
+                    warn!(
+                        error = %failure.0,
+                        "Could not read whether the checkpoint of the bank balance is due for a verification"
+                    );
+                    false
+                });
+        if due
+            && let Err(failure) = checkpoint_verification::verify_head(
+                &self.database,
+                self.timing.verifies_the_sums_for_at_most,
+                self.timing
+                    .a_verification_waits_for_a_comparison_for_at_most,
+                if run == SumsRun::NothingKept {
+                    checkpoint_verification::SumsVerified::NothingKept
+                } else {
+                    checkpoint_verification::SumsVerified::Yes
+                },
+            )
+            .await
+        {
+            warn!(
+                error = %failure.0,
+                "The checkpoint of the bank balance was not verified, and it is verified again at the next look"
+            );
+        }
+        Ok(run)
     }
 
     async fn comparisons(

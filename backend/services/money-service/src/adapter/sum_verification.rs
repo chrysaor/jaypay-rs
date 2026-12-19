@@ -71,6 +71,13 @@ impl SummedAgain {
     }
 }
 
+pub(super) fn waited_too_long(failure: &sqlx::Error) -> bool {
+    failure
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN)
+}
+
 pub(super) async fn lock_of_the_comparison(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     waits_for_at_most: Duration,
@@ -110,14 +117,17 @@ SELECT state, comparison_id = $1 AS of_the_same_sums, \
   greatest(extract(epoch FROM clock_timestamp() - started_at), 0)::float8 AS seconds_ago \
 FROM bank_balance_sum_verification ORDER BY verification_id DESC LIMIT 1";
 
-pub(super) const LEDGER_SUMMED_FROM_ITS_START: &str = "\
+macro_rules! ledger_summed_where {
+    ($closed:literal) => {
+        concat!(
+            "\
 WITH entry_of_the_bank AS ( \
   SELECT entry.entry_key, \
     sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
     count(*) FILTER (WHERE line.account_type = 'BANK') AS lines, \
     bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense \
   FROM ledger_entry entry JOIN ledger_line line USING (entry_key) \
-  WHERE entry.recorded_at < $1 AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
+  WHERE ", $closed, " AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
   GROUP BY entry.entry_key \
   HAVING count(*) FILTER (WHERE line.account_type = 'BANK') > 0 \
 ), named AS ( \
@@ -136,7 +146,17 @@ SELECT \
   coalesce(sum(moved) FILTER (WHERE held), 0)::bigint AS recharges_held, \
   count(*) AS entries, \
   coalesce(sum(lines), 0)::bigint AS lines \
-FROM named";
+FROM named"
+        )
+    };
+}
+
+pub(super) const LEDGER_SUMMED_FROM_ITS_START: &str =
+    ledger_summed_where!("entry.recorded_at < $1");
+
+pub(super) const LEDGER_CLOSED_AT_A_CHECKPOINT: &str = ledger_summed_where!(
+    "entry.recorded_at < $1 AND (entry.posting_xid IS NULL OR entry.posting_xid < $2::text::xid8)"
+);
 
 const RECORDED: &str = "\
 INSERT INTO bank_balance_sum_verification (comparison_id, summed_until, held_summed_by_suspense, state, \
@@ -322,11 +342,7 @@ pub(super) async fn verify(
             )
             .await
             {
-                let waited_too_long = not_locked
-                    .as_database_error()
-                    .and_then(|database| database.code())
-                    .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN);
-                if !waited_too_long {
+                if !waited_too_long(&not_locked) {
                     return Err(failed(not_locked));
                 }
                 warn!(

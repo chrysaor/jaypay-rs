@@ -600,6 +600,20 @@ groups:
         expr: max by (namespace, eligibility) (jaypay_bank_balance_checkpoint_eligibility{eligibility=~"WATERMARK_REGRESSED|GENERATION_UNKNOWN"}) > 0
         annotations:
           summary: 'The checkpoint of the bank balance stopped as {{ $labels.eligibility }} and does not move until a person looks at why, and the comparison goes on with the kept sums'
+      - alert: BankBalanceCheckpointMismatch
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_eligibility{eligibility="SUM_MISMATCH"}) > 0
+        annotations:
+          summary: 'The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums'
+      - alert: BankBalanceLedgerIntegrityFinding
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_integrity_findings) > 0
+        annotations:
+          summary: '{{ $value }} lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and the checkpoint of the bank balance is not trusted until a person looks'
       - alert: BankBalanceShadowFailed
         labels:
           severity: warning

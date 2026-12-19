@@ -99,8 +99,19 @@ pub struct Postgres {
 
 impl Postgres {
     pub async fn start() -> Self {
+        Self::start_with_settings(&[]).await
+    }
+
+    pub async fn start_with_prepared_transactions() -> Self {
+        Self::start_with_settings(&["-c", "max_prepared_transactions=4"]).await
+    }
+
+    async fn start_with_settings(settings: &[&str]) -> Self {
+        let mut command = vec!["postgres"];
+        command.extend_from_slice(settings);
         let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
             .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_cmd(command)
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
