@@ -834,7 +834,11 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            coalesce(run.state = 'READS_DIFFER', false) AS reads_differ, \
            coalesce(run.state = 'CONFIRMED', false) AS candidate_confirmed, \
            state.verification_owed_for_checkpoint_id IS NOT NULL AS verification_owed, \
-           state.lines_unseen, run.state AS repair_state, \
+           greatest(state.lines_unseen, coalesce((SELECT read.lines_unseen \
+             FROM bank_balance_checkpoint_repair_read read \
+             WHERE read.repair_id = run.repair_id AND read.lines_unseen IS NOT NULL \
+             ORDER BY read.read_id DESC LIMIT 1), 0)) AS lines_unseen, \
+           run.state AS repair_state, \
            coalesce(extract(epoch FROM now() - run.progressed_at), 0)::float8 AS repair_without_progress_seconds, \
            coalesce(extract(epoch FROM now() - candidate.confirmed_at), 0)::float8 AS candidate_seconds, \
            coalesce(extract(epoch FROM now() - state.verification_owed_since), 0)::float8 AS verification_owed_seconds, \
@@ -855,7 +859,8 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            ON candidate.repair_id = run.repair_id AND run.state = 'CONFIRMED' \
          LEFT JOIN latest ON true \
          GROUP BY state.eligibility, state.history_stopped, state.quarantined_from_checkpoint_id, \
-           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.progressed_at, \
+           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.repair_id, run.state, \
+           run.progressed_at, \
            candidate.confirmed_at, state.verification_owed_since",
     )
     .bind(DAYS_COUNTED)

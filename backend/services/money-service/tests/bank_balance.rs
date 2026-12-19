@@ -5731,6 +5731,29 @@ async fn a_first_read_that_is_incomplete_after_the_scope_is_located_is_no_progre
 }
 
 #[tokio::test]
+async fn the_lines_a_read_of_the_repair_saw_without_a_finding_are_counted_as_unseen() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    assert!(
+        books
+            .gauge("jaypay_bank_balance_lines_unseen")
+            .ends_with(" 2.0"),
+        "{}",
+        books.gauge("jaypay_bank_balance_lines_unseen")
+    );
+}
+
+#[tokio::test]
 async fn an_unseen_line_makes_a_read_incomplete_and_it_is_read_again_without_a_disagreement() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
