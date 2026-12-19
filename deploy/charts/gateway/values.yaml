@@ -94,7 +94,6 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: /money/top-up-retirement }
     - { role: viewer, service: money, method: GET, path: /money/top-up-retirement/notices }
     - { role: admin, service: money, method: POST, path: /money/top-up-retirement }
-    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
