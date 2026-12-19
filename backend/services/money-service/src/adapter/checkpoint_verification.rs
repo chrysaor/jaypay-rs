@@ -291,12 +291,43 @@ pub(super) enum HeadRun {
     Superseded,
 }
 
+const SCANS_A_HEAD_AT_MOST: usize = 3;
+
+enum Scanned {
+    Done(HeadRun),
+    MovedPast,
+}
+
 pub(super) async fn verify_head(
     database: &Database,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
     sums_verified: SumsVerified,
 ) -> Result<HeadRun, Failed> {
+    for _ in 0..SCANS_A_HEAD_AT_MOST {
+        if let Scanned::Done(run) = verified_once(
+            database,
+            at_most,
+            waits_for_a_comparison_for_at_most,
+            sums_verified,
+        )
+        .await?
+        {
+            return Ok(run);
+        }
+    }
+    warn!(
+        "The head of the bank balance was scanned again each time a comparison moved the state past the scan; it is verified again at the next look"
+    );
+    Ok(HeadRun::NotRecorded)
+}
+
+async fn verified_once(
+    database: &Database,
+    at_most: Duration,
+    waits_for_a_comparison_for_at_most: Duration,
+    sums_verified: SumsVerified,
+) -> Result<Scanned, Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -312,7 +343,7 @@ pub(super) async fn verify_head(
                 .await?)
     {
         transaction.rollback().await?;
-        return Ok(HeadRun::NothingToVerify);
+        return Ok(Scanned::Done(HeadRun::NothingToVerify));
     }
     let head: Option<HeadRow> = sqlx::query_as(HEAD)
         .fetch_optional(&mut *transaction)
@@ -321,10 +352,10 @@ pub(super) async fn verify_head(
         head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
     else {
         transaction.rollback().await?;
-        return Ok(HeadRun::NothingToVerify);
+        return Ok(Scanned::Done(HeadRun::NothingToVerify));
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
-    let mut read = match read(&mut transaction, checkpoint_id).await {
+    let read = match read(&mut transaction, checkpoint_id).await {
         Ok(read) => {
             savepoint(&mut transaction, "RELEASE SAVEPOINT the_read").await?;
             read
@@ -339,7 +370,8 @@ pub(super) async fn verify_head(
                 at_most,
                 waits_for_a_comparison_for_at_most,
             )
-            .await;
+            .await
+            .map(Scanned::Done);
         }
     };
     match lock_of_the_comparison(
@@ -352,7 +384,7 @@ pub(super) async fn verify_head(
         Ok(Fence::Ours) => {}
         Ok(Fence::Superseded) => {
             transaction.rollback().await?;
-            return Ok(HeadRun::Superseded);
+            return Ok(Scanned::Done(HeadRun::Superseded));
         }
         Err(not_locked) if waited_too_long(&not_locked) => {
             warn!(
@@ -360,7 +392,7 @@ pub(super) async fn verify_head(
                 "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
             );
             transaction.rollback().await?;
-            return Ok(HeadRun::NotRecorded);
+            return Ok(Scanned::Done(HeadRun::NotRecorded));
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
@@ -369,7 +401,8 @@ pub(super) async fn verify_head(
             .fetch_one(&mut *transaction)
             .await?;
         if scan.revision != revision_now {
-            read.scan = scanned(&mut transaction).await?;
+            transaction.rollback().await?;
+            return Ok(Scanned::MovedPast);
         }
     }
     let counted = read.counted.vector();
@@ -433,7 +466,7 @@ pub(super) async fn verify_head(
         written.facts.incident.holds_lines(),
         &judged,
     );
-    Ok(HeadRun::Recorded)
+    Ok(Scanned::Done(HeadRun::Recorded))
 }
 
 fn report(

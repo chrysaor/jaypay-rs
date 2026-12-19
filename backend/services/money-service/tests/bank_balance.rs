@@ -3767,7 +3767,67 @@ async fn a_verification_scans_again_the_lines_added_after_its_scan_once_the_stat
 }
 
 #[tokio::test]
-async fn a_verification_whose_scan_the_state_moved_past_scans_again_under_the_lock_and_writes_the_lines_as_findings()
+async fn a_verification_whose_scan_the_state_moved_past_scans_again_without_the_lock_of_the_comparison()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    let mut holder = books.database.pool().begin().await.unwrap();
+    let queued = tokio::spawn(async move {
+        sqlx::raw_sql(
+            "SET LOCAL lock_timeout = '30s'; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE",
+        )
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+        holder
+    });
+    books.until_a_statement_waits_for("ledger_line").await;
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    comparison.commit().await.unwrap();
+    let holder = queued.await.unwrap();
+    books.until_a_statement_waits_for("ledger_line").await;
+
+    let mut another = books.database.pool().begin().await.unwrap();
+    let taken: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .fetch_one(&mut *another)
+            .await
+            .unwrap();
+    another.rollback().await.unwrap();
+    let found_while_the_lines_were_held = books.findings().await.len();
+    holder.rollback().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert!(taken);
+    assert_eq!(found_while_the_lines_were_held, 0);
+    assert_eq!(books.findings().await.len(), 2);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
+async fn a_verification_whose_scan_the_state_moved_past_scans_again_and_writes_the_lines_as_findings()
  {
     let books = Books::start().await;
     books
