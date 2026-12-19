@@ -3595,3 +3595,30 @@ async fn a_mismatch_counted_again_holds_though_the_scan_of_the_lines_does_not_en
     assert_eq!(books.eligibility().await, "SUM_MISMATCH");
     assert_eq!(books.quarantined_from().await, Some(corrupted));
 }
+
+#[tokio::test]
+async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let balances = books.balances.clone();
+    let first = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+
+    books
+        .other_instance()
+        .verify_sums(VerifyWhen::Now)
+        .await
+        .unwrap();
+    drop(holder);
+    first.await.unwrap().unwrap();
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "VERIFIED");
+}

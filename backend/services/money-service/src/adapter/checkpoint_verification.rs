@@ -17,6 +17,9 @@ use crate::{
 
 const FINDINGS_KEPT_AT_ONCE: i64 = 1000;
 
+const ALONE: &str =
+    "SELECT pg_try_advisory_xact_lock(hashtext('bank_balance_checkpoint_verification'))";
+
 const HEAD: &str = "\
 SELECT head_checkpoint_id, clock_timestamp() AS started_at FROM bank_balance_checkpoint_state";
 
@@ -268,6 +271,13 @@ pub(super) async fn verify_head(
         .bind(at_most.as_millis().to_string())
         .execute(&mut *transaction)
         .await?;
+    let alone: bool = sqlx::query_scalar(ALONE)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if !alone {
+        transaction.rollback().await?;
+        return Ok(None);
+    }
     let head: Option<HeadRow> = sqlx::query_as(HEAD)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -277,14 +287,16 @@ pub(super) async fn verify_head(
         transaction.rollback().await?;
         return Ok(None);
     };
+    savepoint(&mut transaction, "SAVEPOINT the_read").await?;
     let read = match read(&mut transaction, checkpoint_id).await {
-        Ok(read) => read,
+        Ok(read) => {
+            savepoint(&mut transaction, "RELEASE SAVEPOINT the_read").await?;
+            read
+        }
         Err(failure) => {
-            if let Err(not_rolled_back) = transaction.rollback().await {
-                jaypay_common::database::noted(&not_rolled_back);
-            }
+            savepoint(&mut transaction, "ROLLBACK TO SAVEPOINT the_read").await?;
             return not_verified(
-                database,
+                transaction,
                 checkpoint_id,
                 started_at,
                 &failure,
@@ -397,8 +409,13 @@ fn report(
     }
 }
 
+async fn savepoint(connection: &mut PgConnection, statement: &'static str) -> Result<(), Failed> {
+    sqlx::query(statement).execute(connection).await?;
+    Ok(())
+}
+
 async fn not_verified(
-    database: &Database,
+    mut transaction: Transaction<'_, Postgres>,
     checkpoint_id: i64,
     started_at: OffsetDateTime,
     failure: &Failed,
@@ -411,7 +428,7 @@ async fn not_verified(
         "The ledger closed at the checkpoint of the bank balance was not summed again, so the checkpoint is not verified"
     );
     let reason = failure.reason();
-    let mut transaction: Transaction<'_, Postgres> = database.begin().await?;
+    savepoint(&mut transaction, "SAVEPOINT the_lock").await?;
     let judged = match lock_of_the_comparison(
         &mut transaction,
         waits_for_a_comparison_for_at_most,
@@ -421,8 +438,7 @@ async fn not_verified(
     {
         Ok(()) => Some(judged(&mut transaction, checkpoint_id, Verdict::Failed, None, 0).await?),
         Err(not_locked) if waited_too_long(&not_locked) => {
-            transaction.rollback().await?;
-            transaction = database.begin().await?;
+            savepoint(&mut transaction, "ROLLBACK TO SAVEPOINT the_lock").await?;
             None
         }
         Err(not_locked) => return Err(not_locked.into()),

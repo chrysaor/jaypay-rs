@@ -22,6 +22,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
 ## Decision
 
 - Money migration `0059` adds `bank_balance_checkpoint_verification`, rows that are only inserted. A row names the checkpoint, its `W` and `C`, the sums it kept and those counted again, the oldest transaction id the snapshot of the count saw running, the eligibility before and after, and the failure when it did not end.
+- One instance verifies the checkpoint at a time: the run takes the advisory lock `bank_balance_checkpoint_verification` without waiting and holds it until its row is written, and another instance that finds it taken skips. A read that fails is rolled back to a savepoint, so the row of the failure is written under the same lock.
 - The verification reads the head, then sums the entries whose id is below its `W`, or that have none, and that are recorded before its `C`, without the lock of the comparison. That set no longer changes, so the read needs no lock. It writes its result under the lock against the checkpoint it read, not against the head of that moment:
   - Equal sums make the checkpoint `VERIFIED` only while it is still the head. A head that moved stays `UNVERIFIED` until it is verified itself.
   - Different sums make the state `SUM_MISMATCH` and quarantine from that checkpoint, which covers every checkpoint built on it. A later verification or step does not lift that. The repair comes with PR D of the design.
@@ -38,6 +39,7 @@ We chose 2. The verification of the checkpoint reads the whole ledger again, as 
 ## What we gave up
 
 - A finding stays until a person records an outcome, and the steps that do that come with PR D. Until then the eligibility stays `INTEGRITY_FINDING`. The checkpoint decides nothing yet, so this changes no comparison.
+- The scan of each step selects the lines of `ledger_line` by `posting_xid`, which has no index, so it reads every line, as the whole ledger summed in the same statement already does each day during the shadow. Section 3.4 of the design leaves that index out, and PR F measures the scan at 1 and 10 million entries before an index is added. A scan that runs over the 30 seconds of the comparison fails the shadow of that day, and the day is compared with the sums.
 - A scan keeps at most 1000 lines a run, chosen from the lines with no finding yet, so the next run keeps the rest. The verification row counts them all.
 - The cohort of a logical import, section 7 of the design, moves imported ids before the service starts. It belongs to the migration Job of PR E, which runs before the service, and comes with it.
 
