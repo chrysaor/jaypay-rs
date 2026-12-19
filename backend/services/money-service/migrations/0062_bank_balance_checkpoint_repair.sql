@@ -232,8 +232,8 @@ CREATE TABLE bank_balance_checkpoint_replacement (
     staff text NOT NULL,
     reason text NOT NULL,
     replaced_at timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT bank_balance_checkpoint_replacement_vectors_are_whole CHECK (
-        cardinality(kept) = 7 AND array_position(kept, NULL) IS NULL
+    CONSTRAINT bank_balance_checkpoint_replacement_keeps_seven_sums_and_rebuilds_them_whole CHECK (
+        cardinality(kept) = 7
         AND cardinality(rebuilt) = 7 AND array_position(rebuilt, NULL) IS NULL
     )
 );

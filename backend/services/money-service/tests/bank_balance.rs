@@ -6062,6 +6062,44 @@ async fn a_head_whose_sums_cannot_be_read_repairs_from_the_root_and_a_candidate_
 }
 
 #[tokio::test]
+async fn a_replacement_keeps_the_sums_of_the_head_it_replaces_also_when_one_cannot_be_read() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+
+    books
+        .sql(&format!(
+            "INSERT INTO bank_balance_checkpoint_request (request_id, staff, action, target, \
+               state_revision, reason, digest_version, body_digest, answer) \
+             VALUES (gen_random_uuid(), 'kim', 'APPROVE_CANDIDATE', 'candidate', 1, 'checked', 1, \
+               'digest', '{{}}'); \
+             INSERT INTO bank_balance_checkpoint_replacement (candidate_id, request_id, \
+               replaced_checkpoint_id, root_checkpoint_id, kept, rebuilt, scope, staff, reason) \
+             SELECT candidate.candidate_id, (SELECT request_id FROM bank_balance_checkpoint_request), \
+               head.checkpoint_id, {root}, head.summed, ARRAY[0, 0, 0, 0, 0, 0, 0]::bigint[], \
+               'ROOT', 'kim', 'checked' \
+             FROM bank_balance_checkpoint_candidate candidate, bank_balance_checkpoint head \
+             WHERE head.checkpoint_id = {head}",
+            root = chain[0],
+            head = chain[2]
+        ))
+        .await;
+}
+
+#[tokio::test]
 async fn a_verification_that_keeps_findings_but_cannot_count_them_keeps_the_incident() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
