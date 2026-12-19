@@ -316,13 +316,13 @@ CREATE TABLE bank_balance_recount_work (
         CHECK (days_revised >= 0 AND days_revised <= days_inspected),
     CONSTRAINT bank_balance_recount_work_range_is_in_order
         CHECK (first_day <= next_day AND next_day <= last_day + 1),
-    CONSTRAINT bank_balance_recount_work_ends_by_its_range CHECK (
+    CONSTRAINT bank_balance_recount_work_ends_by_its_range CHECK ((
         (ended_at IS NULL AND ended_as IS NULL AND ended_by_obligation_id IS NULL
             AND next_day <= last_day)
         OR (ended_at IS NOT NULL AND ended_as = 'COVERED' AND ended_by_obligation_id IS NULL
             AND next_day = last_day + 1)
         OR (ended_at IS NOT NULL AND ended_as = 'ABANDONED' AND ended_by_obligation_id IS NOT NULL)
-    )
+    ) IS TRUE)
 );
 
 CREATE INDEX bank_balance_recount_work_open
@@ -337,13 +337,13 @@ ALTER TABLE bank_balance_revision_work
 UPDATE bank_balance_revision_work SET ended_as = 'COVERED' WHERE ended_at IS NOT NULL;
 
 ALTER TABLE bank_balance_revision_work
-    ADD CONSTRAINT bank_balance_revision_work_ends_by_its_range CHECK (
+    ADD CONSTRAINT bank_balance_revision_work_ends_by_its_range CHECK ((
         (ended_at IS NULL AND ended_as IS NULL AND ended_by_obligation_id IS NULL
             AND next_day <= last_day)
         OR (ended_at IS NOT NULL AND ended_as = 'COVERED' AND ended_by_obligation_id IS NULL
             AND next_day = last_day + 1)
         OR (ended_at IS NOT NULL AND ended_as = 'ABANDONED' AND ended_by_obligation_id IS NOT NULL)
-    );
+    ) IS TRUE);
 
 ALTER TABLE bank_balance_observation
     DROP CONSTRAINT bank_balance_observation_baseline_is_its_generation,

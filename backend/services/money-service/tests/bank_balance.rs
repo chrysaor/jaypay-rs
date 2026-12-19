@@ -5979,29 +5979,31 @@ async fn a_repair_waiting_for_a_comparison_on_a_pool_of_two_leaves_a_connection_
 }
 
 #[tokio::test]
-async fn a_read_of_the_candidate_holds_the_incarnation_it_checked_until_it_is_kept() {
+async fn an_incarnation_replaced_while_a_read_of_the_candidate_is_kept_is_not_held_up_and_stops_the_history()
+ {
     let books = Books::start().await;
     books.chain_of_three_days().await;
     books
         .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
     books.repair().await;
-    let holder = books.locked("bank_balance_checkpoint_repair_read").await;
+    let holder = books.locked("bank_balance_checkpoint_candidate").await;
     let balances = books.balances.clone();
     let repairing = tokio::spawn(async move { balances.repair().await });
     books
-        .until_a_statement_waits_for("bank_balance_checkpoint_repair_read")
+        .until_a_statement_waits_for("bank_balance_checkpoint_candidate")
         .await;
 
-    let replaced = books
-        .sql_fails(
+    books
+        .sql(
             "SET lock_timeout = '300ms'; UPDATE payout_control SET incarnation = gen_random_uuid()",
         )
         .await;
     holder.rollback().await.unwrap();
-    let _ = repairing.await.unwrap();
 
-    assert!(replaced.contains("lock timeout"), "{replaced}");
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
 }
 
 #[tokio::test]

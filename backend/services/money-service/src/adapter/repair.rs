@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use jaypay_common::database::Database;
-use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
+use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction, postgres::PgConnectOptions};
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
 
@@ -279,6 +279,18 @@ fn failure_kind(failure: &sqlx::Error) -> &'static str {
     }
 }
 
+async fn connected(options: &PgConnectOptions, wait: Duration) -> Result<PgConnection, Failed> {
+    tokio::time::timeout(wait, PgConnection::connect_with(options))
+        .await
+        .map_err(|_| {
+            Failed(format!(
+                "the repair had no connection of its own within {} ms",
+                wait.as_millis()
+            ))
+        })?
+        .map_err(Failed::from)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct RepairTiming {
     pub(super) statements_take_at_most: Duration,
@@ -286,7 +298,11 @@ pub(super) struct RepairTiming {
 }
 
 pub(super) async fn repair(database: &Database, timing: RepairTiming) -> Result<RepairRun, Failed> {
-    let mut alone = PgConnection::connect_with(&database.pool().connect_options()).await?;
+    let mut alone = connected(
+        &database.pool().connect_options(),
+        timing.statements_take_at_most,
+    )
+    .await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, false)")
         .bind(timing.statements_take_at_most.as_millis().to_string())
         .execute(&mut alone)
@@ -837,7 +853,7 @@ async fn read_once(
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
-    if let Some(held) = held_by(generation_held_now(&mut transaction).await?) {
+    if let Some(held) = held_by(generation_seen_now(&mut transaction).await?) {
         return stopped_by(transaction, &stored, held).await;
     }
     let read_id: i64 = sqlx::query_scalar(READ_KEPT)
@@ -921,6 +937,10 @@ async fn read_once(
             RepairRun::Reading
         }
     };
+    if held_by(generation_held_now(&mut transaction).await?).is_some() {
+        transaction.rollback().await?;
+        return Ok(RepairRun::Reading);
+    }
     transaction.commit().await?;
     match reached {
         RepairRun::Confirmed => warn!(
@@ -939,4 +959,35 @@ async fn read_once(
         _ => {}
     }
     Ok(reached)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sqlx::postgres::PgConnectOptions;
+    use tokio::net::TcpListener;
+
+    use super::connected;
+
+    #[tokio::test]
+    async fn a_connection_of_its_own_that_the_database_never_answers_fails_within_its_wait() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let _held = tokio::spawn(async move {
+            let mut accepted = Vec::new();
+            loop {
+                accepted.push(silent.accept().await.unwrap());
+            }
+        });
+        let options = PgConnectOptions::new().host("127.0.0.1").port(port);
+
+        let waited = tokio::time::timeout(
+            Duration::from_secs(5),
+            connected(&options, Duration::from_millis(200)),
+        )
+        .await;
+
+        assert!(matches!(waited, Ok(Err(_))));
+    }
 }

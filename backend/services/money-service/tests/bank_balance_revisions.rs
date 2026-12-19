@@ -1233,6 +1233,14 @@ async fn checks_works_and_revisions_of_a_wrong_shape_are_refused() {
             .await,
         "bank_balance_revision_work_ends_by_its_range"
     );
+    assert_eq!(
+        books
+            .refused(
+                "UPDATE bank_balance_revision_work SET ended_at = now(), next_day = last_day + 1"
+            )
+            .await,
+        "bank_balance_revision_work_ends_by_its_range"
+    );
     books.revise().await;
     for delta in [
         "changed_from_the_original",
