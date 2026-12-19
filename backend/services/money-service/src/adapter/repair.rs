@@ -56,14 +56,16 @@ ORDER BY checkpoint_id LIMIT $3";
 const LEADS_TO_ITS_ROOT: &str = "\
 WITH RECURSIVE head AS (SELECT checkpoint_id, coalesce(root_checkpoint_id, checkpoint_id) AS root \
     FROM bank_balance_checkpoint WHERE checkpoint_id = $1), \
-  steps (checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, depth) AS ( \
-    SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, 1 \
+  steps (checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, depth) AS ( \
+    SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, 1 \
     FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
     UNION ALL \
-    SELECT parent.checkpoint_id, parent.built_on_checkpoint_id, parent.root_checkpoint_id, steps.depth + 1 \
+    SELECT parent.checkpoint_id, parent.built_on_checkpoint_id, parent.root_checkpoint_id, \
+      parent.generation_id, steps.depth + 1 \
     FROM bank_balance_checkpoint parent JOIN steps ON parent.checkpoint_id = steps.built_on_checkpoint_id \
     WHERE steps.depth <= (SELECT count(*) FROM bank_balance_checkpoint)) \
-SELECT coalesce(bool_and(coalesce(steps.root_checkpoint_id, steps.checkpoint_id) = head.root) \
+SELECT coalesce(bool_and(coalesce(steps.root_checkpoint_id, steps.checkpoint_id) = head.root \
+      AND steps.generation_id = $2) \
     AND bool_or(steps.built_on_checkpoint_id IS NULL AND steps.checkpoint_id = head.root) \
     AND count(*) = (SELECT count(*) FROM bank_balance_checkpoint chained \
       WHERE coalesce(chained.root_checkpoint_id, chained.checkpoint_id) = head.root \
@@ -640,6 +642,7 @@ async fn walked(
     let leads_to_its_root = run.cursor_checkpoint_id.is_some()
         || sqlx::query_scalar::<_, bool>(LEADS_TO_ITS_ROOT)
             .bind(run.head_checkpoint_id)
+            .bind(run.generation_id)
             .fetch_optional(&mut *alone)
             .await?
             .unwrap_or(false);

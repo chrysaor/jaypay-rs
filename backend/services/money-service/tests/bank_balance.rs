@@ -5274,6 +5274,48 @@ async fn a_chain_kept_under_another_generation_than_the_state_breaks_the_lineage
 }
 
 #[tokio::test]
+async fn a_head_of_another_generation_past_the_steps_one_run_walks_breaks_the_lineage() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .sql(&format!(
+            "DO $$ DECLARE below bigint := {head}; BEGIN \
+               FOR step IN 1..200 LOOP \
+                 INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, \
+                   origin, watermark, cut_off, generation_id, algorithm_version, summed, \
+                   closed_since, dated_since, read_at) \
+                 SELECT root_checkpoint_id, below, 'INCREMENT', watermark, cut_off, generation_id, \
+                   algorithm_version, summed, '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+                 FROM bank_balance_checkpoint WHERE checkpoint_id = below \
+                 RETURNING checkpoint_id INTO below; \
+               END LOOP; \
+               UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = below, \
+                 revision = revision + 1; \
+             END $$; \
+             INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()); \
+             UPDATE bank_balance_checkpoint SET \
+               generation_id = (SELECT max(generation_id) FROM bank_balance_generation) \
+             WHERE checkpoint_id = (SELECT head_checkpoint_id FROM bank_balance_checkpoint_state)",
+            head = chain[2]
+        ))
+        .await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id <> {}",
+            chain[0]
+        ))
+        .await;
+
+    for _ in 0..3 {
+        books.repair().await;
+    }
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+}
+
+#[tokio::test]
 async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_closes_the_repair_goes_on()
  {
     let books = Books::start().await;
