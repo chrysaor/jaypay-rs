@@ -442,6 +442,34 @@ impl Step {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Original {
+    pub step: Step,
+    pub seen: GenerationSeen,
+    pub generation_id: Option<i64>,
+    pub watermark: PostingXid,
+    pub last_trusted: Option<PostingXid>,
+}
+
+impl Original {
+    pub fn baseline_generation(&self) -> Option<i64> {
+        let read_its_generation = match self.step {
+            Step::Root { .. } => true,
+            Step::Increment { .. } | Step::Held(Held::Stopped(_) | Held::CutOffBehind) => {
+                self.seen == GenerationSeen::Same
+            }
+            Step::Held(Held::GenerationUnreadable | Held::WatermarkRegressed) => false,
+        };
+        let not_behind = self.last_trusted.is_none_or(|last| self.watermark >= last);
+        self.generation_id
+            .filter(|_| read_its_generation && not_behind)
+    }
+}
+
+pub fn revisable(baseline_generation_id: Option<i64>, watermark: Option<PostingXid>) -> bool {
+    baseline_generation_id.is_some() && watermark.is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowEvidence {
     BothMatch,
     OldDiffers,
@@ -704,6 +732,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn original(step: Step, seen: GenerationSeen, last_trusted: Option<u64>) -> Original {
+        Original {
+            step,
+            seen,
+            generation_id: Some(7),
+            watermark: PostingXid::new(500),
+            last_trusted: last_trusted.map(PostingXid::new),
+        }
+    }
+
+    #[test]
+    fn an_original_trusts_its_generation_only_when_it_read_it_and_is_not_behind_the_last_trusted_one()
+     {
+        let root = Step::Root {
+            vector: LedgerVector::default(),
+            new_generation: true,
+        };
+        let stopped = Step::Held(Held::Stopped(Eligibility::Unverified));
+        let unreadable = Step::Held(Held::GenerationUnreadable);
+        let regressed = Step::Held(Held::WatermarkRegressed);
+
+        assert_eq!(
+            [
+                original(root, GenerationSeen::Changed, None).baseline_generation(),
+                original(stopped, GenerationSeen::Same, Some(500)).baseline_generation(),
+                original(stopped, GenerationSeen::Changed, None).baseline_generation(),
+                original(stopped, GenerationSeen::Unreadable, None).baseline_generation(),
+                original(stopped, GenerationSeen::Same, Some(501)).baseline_generation(),
+                original(unreadable, GenerationSeen::Unreadable, None).baseline_generation(),
+                original(regressed, GenerationSeen::Same, None).baseline_generation(),
+                Original {
+                    generation_id: None,
+                    ..original(root, GenerationSeen::Same, None)
+                }
+                .baseline_generation(),
+            ],
+            [Some(7), Some(7), None, None, None, None, None, None]
+        );
+        assert!(revisable(Some(7), Some(PostingXid::new(500))));
+        assert!(!revisable(None, Some(PostingXid::new(500))));
+        assert!(!revisable(Some(7), None));
     }
 
     #[test]

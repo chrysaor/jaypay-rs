@@ -13,15 +13,15 @@ use crate::{
     domain::{
         BankSums, LedgerSide,
         checkpoint::{
-            ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, Head, LedgerVector,
-            Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
+            ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, GenerationSeen, Head,
+            LedgerVector, Original, Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
         },
     },
 };
 
 const LONGEST_FAILURE: usize = 1000;
 const DAYS_COUNTED: i32 = 35;
-const LEGACY_WITH_SHADOW: &str = "LEGACY_WITH_SHADOW";
+pub(super) const LEGACY_WITH_SHADOW: &str = "LEGACY_WITH_SHADOW";
 pub(super) const FINDINGS_KEPT_AT_ONCE: i64 = 1000;
 
 const FINDINGS_KEPT: &str = "\
@@ -119,6 +119,7 @@ pub(super) struct Chain {
     generation_id: Option<i64>,
     root_of_the_head: Option<i64>,
     observed: Generation,
+    seen: GenerationSeen,
     plan: Plan,
     findings_open: bool,
 }
@@ -176,12 +177,14 @@ impl Chain {
             eligibility,
             revision: row.revision,
         };
-        let plan = Plan::of(&state, observed.seen_against(known.as_ref()), cut_off);
+        let seen = observed.seen_against(known.as_ref());
+        let plan = Plan::of(&state, seen, cut_off);
         Ok(Self {
             state,
             generation_id: row.generation_id,
             root_of_the_head: row.root_checkpoint_id,
             observed,
+            seen,
             plan,
             findings_open: row.findings_open,
         })
@@ -346,9 +349,14 @@ WHERE revision = $1";
 const OBSERVED: &str = "\
 INSERT INTO bank_balance_observation (day, mode, chain, checkpoint_id, observed_watermark, cut_off, \
   generation_id, algorithm_version, compared, new_total, tail, reference, payouts_not_confirmed, \
-  remittances_not_sent, remittances_not_confirmed, top_ups_not_credited, evidence, failure, observed_at) \
+  remittances_not_sent, remittances_not_confirmed, top_ups_not_credited, evidence, failure, observed_at, \
+  baseline_generation_id, legacy_sums_quarantined) \
 VALUES ($1, $2, $3, $4, $5::text::xid8, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
-  coalesce($19, statement_timestamp()))";
+  coalesce($19, statement_timestamp()), $20, $21) \
+RETURNING observation_id";
+
+const LAST_TRUSTED: &str = "\
+SELECT max(observed_watermark)::text FROM bank_balance_observation WHERE baseline_generation_id = $1";
 
 struct Moved {
     head: Option<i64>,
@@ -407,7 +415,8 @@ pub(super) async fn recorded(
     cut_off: OffsetDateTime,
     ledger: &LedgerSide,
     shadow: &Shadow,
-) -> Result<ShadowEvidence, Failed> {
+    legacy_sums_quarantined: bool,
+) -> Result<i64, Failed> {
     let chain = &shadow.chain;
     let step = Step::settled(chain.plan, shadow.watermark, &shadow.parts).map_err(|Overflow| {
         Failed("the sums of the checkpoint do not fit in a bigint".to_owned())
@@ -577,7 +586,40 @@ pub(super) async fn recorded(
         ),
         ShadowEvidence::BothMatch | ShadowEvidence::NotComparable => {}
     }
-    sqlx::query(OBSERVED)
+    let last_trusted = match generation_id {
+        Some(generation_id) => {
+            let last: Option<String> = sqlx::query_scalar(LAST_TRUSTED)
+                .bind(generation_id)
+                .fetch_one(&mut *connection)
+                .await?;
+            last.map(|last| {
+                PostingXid::named(&last)
+                    .ok_or_else(|| Failed(format!("watermark {last} of a trusted original")))
+            })
+            .transpose()?
+        }
+        None => None,
+    };
+    let baseline_generation_id = Original {
+        step,
+        seen: chain.seen,
+        generation_id,
+        watermark: shadow.watermark,
+        last_trusted,
+    }
+    .baseline_generation();
+    if baseline_generation_id.is_none() {
+        warn!(
+            %day,
+            seen = ?chain.seen,
+            chain = chain_name(step),
+            generation_id = ?generation_id,
+            watermark = %shadow.watermark.text(),
+            last_trusted = ?last_trusted.map(PostingXid::text),
+            "The observation of the bank balance does not trust its generation, so it cannot lend evidence to a revision"
+        );
+    }
+    let observation_id = sqlx::query_scalar(OBSERVED)
         .bind(day)
         .bind(LEGACY_WITH_SHADOW)
         .bind(Some(chain_name(step)))
@@ -597,9 +639,11 @@ pub(super) async fn recorded(
         .bind(evidence.name())
         .bind(None::<String>)
         .bind(Some(shadow.read_at))
-        .execute(connection)
+        .bind(baseline_generation_id)
+        .bind(legacy_sums_quarantined)
+        .fetch_one(connection)
         .await?;
-    Ok(evidence)
+    Ok(observation_id)
 }
 
 fn chain_name(step: Step) -> &'static str {
@@ -645,13 +689,14 @@ pub(super) async fn not_observed(
     cut_off: OffsetDateTime,
     ledger: &LedgerSide,
     failure: &Failed,
-) -> Result<(), Failed> {
+    legacy_sums_quarantined: bool,
+) -> Result<i64, Failed> {
     warn!(
         %day,
         failure = %failure.0,
         "The shadow of the checkpoint of the bank balance was not read or not written, so the day is compared by the sums alone and gives no evidence"
     );
-    sqlx::query(OBSERVED)
+    Ok(sqlx::query_scalar(OBSERVED)
         .bind(day)
         .bind(LEGACY_WITH_SHADOW)
         .bind(None::<&str>)
@@ -671,9 +716,10 @@ pub(super) async fn not_observed(
         .bind(ShadowEvidence::NotComparable.name())
         .bind(Some(failure.reason()))
         .bind(None::<OffsetDateTime>)
-        .execute(connection)
-        .await?;
-    Ok(())
+        .bind(None::<i64>)
+        .bind(legacy_sums_quarantined)
+        .fetch_one(connection)
+        .await?)
 }
 
 #[derive(FromRow)]

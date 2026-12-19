@@ -30,6 +30,7 @@ use tokio::{runtime::Runtime, time::sleep};
 use uuid::Uuid;
 
 const STAFF: &str = "operator-kim";
+const THE_FENCE: i64 = 60;
 
 #[derive(Clone, Default)]
 struct PretendBanking {
@@ -117,6 +118,24 @@ struct Books {
 impl Books {
     async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
+    }
+
+    async fn start_after_a_release_before_the_fence_wrote(sql: &str) -> Self {
+        let postgres = Postgres::start().await;
+        let database = postgres.database().await;
+        let mut before = postgres.migrations();
+        before.migrations = before
+            .migrations
+            .iter()
+            .filter(|migration| migration.version < THE_FENCE)
+            .cloned()
+            .collect();
+        before.run(database.pool()).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(database.pool())
+            .await
+            .unwrap();
+        Self::start_on(postgres).await
     }
 
     async fn start_on(postgres: Postgres) -> Self {
@@ -957,22 +976,20 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 
 #[tokio::test]
 async fn a_comparison_counts_again_the_sums_a_release_before_counted_as_held_by_the_end_of_a_key() {
-    let books = Books::start().await;
+    let books = Books::start_after_a_release_before_the_fence_wrote(
+        "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
+           ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
+           remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
+         VALUES ('2026-01-08', 'EXPLAINED', 1, '2026-01-08 15:00:00+00', 1, 500, 0, 0, now(), \
+           '2026-01-07 15:00:00+00', 0, 0, 0, 0, 500)",
+    )
+    .await;
     books.banking.answer(
         "2026-01-08",
         reconciled("2026-01-10", 500, [0, 0, 500], [0, 0]),
     );
     books
         .booked_into_the_bank("order-1-held", "2026-01-05T10:00:00Z", 500)
-        .await;
-    books
-        .sql(
-            "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
-               ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
-               remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
-             VALUES ('2026-01-08', 'EXPLAINED', 1, '2026-01-08 15:00:00+00', 1, 500, 0, 0, now(), \
-               '2026-01-07 15:00:00+00', 0, 0, 0, 0, 500)",
-        )
         .await;
 
     books.compare().await;
@@ -2934,7 +2951,8 @@ async fn a_stopped_checkpoint_stays_stopped_when_the_generation_changes() {
 }
 
 #[tokio::test]
-async fn a_comparison_that_kept_no_observation_counts_as_a_day_the_shadow_failed() {
+async fn a_comparison_that_cannot_keep_its_observation_does_not_complete_the_day_and_the_next_one_does()
+ {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
@@ -2948,13 +2966,26 @@ async fn a_comparison_that_kept_no_observation_counts_as_a_day_the_shadow_failed
     books
         .banking
         .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T10:00:00Z", 7)
+        .await;
 
-    restricted.compare_due_days().await.unwrap();
+    assert!(restricted.compare_due_days().await.is_err());
+    let not_compared = books.comparisons().await;
+    let observed_before = books.observations().await.len();
+    let differences_before = books.differences("unresolved").await.len();
     books.compare().await;
 
-    assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
-    assert!(books.observations().await.is_empty());
-    assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 1.0"));
+    assert_eq!(not_compared.len(), 1);
+    assert_eq!(not_compared[0]["outcome"], "LEDGER_NOT_READ");
+    assert_eq!(not_compared[0]["attempts"], 1);
+    assert_eq!(observed_before, 0);
+    assert_eq!(differences_before, 0);
+    let compared = books.comparisons().await;
+    assert_eq!(compared[0]["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(books.observations().await.len(), 1);
+    assert_eq!(books.differences("unresolved").await.len(), 1);
 }
 
 #[tokio::test]
@@ -3801,4 +3832,170 @@ async fn a_checkpoint_verification_an_instance_left_undone_is_run_by_another_at_
         Ok(SumsRun::NotDue)
     );
     assert_eq!(books.checkpoint_verifications().await.len(), 1);
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct Original {
+    day: String,
+    completion_mode: Option<String>,
+    chain: Option<String>,
+    trusted: bool,
+}
+
+impl Books {
+    async fn originals(&self) -> Vec<Original> {
+        sqlx::query_as(
+            "SELECT comparison.day::text, comparison.completion_mode, observation.chain, \
+               observation.baseline_generation_id IS NOT NULL AS trusted \
+             FROM bank_balance_comparison comparison \
+             LEFT JOIN bank_balance_observation observation \
+               ON observation.observation_id = comparison.observation_id \
+             ORDER BY comparison.day",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn checkpoint_stopped(&self) {
+        self.sql("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED'")
+            .await;
+    }
+}
+
+fn original(day: &str, chain: &str, trusted: bool) -> Original {
+    Original {
+        day: day.to_owned(),
+        completion_mode: Some("LEGACY_WITH_SHADOW".to_owned()),
+        chain: Some(chain.to_owned()),
+        trusted,
+    }
+}
+
+#[tokio::test]
+async fn each_completed_day_is_bound_to_the_one_observation_written_with_it() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    let bound: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT comparison.day::text, \
+           (SELECT count(*) FROM bank_balance_observation seen WHERE seen.day = comparison.day), \
+           (SELECT count(*) FROM bank_balance_observation seen \
+             WHERE seen.observation_id = comparison.observation_id AND seen.day = comparison.day \
+               AND seen.cut_off = comparison.cut_off AND seen.mode = comparison.completion_mode) \
+         FROM bank_balance_comparison comparison ORDER BY comparison.day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        bound,
+        [
+            ("2026-01-10".to_owned(), 1, 1),
+            ("2026-01-11".to_owned(), 1, 1),
+            ("2026-01-12".to_owned(), 1, 1)
+        ]
+    );
+    assert_eq!(
+        books.originals().await,
+        [
+            original("2026-01-10", "ROOT", true),
+            original("2026-01-11", "INCREMENT", true),
+            original("2026-01-12", "INCREMENT", true)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_checkpoint_trusts_its_generation_only_when_it_read_the_same_one() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.checkpoint_stopped().await;
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    assert_eq!(
+        books.originals().await,
+        [
+            original("2026-01-10", "ROOT", true),
+            original("2026-01-11", "CHAIN_STOPPED", true),
+            original("2026-01-12", "CHAIN_STOPPED", false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_checkpoint_that_cannot_read_its_generation_any_more_trusts_nothing() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.checkpoint_stopped().await;
+    let restricted = books
+        .instance_of_a_role_that_cannot_read_the_control_of_the_cluster()
+        .await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+
+    restricted.compare_due_days().await.unwrap();
+
+    assert_eq!(
+        books.originals().await,
+        [
+            original("2026-01-10", "ROOT", true),
+            original("2026-01-11", "CHAIN_STOPPED", false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_watermark_behind_the_last_trusted_original_is_not_trusted_though_it_is_past_the_head() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.checkpoint_stopped().await;
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books
+        .sql(
+            "UPDATE bank_balance_observation SET observed_watermark = '999999999999'::xid8 \
+             WHERE day = '2026-01-11'",
+        )
+        .await;
+
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    let behind_the_head: bool = sqlx::query_scalar(
+        "SELECT observation.observed_watermark < checkpoint.watermark \
+         FROM bank_balance_observation observation, bank_balance_checkpoint checkpoint \
+         WHERE observation.day = '2026-01-12'",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(!behind_the_head);
+    assert_eq!(
+        books.originals().await,
+        [
+            original("2026-01-10", "ROOT", true),
+            original("2026-01-11", "CHAIN_STOPPED", true),
+            original("2026-01-12", "CHAIN_STOPPED", false)
+        ]
+    );
 }

@@ -254,18 +254,26 @@ impl PgBalances {
             .await
             .map_err(|StoreFailed| NotRead(built_on))?,
         };
-        let (comparison, ledger) = Self::compared_on(
+        let figures = Figures::of(day, cut_off, &bank, before, built_on, read);
+        let observation_id = Self::observed(
             &mut transaction,
-            Day { day, cut_off, bank },
-            before,
-            built_on,
-            read,
+            day,
+            cut_off,
+            &figures.ledger,
+            shadow,
+            quarantined,
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
-        Self::observed(&mut transaction, day, cut_off, &ledger, shadow)
-            .await
-            .map_err(|StoreFailed| NotRead(built_on))?;
+        let comparison = Self::compared_on(
+            &mut transaction,
+            Day { day, cut_off, bank },
+            built_on,
+            figures,
+            observation_id,
+        )
+        .await
+        .map_err(|StoreFailed| NotRead(built_on))?;
         transaction
             .commit()
             .await
@@ -335,16 +343,26 @@ impl PgBalances {
         cut_off: OffsetDateTime,
         ledger: &LedgerSide,
         shadow: Result<checkpoint::Shadow, checkpoint::Failed>,
-    ) -> Result<(), StoreFailed> {
+        quarantined: bool,
+    ) -> Result<i64, StoreFailed> {
         let failure = match shadow {
             Ok(shadow) => {
                 let mut savepoint = Connection::begin(&mut **transaction)
                     .await
                     .map_err(failed)?;
-                match checkpoint::recorded(&mut savepoint, day, cut_off, ledger, &shadow).await {
-                    Ok(_) => {
+                match checkpoint::recorded(
+                    &mut savepoint,
+                    day,
+                    cut_off,
+                    ledger,
+                    &shadow,
+                    quarantined,
+                )
+                .await
+                {
+                    Ok(observation_id) => {
                         savepoint.commit().await.map_err(failed)?;
-                        return Ok(());
+                        return Ok(observation_id);
                     }
                     Err(failure) => {
                         savepoint.rollback().await.map_err(failed)?;
@@ -357,15 +375,20 @@ impl PgBalances {
         let mut savepoint = Connection::begin(&mut **transaction)
             .await
             .map_err(failed)?;
-        match checkpoint::not_observed(&mut savepoint, day, cut_off, ledger, &failure).await {
-            Ok(()) => savepoint.commit().await.map_err(failed),
+        match checkpoint::not_observed(&mut savepoint, day, cut_off, ledger, &failure, quarantined)
+            .await
+        {
+            Ok(observation_id) => {
+                savepoint.commit().await.map_err(failed)?;
+                Ok(observation_id)
+            }
             Err(not_written) => {
                 error!(
                     %day,
                     error = %not_written.0,
-                    "The comparison of the bank balance kept no observation of its day"
+                    "The comparison of the bank balance kept no observation of its day, so the day is not completed and is tried again"
                 );
-                savepoint.rollback().await.map_err(failed)
+                Err(StoreFailed)
             }
         }
     }
@@ -373,41 +396,22 @@ impl PgBalances {
     async fn compared_on(
         transaction: &mut Transaction<'_, Postgres>,
         Day { day, cut_off, bank }: Day,
-        before: Summed,
         built_on: Option<BuiltOn>,
-        read: Read,
-    ) -> Result<(BalanceComparison, LedgerSide), StoreFailed> {
-        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        Figures {
+            comparison, summed, ..
+        }: Figures,
+        observation_id: i64,
+    ) -> Result<BalanceComparison, StoreFailed> {
         let sums = built_on.map(|on| on.sums);
-        let (ledger, summed) = match read {
-            Read::Again(summed_again) => {
-                warn!(
-                    %day,
-                    built_on = ?built_on,
-                    "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
-                );
-                (summed_again.ledger(), None)
-            }
-            Read::Since(since) => {
-                let summed = before.with_the_settled_of(
-                    &since,
-                    before
-                        .summed_until
-                        .map_or(in_flight_since, |until| until.max(in_flight_since)),
-                );
-                (before.ledger_with(&since), Some(summed))
-            }
-        };
-        let comparison = compare_balances(&bank, &ledger);
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, ledger_balance, \
                bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
                payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at, \
                statement_revision, summed_until, openings_summed, remittances_summed, payouts_summed, \
                other_summed, recharges_held_summed, held_summed_by_suspense, built_on_comparison_id, \
-               built_on_sums_state, built_on_verification_id) \
+               built_on_sums_state, built_on_verification_id, completion_mode, observation_id) \
              VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13, $14, $15, $16, \
-               $17, $18, $19, true, $20, $21, $22) \
+               $17, $18, $19, true, $20, $21, $22, $23, $24) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
                ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
@@ -426,7 +430,8 @@ impl PgBalances {
                held_summed_by_suspense = EXCLUDED.held_summed_by_suspense, \
                built_on_comparison_id = EXCLUDED.built_on_comparison_id, \
                built_on_sums_state = EXCLUDED.built_on_sums_state, \
-               built_on_verification_id = EXCLUDED.built_on_verification_id",
+               built_on_verification_id = EXCLUDED.built_on_verification_id, \
+               completion_mode = EXCLUDED.completion_mode, observation_id = EXCLUDED.observation_id",
         )
         .bind(day)
         .bind(comparison.outcome.name())
@@ -450,6 +455,8 @@ impl PgBalances {
         .bind(built_on.map(|on| on.comparison_id))
         .bind(built_on.map(|on| on.sums.name()))
         .bind(built_on.and_then(|on| on.verification_id))
+        .bind(checkpoint::LEGACY_WITH_SHADOW)
+        .bind(observation_id)
         .execute(&mut **transaction)
         .await
         .map_err(failed)?;
@@ -504,7 +511,51 @@ impl PgBalances {
                 "The day agrees on sums that are not verified, so it closes no difference of an earlier day"
             );
         }
-        Ok((comparison, ledger))
+        Ok(comparison)
+    }
+}
+
+struct Figures {
+    ledger: LedgerSide,
+    summed: Option<Summed>,
+    comparison: BalanceComparison,
+}
+
+impl Figures {
+    fn of(
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: &BankSide,
+        before: Summed,
+        built_on: Option<BuiltOn>,
+        read: Read,
+    ) -> Self {
+        let in_flight_since = cut_off - IN_FLIGHT_WINDOW;
+        let (ledger, summed) = match read {
+            Read::Again(summed_again) => {
+                warn!(
+                    %day,
+                    built_on = ?built_on,
+                    "The sums the comparison of the bank balance kept are a mismatch, so the day is compared with the whole ledger summed again and keeps no sums"
+                );
+                (summed_again.ledger(), None)
+            }
+            Read::Since(since) => {
+                let summed = before.with_the_settled_of(
+                    &since,
+                    before
+                        .summed_until
+                        .map_or(in_flight_since, |until| until.max(in_flight_since)),
+                );
+                (before.ledger_with(&since), Some(summed))
+            }
+        };
+        let comparison = compare_balances(bank, &ledger);
+        Self {
+            ledger,
+            summed,
+            comparison,
+        }
     }
 }
 
