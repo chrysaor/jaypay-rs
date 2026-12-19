@@ -5890,6 +5890,70 @@ async fn a_repair_reading_beside_a_verification_on_a_pool_of_two_leaves_a_connec
 }
 
 #[tokio::test]
+async fn a_repair_waiting_for_a_comparison_on_a_pool_of_two_leaves_a_connection_to_the_postings() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        Pool {
+            size: 2,
+            wait: Duration::from_secs(2),
+            ..Pool::default()
+        },
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+    let mut comparison = small.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+
+    let posting = tokio::time::timeout(Duration::from_millis(300), small.pool().acquire()).await;
+    let posted = matches!(posting, Ok(Ok(_)));
+    drop(posting);
+    comparison.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+
+    assert!(posted);
+}
+
+#[tokio::test]
+async fn a_read_of_the_candidate_holds_the_incarnation_it_checked_until_it_is_kept() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let holder = books.locked("bank_balance_checkpoint_repair_read").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint_repair_read")
+        .await;
+
+    let replaced = books
+        .sql_fails(
+            "SET lock_timeout = '300ms'; UPDATE payout_control SET incarnation = gen_random_uuid()",
+        )
+        .await;
+    holder.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+
+    assert!(replaced.contains("lock timeout"), "{replaced}");
+}
+
+#[tokio::test]
 async fn a_repair_cancelled_while_it_waits_gives_its_lock_back() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
