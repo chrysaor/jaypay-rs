@@ -1588,11 +1588,29 @@ tests:
             exp_annotations:
               summary: The last day whose bank balance was compared ended 2d 6h 18m 20s ago, more than two bank days and the usual delay of the statement
 
-  - name: no money-service reporting the age of the last comparison raises the alert after 30 minutes
+  - name: a stale replica does not raise the alert of a comparison behind while another reports a fresh age
     interval: 1m
     input_series:
-      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service-a:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '194000+60x30'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service-b:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '3600+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BankBalanceComparisonBehind
+        exp_alerts: []
+
+  - name: an environment whose money-service runs and reports no age of the last comparison raises the alert after 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{instance="money-service:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '1x50'
+      - series: 'up{instance="money-service:9080", job="jaypay", service="money-service", namespace="prod"}'
+        values: '1x50'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service", namespace="dev"}'
         values: '0x5 stale'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service", namespace="prod"}'
+        values: '0x50'
     alert_rule_test:
       - eval_time: 30m
         alertname: BankBalanceComparisonNotReported
@@ -1603,6 +1621,7 @@ tests:
           - exp_labels:
               severity: critical
               service: money-service
+              namespace: dev
             exp_annotations:
               summary: No money-service reports how long ago the bank balance was last compared, so no running instance compares it or every instance runs a release that does not report it
 

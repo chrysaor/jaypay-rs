@@ -626,7 +626,7 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_last_compared_seconds) > 194400
+        expr: min by (namespace) (jaypay_bank_balance_last_compared_seconds) > 194400
         for: 10m
         annotations:
           summary: 'The last day whose bank balance was compared ended {{ $value | humanizeDuration }} ago, more than two bank days and the usual delay of the statement'
@@ -634,7 +634,7 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: absent(jaypay_bank_balance_last_compared_seconds)
+        expr: max by (namespace) (up{job="jaypay", service="money-service"}) unless on (namespace) max by (namespace) (jaypay_bank_balance_last_compared_seconds)
         for: 30m
         annotations:
           summary: No money-service reports how long ago the bank balance was last compared, so no running instance compares it or every instance runs a release that does not report it
