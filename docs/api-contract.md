@@ -1307,8 +1307,10 @@ Response body: `object`
 | `comparisons[].builtOnVerificationId` | `int64` |
 | `comparisons[].comparedAt` | `instant` |
 | `comparisons[].comparisonId` | `int64` |
+| `comparisons[].completionMode` | `one of BEFORE_THE_FENCE, LEGACY_WITH_SHADOW, CHECKPOINT, FULL_REFERENCE` |
 | `comparisons[].cutOff` | `instant` |
 | `comparisons[].day` | `date` |
+| `comparisons[].evidence` | `one of BOTH_MATCH, OLD_DIFFERS, NEW_DIFFERS, NOT_COMPARABLE` |
 | `comparisons[].firstTriedAt` | `instant` |
 | `comparisons[].lastTriedAt` | `instant` |
 | `comparisons[].ledgerBalance` | `int64` |
@@ -1316,11 +1318,14 @@ Response body: `object`
 | `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, LEDGER_NOT_READ, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
 | `comparisons[].payoutsInFlight` | `int64` |
 | `comparisons[].remittancesInFlight` | `int64` |
+| `comparisons[].revisable` | `boolean` |
 | `comparisons[].statementDifferences` | `int64` |
 | `comparisons[].statementRevision` | `int32` |
 | `comparisons[].topUpsInFlight` | `int64` |
 | `comparisons[].unexplained` | `int64` |
 | `nextBefore` | `int64` |
+
+`completionMode` is how a completed day was compared, `BEFORE_THE_FENCE` for a day completed before money migration `0060`, and null for a day not compared yet. `evidence` is the evidence of the observation the day was completed with, its original, and null for a day without one. `revisable` is true when that original has a watermark and a generation it trusts, see decision [0184](decisions/0184-a-completed-day-of-the-bank-balance-is-bound-to-its-observation-and-a-fence-stops-the-releases-before.md).
 
 ### GET `/ledger/bank-balance/differences`
 
