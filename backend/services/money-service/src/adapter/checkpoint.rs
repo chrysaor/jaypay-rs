@@ -8,6 +8,7 @@ use crate::{
     adapter::{
         bank_balance::{LEDGER_SINCE_THE_LAST_SUM, LedgerRow},
         metrics::CheckpointCounts,
+        revision,
         sum_verification::LEDGER_SUMMED_FROM_ITS_START,
     },
     domain::{
@@ -20,7 +21,7 @@ use crate::{
 };
 
 const LONGEST_FAILURE: usize = 1000;
-const DAYS_COUNTED: i32 = 35;
+pub(super) const DAYS_COUNTED: i32 = 35;
 pub(super) const LEGACY_WITH_SHADOW: &str = "LEGACY_WITH_SHADOW";
 pub(super) const FINDINGS_KEPT_AT_ONCE: i64 = 1000;
 
@@ -37,6 +38,7 @@ ON CONFLICT (line_id) DO NOTHING";
 pub(super) enum FoundBy {
     Step(Option<i64>),
     Verification(i64),
+    Revision,
 }
 
 pub(super) async fn findings_kept(
@@ -50,6 +52,7 @@ pub(super) async fn findings_kept(
     let (name, checkpoint_id, verification_id) = match by {
         FoundBy::Step(checkpoint_id) => ("STEP", checkpoint_id, None),
         FoundBy::Verification(verification_id) => ("VERIFICATION", None, Some(verification_id)),
+        FoundBy::Revision => ("REVISION", None, None),
     };
     Ok(sqlx::query(FINDINGS_KEPT)
         .bind(line_ids)
@@ -191,6 +194,16 @@ impl Chain {
     }
 }
 
+pub(super) async fn generation_trusted_now(
+    connection: &mut PgConnection,
+) -> Result<Option<i64>, Failed> {
+    let chain = Chain::read(connection, OffsetDateTime::now_utc()).await?;
+    Ok(match chain.seen {
+        GenerationSeen::Same => chain.generation_id,
+        GenerationSeen::Changed | GenerationSeen::Unreadable => None,
+    })
+}
+
 fn vector_of(part: Part) -> String {
     let part = part.name();
     format!(
@@ -204,24 +217,47 @@ fn vector_of(part: Part) -> String {
     )
 }
 
+fn of_the_bank(filter: &str) -> String {
+    format!(
+        "SELECT entry.entry_key, entry.posting_xid, entry.recorded_at, \
+           sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
+           count(*) FILTER (WHERE line.account_type = 'BANK') AS lines, \
+           bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense \
+         FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
+         WHERE {filter} AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
+         GROUP BY entry.entry_key, entry.posting_xid, entry.recorded_at \
+         HAVING count(*) FILTER (WHERE line.account_type = 'BANK') > 0"
+    )
+}
+
+const PLACED: &str = "moved, lines, recorded_at, \
+  starts_with(entry_key, 'opening:') AS opening, \
+  starts_with(entry_key, 'remittance-') OR starts_with(entry_key, 'confirmed:remittance-') AS remittance, \
+  starts_with(entry_key, 'confirmed:payout:') AS payout, \
+  moves_the_suspense AND NOT starts_with(entry_key, 'adjustment:') AS held";
+
+pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH of_the_bank AS ({of_the_bank}), \
+         placed AS (SELECT {PLACED}, '{tail}' AS part FROM of_the_bank) \
+         SELECT {tail_vector} AS tail, min(recorded_at) AS earliest_recorded_at, \
+           (SELECT coalesce(array_agg(line.line_id ORDER BY line.line_id), '{{}}') \
+             FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
+             WHERE entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2 \
+               AND line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines_added_later, \
+           pg_snapshot_xmin(pg_current_snapshot())::text AS read_xmin, statement_timestamp() AS read_at \
+         FROM placed",
+        of_the_bank = of_the_bank("entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2"),
+        tail = Part::Tail.name(),
+        tail_vector = vector_of(Part::Tail),
+    )
+});
+
 static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
     let parts = format!(
         "WITH seen AS MATERIALIZED (SELECT pg_snapshot_xmin(pg_current_snapshot()) AS watermark), \
-         of_the_bank AS ( \
-           SELECT entry.entry_key, entry.posting_xid, entry.recorded_at, \
-             sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
-             count(*) FILTER (WHERE line.account_type = 'BANK') AS lines, \
-             bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense \
-           FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
-           WHERE entry.recorded_at < $1 AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
-           GROUP BY entry.entry_key, entry.posting_xid, entry.recorded_at \
-           HAVING count(*) FILTER (WHERE line.account_type = 'BANK') > 0 \
-         ), placed AS ( \
-           SELECT moved, lines, \
-             starts_with(entry_key, 'opening:') AS opening, \
-             starts_with(entry_key, 'remittance-') OR starts_with(entry_key, 'confirmed:remittance-') AS remittance, \
-             starts_with(entry_key, 'confirmed:payout:') AS payout, \
-             moves_the_suspense AND NOT starts_with(entry_key, 'adjustment:') AS held, \
+         of_the_bank AS ({of_the_bank}), placed AS ( \
+           SELECT {PLACED}, \
              CASE WHEN posting_xid >= (SELECT watermark FROM seen) THEN '{tail}' \
                WHEN $4::text IS NULL THEN '{prefix}' \
                WHEN posting_xid >= $4::text::xid8 THEN '{closed}' \
@@ -233,6 +269,7 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
            {prefix_vector} AS prefix, {closed_vector} AS closed_since, \
            {dated_vector} AS dated_since, {tail_vector} AS tail \
          FROM placed",
+        of_the_bank = of_the_bank("entry.recorded_at < $1"),
         tail = Part::Tail.name(),
         prefix = Part::Prefix.name(),
         closed = Part::ClosedSince.name(),
@@ -436,7 +473,10 @@ pub(super) async fn recorded(
         } => {
             let generation_id = match chain.generation_id {
                 Some(generation_id) if !new_generation => generation_id,
-                _ => {
+                left => {
+                    if let Some(abandoned) = left {
+                        revision::history_abandoned(&mut *connection, abandoned).await?;
+                    }
                     sqlx::query_scalar(GENERATION_SEEN)
                         .bind(&chain.observed.incarnation)
                         .bind(&chain.observed.system_identifier)

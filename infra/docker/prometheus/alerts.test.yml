@@ -1643,7 +1643,82 @@ tests:
               instance: money-service:9080
               job: jaypay
             exp_annotations:
-              summary: money-service:9080 has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance nor verifies its sums
+              summary: money-service:9080 has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums nor revises its days
+
+  - name: a day of the bank balance completed without what a revision needs raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_days_not_revisable{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceDayNotRevisable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceDayNotRevisable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 of the days of the bank balance observed in the last 35 days were completed without a watermark or a trusted generation, so an entry that becomes visible after them cannot revise them
+
+  - name: days whose late entries nobody looked for raise the alert after an hour
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_originals_not_checked{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x30 0x10 2x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 completed days of the bank balance have waited an hour for the check of the entries that became visible after an earlier day
+
+  - name: a revision of the bank balance open for more than a day raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_revision_work_oldest_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: BankBalanceRevisionWorkOld
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceRevisionWorkOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A revision of the bank balance found 1d 1h 0m 0s ago has not reached the end of its days, because a line added later to an entry holds it or its batches fail
+
+  - name: a revision of a day a person resolved raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_revisions_of_resolved_days{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceRevisedAfterResolution
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceRevisedAfterResolution
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 revisions changed days of the bank balance whose difference a person resolved, and the revision or the resolution happened in the last 24 hours, so the resolution may need another look
 
   - name: kept sums of the bank balance that differ from the ledger raise the alert at once
     interval: 1m

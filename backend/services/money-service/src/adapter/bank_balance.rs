@@ -13,6 +13,7 @@ use crate::{
         banking::BankingService,
         checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
+        revision::{self, RevisionTiming},
         sum_verification::{self, Fence},
     },
     application::{
@@ -35,6 +36,22 @@ pub struct BalanceTiming {
     pub verifies_the_sums: VerificationTiming,
     pub verifies_the_sums_for_at_most: Duration,
     pub a_verification_waits_for_a_comparison_for_at_most: Duration,
+    pub revises: RevisionTiming,
+}
+
+#[derive(Clone, Copy)]
+enum RevisionWork {
+    Checks,
+    Days,
+}
+
+impl RevisionWork {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Checks => "CHECK_LATE_ENTRIES",
+            Self::Days => "REVISE_DAYS",
+        }
+    }
 }
 
 pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
@@ -299,12 +316,83 @@ impl PgBalances {
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
+        Self::late_entries_checked(&mut transaction, day, observation_id)
+            .await
+            .map_err(|StoreFailed| NotRead(built_on))?;
         transaction
             .commit()
             .await
             .map_err(failed)
             .map_err(|StoreFailed| NotRead(built_on))?;
         Ok(DayCompared::Compared(comparison))
+    }
+
+    async fn late_entries_checked(
+        transaction: &mut Transaction<'_, Postgres>,
+        day: Date,
+        observation_id: i64,
+    ) -> Result<(), StoreFailed> {
+        let mut savepoint = Connection::begin(&mut **transaction)
+            .await
+            .map_err(failed)?;
+        match revision::checked_at_completion(&mut savepoint, observation_id).await {
+            Ok(_) => savepoint.commit().await.map_err(failed),
+            Err(failure) => {
+                savepoint.rollback().await.map_err(failed)?;
+                warn!(
+                    %day,
+                    error = %failure.0,
+                    "The day of the bank balance completes without its check of late entries, which the revision worker writes later"
+                );
+                Ok(())
+            }
+        }
+    }
+
+    async fn revision_batch(&self, work: RevisionWork) -> rules::RevisionBatch {
+        let budget = revision::Budget::from_now(
+            self.timing.revises,
+            self.timing.reads_the_ledger_for_at_most,
+        );
+        let mut transaction = match sum_verification::fenced(
+            &self.database,
+            A_PENDING_DAY_IS_WRITTEN_WITHIN,
+            self.timing.reads_the_ledger_for_at_most,
+            work.name(),
+        )
+        .await
+        {
+            Ok(Some(transaction)) => transaction,
+            Ok(None) => return rules::RevisionBatch::NotRun,
+            Err(StoreFailed) => {
+                self.gauges.a_revision_batch_failed();
+                return rules::RevisionBatch::Failed;
+            }
+        };
+        let ran = match work {
+            RevisionWork::Checks => revision::checks_caught_up(&mut transaction, budget).await,
+            RevisionWork::Days => revision::days_revised(&mut transaction, budget).await,
+        };
+        let done = match ran {
+            Ok(done) => done,
+            Err(failure) => {
+                error!(
+                    batch = work.name(),
+                    error = %failure.0,
+                    "A batch of the revision of the bank balance failed and wrote nothing, so it runs again at the next look"
+                );
+                self.gauges.a_revision_batch_failed();
+                return rules::RevisionBatch::Failed;
+            }
+        };
+        match transaction.commit().await {
+            Ok(()) => rules::RevisionBatch::Ran(done),
+            Err(not_committed) => {
+                failed(not_committed);
+                self.gauges.a_revision_batch_failed();
+                rules::RevisionBatch::Failed
+            }
+        }
     }
 
     async fn shadow_read(
@@ -1048,6 +1136,15 @@ impl BalanceBooks for PgBalances {
         .await
         .map_err(failed)?;
         let sums = sum_verification::state_of_the_kept_sums(self.database.pool(), None).await?;
+        let revisions = revision::counted(self.database.pool(), checkpoint::DAYS_COUNTED)
+            .await
+            .inspect_err(|failure| {
+                warn!(
+                    error = %failure.0,
+                    "The revisions of the bank balance were not counted, so their gauges are left out"
+                );
+            })
+            .ok();
         let checkpoint = checkpoint::counted(self.database.pool())
             .await
             .inspect_err(|failure| {
@@ -1065,8 +1162,16 @@ impl BalanceBooks for PgBalances {
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,
             checkpoint,
+            revisions,
         });
         Ok(())
+    }
+
+    async fn revise(&self) -> rules::RevisionRun {
+        rules::RevisionRun {
+            checks: self.revision_batch(RevisionWork::Checks).await,
+            days: self.revision_batch(RevisionWork::Days).await,
+        }
     }
 
     async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {

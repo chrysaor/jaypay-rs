@@ -1,18 +1,8 @@
 mod support;
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
-use axum::{
-    Json, Router,
-    extract::{Query, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::http::StatusCode;
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, workers::Workers};
 use money_service::{
     BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
@@ -29,85 +19,15 @@ use proptest::{
 use serde_json::{Value, json};
 use support::{
     NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
-    previous_release::NOT_READ_BY_THE_RELEASES_BEFORE, serve, url,
+    bank_statement::{PretendBanking, reconciled},
+    previous_release::NOT_READ_BY_THE_RELEASES_BEFORE,
+    serve,
 };
 use tokio::{runtime::Runtime, time::sleep};
 use uuid::Uuid;
 
 const STAFF: &str = "operator-kim";
 const THE_FENCE: i64 = 60;
-
-#[derive(Clone, Default)]
-struct PretendBanking {
-    answers: Arc<Mutex<HashMap<String, Value>>>,
-    silent: Arc<Mutex<bool>>,
-}
-
-impl PretendBanking {
-    fn answer(&self, after: &str, answer: Value) {
-        self.answers
-            .lock()
-            .unwrap()
-            .insert(after.to_owned(), answer);
-    }
-
-    fn silent(&self, silent: bool) {
-        *self.silent.lock().unwrap() = silent;
-    }
-
-    fn forget(&self) {
-        self.answers.lock().unwrap().clear();
-    }
-
-    async fn start(&self) -> Url {
-        let router = Router::new()
-            .route(
-                "/banking/statement-reconciliation/balance",
-                get(balance_of_the_pretend_bank),
-            )
-            .with_state(self.clone());
-        url(serve(router).await)
-    }
-}
-
-async fn balance_of_the_pretend_bank(
-    State(banking): State<PretendBanking>,
-    Query(pairs): Query<Vec<(String, String)>>,
-) -> Response {
-    if *banking.silent.lock().unwrap() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    let after = pairs
-        .iter()
-        .find(|(key, _)| key == "after")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default();
-    let answer = banking
-        .answers
-        .lock()
-        .unwrap()
-        .get(&after)
-        .cloned()
-        .unwrap_or_else(|| json!({ "state": "NOT_DUE_YET", "day": null }));
-    Json(answer).into_response()
-}
-
-fn reconciled(day: &str, closing_balance: i64, moved: [i64; 3], explained: [i64; 2]) -> Value {
-    json!({
-        "state": "RECONCILED",
-        "day": day,
-        "outcome": null,
-        "revision": 2,
-        "cutOff": format!("{day}T15:00:00Z"),
-        "closingBalance": closing_balance,
-        "statementDifferences": explained[0],
-        "bookedAfterTheCutOff": explained[1],
-        "beforeTheFirstStatement": 0,
-        "movedRemittances": moved[0],
-        "movedPayouts": moved[1],
-        "movedOther": moved[2],
-    })
-}
 
 struct Books {
     database: Database,
@@ -4319,7 +4239,7 @@ fn started(metrics: &Metrics) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_instance_told_not_to_compare_starts_neither_the_comparison_nor_the_verification_and_says_so()
+async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verification_nor_the_revision_and_says_so()
  {
     let books = Books::start().await;
     books
@@ -4346,6 +4266,7 @@ async fn an_instance_told_not_to_compare_starts_neither_the_comparison_nor_the_v
         [
             "jaypay_worker_panics_total{worker=\"compare-bank-balance\"} 0",
             "jaypay_worker_panics_total{worker=\"verify-bank-balance-sums\"} 0",
+            "jaypay_worker_panics_total{worker=\"revise-bank-balance\"} 0",
             "jaypay_bank_balance_comparison_enabled 1.0",
         ]
     );

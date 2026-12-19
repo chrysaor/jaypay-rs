@@ -31,6 +31,7 @@ use crate::{
         notices::{NOTICES, WORKERS_OF_THE_NOTICES},
         payout_control::{self, ControlCounted},
         persistence::legacy_top_up_work,
+        revision::RevisionCounts,
     },
     application::{Freshness, ReadRefused, TopUpDrain},
     domain::{
@@ -66,6 +67,57 @@ fn gauge(
     value: f64,
 ) -> Result<(), fmt::Error> {
     ConstGauge::new(value).encode(encoder.encode_descriptor(name, help, None, MetricType::Gauge)?)
+}
+
+fn revision_gauges(
+    encoder: &mut DescriptorEncoder,
+    revisions: &RevisionCounts,
+) -> Result<(), fmt::Error> {
+    for (name, help, value) in [
+        (
+            "jaypay_bank_balance_days_not_revisable",
+            "Days observed in the last 35 days whose completed comparison of the bank balance has no watermark or no trusted generation, so no late entry can revise them",
+            revisions.days_not_revisable as f64,
+        ),
+        (
+            "jaypay_bank_balance_originals_not_checked",
+            "Completed days of the bank balance of the current generation that can be revised and whose late entries were not yet looked for",
+            revisions.originals_not_checked as f64,
+        ),
+        (
+            "jaypay_bank_balance_coverage_abandoned",
+            "Generations of the checkpoint of the bank balance left behind by a restore or a promotion, whose late entries nobody looked for after the last check",
+            revisions.coverage_abandoned as f64,
+        ),
+        (
+            "jaypay_bank_balance_revision_work_isolated",
+            "Open revisions and days without a check of late entries of another generation or another algorithm than the current one, which are not run",
+            revisions.work_isolated as f64,
+        ),
+        (
+            "jaypay_bank_balance_revision_days_owed",
+            "Completed days of the bank balance still in the range of an open revision",
+            revisions.days_owed as f64,
+        ),
+        (
+            "jaypay_bank_balance_revision_work_open",
+            "Revisions of the bank balance found and not yet run to the end of their range",
+            revisions.works_open as f64,
+        ),
+        (
+            "jaypay_bank_balance_revision_work_oldest_seconds",
+            "Seconds since the oldest open revision of the bank balance was found, 0 while none is open",
+            revisions.work_oldest_seconds,
+        ),
+        (
+            "jaypay_bank_balance_revisions_of_resolved_days",
+            "Revisions of days of the bank balance whose difference a person resolved, where the later of the revision and the resolution happened in the last 24 hours",
+            revisions.revisions_of_resolved_days as f64,
+        ),
+    ] {
+        gauge(encoder, name, help, value)?;
+    }
+    Ok(())
 }
 
 fn oldest_item_age_seconds(clearing: &Clearing) -> f64 {
@@ -164,6 +216,7 @@ pub struct BankBalanceCounts {
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
     pub checkpoint: Option<CheckpointCounts>,
+    pub revisions: Option<RevisionCounts>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -179,6 +232,7 @@ struct BankBalanceSeen {
     counts: Mutex<Option<(BankBalanceCounts, Instant)>>,
     comparison_enabled: Mutex<Option<bool>>,
     checkpoint_verifications_not_recorded: AtomicU64,
+    revision_batches_failed: AtomicU64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -205,6 +259,12 @@ impl BankBalanceGauges {
             .comparison_enabled
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(enabled);
+    }
+
+    pub fn a_revision_batch_failed(&self) {
+        self.0
+            .revision_batches_failed
+            .fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn a_checkpoint_verification_not_recorded(&self) {
@@ -240,6 +300,14 @@ impl Collector for BankBalanceGauges {
             None,
             MetricType::Counter,
         )?)?;
+        ConstCounter::new(self.0.revision_batches_failed.load(Ordering::Relaxed)).encode(
+            encoder.encode_descriptor(
+                "jaypay_bank_balance_revision_batches_failed",
+                "Batches of the revision of the bank balance, of checks of late entries or of days revised, that failed and wrote nothing; each runs again at the next look",
+                None,
+                MetricType::Counter,
+            )?,
+        )?;
         let latest = *self
             .0
             .counts
@@ -287,6 +355,9 @@ impl Collector for BankBalanceGauges {
         for state in SumsState::ALL {
             let value = f64::from(u8::from(counts.sums == Some(state)));
             ConstGauge::new(value).encode(states.encode_family(&[("state", state.name())])?)?;
+        }
+        if let Some(revisions) = counts.revisions {
+            revision_gauges(&mut encoder, &revisions)?;
         }
         let Some(checkpoint) = counts.checkpoint else {
             return Ok(());
