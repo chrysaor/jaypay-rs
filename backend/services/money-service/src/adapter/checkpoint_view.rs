@@ -23,7 +23,15 @@ FROM bank_balance_checkpoint_repair WHERE ended_at IS NULL";
 const READS: &str = "\
 SELECT ordinal, vector, complete, scan_finished, lines_not_of_their_entry, lines_unseen, \
   findings_unsettled, failure, read_at \
-FROM bank_balance_checkpoint_repair_read WHERE repair_id = $1 ORDER BY ordinal";
+FROM bank_balance_checkpoint_repair_read \
+WHERE repair_id = $1 AND (complete OR ordinal > \
+    (SELECT max(ordinal) FROM bank_balance_checkpoint_repair_read WHERE repair_id = $1) - $2) \
+ORDER BY ordinal";
+
+const READS_KEPT: &str =
+    "SELECT count(*) FROM bank_balance_checkpoint_repair_read WHERE repair_id = $1";
+
+const LATEST_READS: i64 = 20;
 
 const CANDIDATE: &str = "\
 SELECT vector, pending_revision, confirmed_at FROM bank_balance_checkpoint_candidate \
@@ -166,7 +174,12 @@ pub(super) async fn viewed(
         Some(row) => {
             let reads: Vec<ReadRow> = sqlx::query_as(READS)
                 .bind(row.repair_id)
+                .bind(LATEST_READS)
                 .fetch_all(&mut *transaction)
+                .await?;
+            let reads_kept: i64 = sqlx::query_scalar(READS_KEPT)
+                .bind(row.repair_id)
+                .fetch_one(&mut *transaction)
                 .await?;
             let candidate: Option<CandidateRow> = sqlx::query_as(CANDIDATE)
                 .bind(row.repair_id)
@@ -184,6 +197,7 @@ pub(super) async fn viewed(
                 last_failure: row.last_failure,
                 started_at: row.started_at,
                 changed_at: row.changed_at,
+                reads_kept,
                 reads: reads
                     .into_iter()
                     .map(|read| {

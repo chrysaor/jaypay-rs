@@ -26,7 +26,8 @@ const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoin
 
 const OPEN: &str = "\
 SELECT repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
-  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state \
+  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
+  bound_at_revision \
 FROM bank_balance_checkpoint_repair WHERE ended_at IS NULL FOR UPDATE";
 
 const STARTED: &str = "\
@@ -35,7 +36,8 @@ INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, he
 SELECT generation_id, algorithm_version, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
-  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state";
+  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
+  bound_at_revision";
 
 const SUPERSEDED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET state = 'SUPERSEDED', superseded_why = $2, \
@@ -102,6 +104,9 @@ UPDATE bank_balance_checkpoint_repair SET state = $2, last_failure = NULL, chang
   progressed_at = now() \
 WHERE repair_id = $1";
 
+const REBOUND: &str =
+    "UPDATE bank_balance_checkpoint_repair SET bound_at_revision = $2 WHERE repair_id = $1";
+
 const READ_AGAIN: &str = "\
 UPDATE bank_balance_checkpoint_repair SET state = 'READING', last_failure = $2, changed_at = now(), \
   progressed_at = CASE WHEN $3 OR state <> 'READING' THEN now() ELSE progressed_at END \
@@ -124,11 +129,13 @@ struct Run {
     validated: Option<Vec<i64>>,
     scope: Option<String>,
     state: String,
+    bound_at_revision: i64,
 }
 
 impl Run {
     fn bound_to(&self, stored: &Stored) -> bool {
-        stored.head == Some(self.head_checkpoint_id)
+        stored.revision == self.bound_at_revision
+            && stored.head == Some(self.head_checkpoint_id)
             && stored.generation_id == Some(self.generation_id)
             && stored.facts.quarantined_from == Some(self.quarantined_from_checkpoint_id)
     }
@@ -389,11 +396,11 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
         Ok(run) => run,
         Err(nothing) => return Ok(nothing),
     };
-    if run.state == "CONFIRMED" {
-        return Ok(RepairRun::Confirmed);
-    }
     if let Some(stopped) = writer_stopped(database, timing).await? {
         return Ok(stopped);
+    }
+    if run.state == "CONFIRMED" {
+        return Ok(RepairRun::Confirmed);
     }
     let run = if run.scope.is_none() {
         match walked(database, timing, run).await? {
@@ -748,6 +755,11 @@ async fn read_once(
             let pending =
                 checkpoint_state::written(&mut transaction, &stored, stored.unmoved(), "REPAIR")
                     .await?;
+            sqlx::query(REBOUND)
+                .bind(run.repair_id)
+                .bind(pending.revision)
+                .execute(&mut *transaction)
+                .await?;
             sqlx::query(CANDIDATE)
                 .bind(run.repair_id)
                 .bind(earlier.read_id)
@@ -764,7 +776,13 @@ async fn read_once(
                 .bind("READS_DIFFER")
                 .execute(&mut *transaction)
                 .await?;
-            checkpoint_state::written(&mut transaction, &stored, stored.unmoved(), "REPAIR")
+            let differing =
+                checkpoint_state::written(&mut transaction, &stored, stored.unmoved(), "REPAIR")
+                    .await?;
+            sqlx::query(REBOUND)
+                .bind(run.repair_id)
+                .bind(differing.revision)
+                .execute(&mut *transaction)
                 .await?;
             RepairRun::ReadsDiffer
         }

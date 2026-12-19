@@ -1343,6 +1343,7 @@ Response body: `object`
 | `repair.reads[].readAt` | `instant` |
 | `repair.reads[].scanFinished` | `boolean` |
 | `repair.reads[].summed` | `sums` |
+| `repair.readsKept` | `int64` |
 | `repair.repairId` | `int64` |
 | `repair.scope` | `one of FROM_STEP, ROOT` |
 | `repair.scopeReason` | `one of LINEAGE_BROKEN, SUMS_OVERFLOW, STEP_UNREADABLE, NOTHING_FOUND` |
@@ -1359,7 +1360,7 @@ Response body: `object`
 | `works[].since` | `instant` |
 | `works[].work` | `one of COVERAGE, REVISION, RECOUNT` |
 
-The answer is read in one snapshot. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and `head` is null before the first checkpoint. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate and settles a finding with a later PR of [#679](https://github.com/chrysaor/jaypay-rs/issues/679).
+The answer is read in one snapshot. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and `head` is null before the first checkpoint. `repair.reads` holds the latest 20 reads and every complete one, and `readsKept` counts all the reads of the repair. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate and settles a finding with a later PR of [#679](https://github.com/chrysaor/jaypay-rs/issues/679).
 
 ### GET `/ledger/bank-balance/comparisons`
 

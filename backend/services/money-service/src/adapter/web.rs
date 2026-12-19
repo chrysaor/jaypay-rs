@@ -5962,6 +5962,7 @@ struct CheckpointRepairView {
     last_failure: Option<String>,
     started_at: String,
     changed_at: String,
+    reads_kept: i64,
     reads: Vec<RepairReadView>,
     candidate: Option<RepairCandidateView>,
 }
@@ -5979,6 +5980,7 @@ impl From<RepairView> for CheckpointRepairView {
             last_failure: run.last_failure,
             started_at: text(run.started_at),
             changed_at: text(run.changed_at),
+            reads_kept: run.reads_kept,
             reads: run
                 .reads
                 .into_iter()

@@ -198,6 +198,7 @@ pub struct RepairView {
     pub last_failure: Option<String>,
     pub started_at: OffsetDateTime,
     pub changed_at: OffsetDateTime,
+    pub reads_kept: i64,
     pub reads: Vec<ReadView>,
     pub candidate: Option<CandidateView>,
 }
