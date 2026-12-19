@@ -27,7 +27,10 @@ use proptest::{
     test_runner::{Config, RngSeed, TestCaseError, TestRunner},
 };
 use serde_json::{Value, json};
-use support::{NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, serve, url};
+use support::{
+    NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
+    previous_release::NOT_READ_BY_THE_RELEASES_BEFORE, serve, url,
+};
 use tokio::{runtime::Runtime, time::sleep};
 use uuid::Uuid;
 
@@ -123,6 +126,17 @@ impl Books {
     }
 
     async fn start_after_a_release_before_the_fence_wrote(sql: &str) -> Self {
+        let books = Self::start_before_the_fence().await;
+        books.sql(sql).await;
+        books
+            .database
+            .migrate(books._postgres.migrations())
+            .await
+            .unwrap();
+        books
+    }
+
+    async fn start_before_the_fence() -> Self {
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
         let mut before = postgres.migrations();
@@ -133,16 +147,16 @@ impl Books {
             .cloned()
             .collect();
         before.run(database.pool()).await.unwrap();
-        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(database.pool())
-            .await
-            .unwrap();
-        Self::start_on(postgres).await
+        Self::started_on(postgres, database).await
     }
 
     async fn start_on(postgres: Postgres) -> Self {
         let database = postgres.database().await;
         database.migrate(postgres.migrations()).await.unwrap();
+        Self::started_on(postgres, database).await
+    }
+
+    async fn started_on(postgres: Postgres, database: Database) -> Self {
         let banking = PretendBanking::default();
         let settings = Settings {
             membership: Url::parse(NOWHERE).unwrap(),
@@ -4485,4 +4499,133 @@ async fn the_gauges_of_the_shadow_read_the_original_a_day_is_bound_to_and_the_la
     );
     assert!(books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"NOT_COMPARABLE\"} 0.0"));
     assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 0.0"));
+}
+
+#[tokio::test]
+async fn days_an_old_fleet_leaves_pending_age_on_the_gauge_and_a_compatible_worker_completes_them_in_order()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-08T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-09", 1000).await;
+    for (after, day) in [
+        ("2026-01-09", "2026-01-10"),
+        ("2026-01-10", "2026-01-11"),
+        ("2026-01-11", "2026-01-12"),
+    ] {
+        books
+            .banking
+            .answer(after, reconciled(day, 1000, [0, 0, 1000], [0, 0]));
+    }
+    for _ in 0..2 {
+        sqlx::query(NOT_READ_BY_THE_RELEASES_BEFORE)
+            .bind(time::macros::date!(2026 - 01 - 10))
+            .bind(None::<i64>)
+            .bind(None::<String>)
+            .bind(None::<i64>)
+            .execute(books.database.pool())
+            .await
+            .unwrap();
+    }
+
+    books.verify().await;
+    let counted = books.last_compared_seconds();
+    sleep(Duration::from_millis(1100)).await;
+    books.verify().await;
+    let counted_again = books.last_compared_seconds();
+
+    assert!(counted_again > counted, "{counted} {counted_again}");
+    assert_eq!(
+        books.days().await,
+        [
+            PendingDay {
+                day: "2026-01-09".into(),
+                outcome: "AGREES".into(),
+                attempts: 1,
+                compared: true
+            },
+            PendingDay {
+                day: "2026-01-10".into(),
+                outcome: "LEDGER_NOT_READ".into(),
+                attempts: 2,
+                compared: false
+            },
+        ]
+    );
+
+    books.compare().await;
+
+    let completed: Vec<(String, i32, i64)> = sqlx::query_as(
+        "SELECT comparison.day::text, comparison.attempts, \
+           (SELECT count(*) FROM bank_balance_observation seen WHERE seen.day = comparison.day \
+             AND seen.observation_id = comparison.observation_id) \
+         FROM bank_balance_comparison comparison ORDER BY comparison.compared_at",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        completed,
+        [
+            ("2026-01-09".to_owned(), 1, 1),
+            ("2026-01-10".to_owned(), 3, 1),
+            ("2026-01-11".to_owned(), 1, 1),
+            ("2026-01-12".to_owned(), 1, 1),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_with_its_evidence() {
+    let books = Books::start_before_the_fence().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    let mut reader = books.database.pool().begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = 0")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    sqlx::query("SELECT count(*) FROM bank_balance_observation")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let waiting = async {
+        books
+            .until_a_statement_waits_for("bank_balance_observation")
+            .await;
+        let while_the_fence_waits = books.balances.compare_due_days().await;
+        reader.commit().await.unwrap();
+        while_the_fence_waits
+    };
+
+    let (fenced, while_the_fence_waits) = tokio::join!(
+        money_service::adapter::persistence::migrate(&books.database),
+        waiting
+    );
+    fenced.unwrap();
+    books.compare().await;
+    books.compare().await;
+
+    assert!(while_the_fence_waits.is_err());
+    let completed: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT comparison.day::text, comparison.completion_mode, \
+           (SELECT count(*) FROM bank_balance_observation seen WHERE seen.day = comparison.day) \
+         FROM bank_balance_comparison comparison WHERE compared_at IS NOT NULL",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        completed,
+        [(
+            "2026-01-10".to_owned(),
+            Some("LEGACY_WITH_SHADOW".to_owned()),
+            1
+        )]
+    );
 }
