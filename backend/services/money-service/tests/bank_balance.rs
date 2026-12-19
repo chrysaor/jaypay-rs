@@ -3778,6 +3778,60 @@ async fn a_verification_whose_scan_the_state_moved_past_keeps_the_lines_it_saw_u
 }
 
 #[tokio::test]
+async fn a_verification_whose_scan_the_state_moved_past_does_not_count_again_the_lines_another_wrote_as_findings()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, line_posting_xid, \
+           entry_posting_xid, account_type, amount, found_by) \
+         SELECT line.line_id, line.entry_key, line.posting_xid, entry.posting_xid, \
+           line.account_type, line.amount, 'REVISION' \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'INTEGRITY_FINDING', \
+           revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(books.findings().await.len(), 2);
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 0);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
 async fn a_verification_whose_scan_the_state_moved_past_still_records_a_mismatch_it_found() {
     let books = Books::start().await;
     books

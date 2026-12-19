@@ -98,6 +98,9 @@ impl CountedRow {
     }
 }
 
+const FOUND_SINCE_THE_SCAN: &str =
+    "SELECT count(*) FROM bank_balance_integrity_finding WHERE line_id = ANY($1)";
+
 #[derive(FromRow)]
 struct NotOfTheirEntry {
     lines: i64,
@@ -182,7 +185,15 @@ async fn judged(
     let stored = checkpoint_state::read(&mut *connection).await?;
     let unseen_now = match scan {
         Some(scan) if scan.revision != stored.revision => {
-            stored.facts.incident.lines_unseen.max(scan.unseen)
+            let written_since: i64 = sqlx::query_scalar(FOUND_SINCE_THE_SCAN)
+                .bind(&scan.line_ids)
+                .fetch_one(&mut *connection)
+                .await?;
+            stored
+                .facts
+                .incident
+                .lines_unseen
+                .max(scan.unseen.saturating_sub(written_since).max(0))
         }
         _ => stored.facts.incident.lines_unseen,
     };

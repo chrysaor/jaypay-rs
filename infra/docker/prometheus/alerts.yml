@@ -611,7 +611,7 @@ groups:
         labels:
           severity: critical
           service: money-service
-        expr: sum by (namespace) (max by (namespace, __name__) ({__name__=~"jaypay_bank_balance_integrity_findings|jaypay_bank_balance_lines_unseen"})) > 0
+        expr: max by (namespace) (sum by (namespace, instance) ({__name__=~"jaypay_bank_balance_integrity_findings|jaypay_bank_balance_lines_unseen"})) > 0
         annotations:
           summary: 'Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and {{ $value }} of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them'
       - alert: BankBalanceCheckpointRebuildWaits
