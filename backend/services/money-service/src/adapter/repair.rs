@@ -310,7 +310,7 @@ enum Bound {
 async fn bound(
     database: &Database,
     timing: RepairTiming,
-    repair_id: i64,
+    ours: &Run,
 ) -> Result<(Bound, Option<Transaction<'static, Postgres>>), Failed> {
     let Some(mut transaction) = fenced(database, timing).await? else {
         return Ok((Bound::Fenced, None));
@@ -321,7 +321,12 @@ async fn bound(
         .await?;
     match open {
         Some(run)
-            if run.repair_id == repair_id && run.bound_to(&stored) && stored.facts.repairs() =>
+            if run.repair_id == ours.repair_id
+                && run.cursor_checkpoint_id == ours.cursor_checkpoint_id
+                && run.scope == ours.scope
+                && run.state == ours.state
+                && run.bound_to(&stored)
+                && stored.facts.repairs() =>
         {
             Ok((Bound::Run(stored), Some(transaction)))
         }
@@ -416,7 +421,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
     if run.state == "CONFIRMED" {
         return Ok(RepairRun::Confirmed);
     }
-    let run = if run.scope.is_none() {
+    let mut run = if run.scope.is_none() {
         match walked(database, timing, run).await? {
             Ok(run) => run,
             Err(reached) => return Ok(reached),
@@ -429,7 +434,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
             return Ok(stopped);
         }
         match read_once(database, timing, &run).await? {
-            RepairRun::Reading => {}
+            RepairRun::Reading => "READING".clone_into(&mut run.state),
             reached => return Ok(reached),
         }
     }
@@ -477,7 +482,7 @@ async fn located(
     run: &Run,
     scope: Scope,
 ) -> Result<RepairRun, Failed> {
-    let (bound, transaction) = bound(database, timing, run.repair_id).await?;
+    let (bound, transaction) = bound(database, timing, run).await?;
     let mut transaction = match (bound, transaction) {
         (Bound::Run(..), Some(transaction)) => transaction,
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
@@ -515,12 +520,12 @@ fn scope_located(run: &Run, scope: Scope) -> RepairRun {
 async fn walked(
     database: &Database,
     timing: RepairTiming,
-    run: Run,
+    mut run: Run,
 ) -> Result<Result<Run, RepairRun>, Failed> {
     let rows: Vec<LinkRow> = sqlx::query_as(LINKS)
         .bind(run.head_checkpoint_id)
         .bind(run.cursor_checkpoint_id)
-        .bind(LINKS_A_RUN + 1)
+        .bind(LINKS_A_RUN + i64::from(run.cursor_checkpoint_id.is_some()))
         .fetch_all(database.pool())
         .await?;
     let mut links = rows.iter().map(LinkRow::link);
@@ -580,7 +585,7 @@ async fn walked(
             counted,
         ) {
             Walked::Valid(prefix) => {
-                let (bound, transaction) = bound(database, timing, run.repair_id).await?;
+                let (bound, transaction) = bound(database, timing, &run).await?;
                 let mut transaction = match (bound, transaction) {
                     (Bound::Run(..), Some(transaction)) => transaction,
                     (Bound::Fenced, _) => return Ok(Err(RepairRun::Fenced)),
@@ -599,6 +604,7 @@ async fn walked(
                     return Ok(Err(scope_located(&run, scope)));
                 }
                 transaction.commit().await?;
+                run.cursor_checkpoint_id = Some(link.checkpoint_id);
                 parent = Some((link, prefix));
             }
             Walked::Invalid => {
@@ -642,7 +648,7 @@ async fn note_failure(
     run: &Run,
     failure: &str,
 ) -> Result<(), Failed> {
-    let (bound, transaction) = bound(database, timing, run.repair_id).await?;
+    let (bound, transaction) = bound(database, timing, run).await?;
     if let (Bound::Run(..), Some(mut transaction)) = (bound, transaction) {
         sqlx::query(FAILED)
             .bind(run.repair_id)
@@ -693,22 +699,24 @@ async fn candidate_read(
             });
         }
     };
-    let scan: Option<ScanRow> = sqlx::query_as(SCAN)
-        .fetch_one(&mut *transaction)
-        .await
-        .inspect_err(|failure| {
+    let scan: Result<ScanRow, sqlx::Error> =
+        sqlx::query_as(SCAN).fetch_one(&mut *transaction).await;
+    transaction.rollback().await?;
+    let (scan, failure) = match scan {
+        Ok(scan) => (Some(scan), None),
+        Err(failure) => {
             warn!(
                 error = %failure,
                 "The lines of the ledger were not scanned while the candidate of the checkpoint was read, so the read is not complete"
             );
-        })
-        .ok();
-    transaction.rollback().await?;
+            (None, Some(shortened(&failure.to_string())))
+        }
+    };
     Ok(CandidateRead {
         vector: Some(read.vector),
         snapshot_xmin: Some(read.snapshot_xmin),
         scan,
-        failure: None,
+        failure,
         read_at,
     })
 }
@@ -722,7 +730,7 @@ async fn read_once(
         .ok_or_else(|| Failed(format!("watermark of repair {}", run.repair_id)))?;
     let read = candidate_read(database, timing, run).await?;
     let complete = read.complete(watermark);
-    let (bound, transaction) = bound(database, timing, run.repair_id).await?;
+    let (bound, transaction) = bound(database, timing, run).await?;
     let (stored, mut transaction) = match (bound, transaction) {
         (Bound::Run(stored), Some(transaction)) => (stored, transaction),
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),

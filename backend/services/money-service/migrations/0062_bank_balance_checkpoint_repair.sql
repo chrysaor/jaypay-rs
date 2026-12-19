@@ -168,8 +168,11 @@ CREATE TABLE bank_balance_checkpoint_repair_read (
     read_at timestamptz NOT NULL,
     CONSTRAINT bank_balance_checkpoint_repair_read_is_numbered_once UNIQUE (repair_id, ordinal),
     CONSTRAINT bank_balance_checkpoint_repair_read_of_its_repair UNIQUE (read_id, repair_id),
-    CONSTRAINT bank_balance_checkpoint_repair_read_failed_with_nothing_read CHECK (
-        (failure IS NULL) = (vector IS NOT NULL AND snapshot_xmin IS NOT NULL)
+    CONSTRAINT bank_balance_checkpoint_repair_read_failed_with_its_reason CHECK (
+        failure IS NOT NULL OR (vector IS NOT NULL AND snapshot_xmin IS NOT NULL AND scan_finished)
+    ),
+    CONSTRAINT bank_balance_checkpoint_repair_read_failed_in_the_read_or_the_scan CHECK (
+        failure IS NULL OR vector IS NULL OR NOT scan_finished
     ),
     CONSTRAINT bank_balance_checkpoint_repair_read_scan_has_its_numbers CHECK (
         NOT scan_finished
