@@ -248,7 +248,10 @@ pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {
            (SELECT coalesce(array_agg(line.line_id ORDER BY line.line_id), '{{}}') \
              FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
              WHERE entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2 \
-               AND line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines_added_later, \
+               AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+                 JOIN bank_balance_integrity_event event ON event.finding_id = found.finding_id \
+                 WHERE found.line_id = line.line_id AND event.closes)) AS lines_added_later, \
            pg_snapshot_xmin(pg_current_snapshot())::text AS read_xmin, statement_timestamp() AS read_at \
          FROM placed",
         of_the_bank = of_the_bank("entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2"),

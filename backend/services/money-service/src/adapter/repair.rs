@@ -441,6 +441,14 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
     Ok(RepairRun::Reading)
 }
 
+fn unreadable(failure: &sqlx::Error) -> bool {
+    match failure {
+        sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => true,
+        sqlx::Error::Database(failure) => failure.code().is_some_and(|code| code.starts_with("22")),
+        _ => false,
+    }
+}
+
 async fn recounted(
     connection: &mut PgConnection,
     link: &Link,
@@ -566,11 +574,7 @@ async fn walked(
         reading.rollback().await?;
         let counted = match counted {
             Ok(counted) => counted,
-            Err(failure) if waited_too_long(&failure) => {
-                note_failure(database, timing, &run, &failure.to_string()).await?;
-                return Ok(Err(RepairRun::Locating));
-            }
-            Err(_) => {
+            Err(failure) if unreadable(&failure) => {
                 return Ok(Err(located(
                     database,
                     timing,
@@ -578,6 +582,10 @@ async fn walked(
                     Scope::Root(Broken::Unreadable),
                 )
                 .await?));
+            }
+            Err(failure) => {
+                note_failure(database, timing, &run, &failure.to_string()).await?;
+                return Ok(Err(RepairRun::Locating));
             }
         };
         match link.walked(

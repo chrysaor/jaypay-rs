@@ -5412,6 +5412,33 @@ async fn a_read_whose_scan_fails_keeps_the_reason_of_the_failure() {
 }
 
 #[tokio::test]
+async fn a_recount_that_fails_for_a_reason_other_than_its_data_walks_again_from_its_cursor() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+
+    let run = books.repair().await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+
+    assert_eq!(run, RepairRun::Locating);
+    let (scope, last_failure): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT scope, last_failure FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(scope, None);
+    assert!(last_failure.is_some());
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+}
+
+#[tokio::test]
 async fn a_second_repair_worker_does_nothing_while_the_first_holds_its_lock() {
     let books = Books::start().await;
     books.chain_of_three_days().await;

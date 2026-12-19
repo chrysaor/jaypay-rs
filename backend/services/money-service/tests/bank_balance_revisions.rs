@@ -922,6 +922,45 @@ async fn a_line_of_any_account_added_later_to_a_late_entry_is_written_as_a_findi
 }
 
 #[tokio::test]
+async fn a_line_added_later_whose_finding_is_settled_no_longer_holds_the_day() {
+    let books = Books::start().await;
+    books.completed(D1).await;
+    let late = books.open("top-up-late", BEFORE_D1, 10).await;
+    books.completed(D2).await;
+    late.commit().await.unwrap();
+    books.completed(D3).await;
+    books
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             VALUES ('top-up-late', 'BANK', '', 5), ('top-up-late', 'WALLET', '7', -5)",
+        )
+        .await;
+    assert_eq!(books.revise().await.days, RevisionBatch::Ran(0));
+    books
+        .sql(
+            "WITH request AS (INSERT INTO bank_balance_checkpoint_request (request_id, staff, \
+               action, target, state_revision, reason, digest_version, body_digest, answer) \
+               VALUES (gen_random_uuid(), 'operator-kim', 'RECORD_FINDING_EVENTS', 'late', 0, \
+                 'checked', 1, 'digest', '{}') RETURNING request_id), \
+             batch AS (INSERT INTO bank_balance_integrity_event_batch (request_id, event, \
+               explanation, staff, reason) \
+               SELECT request_id, 'ACCEPTED_AS_POSTED', 'posted on purpose', 'operator-kim', \
+                 'checked' FROM request RETURNING batch_id) \
+             INSERT INTO bank_balance_integrity_event (batch_id, finding_id, closes) \
+             SELECT batch_id, finding_id, true FROM batch, bank_balance_integrity_finding",
+        )
+        .await;
+
+    let run = books.revise().await;
+
+    assert_eq!(run.days, RevisionBatch::Ran(3));
+    assert_eq!(
+        books.days_revised().await,
+        [(D1.to_owned(), 1), (D2.to_owned(), 1)]
+    );
+}
+
+#[tokio::test]
 async fn work_of_another_generation_is_not_run_and_is_counted_while_the_current_work_runs() {
     let books = Books::start().await;
     books.completed(D1).await;
