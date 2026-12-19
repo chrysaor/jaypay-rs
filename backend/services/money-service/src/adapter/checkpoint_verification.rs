@@ -54,6 +54,9 @@ SELECT checkpoint_id, watermark, cut_off, $2, $3, $4, summed, $5, $6, $7, $8::te
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING verification_id";
 
+const ELIGIBILITY_WRITTEN: &str = "\
+UPDATE bank_balance_checkpoint_verification SET eligibility_after = $2 WHERE verification_id = $1";
+
 #[derive(FromRow)]
 struct HeadRow {
     head_checkpoint_id: Option<i64>,
@@ -357,7 +360,7 @@ pub(super) async fn verify_head(
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
     let found = read.scan.as_ref().ok().map(|scan| scan.lines);
-    let judged = judged(
+    let mut judged = judged(
         &mut transaction,
         checkpoint_id,
         verdict,
@@ -393,7 +396,7 @@ pub(super) async fn verify_head(
         )
         .await?;
     }
-    checkpoint_state::written(&mut transaction, &judged.stored, moved, "VERIFICATION").await?;
+    state_written(&mut transaction, verification_id, &mut judged, moved).await?;
     transaction.commit().await?;
     if let Err(failure) = &read.scan {
         error!(
@@ -488,8 +491,8 @@ async fn not_verified(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
-    let judged = judged(&mut transaction, checkpoint_id, Verdict::Failed, None, None).await?;
-    recorded(
+    let mut judged = judged(&mut transaction, checkpoint_id, Verdict::Failed, None, None).await?;
+    let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,
         Outcome {
@@ -504,13 +507,27 @@ async fn not_verified(
         },
     )
     .await?;
-    checkpoint_state::written(
-        &mut transaction,
-        &judged.stored,
-        judged.moved,
-        "VERIFICATION",
-    )
-    .await?;
+    let moved = judged.moved;
+    state_written(&mut transaction, verification_id, &mut judged, moved).await?;
     transaction.commit().await?;
     Ok(HeadRun::Recorded)
+}
+
+async fn state_written(
+    connection: &mut PgConnection,
+    verification_id: i64,
+    judged: &mut Judged,
+    moved: Moved,
+) -> Result<(), Failed> {
+    let written =
+        checkpoint_state::written(&mut *connection, &judged.stored, moved, "VERIFICATION").await?;
+    if written.eligibility != judged.after {
+        sqlx::query(ELIGIBILITY_WRITTEN)
+            .bind(verification_id)
+            .bind(written.eligibility.name())
+            .execute(connection)
+            .await?;
+        judged.after = written.eligibility;
+    }
+    Ok(())
 }

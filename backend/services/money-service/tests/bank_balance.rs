@@ -5312,6 +5312,10 @@ async fn a_state_written_elsewhere_under_a_confirmed_candidate_supersedes_it_at_
 
     let verified = books.checkpoint_verifications().await;
     assert_eq!(verified.last().unwrap().state, "VERIFICATION_FAILED");
+    assert_eq!(
+        verified.last().unwrap().eligibility_after.as_deref(),
+        Some("SUM_MISMATCH")
+    );
     assert!(books.state_revision().await > pending);
     assert_eq!(books.eligibility().await, "SUM_MISMATCH");
     assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
