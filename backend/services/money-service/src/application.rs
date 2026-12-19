@@ -27,7 +27,10 @@ use crate::domain::{
     TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     debit_of_the_remittance, holds_the_recharge_of,
 };
-use crate::domain::{checkpoint::RevisionRun, repair::RepairRun};
+use crate::domain::{
+    checkpoint::RevisionRun,
+    repair::{CheckpointView, RepairRun},
+};
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -3976,6 +3979,12 @@ pub trait BalanceBooks: Send + Sync {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ComparedDay>, StoreFailed>> + Send;
 
+    fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> impl Future<Output = Result<CheckpointView, StoreFailed>> + Send;
+
     fn differences(
         &self,
         unresolved_only: bool,
@@ -4078,6 +4087,16 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         limit: i64,
     ) -> Result<Vec<ComparedDay>, StoreFailed> {
         self.store.comparisons(before, limit).await
+    }
+
+    pub async fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> Result<CheckpointView, StoreFailed> {
+        self.store
+            .checkpoint(findings_before, findings_at_most)
+            .await
     }
 
     pub async fn differences(

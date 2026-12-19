@@ -6,6 +6,7 @@ pub mod banking;
 pub mod checkpoint;
 mod checkpoint_state;
 pub mod checkpoint_verification;
+mod checkpoint_view;
 pub mod commands;
 pub mod defects;
 pub mod facts;

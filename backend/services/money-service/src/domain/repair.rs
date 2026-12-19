@@ -1,4 +1,6 @@
-use super::checkpoint::{Boundary, LedgerVector};
+use time::{Date, OffsetDateTime};
+
+use super::checkpoint::{Boundary, Eligibility, Facts, LedgerVector};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Increment {
@@ -105,6 +107,36 @@ impl Link {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairState {
+    Locating,
+    Reading,
+    Confirmed,
+    ReadsDiffer,
+}
+
+impl RepairState {
+    pub const OPEN: [Self; 4] = [
+        Self::Locating,
+        Self::Reading,
+        Self::Confirmed,
+        Self::ReadsDiffer,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Locating => "LOCATING",
+            Self::Reading => "READING",
+            Self::Confirmed => "CONFIRMED",
+            Self::ReadsDiffer => "READS_DIFFER",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::OPEN.into_iter().find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RepairRun {
     NothingToRepair,
     AnotherInstance,
@@ -116,6 +148,110 @@ pub enum RepairRun {
     Reading,
     Confirmed,
     ReadsDiffer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadView {
+    pub checkpoint_id: i64,
+    pub origin: String,
+    pub watermark: String,
+    pub cut_off: OffsetDateTime,
+    pub summed: LedgerVector,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadView {
+    pub ordinal: i32,
+    pub vector: Option<LedgerVector>,
+    pub complete: bool,
+    pub scan_finished: bool,
+    pub lines_not_of_their_entry: Option<i64>,
+    pub lines_unseen: Option<i64>,
+    pub findings_unsettled: Option<i64>,
+    pub failure: Option<String>,
+    pub read_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateView {
+    pub vector: LedgerVector,
+    pub pending_revision: i64,
+    pub confirmed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepairView {
+    pub repair_id: i64,
+    pub state: RepairState,
+    pub quarantined_from: i64,
+    pub scope: Option<String>,
+    pub scope_reason: Option<String>,
+    pub earliest_invalid_checkpoint_id: Option<i64>,
+    pub cursor_checkpoint_id: Option<i64>,
+    pub last_failure: Option<String>,
+    pub started_at: OffsetDateTime,
+    pub changed_at: OffsetDateTime,
+    pub reads: Vec<ReadView>,
+    pub candidate: Option<CandidateView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrityEvent {
+    pub event: String,
+    pub recorded_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrityFinding {
+    pub finding_id: i64,
+    pub line_id: i64,
+    pub entry_key: String,
+    pub account_type: String,
+    pub amount: i64,
+    pub found_by: String,
+    pub found_at: OffsetDateTime,
+    pub settled: bool,
+    pub events: Vec<IntegrityEvent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owing {
+    Coverage,
+    Revision,
+    Recount,
+}
+
+impl Owing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Coverage => "COVERAGE",
+            Self::Revision => "REVISION",
+            Self::Recount => "RECOUNT",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owed {
+    pub id: i64,
+    pub owing: Owing,
+    pub reason: String,
+    pub generation_id: i64,
+    pub first_day: Option<Date>,
+    pub next_day: Option<Date>,
+    pub last_day: Option<Date>,
+    pub since: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointView {
+    pub revision: i64,
+    pub eligibility: Eligibility,
+    pub facts: Facts,
+    pub head: Option<HeadView>,
+    pub repair: Option<RepairView>,
+    pub findings: Vec<IntegrityFinding>,
+    pub owed: Vec<Owed>,
 }
 
 #[cfg(test)]

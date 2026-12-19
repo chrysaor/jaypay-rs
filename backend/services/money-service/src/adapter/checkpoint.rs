@@ -18,6 +18,7 @@ use crate::{
             ALGORITHM_VERSION, Boundary, ChainState, Eligibility, Generation, GenerationSeen, Head,
             LedgerVector, Original, Overflow, Part, Parts, Plan, PostingXid, ShadowEvidence, Step,
         },
+        repair::RepairState,
     },
 };
 
@@ -747,6 +748,18 @@ pub(super) async fn not_observed(
 #[derive(FromRow)]
 struct CountedRow {
     eligibility: String,
+    history_stopped: bool,
+    quarantined: bool,
+    reads_differ: bool,
+    candidate_confirmed: bool,
+    verification_owed: bool,
+    lines_unseen: i64,
+    repair_state: Option<String>,
+    repair_unchanged_seconds: f64,
+    candidate_seconds: f64,
+    verification_owed_seconds: f64,
+    recount_work_open: i64,
+    recount_work_oldest_seconds: f64,
     both_match: i64,
     old_differs: i64,
     new_differs: i64,
@@ -762,14 +775,36 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
            WHERE original.observed_at >= now() - make_interval(days => $1) \
          ) \
-         SELECT (SELECT eligibility FROM bank_balance_checkpoint_state) AS eligibility, \
-           (SELECT count(*) FROM bank_balance_integrity_finding) AS integrity_findings, \
+         SELECT state.eligibility, state.history_stopped IS NOT NULL AS history_stopped, \
+           state.quarantined_from_checkpoint_id IS NOT NULL AS quarantined, \
+           coalesce(run.state = 'READS_DIFFER', false) AS reads_differ, \
+           coalesce(run.state = 'CONFIRMED', false) AS candidate_confirmed, \
+           state.verification_owed_for_checkpoint_id IS NOT NULL AS verification_owed, \
+           state.lines_unseen, run.state AS repair_state, \
+           coalesce(extract(epoch FROM now() - run.changed_at), 0)::float8 AS repair_unchanged_seconds, \
+           coalesce(extract(epoch FROM now() - candidate.confirmed_at), 0)::float8 AS candidate_seconds, \
+           coalesce(extract(epoch FROM now() - owed.written_at), 0)::float8 AS verification_owed_seconds, \
+           (SELECT count(*) FROM bank_balance_recount_work WHERE ended_at IS NULL) AS recount_work_open, \
+           coalesce((SELECT extract(epoch FROM now() - min(detected_at)) FROM bank_balance_recount_work \
+             WHERE ended_at IS NULL), 0)::float8 AS recount_work_oldest_seconds, \
+           (SELECT count(*) FROM bank_balance_integrity_finding found \
+             WHERE NOT EXISTS (SELECT 1 FROM bank_balance_integrity_event event \
+               WHERE event.finding_id = found.finding_id AND event.closes)) AS integrity_findings, \
            count(*) FILTER (WHERE evidence = 'BOTH_MATCH') AS both_match, \
            count(*) FILTER (WHERE evidence = 'OLD_DIFFERS') AS old_differs, \
            count(*) FILTER (WHERE evidence = 'NEW_DIFFERS') AS new_differs, \
            count(*) FILTER (WHERE evidence = 'NOT_COMPARABLE') AS not_comparable, \
            count(*) FILTER (WHERE failure IS NOT NULL) AS failed \
-         FROM latest",
+         FROM bank_balance_checkpoint_state state \
+         LEFT JOIN bank_balance_checkpoint_repair run ON run.ended_at IS NULL \
+         LEFT JOIN bank_balance_checkpoint_candidate candidate \
+           ON candidate.repair_id = run.repair_id AND run.state = 'CONFIRMED' \
+         LEFT JOIN bank_balance_checkpoint owed \
+           ON owed.checkpoint_id = state.verification_owed_for_checkpoint_id \
+         LEFT JOIN latest ON true \
+         GROUP BY state.eligibility, state.history_stopped, state.quarantined_from_checkpoint_id, \
+           state.verification_owed_for_checkpoint_id, state.lines_unseen, run.state, run.changed_at, \
+           candidate.confirmed_at, owed.written_at",
     )
     .bind(DAYS_COUNTED)
     .fetch_one(pool)
@@ -784,5 +819,19 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
         ],
         days_failed: row.failed,
         integrity_findings: row.integrity_findings,
+        lines_unseen: row.lines_unseen,
+        facts: [
+            ("HISTORY_STOPPED", row.history_stopped),
+            ("QUARANTINED", row.quarantined),
+            ("READS_DIFFER", row.reads_differ),
+            ("CANDIDATE_CONFIRMED", row.candidate_confirmed),
+            ("VERIFICATION_OWED", row.verification_owed),
+        ],
+        repair_state: row.repair_state.as_deref().and_then(RepairState::named),
+        repair_unchanged_seconds: row.repair_unchanged_seconds,
+        candidate_seconds: row.candidate_seconds,
+        verification_owed_seconds: row.verification_owed_seconds,
+        recount_work_open: row.recount_work_open,
+        recount_work_oldest_seconds: row.recount_work_oldest_seconds,
     })
 }

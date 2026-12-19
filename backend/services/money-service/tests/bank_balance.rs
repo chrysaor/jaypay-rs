@@ -4617,6 +4617,12 @@ impl Books {
         self.balances.repair().await.unwrap()
     }
 
+    async fn checkpoint_answer(&self) -> Value {
+        let (status, body) = self.get("/ledger/bank-balance/checkpoint").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
     async fn repairs(&self) -> Vec<Repair> {
         sqlx::query_as(
             "SELECT state, scope, scope_reason, earliest_invalid_checkpoint_id, superseded_why \
@@ -4741,10 +4747,30 @@ async fn a_repair_names_the_earliest_wrong_step_and_two_equal_reads_confirm_a_ca
     assert_eq!(reads[0].vector.as_deref(), Some(counted.as_slice()));
     assert_eq!(
         books.candidate().await,
-        Some((counted, books.state_revision().await))
+        Some((counted.clone(), books.state_revision().await))
     );
     assert_eq!(books.eligibility().await, "REBUILD_PENDING");
     assert_eq!(books.head().await, Some(chain[2]));
+    assert!(
+        books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"CANDIDATE_CONFIRMED\"} 1.0")
+    );
+    assert!(
+        books.gauge_line("jaypay_bank_balance_checkpoint_repair_state{state=\"CONFIRMED\"} 1.0")
+    );
+    let answer = books.checkpoint_answer().await;
+    assert_eq!(answer["eligibility"], "REBUILD_PENDING", "{answer}");
+    assert_eq!(answer["trusted"], false);
+    assert_eq!(
+        answer["blockers"],
+        serde_json::json!(["CANDIDATE_WAITS_FOR_APPROVAL", "HEAD_NOT_VERIFIED"])
+    );
+    assert_eq!(answer["facts"]["quarantinedFromCheckpointId"], chain[2]);
+    assert_eq!(answer["head"]["checkpointId"], chain[2]);
+    assert_eq!(answer["repair"]["state"], "CONFIRMED");
+    assert_eq!(answer["repair"]["scope"], "FROM_STEP");
+    assert_eq!(answer["repair"]["earliestInvalidCheckpointId"], chain[1]);
+    assert_eq!(answer["repair"]["reads"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["repair"]["candidate"]["summed"]["other"], counted[3]);
     assert_eq!(books.repair().await, RepairRun::Confirmed);
     assert_eq!(books.repair_reads().await.len(), 2);
 }
@@ -4798,6 +4824,17 @@ async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_clo
     books.verify().await;
 
     assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    let held = books.checkpoint_answer().await;
+    assert_eq!(held["findings"][0]["findingId"], finding, "{held}");
+    assert_eq!(held["findings"][0]["settled"], false);
+    assert_eq!(held["facts"]["findingsUnsettled"], 1);
+    assert!(
+        held["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("FINDINGS_UNSETTLED"))
+    );
+    assert!(books.gauge_line("jaypay_bank_balance_integrity_findings 1.0"));
     assert_eq!(books.repair().await, RepairRun::NothingToRepair);
     let superseded = books.repairs().await;
     assert_eq!(superseded[0].state, "SUPERSEDED", "{superseded:?}");
@@ -4811,6 +4848,13 @@ async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_clo
     books.finding_accepted(finding).await;
     books.verify().await;
 
+    let settled = books.checkpoint_answer().await;
+    assert_eq!(settled["findings"][0]["settled"], true, "{settled}");
+    assert_eq!(
+        settled["findings"][0]["events"][0]["event"],
+        "ACCEPTED_AS_POSTED"
+    );
+    assert_eq!(settled["facts"]["findingsUnsettled"], 0);
     assert_eq!(books.eligibility().await, "SUM_MISMATCH");
     assert_eq!(books.quarantined_from().await, Some(chain[2]));
     assert_eq!(
@@ -4911,6 +4955,7 @@ async fn two_complete_reads_that_differ_keep_both_and_open_an_incident() {
     assert_eq!(books.repairs().await[0].state, "READS_DIFFER");
     assert_eq!(books.candidate().await, None);
     assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    assert!(books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"READS_DIFFER\"} 1.0"));
     assert_eq!(books.repair().await, RepairRun::NothingToRepair);
 }
 

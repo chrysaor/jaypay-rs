@@ -11,7 +11,7 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
-        checkpoint, checkpoint_verification,
+        checkpoint, checkpoint_verification, checkpoint_view,
         metrics::{BankBalanceCounts, BankBalanceGauges},
         repair,
         revision::{self, RevisionTiming},
@@ -24,7 +24,10 @@ use crate::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
         ComparisonOutcome, DayCompared, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming,
-        VerifyWhen, checkpoint::LedgerVector, compare_balances, repair::RepairRun,
+        VerifyWhen,
+        checkpoint::LedgerVector,
+        compare_balances,
+        repair::{CheckpointView, RepairRun},
     },
 };
 
@@ -1251,6 +1254,19 @@ impl BalanceBooks for PgBalances {
             ),
         }
         Ok(run)
+    }
+
+    async fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> Result<CheckpointView, StoreFailed> {
+        checkpoint_view::viewed(&self.database, findings_before, findings_at_most)
+            .await
+            .map_err(|failure| {
+                warn!(error = %failure.0, "Could not read the state of the checkpoint of the bank balance");
+                StoreFailed
+            })
     }
 
     async fn comparisons(

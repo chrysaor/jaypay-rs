@@ -384,6 +384,36 @@ impl Facts {
         self.quarantined_from.is_some() && self.stopped.is_none() && !self.incident.open()
     }
 
+    pub fn blockers(&self) -> Vec<&'static str> {
+        let mut blockers = Vec::new();
+        if self.stopped.is_some() {
+            blockers.push("HISTORY_STOPPED");
+        }
+        if self.incident.findings_unsettled > 0 {
+            blockers.push("FINDINGS_UNSETTLED");
+        }
+        if self.incident.lines_unseen > 0 {
+            blockers.push("LINES_UNSEEN");
+        }
+        if self.incident.reads_differ {
+            blockers.push("READS_DIFFER");
+        }
+        match (self.quarantined_from, self.candidate_confirmed) {
+            (Some(_), true) => blockers.push("CANDIDATE_WAITS_FOR_APPROVAL"),
+            (Some(_), false) => blockers.push("QUARANTINED"),
+            (None, _) => {}
+        }
+        if self.verification_owed_for.is_some() {
+            blockers.push("VERIFICATION_OWED");
+        }
+        match self.standing {
+            Standing::Verified => {}
+            Standing::Unverified => blockers.push("HEAD_NOT_VERIFIED"),
+            Standing::VerificationFailed => blockers.push("VERIFICATION_FAILED"),
+        }
+        blockers
+    }
+
     pub fn trusted(&self) -> bool {
         self.eligibility() == Eligibility::Verified
     }
@@ -1447,6 +1477,51 @@ mod tests {
         assert_eq!(earlier.quarantined_from, Some(2));
         assert!(!earlier.candidate_confirmed);
         assert_eq!(earlier.eligibility(), Eligibility::SumMismatch);
+    }
+
+    #[test]
+    fn a_state_names_every_fact_that_keeps_it_from_trust_and_a_verified_head_names_none() {
+        let everything = Facts {
+            stopped: Some(Stop::WatermarkRegressed),
+            quarantined_from: Some(3),
+            incident: Incident {
+                lines_unseen: 1,
+                findings_unsettled: 2,
+                reads_differ: true,
+            },
+            candidate_confirmed: false,
+            standing: Standing::VerificationFailed,
+            verification_owed_for: Some(4),
+        };
+        let pending = Facts {
+            quarantined_from: Some(3),
+            candidate_confirmed: true,
+            standing: Standing::Unverified,
+            ..Facts::FIRST
+        };
+        let verified = Facts {
+            standing: Standing::Verified,
+            ..Facts::FIRST
+        };
+
+        assert_eq!(
+            everything.blockers(),
+            [
+                "HISTORY_STOPPED",
+                "FINDINGS_UNSETTLED",
+                "LINES_UNSEEN",
+                "READS_DIFFER",
+                "QUARANTINED",
+                "VERIFICATION_OWED",
+                "VERIFICATION_FAILED"
+            ]
+        );
+        assert_eq!(
+            pending.blockers(),
+            ["CANDIDATE_WAITS_FOR_APPROVAL", "HEAD_NOT_VERIFIED"]
+        );
+        assert!(verified.blockers().is_empty());
+        assert!(verified.trusted());
     }
 
     #[test]

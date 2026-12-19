@@ -37,6 +37,7 @@ use crate::{
     domain::{
         Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState,
         checkpoint::{Eligibility, ShadowEvidence},
+        repair::RepairState,
     },
 };
 
@@ -225,6 +226,14 @@ pub struct CheckpointCounts {
     pub days_by_evidence: [(ShadowEvidence, i64); 4],
     pub days_failed: i64,
     pub integrity_findings: i64,
+    pub lines_unseen: i64,
+    pub facts: [(&'static str, bool); 5],
+    pub repair_state: Option<RepairState>,
+    pub repair_unchanged_seconds: f64,
+    pub candidate_seconds: f64,
+    pub verification_owed_seconds: f64,
+    pub recount_work_open: i64,
+    pub recount_work_oldest_seconds: f64,
 }
 
 #[derive(Debug, Default)]
@@ -392,9 +401,10 @@ impl Collector for BankBalanceGauges {
         gauge(
             &mut encoder,
             "jaypay_bank_balance_integrity_findings",
-            "Lines of the ledger found with a transaction id other than the one of their entry, each added to an entry after it was posted, that a person has not looked at",
+            "Lines of the ledger found with a transaction id other than the one of their entry, each added to an entry after it was posted, that no closing event of a person settled",
             checkpoint.integrity_findings as f64,
-        )
+        )?;
+        checkpoint_repair_gauges(&mut encoder, &checkpoint)
     }
 }
 
@@ -961,4 +971,66 @@ impl Collector for ReconciliationMetrics {
             state.running as f64,
         )
     }
+}
+
+fn checkpoint_repair_gauges(
+    encoder: &mut DescriptorEncoder,
+    checkpoint: &CheckpointCounts,
+) -> Result<(), fmt::Error> {
+    gauge(
+        encoder,
+        "jaypay_bank_balance_lines_unseen",
+        "Lines of the ledger with a transaction id other than the one of their entry that the last finished scan saw without a finding row",
+        checkpoint.lines_unseen as f64,
+    )?;
+    let mut facts = encoder.encode_descriptor(
+        "jaypay_bank_balance_checkpoint_fact",
+        "1 when this fact of the state of the checkpoint of the bank balance holds, by fact, and 0 when it does not",
+        None,
+        MetricType::Gauge,
+    )?;
+    for (fact, holds) in checkpoint.facts {
+        ConstGauge::new(f64::from(u8::from(holds)))
+            .encode(facts.encode_family(&[("fact", fact)])?)?;
+    }
+    let mut repair = encoder.encode_descriptor(
+        "jaypay_bank_balance_checkpoint_repair_state",
+        "1 for the state of the open repair of the checkpoint of the bank balance, by state, and 0 for every other one",
+        None,
+        MetricType::Gauge,
+    )?;
+    for state in RepairState::OPEN {
+        ConstGauge::new(f64::from(u8::from(checkpoint.repair_state == Some(state))))
+            .encode(repair.encode_family(&[("state", state.name())])?)?;
+    }
+    gauge(
+        encoder,
+        "jaypay_bank_balance_checkpoint_repair_unchanged_seconds",
+        "Seconds since the open repair of the checkpoint of the bank balance last changed, 0 without one",
+        checkpoint.repair_unchanged_seconds,
+    )?;
+    gauge(
+        encoder,
+        "jaypay_bank_balance_checkpoint_candidate_seconds",
+        "Seconds since two reads confirmed the candidate that waits for the approval of a person, 0 without one",
+        checkpoint.candidate_seconds,
+    )?;
+    gauge(
+        encoder,
+        "jaypay_bank_balance_checkpoint_verification_owed_seconds",
+        "Seconds since the head the checkpoint of the bank balance owes a verification was written, 0 when none is owed",
+        checkpoint.verification_owed_seconds,
+    )?;
+    gauge(
+        encoder,
+        "jaypay_bank_balance_recount_work_open",
+        "Open works that recount the days of the bank balance a replaced checkpoint or an accepted finding changed",
+        checkpoint.recount_work_open as f64,
+    )?;
+    gauge(
+        encoder,
+        "jaypay_bank_balance_recount_work_oldest_seconds",
+        "Seconds since the oldest open recount work of the bank balance started, 0 without one",
+        checkpoint.recount_work_oldest_seconds,
+    )
 }
