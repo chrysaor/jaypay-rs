@@ -5316,6 +5316,87 @@ async fn a_head_of_another_generation_past_the_steps_one_run_walks_breaks_the_li
 }
 
 #[tokio::test]
+async fn sums_of_the_ledger_past_the_range_of_a_bigint_widen_the_repair_to_the_root_as_an_overflow()
+{
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at, posting_xid) \
+             SELECT 'huge', recorded_at, posting_xid FROM ledger_entry WHERE entry_key = 'top-up-1'; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) \
+             SELECT 'huge', account_type, account_owner, amount, \
+               (SELECT posting_xid FROM ledger_entry WHERE entry_key = 'top-up-1') \
+             FROM (VALUES ('BANK', '', 9000000000000000000), ('BANK', '', 9000000000000000000), \
+               ('WALLET', '7', -9000000000000000000), ('WALLET', '7', -9000000000000000000)) \
+               lines (account_type, account_owner, amount)",
+        )
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("SUMS_OVERFLOW"));
+}
+
+#[tokio::test]
+async fn a_writer_replaced_while_a_step_is_recounted_keeps_no_progress_of_the_walk_and_stops_the_history()
+ {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .sql(&format!(
+            "DO $$ DECLARE below bigint := {head}; BEGIN \
+               FOR step IN 1..200 LOOP \
+                 INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, \
+                   origin, watermark, cut_off, generation_id, algorithm_version, summed, \
+                   closed_since, dated_since, read_at) \
+                 SELECT root_checkpoint_id, below, 'INCREMENT', watermark, cut_off, generation_id, \
+                   algorithm_version, summed, '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+                 FROM bank_balance_checkpoint WHERE checkpoint_id = below \
+                 RETURNING checkpoint_id INTO below; \
+               END LOOP; \
+               UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = below, \
+                 revision = revision + 1; \
+             END $$",
+            head = chain[2]
+        ))
+        .await;
+    books
+        .quarantined_by(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 \
+             WHERE checkpoint_id = (SELECT head_checkpoint_id FROM bank_balance_checkpoint_state)",
+        )
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    let cursor = "SELECT cursor_checkpoint_id FROM bank_balance_checkpoint_repair";
+    let walked: Option<i64> = sqlx::query_scalar(cursor)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    let holder = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    holder.rollback().await.unwrap();
+
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    let after: Option<i64> = sqlx::query_scalar(cursor)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(after, walked);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
 async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_closes_the_repair_goes_on()
  {
     let books = Books::start().await;

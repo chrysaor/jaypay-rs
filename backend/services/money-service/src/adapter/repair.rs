@@ -19,6 +19,7 @@ use crate::domain::{
 
 const LINKS_A_RUN: i64 = 200;
 const READS_A_RUN: usize = 4;
+const NUMERIC_VALUE_OUT_OF_RANGE: &str = "22003";
 
 const ALONE: &str = "SELECT pg_try_advisory_lock(hashtext('bank_balance_checkpoint_repair'))";
 const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoint_repair'))";
@@ -544,6 +545,10 @@ async fn repaired(alone: &mut PgConnection, timing: RepairTiming) -> Result<Repa
     Ok(RepairRun::Reading)
 }
 
+fn overflowed(failure: &sqlx::Error) -> bool {
+    matches!(failure, sqlx::Error::Database(failure) if failure.code().as_deref() == Some(NUMERIC_VALUE_OUT_OF_RANGE))
+}
+
 fn unreadable(failure: &sqlx::Error) -> bool {
     match failure {
         sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => true,
@@ -594,11 +599,14 @@ async fn located(
     scope: Scope,
 ) -> Result<RepairRun, Failed> {
     let (bound, transaction) = bound(alone, timing, run).await?;
-    let mut transaction = match (bound, transaction) {
-        (Bound::Run(..), Some(transaction)) => transaction,
+    let (stored, mut transaction) = match (bound, transaction) {
+        (Bound::Run(stored), Some(transaction)) => (stored, transaction),
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
+    if let Some(held) = held_by(generation_held_now(&mut transaction).await?) {
+        return stopped_by(transaction, &stored, held).await;
+    }
     scope_kept(&mut transaction, run, scope).await?;
     transaction.commit().await?;
     Ok(scope_located(run, scope))
@@ -697,6 +705,15 @@ async fn walked(
         reading.rollback().await?;
         let counted = match counted {
             Ok(counted) => counted,
+            Err(failure) if overflowed(&failure) => {
+                return Ok(Err(located(
+                    alone,
+                    timing,
+                    &run,
+                    Scope::Root(Broken::Overflow),
+                )
+                .await?));
+            }
             Err(failure) if unreadable(&failure) => {
                 return Ok(Err(located(
                     alone,
@@ -717,11 +734,14 @@ async fn walked(
         ) {
             Walked::Valid(prefix) => {
                 let (bound, transaction) = bound(alone, timing, &run).await?;
-                let mut transaction = match (bound, transaction) {
-                    (Bound::Run(..), Some(transaction)) => transaction,
+                let (stored, mut transaction) = match (bound, transaction) {
+                    (Bound::Run(stored), Some(transaction)) => (stored, transaction),
                     (Bound::Fenced, _) => return Ok(Err(RepairRun::Fenced)),
                     _ => return Ok(Err(RepairRun::Superseded)),
                 };
+                if let Some(held) = held_by(generation_held_now(&mut transaction).await?) {
+                    return Ok(Err(stopped_by(transaction, &stored, held).await?));
+                }
                 sqlx::query(WALKED)
                     .bind(run.repair_id)
                     .bind(link.checkpoint_id)
