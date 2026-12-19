@@ -15,6 +15,7 @@ use support::{
 use tokio::time::sleep;
 
 const FENCE: i64 = 60;
+const REPAIR: i64 = 62;
 const FENCE_LOCKS_FOR_AT_MOST: Duration = Duration::from_secs(5);
 
 const EVIDENCE: &str = "bank_balance_comparison_completed_with_its_evidence";
@@ -39,13 +40,17 @@ impl Schema {
     }
 
     async fn before_the_fence() -> Self {
+        Self::before(FENCE).await
+    }
+
+    async fn before(version: i64) -> Self {
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
         let mut before = postgres.migrations();
         before.migrations = before
             .migrations
             .iter()
-            .filter(|migration| migration.version < FENCE)
+            .filter(|migration| migration.version < version)
             .cloned()
             .collect();
         before.run(database.pool()).await.unwrap();
@@ -872,4 +877,171 @@ async fn every_rule_of_the_fence_holds_for_the_rows_written_before_it() {
     .await
     .unwrap();
     assert!(not_validated.is_empty(), "{not_validated:?}");
+}
+
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+struct Basis {
+    day: time::Date,
+    number: i32,
+    source: String,
+    original_basis: String,
+    total: Vec<i64>,
+    tail: Vec<i64>,
+    revision_id: Option<i64>,
+}
+
+#[tokio::test]
+async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revision_the_next_and_keeps_the_stopped_history()
+ {
+    let schema = Schema::before(REPAIR).await;
+    let generation = schema.generation().await;
+    let checkpoint: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (origin, watermark, cut_off, generation_id, \
+           algorithm_version, summed, read_at) \
+         VALUES ('REBUILT', '700', '2026-01-11T15:00:00Z', {generation}, 1, '{{0,0,0,0,0,0,0}}', now()) \
+         RETURNING checkpoint_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    let shadow = schema
+        .observation(
+            "2026-01-10",
+            "mode, chain, observed_watermark, new_total, tail, reference, evidence, generation_id, \
+             baseline_generation_id",
+            &format!(
+                "'LEGACY_WITH_SHADOW', 'ROOT', '700', '{{10,0,0,0,0,1,1}}', '{{1,0,0,0,0,1,1}}', \
+                 '{{10,0,0,0,0,1,1}}', 'BOTH_MATCH', {generation}, {generation}"
+            ),
+        )
+        .await;
+    let published = schema
+        .observation(
+            "2026-01-11",
+            "mode, chain, checkpoint_id, observed_watermark, new_total, tail, reference, evidence, \
+             generation_id, baseline_generation_id",
+            &format!(
+                "'CHECKPOINT', 'ROOT', {checkpoint}, '710', '{{20,0,0,0,0,2,2}}', '{{2,0,0,0,0,1,1}}', \
+                 '{{19,0,0,0,0,2,2}}', 'OLD_DIFFERS', {generation}, {generation}"
+            ),
+        )
+        .await;
+    let without_a_baseline = schema
+        .observation(
+            "2026-01-12",
+            "mode, chain, observed_watermark, new_total, tail, reference, evidence",
+            "'LEGACY_WITH_SHADOW', 'ROOT', '720', '{0,0,0,0,0,0,0}', '{0,0,0,0,0,0,0}', \
+             '{0,0,0,0,0,0,0}', 'BOTH_MATCH'",
+        )
+        .await;
+    for (day, mode, observation) in [
+        ("2026-01-10", "LEGACY_WITH_SHADOW", shadow),
+        ("2026-01-11", "CHECKPOINT", published),
+        ("2026-01-12", "LEGACY_WITH_SHADOW", without_a_baseline),
+    ] {
+        schema
+            .completed(
+                day,
+                &format!(", completion_mode, observation_id|, '{mode}', {observation}"),
+            )
+            .await
+            .unwrap();
+    }
+    let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH checked AS (INSERT INTO bank_balance_late_entry_check (observation_id, \
+             base_observation_id, next_base_observation_id, generation_id, algorithm_version, result, \
+             tail_seen, earliest_recorded_at, read_xmin, read_at) \
+           VALUES ({published}, {shadow}, {published}, {generation}, 1, 'LATE_ENTRY', \
+             '{{1,0,0,0,0,1,1}}', now(), '710', now()) RETURNING check_id), \
+         worked AS (INSERT INTO bank_balance_revision_work (check_id, generation_id, \
+             algorithm_version, reason, first_day, last_day, next_day, ended_at) \
+           SELECT check_id, {generation}, 1, 'LATE_ENTRY', '2026-01-10', '2026-01-10', '2026-01-11', \
+             now() FROM checked RETURNING work_id) \
+         INSERT INTO bank_balance_comparison_revision (day, number, original_observation_id, work_id, \
+           reason, tail, total, changed_from_the_original_reference, changed_from_the_last_accepted, \
+           read_xmin, observed_at) \
+         SELECT '2026-01-10', 1, {shadow}, work_id, 'LATE_ENTRY', '{{4,0,0,0,0,2,2}}', \
+           '{{13,0,0,0,0,2,2}}', '{{3,0,0,0,0,1,1}}', '{{3,0,0,0,0,1,1}}', '711', now() FROM worked \
+         RETURNING revision_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED'")
+        .execute(schema.pool())
+        .await
+        .unwrap();
+
+    schema.fenced().await;
+
+    let bases: Vec<Basis> = sqlx::query_as(
+        "SELECT day, number, source, original_basis, total, tail, revision_id \
+         FROM bank_balance_accepted_basis ORDER BY day, number",
+    )
+    .fetch_all(schema.pool())
+    .await
+    .unwrap();
+    let day = |text: &str| {
+        time::Date::parse(
+            text,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        bases,
+        [
+            Basis {
+                day: day("2026-01-10"),
+                number: 1,
+                source: "ORIGINAL".into(),
+                original_basis: "REFERENCE".into(),
+                total: vec![10, 0, 0, 0, 0, 1, 1],
+                tail: vec![1, 0, 0, 0, 0, 1, 1],
+                revision_id: None,
+            },
+            Basis {
+                day: day("2026-01-10"),
+                number: 2,
+                source: "LATE_ENTRY".into(),
+                original_basis: "REFERENCE".into(),
+                total: vec![13, 0, 0, 0, 0, 2, 2],
+                tail: vec![4, 0, 0, 0, 0, 2, 2],
+                revision_id: Some(revision),
+            },
+            Basis {
+                day: day("2026-01-11"),
+                number: 1,
+                source: "ORIGINAL".into(),
+                original_basis: "PUBLISHED".into(),
+                total: vec![20, 0, 0, 0, 0, 2, 2],
+                tail: vec![2, 0, 0, 0, 0, 1, 1],
+                revision_id: None,
+            },
+        ]
+    );
+    let (original_basis, changed): (String, Vec<i64>) = sqlx::query_as(
+        "SELECT original_basis, changed_from_the_original FROM bank_balance_comparison_revision",
+    )
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(original_basis, "REFERENCE");
+    assert_eq!(changed, [3, 0, 0, 0, 0, 1, 1]);
+    let state: (String, Option<String>, String, i64) = sqlx::query_as(
+        "SELECT eligibility, history_stopped, head_standing, lines_unseen \
+         FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        state,
+        (
+            "WATERMARK_REGRESSED".to_owned(),
+            Some("WATERMARK_REGRESSED".to_owned()),
+            "UNVERIFIED".to_owned(),
+            0
+        )
+    );
 }

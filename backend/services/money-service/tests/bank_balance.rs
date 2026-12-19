@@ -3578,6 +3578,58 @@ async fn a_mismatch_counted_again_holds_though_the_scan_of_the_lines_does_not_en
 }
 
 #[tokio::test]
+async fn lines_unseen_stay_while_a_scan_does_not_end_and_a_scan_that_ends_clears_them() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_state SET lines_unseen = 1, \
+               eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+        )
+        .await;
+    let unseen = || async {
+        sqlx::query_scalar::<_, i64>("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap()
+    };
+    let holder = books.locked("bank_balance_integrity_finding").await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_secs(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books
+        .until(
+            "the verification written while the findings stay locked",
+            "SELECT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification)",
+        )
+        .await;
+    drop(holder);
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(
+        books.checkpoint_verifications().await[0].lines_not_of_their_entry,
+        None
+    );
+    assert_eq!(unseen().await, 1);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+
+    books.verify().await;
+
+    assert_eq!(unseen().await, 0);
+    assert_eq!(books.eligibility().await, "VERIFIED");
+}
+
+#[tokio::test]
 async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
     let books = Books::start().await;
     books
