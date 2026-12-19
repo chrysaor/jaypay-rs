@@ -922,6 +922,55 @@ async fn a_line_of_any_account_added_later_to_a_late_entry_is_written_as_a_findi
 }
 
 #[tokio::test]
+async fn a_finding_written_while_an_incident_is_already_open_moves_the_revision_of_the_state() {
+    let books = Books::start().await;
+    books.completed(D1).await;
+    let late = books.open("top-up-late", BEFORE_D1, 10).await;
+    books.completed(D2).await;
+    late.commit().await.unwrap();
+    books.completed(D3).await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, account_type, amount, \
+               line_posting_xid, entry_posting_xid, found_by) \
+             SELECT line.line_id, line.entry_key, line.account_type, line.amount, NULL, \
+               entry.posting_xid, 'STEP' \
+             FROM ledger_line line JOIN ledger_entry entry USING (entry_key) \
+             WHERE line.entry_key <> 'top-up-late' ORDER BY line.line_id LIMIT 1; \
+             UPDATE bank_balance_checkpoint_state SET eligibility = 'INTEGRITY_FINDING', \
+               revision = revision + 1",
+        )
+        .await;
+    let state = "SELECT eligibility || ' ' || revision FROM bank_balance_checkpoint_state";
+    let before: String = sqlx::query_scalar(state)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    books
+        .sql(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             VALUES ('top-up-late', 'WALLET', '7', 5), ('top-up-late', 'WALLET', '8', -5)",
+        )
+        .await;
+
+    books.revise().await;
+
+    assert_eq!(
+        books
+            .sql_counted(
+                "SELECT count(*) FROM bank_balance_integrity_finding WHERE found_by = 'REVISION'"
+            )
+            .await,
+        2
+    );
+    let after: String = sqlx::query_scalar(state)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_ne!(after, before);
+}
+
+#[tokio::test]
 async fn a_line_added_later_whose_finding_is_settled_no_longer_holds_the_day() {
     let books = Books::start().await;
     books.completed(D1).await;

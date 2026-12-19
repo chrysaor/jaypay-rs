@@ -203,6 +203,7 @@ async fn stored(
     why: &str,
     writer: Writer,
 ) -> Result<Stored, Failed> {
+    let findings_added = moved.findings_added;
     let unsettled = if before.findings_read {
         findings_unsettled(&mut *connection).await?
     } else {
@@ -247,7 +248,7 @@ async fn stored(
         }
     }
     let after = derived(facts);
-    if after.columns() == before.columns() {
+    if after.columns() == before.columns() && findings_added == 0 {
         return Ok(after);
     }
     let changed = sqlx::query(WRITTEN)
