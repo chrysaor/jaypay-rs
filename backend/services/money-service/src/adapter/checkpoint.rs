@@ -46,10 +46,8 @@ SELECT state.eligibility, state.revision, state.generation_id, \
   generation.incarnation::text AS known_incarnation, \
   generation.system_identifier AS known_system_identifier, generation.timeline AS known_timeline, \
   (SELECT incarnation::text FROM payout_control) AS incarnation, \
-  CASE WHEN has_function_privilege('pg_control_system()', 'EXECUTE') \
-    THEN (SELECT system_identifier::text FROM pg_control_system()) END AS system_identifier, \
-  CASE WHEN has_function_privilege('pg_control_checkpoint()', 'EXECUTE') \
-    THEN (SELECT timeline_id::bigint FROM pg_control_checkpoint()) END AS timeline \
+  has_function_privilege('pg_control_system()', 'EXECUTE') AS reads_the_system, \
+  has_function_privilege('pg_control_checkpoint()', 'EXECUTE') AS reads_the_checkpoint \
 FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id \
 LEFT JOIN bank_balance_generation generation ON generation.generation_id = state.generation_id";
@@ -68,9 +66,12 @@ struct ChainRow {
     known_system_identifier: Option<String>,
     known_timeline: Option<i64>,
     incarnation: String,
-    system_identifier: Option<String>,
-    timeline: Option<i64>,
+    reads_the_system: bool,
+    reads_the_checkpoint: bool,
 }
+
+const SYSTEM_IDENTIFIER: &str = "SELECT system_identifier::text FROM pg_control_system()";
+const TIMELINE: &str = "SELECT timeline_id::bigint FROM pg_control_checkpoint()";
 
 #[derive(Clone, Debug)]
 pub(super) struct Chain {
@@ -83,7 +84,25 @@ pub(super) struct Chain {
 
 impl Chain {
     async fn read(connection: &mut PgConnection, cut_off: OffsetDateTime) -> Result<Self, Failed> {
-        let row: ChainRow = sqlx::query_as(CHAIN).fetch_one(connection).await?;
+        let row: ChainRow = sqlx::query_as(CHAIN).fetch_one(&mut *connection).await?;
+        let system_identifier = if row.reads_the_system {
+            Some(
+                sqlx::query_scalar(SYSTEM_IDENTIFIER)
+                    .fetch_one(&mut *connection)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let timeline = if row.reads_the_checkpoint {
+            Some(
+                sqlx::query_scalar(TIMELINE)
+                    .fetch_one(&mut *connection)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let eligibility = Eligibility::named(&row.eligibility)
             .ok_or_else(|| Failed(format!("eligibility {}", row.eligibility)))?;
         let head = match (row.checkpoint_id, row.watermark, row.cut_off, row.summed) {
@@ -108,8 +127,8 @@ impl Chain {
         });
         let observed = Generation {
             incarnation: row.incarnation,
-            system_identifier: row.system_identifier,
-            timeline: row.timeline,
+            system_identifier,
+            timeline,
         };
         let state = ChainState {
             head,

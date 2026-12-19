@@ -2823,3 +2823,108 @@ async fn the_gauges_of_the_comparison_are_counted_though_the_checkpoint_cannot_b
         ""
     );
 }
+
+impl Books {
+    async fn instance_of_a_role_that_cannot_read_the_control_of_the_cluster(&self) -> Balances {
+        self.sql(
+            "CREATE ROLE money_without_the_control NOLOGIN; \
+             GRANT ALL ON ALL TABLES IN SCHEMA public TO money_without_the_control; \
+             GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO money_without_the_control; \
+             REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC; \
+             REVOKE EXECUTE ON FUNCTION pg_control_checkpoint() FROM PUBLIC; \
+             DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET role = %L', \
+               current_database(), 'money_without_the_control'); END $$",
+        )
+        .await;
+        let database = self._postgres.database().await;
+        let role: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(role, "money_without_the_control");
+        Self::balances_on(&database, &self.settings, &Metrics::default())
+    }
+}
+
+#[tokio::test]
+async fn a_role_that_cannot_read_the_control_of_the_cluster_keeps_a_checkpoint_on_the_incarnation_alone()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    let restricted = books
+        .instance_of_a_role_that_cannot_read_the_control_of_the_cluster()
+        .await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+
+    restricted.compare_due_days().await.unwrap();
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await),
+        [("2026-01-10", Some("ROOT"), "BOTH_MATCH")]
+    );
+    let generation: (Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT system_identifier, timeline FROM bank_balance_generation")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(generation, (None, None));
+}
+
+#[tokio::test]
+async fn a_control_of_the_cluster_that_can_no_longer_be_read_stops_the_checkpoint_as_generation_unknown()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let restricted = books
+        .instance_of_a_role_that_cannot_read_the_control_of_the_cluster()
+        .await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+
+    restricted.compare_due_days().await.unwrap();
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await)[1],
+        (
+            "2026-01-11",
+            Some("GENERATION_UNREADABLE"),
+            "NOT_COMPARABLE"
+        )
+    );
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
+}
+
+#[tokio::test]
+async fn a_stopped_checkpoint_stays_stopped_when_the_generation_changes() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET watermark = '999999999999'::xid8")
+        .await;
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await)[2],
+        ("2026-01-12", Some("CHAIN_STOPPED"), "NOT_COMPARABLE")
+    );
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+    assert_eq!(books.checkpoints().await.len(), 1);
+}

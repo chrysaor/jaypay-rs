@@ -290,6 +290,9 @@ pub enum Plan {
 
 impl Plan {
     pub fn of(chain: &ChainState, seen: GenerationSeen, cut_off: OffsetDateTime) -> Self {
+        if chain.head.is_some() && !chain.eligibility.extends_the_chain() {
+            return Self::Observe(Held::Stopped(chain.eligibility));
+        }
         match (seen, chain.head) {
             (GenerationSeen::Unreadable, _) => Self::Observe(Held::GenerationUnreadable),
             (GenerationSeen::Changed, _) => Self::Root {
@@ -298,9 +301,6 @@ impl Plan {
             (GenerationSeen::Same, None) => Self::Root {
                 new_generation: false,
             },
-            (GenerationSeen::Same, Some(_)) if !chain.eligibility.extends_the_chain() => {
-                Self::Observe(Held::Stopped(chain.eligibility))
-            }
             (GenerationSeen::Same, Some(head)) if cut_off < head.boundary.cut_off => {
                 Self::Observe(Held::CutOffBehind)
             }
@@ -748,6 +748,22 @@ mod tests {
             Plan::Root {
                 new_generation: true
             }
+        );
+        let stopped = ChainState {
+            head: Some(Head {
+                checkpoint_id: 1,
+                boundary: Boundary {
+                    watermark: PostingXid::new(100),
+                    cut_off: at(0),
+                },
+                vector: LedgerVector::default(),
+            }),
+            eligibility: Eligibility::WatermarkRegressed,
+            revision: 2,
+        };
+        assert_eq!(
+            Plan::of(&stopped, GenerationSeen::Changed, at(10)),
+            Plan::Observe(Held::Stopped(Eligibility::WatermarkRegressed))
         );
     }
 
