@@ -5218,6 +5218,62 @@ async fn a_repair_walks_on_a_pool_of_two_and_leaves_each_connection_its_statemen
 }
 
 #[tokio::test]
+async fn a_repair_cancelled_while_it_waits_gives_its_lock_back() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let balances = books.balances.clone();
+    let cancelled = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    cancelled.abort();
+    let _ = cancelled.await;
+    drop(holder);
+    let elsewhere = Database::connect(&books._postgres.url, None, &Metrics::default())
+        .await
+        .unwrap();
+    let other = Books::balances_on(&elsewhere, &books.settings, &Metrics::default());
+
+    let mut run = RepairRun::AnotherInstance;
+    for _ in 0..100 {
+        run = other.repair().await.unwrap();
+        if run != RepairRun::AnotherInstance {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_ne!(run, RepairRun::AnotherInstance);
+}
+
+#[tokio::test]
+async fn a_step_whose_sums_cannot_be_read_repairs_from_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Unreadable))
+    );
+}
+
+#[tokio::test]
 async fn a_second_repair_worker_does_nothing_while_the_first_holds_its_lock() {
     let books = Books::start().await;
     books.chain_of_three_days().await;

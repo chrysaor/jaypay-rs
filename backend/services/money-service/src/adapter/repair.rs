@@ -150,9 +150,9 @@ struct LinkRow {
     algorithm_version: i32,
     watermark: String,
     cut_off: OffsetDateTime,
-    summed: Vec<i64>,
-    closed_since: Option<Vec<i64>>,
-    dated_since: Option<Vec<i64>>,
+    summed: Vec<Option<i64>>,
+    closed_since: Option<Vec<Option<i64>>>,
+    dated_since: Option<Vec<Option<i64>>>,
 }
 
 impl LinkRow {
@@ -160,8 +160,8 @@ impl LinkRow {
         let id = self.checkpoint_id;
         let increment = match (&self.closed_since, &self.dated_since) {
             (Some(closed), Some(dated)) => Some(Increment {
-                closed_since: vector(closed, id)?,
-                dated_since: vector(dated, id)?,
+                closed_since: whole(closed, id)?,
+                dated_since: whole(dated, id)?,
             }),
             _ => None,
         };
@@ -176,7 +176,7 @@ impl LinkRow {
                     .ok_or_else(|| Failed(format!("watermark of checkpoint {id}")))?,
                 cut_off: self.cut_off,
             },
-            summed: vector(&self.summed, id)?,
+            summed: whole(&self.summed, id)?,
             increment,
         })
     }
@@ -236,6 +236,14 @@ fn vector(columns: &[i64], checkpoint_id: i64) -> Result<LedgerVector, Failed> {
         .ok_or_else(|| Failed(format!("sums of checkpoint {checkpoint_id}")))
 }
 
+fn whole(columns: &[Option<i64>], checkpoint_id: i64) -> Result<LedgerVector, Failed> {
+    let columns: Option<Vec<i64>> = columns.iter().copied().collect();
+    vector(
+        &columns.ok_or_else(|| Failed(format!("a null sum of checkpoint {checkpoint_id}")))?,
+        checkpoint_id,
+    )
+}
+
 fn shortened(failure: &str) -> String {
     failure.chars().take(LONGEST_FAILURE).collect()
 }
@@ -248,6 +256,7 @@ pub(super) struct RepairTiming {
 
 pub(super) async fn repair(database: &Database, timing: RepairTiming) -> Result<RepairRun, Failed> {
     let mut alone = database.pool().acquire().await?;
+    alone.close_on_drop();
     if !sqlx::query_scalar::<_, bool>(ALONE)
         .fetch_one(&mut *alone)
         .await?
@@ -255,7 +264,12 @@ pub(super) async fn repair(database: &Database, timing: RepairTiming) -> Result<
         return Ok(RepairRun::AnotherInstance);
     }
     let run = repaired(database, timing).await;
-    sqlx::query(LET_GO).execute(&mut *alone).await?;
+    if let Err(failure) = sqlx::query(LET_GO).execute(&mut *alone).await {
+        warn!(
+            error = %failure,
+            "Could not give back the lock of the repair of the checkpoint of the bank balance, so it is given back when its connection closes"
+        );
+    }
     run
 }
 
