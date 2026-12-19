@@ -976,7 +976,9 @@ impl BalanceBooks for PgBalances {
             self.checkpoint_not_written.store(
                 matches!(
                     head,
-                    Err(_) | Ok(checkpoint_verification::HeadRun::NotWritten)
+                    Err(_)
+                        | Ok(checkpoint_verification::HeadRun::NotWritten
+                            | checkpoint_verification::HeadRun::AnotherVerifies)
                 ),
                 Ordering::Release,
             );

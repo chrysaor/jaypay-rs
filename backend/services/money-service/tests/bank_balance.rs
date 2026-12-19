@@ -3683,3 +3683,33 @@ async fn a_checkpoint_verification_kept_from_its_write_by_a_comparison_runs_agai
     assert_eq!(verified.len(), 1, "{verified:?}");
     assert_eq!(verified[0].state, "VERIFIED");
 }
+
+#[tokio::test]
+async fn a_checkpoint_verification_that_found_another_instance_verifying_runs_again_at_the_next_look()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let mut another = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_checkpoint_verification'))")
+        .execute(&mut *another)
+        .await
+        .unwrap();
+
+    let ran = books.balances.verify_sums(VerifyWhen::Now).await;
+    assert_eq!(ran, Ok(SumsRun::Ended(SumsState::Verified)));
+    assert!(books.checkpoint_verifications().await.is_empty());
+    another.rollback().await.unwrap();
+
+    assert_eq!(
+        books
+            .balances
+            .verify_sums(VerifyWhen::Now.after(&ran))
+            .await,
+        Ok(SumsRun::NotDue)
+    );
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+}
