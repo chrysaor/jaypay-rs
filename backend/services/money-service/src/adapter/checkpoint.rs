@@ -38,6 +38,7 @@ ON CONFLICT (line_id) DO NOTHING";
 pub(super) enum FoundBy {
     Step(Option<i64>),
     Verification(i64),
+    Revision,
 }
 
 pub(super) async fn findings_kept(
@@ -51,6 +52,7 @@ pub(super) async fn findings_kept(
     let (name, checkpoint_id, verification_id) = match by {
         FoundBy::Step(checkpoint_id) => ("STEP", checkpoint_id, None),
         FoundBy::Verification(verification_id) => ("VERIFICATION", None, Some(verification_id)),
+        FoundBy::Revision => ("REVISION", None, None),
     };
     Ok(sqlx::query(FINDINGS_KEPT)
         .bind(line_ids)
@@ -220,8 +222,7 @@ fn of_the_bank(filter: &str) -> String {
         "SELECT entry.entry_key, entry.posting_xid, entry.recorded_at, \
            sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
            count(*) FILTER (WHERE line.account_type = 'BANK') AS lines, \
-           bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense, \
-           bool_or(line.posting_xid <> entry.posting_xid) AS a_line_added_later \
+           bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense \
          FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
          WHERE {filter} AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
          GROUP BY entry.entry_key, entry.posting_xid, entry.recorded_at \
@@ -238,9 +239,12 @@ const PLACED: &str = "moved, lines, recorded_at, \
 pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH of_the_bank AS ({of_the_bank}), \
-         placed AS (SELECT {PLACED}, a_line_added_later, '{tail}' AS part FROM of_the_bank) \
+         placed AS (SELECT {PLACED}, '{tail}' AS part FROM of_the_bank) \
          SELECT {tail_vector} AS tail, min(recorded_at) AS earliest_recorded_at, \
-           coalesce(bool_or(a_line_added_later), false) AS a_line_added_later, \
+           (SELECT coalesce(array_agg(line.line_id ORDER BY line.line_id), '{{}}') \
+             FROM ledger_entry entry JOIN ledger_line line ON line.entry_key = entry.entry_key \
+             WHERE entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2 \
+               AND line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines_added_later, \
            pg_snapshot_xmin(pg_current_snapshot())::text AS read_xmin, statement_timestamp() AS read_at \
          FROM placed",
         of_the_bank = of_the_bank("entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2"),

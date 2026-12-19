@@ -104,6 +104,13 @@ impl Books {
             .unwrap();
     }
 
+    async fn sql_counted(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
     async fn refused(&self, sql: &str) -> String {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(self.database.pool())
@@ -881,25 +888,40 @@ async fn a_line_added_later_to_an_entry_dated_within_a_later_day_revises_the_day
 }
 
 #[tokio::test]
-async fn a_line_added_later_to_a_late_entry_holds_the_day_before_any_finding_is_written() {
-    let books = Books::start().await;
-    books.completed(D1).await;
-    let late = books.open("top-up-late", BEFORE_D1, 10).await;
-    books.completed(D2).await;
-    late.commit().await.unwrap();
-    books.completed(D3).await;
-    books
-        .sql(
-            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
-             VALUES ('top-up-late', 'BANK', '', 5), ('top-up-late', 'WALLET', '7', -5)",
-        )
-        .await;
+async fn a_line_of_any_account_added_later_to_a_late_entry_is_written_as_a_finding_and_holds_the_day()
+ {
+    for added in [
+        "('top-up-late', 'BANK', '', 5), ('top-up-late', 'WALLET', '7', -5)",
+        "('top-up-late', 'WALLET', '7', 5), ('top-up-late', 'WALLET', '8', -5)",
+    ] {
+        let books = Books::start().await;
+        books.completed(D1).await;
+        let late = books.open("top-up-late", BEFORE_D1, 10).await;
+        books.completed(D2).await;
+        late.commit().await.unwrap();
+        books.completed(D3).await;
+        books
+            .sql(&format!(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES {added}"
+            ))
+            .await;
 
-    let run = books.revise().await;
+        let run = books.revise().await;
 
-    assert_eq!(run.days, RevisionBatch::Ran(0));
-    assert!(books.revisions().await.is_empty());
-    assert_eq!(books.works().await, [work((D1, D3), D1, 0, 0, false)]);
+        assert_eq!(run.days, RevisionBatch::Ran(0), "{added}");
+        assert!(books.revisions().await.is_empty(), "{added}");
+        assert_eq!(books.works().await, [work((D1, D3), D1, 0, 0, false)]);
+        assert_eq!(
+            books
+                .sql_counted(
+                    "SELECT count(*) FROM bank_balance_integrity_finding \
+                     WHERE entry_key = 'top-up-late' AND found_by = 'REVISION'"
+                )
+                .await,
+            2,
+            "{added}"
+        );
+    }
 }
 
 #[tokio::test]

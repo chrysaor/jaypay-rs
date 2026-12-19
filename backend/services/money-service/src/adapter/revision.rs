@@ -4,7 +4,9 @@ use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
 
-use super::checkpoint::{Failed, TAIL_OF_AN_ORIGINAL, generation_trusted_now};
+use super::checkpoint::{
+    Failed, FoundBy, TAIL_OF_AN_ORIGINAL, findings_kept, generation_trusted_now,
+};
 use crate::domain::checkpoint::{ALGORITHM_VERSION, LateEntryCheck, LedgerVector, Revised};
 
 pub const LATE_ENTRY: &str = "LATE_ENTRY";
@@ -116,7 +118,7 @@ struct OriginalRow {
 struct TailRow {
     tail: Vec<i64>,
     earliest_recorded_at: Option<OffsetDateTime>,
-    a_line_added_later: bool,
+    lines_added_later: Vec<i64>,
     read_xmin: String,
     read_at: OffsetDateTime,
 }
@@ -582,7 +584,9 @@ async fn day_revised(
         None => (1, original_tail, None),
     };
     let now = tail_now(connection, deadline, &watermark, cut_off).await?;
-    if now.a_line_added_later {
+    if !now.lines_added_later.is_empty() {
+        deadline.next_statement(connection).await?;
+        findings_kept(connection, &now.lines_added_later, FoundBy::Revision).await?;
         return Ok(Day::Deferred);
     }
     let tail_now = vector(&now.tail, "the tail of the revision")?;
