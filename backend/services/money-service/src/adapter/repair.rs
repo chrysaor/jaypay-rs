@@ -19,7 +19,6 @@ use crate::domain::{
 
 const LINKS_A_RUN: i64 = 200;
 const READS_A_RUN: usize = 4;
-const LONGEST_FAILURE: usize = 1000;
 
 const ALONE: &str = "SELECT pg_try_advisory_lock(hashtext('bank_balance_checkpoint_repair'))";
 const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoint_repair'))";
@@ -244,8 +243,17 @@ fn whole(columns: &[Option<i64>], checkpoint_id: i64) -> Result<LedgerVector, Fa
     )
 }
 
-fn shortened(failure: &str) -> String {
-    failure.chars().take(LONGEST_FAILURE).collect()
+fn failure_kind(failure: &sqlx::Error) -> &'static str {
+    let code = failure
+        .as_database_error()
+        .and_then(|database| database.code());
+    match code.as_deref() {
+        Some("57014") => "TIMED_OUT",
+        Some("55P03") => "LOCK_NOT_AVAILABLE",
+        Some("40001") | Some("40P01") => "SERIALIZATION_FAILED",
+        _ if unreadable(failure) => "UNREADABLE",
+        _ => "DATABASE_FAILED",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -598,7 +606,7 @@ async fn walked(
                 .await?));
             }
             Err(failure) => {
-                note_failure(database, timing, &run, &failure.to_string()).await?;
+                note_failure(database, timing, &run, &failure).await?;
                 return Ok(Err(RepairRun::Locating));
             }
         };
@@ -668,20 +676,20 @@ async fn note_failure(
     database: &Database,
     timing: RepairTiming,
     run: &Run,
-    failure: &str,
+    failure: &sqlx::Error,
 ) -> Result<(), Failed> {
     let (bound, transaction) = bound(database, timing, run).await?;
     if let (Bound::Run(..), Some(mut transaction)) = (bound, transaction) {
         sqlx::query(FAILED)
             .bind(run.repair_id)
-            .bind(shortened(failure))
+            .bind(failure_kind(failure))
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;
     }
     warn!(
         repair_id = run.repair_id,
-        failure,
+        error = %failure,
         "The repair of the checkpoint of the bank balance did not finish a read in time, and goes on at the next look"
     );
     Ok(())
@@ -712,11 +720,15 @@ async fn candidate_read(
         Ok(read) => read,
         Err(failure) => {
             transaction.rollback().await?;
+            warn!(
+                error = %failure,
+                "The ledger was not read for the candidate of the checkpoint, so the read is not complete"
+            );
             return Ok(CandidateRead {
                 vector: None,
                 snapshot_xmin: None,
                 scan: None,
-                failure: Some(shortened(&failure.to_string())),
+                failure: Some(failure_kind(&failure).to_owned()),
                 read_at,
             });
         }
@@ -731,7 +743,7 @@ async fn candidate_read(
                 error = %failure,
                 "The lines of the ledger were not scanned while the candidate of the checkpoint was read, so the read is not complete"
             );
-            (None, Some(shortened(&failure.to_string())))
+            (None, Some(failure_kind(&failure).to_owned()))
         }
     };
     Ok(CandidateRead {

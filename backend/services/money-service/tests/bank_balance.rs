@@ -5008,7 +5008,7 @@ async fn an_incomplete_read_or_a_failure_is_no_progress_of_the_repair() {
     books
         .sql(
             "UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours', \
-               last_failure = 'a statement timed out'",
+               last_failure = 'TIMED_OUT'",
         )
         .await;
 
@@ -5245,7 +5245,7 @@ async fn the_checkpoint_answers_the_latest_reads_of_a_repair_and_its_complete_on
             "INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, \
                vector, snapshot_xmin, scan_finished, complete, failure, read_at) \
              SELECT repair_id, ordinal, watermark, cut_off, NULL, NULL, false, false, \
-               'canceling statement due to statement timeout', now() \
+               'TIMED_OUT', now() \
              FROM bank_balance_checkpoint_repair, generate_series(1, 60) ordinal",
         )
         .await;
@@ -5355,6 +5355,34 @@ async fn a_step_whose_sums_cannot_be_read_repairs_from_the_root() {
         books.repair().await,
         RepairRun::Located(Scope::Root(Broken::Unreadable))
     );
+}
+
+#[tokio::test]
+async fn a_checkpoint_keeps_each_of_its_sums_as_a_flat_list_that_starts_at_one() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+
+    for (column, shape) in [
+        ("summed", "'[0:6]={1,2,3,4,5,6,7}'"),
+        ("summed", "'{{1},{2},{3},{4},{5},{6},{7}}'"),
+        ("closed_since", "'[2:8]={1,2,3,4,5,6,7}'"),
+        ("dated_since", "'{{1},{2},{3},{4},{5},{6},{7}}'"),
+    ] {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE bank_balance_checkpoint SET {column} = {shape}::bigint[]"
+        )))
+        .execute(books.database.pool())
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|failure| failure.code())
+                .as_deref(),
+            Some("23514"),
+            "{column} {shape}: {refused}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -5516,7 +5544,7 @@ async fn a_read_whose_scan_fails_keeps_the_reason_of_the_failure() {
     .unwrap();
     assert!(vector_read);
     assert!(!complete);
-    assert!(failure.is_some_and(|failure| failure.contains("lock timeout")));
+    assert_eq!(failure.as_deref(), Some("LOCK_NOT_AVAILABLE"));
 }
 
 #[tokio::test]

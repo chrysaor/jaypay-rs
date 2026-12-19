@@ -13,8 +13,16 @@ LOCK TABLE bank_balance_comparison_revision IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE bank_balance_revision_work IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE bank_balance_coverage_obligation IN ACCESS EXCLUSIVE MODE;
 LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE bank_balance_checkpoint IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE bank_balance_generation ADD COLUMN retired_at timestamptz;
+
+ALTER TABLE bank_balance_checkpoint
+    ADD CONSTRAINT bank_balance_checkpoint_sums_are_flat_lists_from_one CHECK (
+        array_ndims(summed) = 1 AND array_lower(summed, 1) = 1
+        AND (closed_since IS NULL OR (array_ndims(closed_since) = 1 AND array_lower(closed_since, 1) = 1))
+        AND (dated_since IS NULL OR (array_ndims(dated_since) = 1 AND array_lower(dated_since, 1) = 1))
+    );
 
 CREATE TABLE bank_balance_checkpoint_request (
     request_id uuid PRIMARY KEY,
@@ -121,7 +129,9 @@ CREATE TABLE bank_balance_checkpoint_repair (
     superseded_why text,
     disposition text,
     disposed_by_request_id uuid UNIQUE REFERENCES bank_balance_checkpoint_request,
-    last_failure text,
+    last_failure text
+        CONSTRAINT bank_balance_checkpoint_repair_failure_is_named CHECK (last_failure IN (
+            'TIMED_OUT', 'LOCK_NOT_AVAILABLE', 'SERIALIZATION_FAILED', 'UNREADABLE', 'DATABASE_FAILED')),
     started_at timestamptz NOT NULL DEFAULT now(),
     changed_at timestamptz NOT NULL DEFAULT now(),
     progressed_at timestamptz NOT NULL DEFAULT now(),
@@ -164,7 +174,9 @@ CREATE TABLE bank_balance_checkpoint_repair_read (
     findings_unsettled bigint,
     scan_finished boolean NOT NULL,
     complete boolean NOT NULL,
-    failure text,
+    failure text
+        CONSTRAINT bank_balance_checkpoint_repair_read_failure_is_named CHECK (failure IN (
+            'TIMED_OUT', 'LOCK_NOT_AVAILABLE', 'SERIALIZATION_FAILED', 'UNREADABLE', 'DATABASE_FAILED')),
     read_at timestamptz NOT NULL,
     CONSTRAINT bank_balance_checkpoint_repair_read_is_numbered_once UNIQUE (repair_id, ordinal),
     CONSTRAINT bank_balance_checkpoint_repair_read_of_its_repair UNIQUE (read_id, repair_id),

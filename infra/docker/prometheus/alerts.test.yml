@@ -1835,6 +1835,23 @@ tests:
             exp_annotations:
               summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and 3 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
 
+  - name: findings and lines that no scan wrote a finding for are counted together in the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '1000x20'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '500x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and 1500 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
   - name: a candidate of the checkpoint that waits a day for its approval raises the alert
     interval: 1h
     input_series:
