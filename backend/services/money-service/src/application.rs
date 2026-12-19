@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::domain::checkpoint::RevisionRun;
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
@@ -3960,6 +3961,8 @@ pub trait BalanceBooks: Send + Sync {
 
     fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn revise(&self) -> impl Future<Output = RevisionRun> + Send;
+
     fn verify_sums(
         &self,
         when: VerifyWhen,
@@ -4037,6 +4040,14 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
             }
         }
         Ok(compared)
+    }
+
+    pub async fn revise(&self) -> RevisionRun {
+        let run = self.store.revise().await;
+        if self.store.recount().await.is_err() {
+            warn!("Could not count the gauges of the bank balance after its revisions");
+        }
+        run
     }
 
     pub async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {

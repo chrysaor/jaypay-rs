@@ -645,7 +645,36 @@ groups:
         expr: jaypay_bank_balance_comparison_enabled == 0
         for: 24h
         annotations:
-          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance nor verifies its sums'
+          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums nor revises its days'
+      - alert: BankBalanceDayNotRevisable
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_days_not_revisable) > 0
+        annotations:
+          summary: '{{ $value }} of the days of the bank balance observed in the last 35 days were completed without a watermark or a trusted generation, so an entry that becomes visible after them cannot revise them'
+      - alert: BankBalanceLateEntriesNotChecked
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_originals_not_checked) > 0
+        for: 1h
+        annotations:
+          summary: '{{ $value }} completed days of the bank balance have waited an hour for the check of the entries that became visible after an earlier day'
+      - alert: BankBalanceRevisionWorkOld
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_revision_work_oldest_seconds) > 86400
+        annotations:
+          summary: 'A revision of the bank balance found {{ $value | humanizeDuration }} ago has not reached the end of its days, because a line added later to an entry holds it or its batches fail'
+      - alert: BankBalanceRevisedAfterResolution
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_revisions_of_resolved_days) > 0
+        annotations:
+          summary: '{{ $value }} revisions in the last 24 hours changed days of the bank balance whose difference a person resolved, so the resolution may need another look'
       - alert: FlowStepsDropped
         labels:
           severity: warning

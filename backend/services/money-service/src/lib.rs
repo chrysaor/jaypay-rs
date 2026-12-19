@@ -113,6 +113,7 @@ use crate::{
         persistence::{self, PgMoney},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
+        revision::RevisionTiming,
         web,
     },
     application::{AskedReads, BankBalances, MoneyService, ReconciliationTiming},
@@ -153,6 +154,10 @@ pub const VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE: Duration = Duration::f
 pub const BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST: Duration = Duration::from_secs(60);
 pub const A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST: Duration = Duration::from_secs(60);
 pub const LOOK_AT_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(60);
+pub const REVISE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
+pub const CHECKS_AT_ONCE: u32 = 100;
+pub const DAYS_REVISED_AT_ONCE: u32 = 31;
+pub const BANK_BALANCE_REVISES_FOR_AT_MOST: Duration = Duration::from_secs(10);
 pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
     reads_the_ledger_for_at_most: BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
     verifies_the_sums: VerificationTiming {
@@ -162,6 +167,11 @@ pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
     verifies_the_sums_for_at_most: BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST,
     a_verification_waits_for_a_comparison_for_at_most:
         A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST,
+    revises: RevisionTiming {
+        checks_at_once: CHECKS_AT_ONCE,
+        days_at_once: DAYS_REVISED_AT_ONCE,
+        for_at_most: BANK_BALANCE_REVISES_FOR_AT_MOST,
+    },
 };
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
@@ -403,11 +413,13 @@ pub fn start_bank_balance_workers(
     gauges.comparison_enabled(settings.compares_bank_balances);
     if !settings.compares_bank_balances {
         tracing::warn!(
-            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance nor verifies its sums"
+            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance, verifies its sums nor revises its days"
         );
         return;
     }
-    tracing::info!("This instance compares the bank balance and verifies its sums");
+    tracing::info!(
+        "This instance compares the bank balance, verifies its sums and revises its days"
+    );
     let comparing = balances.clone();
     workers.start("compare-bank-balance", RESTART_AFTER, move || {
         compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
@@ -416,6 +428,17 @@ pub fn start_bank_balance_workers(
     workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
         verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
     });
+    let revising = balances.clone();
+    workers.start("revise-bank-balance", RESTART_AFTER, move || {
+        revise_bank_balance_every(revising.clone(), REVISE_BANK_BALANCE_EVERY)
+    });
+}
+
+pub async fn revise_bank_balance_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        balances.revise().await;
+        sleep(every).await;
+    }
 }
 
 pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration) {

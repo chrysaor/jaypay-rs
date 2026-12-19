@@ -108,6 +108,87 @@ impl LedgerVector {
     }
 }
 
+impl LedgerVector {
+    pub fn minus(self, other: Self) -> Option<Self> {
+        Some(Self {
+            sums: BankSums {
+                openings: self.sums.openings.checked_sub(other.sums.openings)?,
+                remittances: self.sums.remittances.checked_sub(other.sums.remittances)?,
+                payouts: self.sums.payouts.checked_sub(other.sums.payouts)?,
+                other: self.sums.other.checked_sub(other.sums.other)?,
+                recharges_held: self
+                    .sums
+                    .recharges_held
+                    .checked_sub(other.sums.recharges_held)?,
+            },
+            entries: self.entries.checked_sub(other.entries)?,
+            lines: self.lines.checked_sub(other.lines)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LateEntryCheck {
+    First,
+    NoChange,
+    LateEntry,
+}
+
+impl LateEntryCheck {
+    pub fn of(before: LedgerVector, now: LedgerVector) -> Self {
+        if before == now {
+            Self::NoChange
+        } else {
+            Self::LateEntry
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::First => "FIRST",
+            Self::NoChange => "NO_CHANGE",
+            Self::LateEntry => "LATE_ENTRY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionBatch {
+    NotRun,
+    Ran(u32),
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevisionRun {
+    pub checks: RevisionBatch,
+    pub days: RevisionBatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Revised {
+    pub total: LedgerVector,
+    pub changed_from_the_original_reference: LedgerVector,
+    pub changed_from_the_last_accepted: LedgerVector,
+}
+
+impl Revised {
+    pub fn of(
+        original_reference: LedgerVector,
+        original_tail: LedgerVector,
+        last_accepted_total: Option<LedgerVector>,
+        tail_now: LedgerVector,
+    ) -> Option<Self> {
+        let total = original_reference.minus(original_tail)?.plus(tail_now)?;
+        Some(Self {
+            total,
+            changed_from_the_original_reference: total.minus(original_reference)?,
+            changed_from_the_last_accepted: total
+                .minus(last_accepted_total.unwrap_or(original_reference))?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Boundary {
     pub watermark: PostingXid,
@@ -546,6 +627,70 @@ impl ShadowEvidence {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_late_entry_is_any_change_of_the_seven_values_even_when_the_sums_cancel() {
+        let before = vector([10, 0, 0, 5, 0, 2, 3]);
+        let cancelled = vector([10, 0, 0, 5, 0, 4, 5]);
+
+        assert_eq!(LateEntryCheck::of(before, before), LateEntryCheck::NoChange);
+        assert_eq!(
+            LateEntryCheck::of(before, cancelled),
+            LateEntryCheck::LateEntry
+        );
+    }
+
+    #[test]
+    fn a_revision_adds_the_tail_of_now_to_the_base_of_the_original() {
+        let reference = vector([100, 20, -30, 7, 4, 10, 15]);
+        let tail = vector([10, 0, 0, 2, 0, 1, 2]);
+        let now = vector([25, 0, -5, 2, 1, 3, 5]);
+
+        let revised = Revised::of(reference, tail, None, now).unwrap();
+
+        assert_eq!(revised.total, vector([115, 20, -35, 7, 5, 12, 18]));
+        assert_eq!(
+            revised.changed_from_the_original_reference,
+            vector([15, 0, -5, 0, 1, 2, 3])
+        );
+        assert_eq!(
+            revised.changed_from_the_last_accepted,
+            vector([15, 0, -5, 0, 1, 2, 3])
+        );
+
+        let again = Revised::of(
+            reference,
+            tail,
+            Some(revised.total),
+            vector([30, 0, -5, 2, 1, 4, 6]),
+        )
+        .unwrap();
+
+        assert_eq!(again.total, vector([120, 20, -35, 7, 5, 13, 19]));
+        assert_eq!(
+            again.changed_from_the_original_reference,
+            vector([20, 0, -5, 0, 1, 3, 4])
+        );
+        assert_eq!(
+            again.changed_from_the_last_accepted,
+            vector([5, 0, 0, 0, 0, 1, 1])
+        );
+    }
+
+    #[test]
+    fn a_revision_that_does_not_fit_in_a_bigint_is_not_written() {
+        let reference = vector([i64::MAX, 0, 0, 0, 0, 1, 1]);
+        let tail = vector([-1, 0, 0, 0, 0, 0, 0]);
+
+        assert_eq!(
+            Revised::of(reference, tail, None, vector([1, 0, 0, 0, 0, 0, 0])),
+            None
+        );
+    }
+
+    fn vector(columns: [i64; 7]) -> LedgerVector {
+        LedgerVector::from_columns(&columns).unwrap()
+    }
+
     use std::collections::BTreeSet;
 
     use proptest::{collection::vec, prelude::*};
