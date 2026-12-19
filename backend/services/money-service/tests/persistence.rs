@@ -72,6 +72,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "approval_decision",
             "approval_request",
             "bank_balance_checkpoint",
+            "bank_balance_checkpoint_activation",
             "bank_balance_checkpoint_state",
             "bank_balance_checkpoint_verification",
             "bank_balance_comparison",
