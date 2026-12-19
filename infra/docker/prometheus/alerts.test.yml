@@ -1779,10 +1779,12 @@ tests:
             exp_annotations:
               summary: The checkpoint of the bank balance stopped as WATERMARK_REGRESSED and does not move until a person looks at why, and the comparison goes on with the kept sums
 
-  - name: a checkpoint of the bank balance quarantined by its verification raises the alert at once
+  - name: a checkpoint of the bank balance quarantined by its verification raises the alert at once, and a candidate confirmed before a scrape does not hide it
     interval: 1m
     input_series:
-      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="SUM_MISMATCH"}'
+      - series: 'jaypay_bank_balance_checkpoint_fact{instance="money-service:9080", job="jaypay", service="money-service", fact="QUARANTINED"}'
+        values: '0x5 1x10'
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="REBUILD_PENDING"}'
         values: '0x5 1x10'
     alert_rule_test:
       - eval_time: 4m

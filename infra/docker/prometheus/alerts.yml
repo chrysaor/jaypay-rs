@@ -604,7 +604,7 @@ groups:
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_eligibility{eligibility="SUM_MISMATCH"}) > 0
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="QUARANTINED"}) > 0
         annotations:
           summary: 'The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums'
       - alert: BankBalanceLedgerIntegrityFinding

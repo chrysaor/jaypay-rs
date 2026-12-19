@@ -98,8 +98,7 @@ impl CountedRow {
     }
 }
 
-const FOUND_SINCE_THE_SCAN: &str =
-    "SELECT count(*) FROM bank_balance_integrity_finding WHERE line_id = ANY($1)";
+const REVISION_NOW: &str = "SELECT revision FROM bank_balance_checkpoint_state";
 
 #[derive(FromRow)]
 struct NotOfTheirEntry {
@@ -183,20 +182,7 @@ async fn judged(
     scan: Option<&NotOfTheirEntry>,
 ) -> Result<Judged, Failed> {
     let stored = checkpoint_state::read(&mut *connection).await?;
-    let unseen_now = match scan {
-        Some(scan) if scan.revision != stored.revision => {
-            let written_since: i64 = sqlx::query_scalar(FOUND_SINCE_THE_SCAN)
-                .bind(&scan.line_ids)
-                .fetch_one(&mut *connection)
-                .await?;
-            stored
-                .facts
-                .incident
-                .lines_unseen
-                .max(scan.unseen.saturating_sub(written_since).max(0))
-        }
-        _ => stored.facts.incident.lines_unseen,
-    };
+    let unseen_now = stored.facts.incident.lines_unseen;
     let scan = scan.filter(|scan| scan.revision == stored.revision);
     let head = match stored.head {
         Some(head) => Some(Lineage {
@@ -338,7 +324,7 @@ pub(super) async fn verify_head(
         return Ok(HeadRun::NothingToVerify);
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
-    let read = match read(&mut transaction, checkpoint_id).await {
+    let mut read = match read(&mut transaction, checkpoint_id).await {
         Ok(read) => {
             savepoint(&mut transaction, "RELEASE SAVEPOINT the_read").await?;
             read
@@ -377,6 +363,14 @@ pub(super) async fn verify_head(
             return Ok(HeadRun::NotRecorded);
         }
         Err(not_locked) => return Err(not_locked.into()),
+    }
+    if let Ok(scan) = &read.scan {
+        let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if scan.revision != revision_now {
+            read.scan = scanned(&mut transaction).await?;
+        }
     }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
