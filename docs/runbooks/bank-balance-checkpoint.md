@@ -4,7 +4,7 @@ money-service keeps a checkpoint of the `BANK` account of the ledger: the sums o
 
 ## Read the state
 
-1. `GET /ledger/bank-balance/checkpoint` of money-service from inside the network, since the gateway does not route it until the admin console reads it. `blockers` names each fact that keeps the checkpoint from being trusted, first the one that decides `eligibility`.
+1. `GET /ledger/bank-balance/checkpoint` of money-service from inside the network, since the gateway does not route it until the admin console reads it, with your name in `X-JayPay-Staff`, without which it answers 403 `STAFF_NOT_NAMED`. `works` lists the oldest 100 open works and `worksOpen` counts them all. `blockers` names each fact that keeps the checkpoint from being trusted, first the one that decides `eligibility`.
 2. `HISTORY_STOPPED` means the watermark went back or the generation of the database changed: check whether the database was restored or replaced. The chain does not move and no repair runs.
 3. `FINDINGS_UNSETTLED` and `LINES_UNSEEN` mean a line was added to an entry after it was posted. Follow `BankBalanceLedgerIntegrityFinding` in [alerts.md](../alerts.md). No repair runs while either holds.
 4. `READS_DIFFER` means two complete reads of the same closed ledger differ. Treat it as a finding: something wrote under the watermark.

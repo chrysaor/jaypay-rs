@@ -22,8 +22,8 @@ use jaypay_common::{
     paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{
-        ReasonSent, Requester, SERVICE_NOT_NAMED, StaffReason, reason_of, requester, service_named,
-        staff_reason,
+        ReasonSent, Requester, SERVICE_NOT_NAMED, STAFF_NOT_NAMED, StaffReason, reason_of,
+        requester, service_named, staff_named, staff_reason,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -3060,7 +3060,7 @@ async fn gated_on(
 }
 
 fn asked_by(headers: &HeaderMap) -> Option<String> {
-    jaypay_common::staff::staff_named(headers)
+    staff_named(headers)
         .map(crate::ledger::staff_named)
         .or_else(|| service_named(headers).map(str::to_owned))
 }
@@ -5449,12 +5449,27 @@ impl From<BalanceDifferenceChange> for BalanceChangeView {
     }
 }
 
+fn checkpoint_reader(headers: &HeaderMap) -> Result<(), Refused> {
+    match (
+        requester(headers),
+        service_named(headers),
+        staff_named(headers),
+    ) {
+        (Requester::AdminConsole, None, Some(_)) => Ok(()),
+        _ => Err(Refused::Answered(Box::new(
+            STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        ))),
+    }
+}
+
 async fn balance_checkpoint(
     State(balances): BalanceService,
     uri: Uri,
+    headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
+        checkpoint_reader(&headers)?;
         let page = page(&pairs)?;
         let mut view = balances.checkpoint(page.before, page.one_more()).await?;
         let listed = page.cut(std::mem::take(&mut view.findings), |found| found.finding_id);
@@ -6073,6 +6088,7 @@ struct CheckpointStateView {
     head: Option<CheckpointHeadView>,
     repair: Option<CheckpointRepairView>,
     works: Vec<OwedWorkView>,
+    works_open: i64,
     findings: Vec<IntegrityFindingView>,
     next_before: Option<i64>,
 }
@@ -6093,6 +6109,7 @@ impl CheckpointStateView {
                 summed: head.summed.map(Into::into),
             }),
             repair: view.repair.map(Into::into),
+            works_open: view.works_open,
             works: view
                 .owed
                 .into_iter()

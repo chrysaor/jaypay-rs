@@ -1284,7 +1284,7 @@ Every change of a balance takes a JSON body with `requestId`, `targetMembershipI
 
 ### GET `/ledger/bank-balance/checkpoint`
 
-`GET /ledger/bank-balance/checkpoint` answers the state of the checkpoint of the comparison of the bank balance: the facts it keeps, the eligibility that follows from them, what keeps it from being trusted, its head, whose `summed` is null when its sums cannot be read, the open repair with its reads and its candidate, whose failures name only their kind while the log of the worker keeps what the database said, the open works of coverage, revision and recount, and a page of the lines found added to an entry after it was posted, newest first.
+`GET /ledger/bank-balance/checkpoint` answers the state of the checkpoint of the comparison of the bank balance: the facts it keeps, the eligibility that follows from them, what keeps it from being trusted, its head, whose `summed` is null when its sums cannot be read, the open repair with its reads and its candidate, whose failures name only their kind while the log of the worker keeps what the database said, the open works of coverage, revision and recount, oldest first and at most 100, with `worksOpen` counting them all, and a page of the lines found added to an entry after it was posted, newest first. It answers only a staff member that a console names in `X-JayPay-Staff`, and refuses any other call, one that names a service or comes from the customer site included, with 403 `STAFF_NOT_NAMED`.
 
 Query parameters:
 
@@ -1358,6 +1358,7 @@ Response body: `object`
 | `works[].reason` | `string` |
 | `works[].since` | `instant` |
 | `works[].work` | `one of COVERAGE, REVISION, RECOUNT` |
+| `worksOpen` | `int64` |
 
 The answer is read in one snapshot. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and `head` is null before the first checkpoint. `repair.reads` holds the latest 20 reads and every complete one, and `readsKept` counts all the reads of the repair. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate and settles a finding with a later PR of [#679](https://github.com/chrysaor/jaypay-rs/issues/679).
 

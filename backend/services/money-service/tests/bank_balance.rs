@@ -3719,6 +3719,50 @@ async fn a_verification_does_not_replace_lines_unseen_written_after_its_scan() {
 }
 
 #[tokio::test]
+async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
+    let books = Books::start().await;
+    let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
+    for (header, value) in [
+        (None, ""),
+        (Some("x-jaypay-service"), "payment-service"),
+        (Some("x-jaypay-site"), "customer"),
+    ] {
+        let mut asked = books.client.get(&url);
+        if let Some(header) = header {
+            asked = asked.header(header, value);
+        }
+        let response = asked.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{header:?}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "STAFF_NOT_NAMED", "{header:?}");
+    }
+
+    books.checkpoint_answer().await;
+}
+
+#[tokio::test]
+async fn the_checkpoint_shows_at_most_a_hundred_open_works_and_counts_them_all() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
+               first_day, last_day, next_day) \
+             SELECT generation_id, 1, 'ABANDONED_HISTORY', '2026-01-10', '2026-01-10', '2026-01-10' \
+             FROM bank_balance_checkpoint_state, generate_series(1, 101)",
+        )
+        .await;
+
+    let answer = books.checkpoint_answer().await;
+
+    assert_eq!(answer["works"].as_array().unwrap().len(), 100);
+    assert_eq!(answer["worksOpen"], 101);
+}
+
+#[tokio::test]
 async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
     let books = Books::start().await;
     books

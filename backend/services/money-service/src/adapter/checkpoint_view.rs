@@ -52,7 +52,9 @@ JOIN bank_balance_integrity_event_batch batch ON batch.batch_id = event.batch_id
 WHERE event.finding_id = ANY($1) ORDER BY batch.recorded_at, batch.batch_id";
 
 const OWED: &str = "\
-SELECT 'COVERAGE' AS owing, obligation_id AS id, reason, generation_id, first_day, next_day, \
+SELECT owing, id, reason, generation_id, first_day, next_day, last_day, since, \
+  count(*) OVER () AS open \
+FROM (SELECT 'COVERAGE' AS owing, obligation_id AS id, reason, generation_id, first_day, next_day, \
   last_day, created_at AS since \
 FROM bank_balance_coverage_obligation WHERE ended_at IS NULL \
 UNION ALL \
@@ -60,8 +62,10 @@ SELECT 'REVISION', work_id, reason, generation_id, first_day, next_day, last_day
 FROM bank_balance_revision_work WHERE ended_at IS NULL \
 UNION ALL \
 SELECT 'RECOUNT', work_id, reason, generation_id, first_day, next_day, last_day, detected_at \
-FROM bank_balance_recount_work WHERE ended_at IS NULL \
-ORDER BY since, id";
+FROM bank_balance_recount_work WHERE ended_at IS NULL) owed \
+ORDER BY since, id LIMIT $1";
+
+pub(super) const WORKS_SHOWN_AT_MOST: i64 = 100;
 
 #[derive(FromRow)]
 struct HeadRow {
@@ -135,6 +139,7 @@ struct OwedRow {
     next_day: Option<Date>,
     last_day: Option<Date>,
     since: OffsetDateTime,
+    open: i64,
 }
 
 fn vector(columns: &[i64], what: &str) -> Result<LedgerVector, Failed> {
@@ -246,7 +251,11 @@ pub(super) async fn viewed(
         .bind(&ids)
         .fetch_all(&mut *transaction)
         .await?;
-    let owed: Vec<OwedRow> = sqlx::query_as(OWED).fetch_all(&mut *transaction).await?;
+    let owed: Vec<OwedRow> = sqlx::query_as(OWED)
+        .bind(WORKS_SHOWN_AT_MOST)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let works_open = owed.first().map_or(0, |row| row.open);
     transaction.rollback().await?;
     Ok(CheckpointView {
         revision: stored.revision,
@@ -275,6 +284,7 @@ pub(super) async fn viewed(
                 settled: finding.settled,
             })
             .collect(),
+        works_open,
         owed: owed
             .into_iter()
             .map(|row| {

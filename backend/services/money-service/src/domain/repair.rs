@@ -260,6 +260,7 @@ pub struct CheckpointView {
     pub repair: Option<RepairView>,
     pub findings: Vec<IntegrityFinding>,
     pub owed: Vec<Owed>,
+    pub works_open: i64,
 }
 
 #[cfg(test)]
