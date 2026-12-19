@@ -848,10 +848,14 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             }),
             _ => None,
         };
-        let original = match (row.completion_mode, row.original_evidence) {
-            (Some(mode), Some(evidence)) => Some(rules::BoundOriginal {
-                mode: rules::CompletionMode::named(&mode)
-                    .ok_or_else(|| unknown("completion mode", &mode))?,
+        let completion_mode = row
+            .completion_mode
+            .map(|mode| {
+                rules::CompletionMode::named(&mode).ok_or_else(|| unknown("completion mode", &mode))
+            })
+            .transpose()?;
+        let original = match row.original_evidence {
+            Some(evidence) => Some(rules::BoundOriginal {
                 evidence: rules::ShadowEvidence::named(&evidence)
                     .ok_or_else(|| unknown("evidence", &evidence))?,
                 revisable: rules::revisable(
@@ -861,7 +865,7 @@ impl TryFrom<ComparisonRow> for ComparedDay {
                         .and_then(rules::PostingXid::named),
                 ),
             }),
-            _ => None,
+            None => None,
         };
         Ok(Self {
             comparison_id: row.comparison_id,
@@ -872,6 +876,7 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             statement_revision: row.statement_revision,
             figures,
             built_on,
+            completion_mode,
             original,
             first_tried_at: row.first_tried_at,
             last_tried_at: row.last_tried_at,

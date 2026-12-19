@@ -19,6 +19,7 @@ const FENCE_LOCKS_FOR_AT_MOST: Duration = Duration::from_secs(5);
 
 const EVIDENCE: &str = "bank_balance_comparison_completed_with_its_evidence";
 const PENDING: &str = "bank_balance_comparison_pending_without_completion";
+const ONLY_BEFORE_IT: &str = "bank_balance_comparison_before_the_fence_only_before_it";
 const OF_ITS_DAY: &str = "bank_balance_comparison_evidence_is_of_its_day";
 const OF_ITS_MODE: &str = "bank_balance_observation_has_the_evidence_of_its_mode";
 const NOTHING_READ: &str = "bank_balance_observation_failed_with_nothing_read";
@@ -509,7 +510,7 @@ async fn a_completed_day_never_changes_its_evidence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_day_completed_before_the_fence_stays_as_it_was_without_evidence() {
+async fn a_day_completed_before_the_fence_is_marked_so_and_no_later_day_can_be() {
     let schema = Schema::before_the_fence().await;
     let tenth = day("2026-01-10");
     let mut connection = schema.pool().acquire().await.unwrap();
@@ -525,6 +526,9 @@ async fn a_day_completed_before_the_fence_stays_as_it_was_without_evidence() {
         .unwrap();
 
     schema.fenced().await;
+    let later = schema
+        .completed("2026-01-11", ", completion_mode|, 'BEFORE_THE_FENCE'")
+        .await;
 
     assert_eq!(
         schema.day_row(tenth).await,
@@ -533,11 +537,12 @@ async fn a_day_completed_before_the_fence_stays_as_it_was_without_evidence() {
     assert!(
         schema
             .exists(
-                "SELECT completion_mode IS NULL AND observation_id IS NULL \
+                "SELECT completion_mode = 'BEFORE_THE_FENCE' AND observation_id IS NULL \
                  FROM bank_balance_comparison WHERE day = '2026-01-10'"
             )
             .await
     );
+    assert_eq!(later.unwrap_err(), ONLY_BEFORE_IT);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -747,4 +752,28 @@ async fn a_fence_and_a_reader_of_both_tables_left_to_their_own_order_both_end() 
     assert!(schema.the_fence_exists().await);
     let read = schema.both_tables_read().await;
     assert!(read.is_ok(), "{read:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_rule_of_the_fence_holds_for_the_rows_written_before_it() {
+    let schema = Schema::before_the_fence().await;
+    let tenth = day("2026-01-10");
+    sqlx::query(OBSERVED_BY_THE_RELEASE_BEFORE)
+        .bind(tenth)
+        .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
+        .execute(schema.pool())
+        .await
+        .unwrap();
+
+    schema.fenced().await;
+
+    let not_validated: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint \
+         WHERE conrelid IN ('bank_balance_comparison'::regclass, 'bank_balance_observation'::regclass) \
+           AND NOT convalidated ORDER BY conname",
+    )
+    .fetch_all(schema.pool())
+    .await
+    .unwrap();
+    assert!(not_validated.is_empty(), "{not_validated:?}");
 }

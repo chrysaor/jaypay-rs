@@ -479,6 +479,7 @@ pub enum ShadowEvidence {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionMode {
+    BeforeTheFence,
     LegacyWithShadow,
     Checkpoint,
     FullReference,
@@ -487,6 +488,7 @@ pub enum CompletionMode {
 impl CompletionMode {
     pub fn name(self) -> &'static str {
         match self {
+            Self::BeforeTheFence => "BEFORE_THE_FENCE",
             Self::LegacyWithShadow => "LEGACY_WITH_SHADOW",
             Self::Checkpoint => "CHECKPOINT",
             Self::FullReference => "FULL_REFERENCE",
@@ -495,6 +497,7 @@ impl CompletionMode {
 
     pub fn named(name: &str) -> Option<Self> {
         [
+            Self::BeforeTheFence,
             Self::LegacyWithShadow,
             Self::Checkpoint,
             Self::FullReference,
@@ -506,7 +509,6 @@ impl CompletionMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundOriginal {
-    pub mode: CompletionMode,
     pub evidence: ShadowEvidence,
     pub revisable: bool,
 }

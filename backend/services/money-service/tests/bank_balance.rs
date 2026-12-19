@@ -4446,7 +4446,7 @@ async fn the_list_of_days_shows_the_original_each_day_is_bound_to() {
 }
 
 #[tokio::test]
-async fn a_day_completed_before_the_fence_shows_no_original() {
+async fn a_day_completed_before_the_fence_is_marked_so_and_shows_no_original() {
     let books = Books::start_after_a_release_before_the_fence_wrote(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
@@ -4460,13 +4460,17 @@ async fn a_day_completed_before_the_fence_shows_no_original() {
 
     assert_eq!(
         days,
-        [(json!("2026-01-08"), Value::Null, Value::Null, json!(false))]
+        [(
+            json!("2026-01-08"),
+            json!("BEFORE_THE_FENCE"),
+            Value::Null,
+            json!(false)
+        )]
     );
 }
 
 #[tokio::test]
-async fn the_gauges_of_the_shadow_read_the_original_a_day_is_bound_to_and_the_latest_observation_of_a_day_before()
- {
+async fn the_gauges_of_the_shadow_read_only_the_original_each_day_is_bound_to() {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-07T10:00:00Z", 1000)
@@ -4493,7 +4497,7 @@ async fn the_gauges_of_the_shadow_read_the_original_a_day_is_bound_to_and_the_la
     books.compare().await;
 
     assert!(
-        books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"BOTH_MATCH\"} 2.0"),
+        books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"BOTH_MATCH\"} 1.0"),
         "{}",
         books.metrics.encode()
     );

@@ -5377,7 +5377,7 @@ impl From<ComparedDay> for ComparisonView {
             built_on_comparison_id: compared.built_on.map(|on| on.comparison_id),
             built_on_sums_state: compared.built_on.map(|on| on.sums.name()),
             built_on_verification_id: compared.built_on.and_then(|on| on.verification_id),
-            completion_mode: compared.original.map(|original| original.mode.name()),
+            completion_mode: compared.completion_mode.map(|mode| mode.name()),
             evidence: compared.original.map(|original| original.evidence.name()),
             revisable: compared.original.is_some_and(|original| original.revisable),
         }
