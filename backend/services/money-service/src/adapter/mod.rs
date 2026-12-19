@@ -18,6 +18,7 @@ pub mod payout_control;
 pub mod persistence;
 pub mod recharge;
 pub mod reconciliation;
+mod repair;
 pub mod revision;
 pub mod sum_verification;
 pub mod web;

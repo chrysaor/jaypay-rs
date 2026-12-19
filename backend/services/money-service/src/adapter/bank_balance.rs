@@ -13,6 +13,7 @@ use crate::{
         banking::BankingService,
         checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
+        repair,
         revision::{self, RevisionTiming},
         sum_verification::{self, Fence},
     },
@@ -23,7 +24,7 @@ use crate::{
         BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, BuiltOn, ComparedDay,
         ComparisonOutcome, DayCompared, LedgerSide, Reason, SumsRun, SumsState, VerificationTiming,
-        VerifyWhen, checkpoint::LedgerVector, compare_balances,
+        VerifyWhen, checkpoint::LedgerVector, compare_balances, repair::RepairRun,
     },
 };
 
@@ -1179,6 +1180,26 @@ impl BalanceBooks for PgBalances {
             checks: self.revision_batch(RevisionWork::Checks).await,
             days: self.revision_batch(RevisionWork::Days).await,
         }
+    }
+
+    async fn repair(&self) -> Result<RepairRun, StoreFailed> {
+        repair::repair(
+            &self.database,
+            repair::RepairTiming {
+                statements_take_at_most: self.timing.verifies_the_sums_for_at_most,
+                waits_for_a_comparison_for_at_most: self
+                    .timing
+                    .a_verification_waits_for_a_comparison_for_at_most,
+            },
+        )
+        .await
+        .map_err(|failure| {
+            warn!(
+                error = %failure.0,
+                "The checkpoint of the bank balance was not repaired, and the repair goes on at the next look"
+            );
+            StoreFailed
+        })
     }
 
     async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {

@@ -189,6 +189,14 @@ impl Chain {
     }
 }
 
+pub(super) async fn generation_seen_now(
+    connection: &mut PgConnection,
+) -> Result<GenerationSeen, Failed> {
+    Ok(Chain::read(connection, OffsetDateTime::now_utc())
+        .await?
+        .seen)
+}
+
 pub(super) async fn generation_trusted_now(
     connection: &mut PgConnection,
 ) -> Result<Option<i64>, Failed> {
@@ -245,6 +253,27 @@ pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {
         of_the_bank = of_the_bank("entry.posting_xid >= $1::text::xid8 AND entry.recorded_at < $2"),
         tail = Part::Tail.name(),
         tail_vector = vector_of(Part::Tail),
+    )
+});
+
+pub(super) static INCREMENT_COUNTED_NOW: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH of_the_bank AS ({of_the_bank}), placed AS ( \
+           SELECT {PLACED}, \
+             CASE WHEN posting_xid >= $1::text::xid8 THEN '{closed}' \
+               WHEN recorded_at >= $2 THEN '{dated}' ELSE '{prefix}' END AS part \
+           FROM of_the_bank) \
+         SELECT {closed_vector} AS closed_since, {dated_vector} AS dated_since FROM placed",
+        of_the_bank = of_the_bank(
+            "entry.recorded_at < $4 \
+             AND (entry.posting_xid IS NULL OR entry.posting_xid < $3::text::xid8) \
+             AND (entry.posting_xid >= $1::text::xid8 OR entry.recorded_at >= $2)"
+        ),
+        closed = Part::ClosedSince.name(),
+        dated = Part::DatedSince.name(),
+        prefix = Part::Prefix.name(),
+        closed_vector = vector_of(Part::ClosedSince),
+        dated_vector = vector_of(Part::DatedSince),
     )
 });
 

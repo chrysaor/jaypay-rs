@@ -247,7 +247,8 @@ async fn recorded(
 }
 
 const DUE: &str = "\
-SELECT EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
+SELECT state.verification_owed_for_checkpoint_id IS NOT NULL \
+  OR EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
   AND NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
     WHERE verified.eligibility_after IS NOT NULL \
       AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification) \
@@ -256,7 +257,7 @@ FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id";
 
 const THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS: &str = "\
-SELECT NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
+SELECT state.verification_owed_for_checkpoint_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
   WHERE verified.eligibility_after IS NOT NULL \
     AND verified.checkpoint_id = state.head_checkpoint_id \
     AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification)) \
