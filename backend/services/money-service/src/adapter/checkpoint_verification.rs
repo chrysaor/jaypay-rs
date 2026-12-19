@@ -375,7 +375,7 @@ pub(super) async fn verify_head(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
-    if let Ok(scan) = &read.scan {
+    if let Ok(scan) = &mut read.scan {
         let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
             .fetch_one(&mut *transaction)
             .await?;
@@ -388,7 +388,17 @@ pub(super) async fn verify_head(
                 )
                 .execute(&mut *transaction)
                 .await?;
-            read.scan = scanned(&mut transaction).await?;
+            match scanned(&mut transaction).await? {
+                Ok(again) => *scan = again,
+                Err(failure) => {
+                    warn!(
+                        checkpoint_id,
+                        error = %failure.0,
+                        "The ledger was not scanned again in time under the lock of the comparison, so the lines the first scan found are written as they were seen"
+                    );
+                    scan.revision = revision_now;
+                }
+            }
             sqlx::query("SELECT set_config('statement_timeout', $1, true)")
                 .bind(at_most.as_millis().to_string())
                 .execute(&mut *transaction)

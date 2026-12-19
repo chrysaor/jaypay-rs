@@ -3827,7 +3827,7 @@ async fn a_mismatch_a_verification_read_before_a_comparison_moved_the_head_quara
 }
 
 #[tokio::test]
-async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_is_a_scan_failure_and_the_mismatch_holds()
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_what_the_first_scan_found_and_the_mismatch_holds()
  {
     let books = Books::start().await;
     books
@@ -3852,6 +3852,9 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_is_a_scan_fa
     books
         .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
     books.verification_owed_again().await;
     let hurried = Books::balances_timed(
         &books.database,
@@ -3872,6 +3875,9 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_is_a_scan_fa
     .unwrap();
     let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
     books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 7), ("WALLET", "7", -7)])
+        .await;
     sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
         .execute(&mut *comparison)
         .await
@@ -3879,14 +3885,7 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_is_a_scan_fa
     comparison.commit().await.unwrap();
     verifying.await.unwrap().unwrap();
 
-    let failed: Option<String> = sqlx::query_scalar(
-        "SELECT scan_failure FROM bank_balance_checkpoint_verification \
-         ORDER BY verification_id DESC LIMIT 1",
-    )
-    .fetch_one(books.database.pool())
-    .await
-    .unwrap();
-    assert!(failed.is_some());
+    assert_eq!(books.findings().await.len(), 2);
     let quarantined: Option<i64> = sqlx::query_scalar(
         "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
     )
