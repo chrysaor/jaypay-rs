@@ -265,11 +265,19 @@ async fn recorded(
         .await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeadRun {
+    Written(Verdict),
+    NoHead,
+    AnotherVerifies,
+    NotWritten,
+}
+
 pub(super) async fn verify_head(
     database: &Database,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
-) -> Result<Option<Verdict>, Failed> {
+) -> Result<HeadRun, Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -280,7 +288,7 @@ pub(super) async fn verify_head(
         .await?;
     if !alone {
         transaction.rollback().await?;
-        return Ok(None);
+        return Ok(HeadRun::AnotherVerifies);
     }
     let head: Option<HeadRow> = sqlx::query_as(HEAD)
         .fetch_optional(&mut *transaction)
@@ -289,7 +297,7 @@ pub(super) async fn verify_head(
         head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
     else {
         transaction.rollback().await?;
-        return Ok(None);
+        return Ok(HeadRun::NoHead);
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
     let read = match read(&mut transaction, checkpoint_id).await {
@@ -325,7 +333,7 @@ pub(super) async fn verify_head(
             "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
         );
         transaction.rollback().await?;
-        return Ok(None);
+        return Ok(HeadRun::NotWritten);
     }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
@@ -376,7 +384,7 @@ pub(super) async fn verify_head(
         found.unwrap_or_default(),
         &judged,
     );
-    Ok(Some(verdict))
+    Ok(HeadRun::Written(verdict))
 }
 
 fn report(
@@ -425,7 +433,7 @@ async fn not_verified(
     failure: &Failed,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
-) -> Result<Option<Verdict>, Failed> {
+) -> Result<HeadRun, Failed> {
     error!(
         checkpoint_id,
         error = %failure.0,
@@ -462,5 +470,5 @@ async fn not_verified(
     )
     .await?;
     transaction.commit().await?;
-    Ok(Some(Verdict::Failed))
+    Ok(HeadRun::Written(Verdict::Failed))
 }

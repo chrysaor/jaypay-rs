@@ -3643,3 +3643,43 @@ async fn a_step_keeps_the_lines_not_of_their_entry_that_an_earlier_step_left_ove
 
     assert_eq!(books.findings().await.len(), 1002);
 }
+
+#[tokio::test]
+async fn a_checkpoint_verification_kept_from_its_write_by_a_comparison_runs_again_at_the_next_look()
+{
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let hurried = Arc::new(Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    ));
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let waiting = hurried.clone();
+    let verifying = tokio::spawn(async move { waiting.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    let comparison = books.holding_the_lock_of_the_comparison().await;
+    drop(holder);
+
+    let ran = verifying.await.unwrap();
+    assert_eq!(ran, Ok(SumsRun::Ended(SumsState::Verified)));
+    assert!(books.checkpoint_verifications().await.is_empty());
+    comparison.rollback().await.unwrap();
+
+    assert_eq!(
+        hurried.verify_sums(VerifyWhen::Now.after(&ran)).await,
+        Ok(SumsRun::NotDue)
+    );
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].state, "VERIFIED");
+}
