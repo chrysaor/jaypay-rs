@@ -632,11 +632,10 @@ fn scope_located(run: &Run, scope: Scope) -> RepairRun {
     RepairRun::Located(scope)
 }
 
-async fn walked(
+async fn chain_read(
     alone: &mut PgConnection,
-    timing: RepairTiming,
-    mut run: Run,
-) -> Result<Result<Run, RepairRun>, Failed> {
+    run: &Run,
+) -> Result<(Vec<LinkRow>, bool), sqlx::Error> {
     let rows: Vec<LinkRow> = sqlx::query_as(LINKS)
         .bind(run.head_checkpoint_id)
         .bind(run.cursor_checkpoint_id)
@@ -651,6 +650,22 @@ async fn walked(
             .fetch_optional(&mut *alone)
             .await?
             .unwrap_or(false);
+    Ok((rows, leads_to_its_root))
+}
+
+async fn walked(
+    alone: &mut PgConnection,
+    timing: RepairTiming,
+    mut run: Run,
+) -> Result<Result<Run, RepairRun>, Failed> {
+    let chain = chain_read(alone, &run).await;
+    let (rows, leads_to_its_root) = match chain {
+        Ok(chain) => chain,
+        Err(failure) => {
+            note_failure(alone, timing, &run, &failure).await?;
+            return Ok(Err(RepairRun::Locating));
+        }
+    };
     if !leads_to_its_root
         || rows
             .iter()

@@ -6843,6 +6843,73 @@ async fn a_read_whose_scan_fails_keeps_the_reason_of_the_failure() {
 }
 
 #[tokio::test]
+async fn a_repair_that_cannot_read_the_findings_gives_them_up_within_the_lock_wait_of_its_pool() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let mut holder = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut holding = holder.begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let patient = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_secs(60),
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_secs(60),
+            ..BALANCE_TIMING
+        },
+    );
+
+    let run = tokio::time::timeout(Duration::from_secs(20), patient.repair()).await;
+    holding.rollback().await.unwrap();
+
+    assert!(
+        run.is_ok(),
+        "the repair still waited on the findings after 20 s"
+    );
+}
+
+#[tokio::test]
+async fn a_chain_that_cannot_be_read_is_written_as_the_last_failure_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("ALTER TABLE bank_balance_checkpoint RENAME COLUMN closed_since TO closed_since_for_a_while")
+        .await;
+
+    let run = books.balances.repair().await;
+    books
+        .sql("ALTER TABLE bank_balance_checkpoint RENAME COLUMN closed_since_for_a_while TO closed_since")
+        .await;
+
+    assert_eq!(run.ok(), Some(RepairRun::Locating));
+    let (scope, last_failure): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT scope, last_failure FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(scope, None);
+    assert!(last_failure.is_some());
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+}
+
+#[tokio::test]
 async fn a_recount_that_fails_for_a_reason_other_than_its_data_walks_again_from_its_cursor() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
