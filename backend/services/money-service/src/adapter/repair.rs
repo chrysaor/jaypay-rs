@@ -82,6 +82,11 @@ SELECT coalesce(bool_and(coalesce(steps.root_checkpoint_id, steps.checkpoint_id)
         AND chained.checkpoint_id <= $1), false) \
 FROM steps, head GROUP BY head.root";
 
+const LINKS_AS_THEY_ARE: &str = "\
+SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, generation_id, algorithm_version, \
+  watermark::text AS watermark, cut_off, summed, closed_since, dated_since \
+FROM bank_balance_checkpoint WHERE checkpoint_id = ANY($1) ORDER BY checkpoint_id FOR SHARE";
+
 const WALKED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = $2, validated = $3, \
   validated_watermark = $4::text::xid8, validated_cut_off = $5, last_failure = NULL, changed_at = now(), progressed_at = now() \
@@ -643,6 +648,21 @@ fn scope_located(run: &Run, scope: Scope) -> RepairRun {
     RepairRun::Located(scope)
 }
 
+async fn still_as_walked(
+    transaction: &mut Transaction<'_, Postgres>,
+    walked_on: &[Link],
+) -> Result<bool, Failed> {
+    let ids: Vec<i64> = walked_on.iter().map(|link| link.checkpoint_id).collect();
+    let rows: Vec<LinkRow> = sqlx::query_as(LINKS_AS_THEY_ARE)
+        .bind(&ids)
+        .fetch_all(&mut **transaction)
+        .await?;
+    let now: Vec<Option<Link>> = rows.iter().map(|row| row.link().ok()).collect();
+    let mut walked: Vec<Option<Link>> = walked_on.iter().copied().map(Some).collect();
+    walked.sort_by_key(|link| link.map(|link| link.checkpoint_id));
+    Ok(now == walked)
+}
+
 async fn chain_read(
     alone: &mut PgConnection,
     run: &Run,
@@ -770,6 +790,21 @@ async fn walked(
                 };
                 if let Some(held) = held_by(generation_held_now(&mut transaction).await?) {
                     return Ok(Err(stopped_by(transaction, &stored, held).await?));
+                }
+                let walked_on: Vec<Link> = parent
+                    .iter()
+                    .map(|(parent, _)| *parent)
+                    .chain([link])
+                    .collect();
+                if !still_as_walked(&mut transaction, &walked_on).await? {
+                    transaction.rollback().await?;
+                    return Ok(Err(located(
+                        alone,
+                        timing,
+                        &run,
+                        Scope::Root(Broken::Lineage),
+                    )
+                    .await?));
                 }
                 sqlx::query(WALKED)
                     .bind(run.repair_id)

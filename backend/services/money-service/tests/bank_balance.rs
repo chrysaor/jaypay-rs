@@ -6901,6 +6901,34 @@ async fn a_walk_that_resumes_at_a_step_built_on_another_since_widens_the_repair_
 }
 
 #[tokio::test]
+async fn a_step_whose_sums_move_while_it_is_recounted_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    let holder = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let walking = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 3 WHERE checkpoint_id = {}",
+            chain[0]
+        ))
+        .await;
+    drop(holder);
+
+    assert_eq!(
+        walking.await.unwrap().unwrap(),
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
 async fn the_first_walk_of_a_repair_recounts_no_more_than_its_budget() {
     let books = Books::start().await;
     books
