@@ -6,6 +6,7 @@ use sqlx::{Connection, FromRow, Postgres, Transaction};
 use time::{Date, Month, OffsetDateTime};
 use tracing::{error, info, warn};
 
+use crate::domain::checkpoint as rules;
 use crate::{
     NAME,
     adapter::{
@@ -38,7 +39,10 @@ pub struct BalanceTiming {
 
 pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
-    error!(error = %failure, "The store of the bank balance comparison failed");
+    let constraint = failure
+        .as_database_error()
+        .and_then(|database| database.constraint());
+    error!(error = %failure, constraint, "The store of the bank balance comparison failed");
     StoreFailed
 }
 
@@ -767,6 +771,19 @@ macro_rules! comparison_columns {
     };
 }
 
+macro_rules! bound_original_columns {
+    () => {
+        "completion_mode, \
+         (SELECT evidence FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) AS original_evidence, \
+         (SELECT baseline_generation_id FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) \
+           AS original_baseline_generation_id, \
+         (SELECT observed_watermark::text FROM bank_balance_observation original \
+           WHERE original.observation_id = bank_balance_comparison.observation_id) AS original_watermark"
+    };
+}
+
 macro_rules! difference_columns {
     () => {
         "difference_id, day, amount, state, resolution, closed_by_day, found_at, resolved_at"
@@ -796,6 +813,10 @@ struct ComparisonRow {
     built_on_comparison_id: Option<i64>,
     built_on_sums_state: Option<String>,
     built_on_verification_id: Option<i64>,
+    completion_mode: Option<String>,
+    original_evidence: Option<String>,
+    original_baseline_generation_id: Option<i64>,
+    original_watermark: Option<String>,
 }
 
 impl TryFrom<ComparisonRow> for ComparedDay {
@@ -827,6 +848,21 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             }),
             _ => None,
         };
+        let original = match (row.completion_mode, row.original_evidence) {
+            (Some(mode), Some(evidence)) => Some(rules::BoundOriginal {
+                mode: rules::CompletionMode::named(&mode)
+                    .ok_or_else(|| unknown("completion mode", &mode))?,
+                evidence: rules::ShadowEvidence::named(&evidence)
+                    .ok_or_else(|| unknown("evidence", &evidence))?,
+                revisable: rules::revisable(
+                    row.original_baseline_generation_id,
+                    row.original_watermark
+                        .as_deref()
+                        .and_then(rules::PostingXid::named),
+                ),
+            }),
+            _ => None,
+        };
         Ok(Self {
             comparison_id: row.comparison_id,
             day: row.day,
@@ -836,6 +872,7 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             statement_revision: row.statement_revision,
             figures,
             built_on,
+            original,
             first_tried_at: row.first_tried_at,
             last_tried_at: row.last_tried_at,
             compared_at: row.compared_at,
@@ -1086,6 +1123,8 @@ impl BalanceBooks for PgBalances {
         sqlx::query_as::<_, ComparisonRow>(concat!(
             "SELECT ",
             comparison_columns!(),
+            ", ",
+            bound_original_columns!(),
             " FROM bank_balance_comparison WHERE $1::bigint IS NULL OR comparison_id < $1 \
              ORDER BY comparison_id DESC LIMIT $2"
         ))

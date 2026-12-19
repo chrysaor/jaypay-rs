@@ -477,7 +477,52 @@ pub enum ShadowEvidence {
     NotComparable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionMode {
+    LegacyWithShadow,
+    Checkpoint,
+    FullReference,
+}
+
+impl CompletionMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::LegacyWithShadow => "LEGACY_WITH_SHADOW",
+            Self::Checkpoint => "CHECKPOINT",
+            Self::FullReference => "FULL_REFERENCE",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::LegacyWithShadow,
+            Self::Checkpoint,
+            Self::FullReference,
+        ]
+        .into_iter()
+        .find(|mode| mode.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundOriginal {
+    pub mode: CompletionMode,
+    pub evidence: ShadowEvidence,
+    pub revisable: bool,
+}
+
 impl ShadowEvidence {
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::BothMatch,
+            Self::OldDiffers,
+            Self::NewDiffers,
+            Self::NotComparable,
+        ]
+        .into_iter()
+        .find(|evidence| evidence.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::BothMatch => "BOTH_MATCH",

@@ -736,9 +736,17 @@ struct CountedRow {
 pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Failed> {
     let row: CountedRow = sqlx::query_as(
         "WITH latest AS ( \
-           SELECT DISTINCT ON (day) evidence, failure FROM bank_balance_observation \
-           WHERE observed_at >= now() - make_interval(days => $1) \
-           ORDER BY day, observation_id DESC \
+           SELECT original.evidence, original.failure FROM bank_balance_comparison comparison \
+           JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
+           WHERE original.observed_at >= now() - make_interval(days => $1) \
+           UNION ALL \
+           SELECT evidence, failure FROM ( \
+             SELECT DISTINCT ON (day) evidence, failure FROM bank_balance_observation seen \
+             WHERE observed_at >= now() - make_interval(days => $1) \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_comparison bound \
+                 WHERE bound.day = seen.day AND bound.observation_id IS NOT NULL) \
+             ORDER BY day, observation_id DESC \
+           ) before_the_fence \
          ) \
          , not_observed AS ( \
            SELECT count(*) AS days FROM bank_balance_comparison comparison \

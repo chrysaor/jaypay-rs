@@ -722,3 +722,87 @@ async fn a_worker_queued_behind_the_fence_cannot_complete_its_day_after_it() {
         Some(EVIDENCE)
     );
 }
+
+impl Schema {
+    async fn fenced_as_the_service_does(&self) -> Result<(), sqlx::migrate::MigrateError> {
+        money_service::adapter::persistence::migrate(&self.database).await
+    }
+
+    async fn reading_the_observations(&self) -> Transaction<'static, Pg> {
+        let mut reader = self.pool().begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = 0")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        sqlx::query("SELECT count(*) FROM bank_balance_observation")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        reader
+    }
+
+    async fn until_the_fence_waits_for_the_observations(&self) {
+        self.until(
+            "the fence waiting for the observations",
+            "SELECT EXISTS (SELECT 1 FROM pg_locks \
+               WHERE relation = 'bank_balance_observation'::regclass AND NOT granted)",
+        )
+        .await;
+    }
+
+    async fn both_tables_read(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM bank_balance_comparison) \
+               + (SELECT count(*) FROM bank_balance_observation)",
+        )
+        .fetch_one(self.pool())
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_that_loses_a_deadlock_to_a_reader_of_both_tables_runs_again_and_ends() {
+    let schema = Schema::before_the_fence().await;
+    let mut reader = schema.reading_the_observations().await;
+    let reading = async {
+        schema.until_the_fence_waits_for_the_observations().await;
+        let read = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM bank_balance_comparison")
+            .fetch_one(&mut *reader)
+            .await;
+        reader.commit().await.unwrap();
+        read
+    };
+
+    let (fenced, read) = tokio::join!(schema.fenced_as_the_service_does(), reading);
+
+    assert!(read.is_ok(), "{read:?}");
+    fenced.unwrap();
+    assert!(schema.the_fence_exists().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_and_a_reader_of_both_tables_left_to_their_own_order_both_end() {
+    let schema = Schema::before_the_fence().await;
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let fencing = async {
+        let fenced = schema.fenced_as_the_service_does().await;
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        fenced
+    };
+    let reading = async {
+        let mut reads = 0;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = schema.both_tables_read().await;
+            reads += 1;
+        }
+        reads
+    };
+
+    let (fenced, reads) = tokio::join!(fencing, reading);
+
+    fenced.unwrap();
+    assert!(reads > 0);
+    assert!(schema.the_fence_exists().await);
+    let read = schema.both_tables_read().await;
+    assert!(read.is_ok(), "{read:?}");
+}

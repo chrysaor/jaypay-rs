@@ -2185,6 +2185,7 @@ pub struct ComparedDay {
     pub statement_revision: Option<i32>,
     pub figures: Option<BalanceComparison>,
     pub built_on: Option<BuiltOn>,
+    pub original: Option<checkpoint::BoundOriginal>,
     pub first_tried_at: OffsetDateTime,
     pub last_tried_at: OffsetDateTime,
     pub compared_at: Option<OffsetDateTime>,

@@ -4384,3 +4384,105 @@ async fn the_age_of_the_last_comparison_runs_from_the_first_attempt_until_a_day_
         "{compared} {since_the_cut_off}"
     );
 }
+
+fn bound(day: &Value) -> (Value, Value, Value, Value) {
+    (
+        day["day"].clone(),
+        day["completionMode"].clone(),
+        day["evidence"].clone(),
+        day["revisable"].clone(),
+    )
+}
+
+#[tokio::test]
+async fn the_list_of_days_shows_the_original_each_day_is_bound_to() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.checkpoint_stopped().await;
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books.banking.answer(
+        "2026-01-11",
+        json!({ "state": "NOT_RECONCILED", "day": "2026-01-12" }),
+    );
+    books.compare().await;
+
+    let days: Vec<_> = books.comparisons().await.iter().map(bound).collect();
+
+    assert_eq!(
+        days,
+        [
+            (json!("2026-01-12"), Value::Null, Value::Null, json!(false)),
+            (
+                json!("2026-01-11"),
+                json!("LEGACY_WITH_SHADOW"),
+                json!("NOT_COMPARABLE"),
+                json!(true)
+            ),
+            (
+                json!("2026-01-10"),
+                json!("LEGACY_WITH_SHADOW"),
+                json!("BOTH_MATCH"),
+                json!(true)
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_day_completed_before_the_fence_shows_no_original() {
+    let books = Books::start_after_a_release_before_the_fence_wrote(
+        "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
+           ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
+           remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
+         VALUES ('2026-01-08', 'AGREES', 1, '2026-01-08 15:00:00+00', 1, 0, 0, 0, now(), \
+           '2026-01-07 15:00:00+00', 0, 0, 0, 0, 0)",
+    )
+    .await;
+
+    let days: Vec<_> = books.comparisons().await.iter().map(bound).collect();
+
+    assert_eq!(
+        days,
+        [(json!("2026-01-08"), Value::Null, Value::Null, json!(false))]
+    );
+}
+
+#[tokio::test]
+async fn the_gauges_of_the_shadow_read_the_original_a_day_is_bound_to_and_the_latest_observation_of_a_day_before()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-07T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_observation (day, mode, cut_off, algorithm_version, compared, \
+               payouts_not_confirmed, remittances_not_sent, remittances_not_confirmed, \
+               top_ups_not_credited, evidence, failure, observed_at) \
+             SELECT day, 'LEGACY_WITH_SHADOW', cut_off, 1, '{0,0,0,0,0}', 0, 0, 0, 0, \
+               'NOT_COMPARABLE', 'written later and bound to no day', now() \
+             FROM bank_balance_comparison WHERE day = '2026-01-10'; \
+             INSERT INTO bank_balance_observation (day, mode, chain, observed_watermark, cut_off, \
+               algorithm_version, compared, new_total, tail, reference, payouts_not_confirmed, \
+               remittances_not_sent, remittances_not_confirmed, top_ups_not_credited, evidence, \
+               observed_at) \
+             VALUES ('2026-01-08', 'LEGACY_WITH_SHADOW', 'ROOT', '700'::xid8, \
+               '2026-01-08 15:00:00+00', 1, '{0,0,0,0,0}', '{0,0,0,0,0,0,0}', '{0,0,0,0,0,0,0}', \
+               '{0,0,0,0,0,0,0}', 0, 0, 0, 0, 'BOTH_MATCH', now())",
+        )
+        .await;
+
+    books.compare().await;
+
+    assert!(
+        books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"BOTH_MATCH\"} 2.0"),
+        "{}",
+        books.metrics.encode()
+    );
+    assert!(books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"NOT_COMPARABLE\"} 0.0"));
+    assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 0.0"));
+}

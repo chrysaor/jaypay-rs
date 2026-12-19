@@ -67,6 +67,7 @@ const MIGRATION_OF_THE_INDEX: i64 = 57;
 const MIGRATION_RECORDED: &str =
     "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
+const DEADLOCK_DETECTED: &str = "40P01";
 pub const MIGRATION_ATTEMPTS: u32 = 60;
 pub const MIGRATION_PAUSE: Duration = Duration::from_secs(1);
 
@@ -105,6 +106,18 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
                     attempt,
                     error = %failure,
                     "A migration did not get the locks of the ledger in time, and is tried again"
+                );
+                attempt += 1;
+                sleep(MIGRATION_PAUSE).await;
+            }
+            Err(failure)
+                if lost_a_deadlock_in_a_transaction(&migrator, &failure)
+                    && attempt < MIGRATION_ATTEMPTS =>
+            {
+                warn!(
+                    attempt,
+                    error = %failure,
+                    "A migration in a transaction lost a deadlock, left nothing behind and is tried again"
                 );
                 attempt += 1;
                 sleep(MIGRATION_PAUSE).await;
@@ -148,6 +161,20 @@ async fn drop_an_index_left_by_a_build_that_did_not_end(
     );
     sqlx::query(INDEX_DROPPED).execute(&mut *alone).await?;
     Ok(())
+}
+
+fn lost_a_deadlock_in_a_transaction(migrator: &Migrator, failure: &MigrateError) -> bool {
+    let MigrateError::ExecuteMigration(error, version) = failure else {
+        return false;
+    };
+    let in_a_transaction = migrator
+        .iter()
+        .any(|migration| migration.version == *version && !migration.no_tx);
+    in_a_transaction
+        && error
+            .as_database_error()
+            .and_then(|database| database.code())
+            .is_some_and(|code| code == DEADLOCK_DETECTED)
 }
 
 fn lock_was_not_available(failure: &MigrateError) -> bool {
