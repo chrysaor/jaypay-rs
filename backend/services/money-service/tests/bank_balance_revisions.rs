@@ -1315,3 +1315,34 @@ async fn a_late_entry_for_a_day_with_no_accepted_basis_leaves_its_work_open() {
         .await;
     assert_eq!(open, 1);
 }
+
+#[tokio::test]
+async fn a_work_stopped_at_a_day_with_no_accepted_basis_lets_a_later_work_go_on() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.completed(D2).await;
+    books
+        .sql(&format!(
+            "DELETE FROM bank_balance_accepted_basis WHERE day = '{D1}'"
+        ))
+        .await;
+    books.booked("late-1", BEFORE_D1, 15).await;
+    books.completed(D3).await;
+    books.revise().await;
+    assert!(books.revisions().await.is_empty());
+    books.booked("late-2", BEFORE_D2, 4).await;
+    books.completed(D4).await;
+
+    books.revise().await;
+    books.revise().await;
+
+    let days: Vec<String> = books
+        .days_revised()
+        .await
+        .into_iter()
+        .map(|(day, _)| day)
+        .collect();
+    assert!(days.contains(&D2.to_owned()), "{days:?}");
+    assert!(!days.contains(&D1.to_owned()), "{days:?}");
+}

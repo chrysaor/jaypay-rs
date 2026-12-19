@@ -3810,14 +3810,14 @@ async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
         (None, ""),
         (Some("x-jaypay-service"), "payment-service"),
         (Some("x-jaypay-service"), overlong_service.as_str()),
-        (Some("x-jaypay-site"), "customer"),
+        (Some("x-jaypay-customer-site"), "shop"),
         (Some("x-jaypay-staff"), overlong_staff.as_str()),
     ] {
         let mut asked = books.client.get(&url);
         if let Some(header) = header {
             asked = asked.header(header, value);
         }
-        if header.is_some_and(|header| header != "x-jaypay-staff") && value != "customer" {
+        if header.is_some_and(|header| header != "x-jaypay-staff") {
             asked = asked.header("x-jaypay-staff", STAFF);
         }
         let response = asked.send().await.unwrap();
@@ -5315,6 +5315,50 @@ async fn a_writer_that_changes_while_the_head_is_frozen_stops_the_history_and_su
     assert_eq!(repairs[0].state, "SUPERSEDED", "{repairs:?}");
     assert_eq!(repairs[0].superseded_why.as_deref(), Some("REPAIR"));
     assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+}
+
+#[tokio::test]
+async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let incarnation: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    let lock = "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
+    let mut first = books.database.pool().begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *first).await.unwrap();
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    let mut second = books.database.pool().begin().await.unwrap();
+    let queued = tokio::spawn(async move {
+        sqlx::query(lock).execute(&mut *second).await.unwrap();
+        second
+    });
+    books.until_waiting_for_the_lock_of_the_comparison(2).await;
+    first.commit().await.unwrap();
+    let mut second = queued.await.unwrap();
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE payout_control SET incarnation = '{incarnation}'"
+    )))
+    .execute(&mut *second)
+    .await
+    .unwrap();
+    second.commit().await.unwrap();
+
+    let run = repairing.await.unwrap().unwrap();
+
+    assert_eq!(run, RepairRun::Confirmed);
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
 }
 
 #[tokio::test]

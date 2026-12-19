@@ -418,17 +418,23 @@ async fn stopped_by(
 async fn writer_stopped(
     database: &Database,
     timing: RepairTiming,
+    run: &Run,
 ) -> Result<Option<RepairRun>, Failed> {
     let mut reading = database.begin().await?;
     let seen = generation_seen_now(&mut reading).await?;
     reading.rollback().await?;
-    let Some(held) = held_by(seen) else {
+    if held_by(seen).is_none() {
         return Ok(None);
-    };
+    }
     let Some(mut transaction) = fenced(database, timing).await? else {
         return Ok(Some(RepairRun::Fenced));
     };
     let stored = checkpoint_state::read(&mut transaction).await?;
+    let seen_under_the_lock = generation_seen_now(&mut transaction).await?;
+    let Some(held) = held_by(seen_under_the_lock).filter(|_| run.bound_to(&stored)) else {
+        transaction.rollback().await?;
+        return Ok(None);
+    };
     Ok(Some(stopped_by(transaction, &stored, held).await?))
 }
 
@@ -437,7 +443,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
         Ok(run) => run,
         Err(nothing) => return Ok(nothing),
     };
-    if let Some(stopped) = writer_stopped(database, timing).await? {
+    if let Some(stopped) = writer_stopped(database, timing, &run).await? {
         return Ok(stopped);
     }
     if run.state == "CONFIRMED" {
@@ -452,7 +458,7 @@ async fn repaired(database: &Database, timing: RepairTiming) -> Result<RepairRun
         run
     };
     for _ in 0..READS_A_RUN {
-        if let Some(stopped) = writer_stopped(database, timing).await? {
+        if let Some(stopped) = writer_stopped(database, timing, &run).await? {
             return Ok(stopped);
         }
         match read_once(database, timing, &run).await? {
