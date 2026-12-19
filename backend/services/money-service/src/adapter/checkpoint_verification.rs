@@ -282,19 +282,21 @@ async fn recorded(
         .await
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HeadRun {
-    Written(Verdict),
-    NoHead,
-    AnotherVerifies,
-    NotWritten,
+const DUE: &str = "\
+SELECT EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
+  AND NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
+    WHERE verified.eligibility_after IS NOT NULL \
+      AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification))";
+
+pub(super) async fn due(database: &Database) -> Result<bool, Failed> {
+    Ok(sqlx::query_scalar(DUE).fetch_one(database.pool()).await?)
 }
 
 pub(super) async fn verify_head(
     database: &Database,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
-) -> Result<HeadRun, Failed> {
+) -> Result<(), Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -305,7 +307,7 @@ pub(super) async fn verify_head(
         .await?;
     if !alone {
         transaction.rollback().await?;
-        return Ok(HeadRun::AnotherVerifies);
+        return Ok(());
     }
     let head: Option<HeadRow> = sqlx::query_as(HEAD)
         .fetch_optional(&mut *transaction)
@@ -314,7 +316,7 @@ pub(super) async fn verify_head(
         head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
     else {
         transaction.rollback().await?;
-        return Ok(HeadRun::NoHead);
+        return Ok(());
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
     let read = match read(&mut transaction, checkpoint_id).await {
@@ -350,7 +352,7 @@ pub(super) async fn verify_head(
             "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
         );
         transaction.rollback().await?;
-        return Ok(HeadRun::NotWritten);
+        return Ok(());
     }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
@@ -401,7 +403,7 @@ pub(super) async fn verify_head(
         found.unwrap_or_default(),
         &judged,
     );
-    Ok(HeadRun::Written(verdict))
+    Ok(())
 }
 
 fn report(
@@ -450,7 +452,7 @@ async fn not_verified(
     failure: &Failed,
     at_most: Duration,
     waits_for_a_comparison_for_at_most: Duration,
-) -> Result<HeadRun, Failed> {
+) -> Result<(), Failed> {
     error!(
         checkpoint_id,
         error = %failure.0,
@@ -496,8 +498,5 @@ async fn not_verified(
     )
     .await?;
     transaction.commit().await?;
-    Ok(match judged {
-        Some(_) => HeadRun::Written(Verdict::Failed),
-        None => HeadRun::NotWritten,
-    })
+    Ok(())
 }

@@ -1,10 +1,4 @@
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::time::Duration;
 
 use jaypay_common::{database::Database, http_client::Reply, instant};
 use serde::Deserialize;
@@ -153,7 +147,6 @@ pub struct PgBalances {
     database: Database,
     gauges: BankBalanceGauges,
     timing: BalanceTiming,
-    checkpoint_not_written: Arc<AtomicBool>,
 }
 
 impl PgBalances {
@@ -162,7 +155,6 @@ impl PgBalances {
             database,
             gauges,
             timing,
-            checkpoint_not_written: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -957,30 +949,28 @@ impl BalanceBooks for PgBalances {
             when,
         )
         .await?;
-        if matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
-            || self.checkpoint_not_written.load(Ordering::Acquire)
-        {
-            let head = checkpoint_verification::verify_head(
+        let due = matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
+            || checkpoint_verification::due(&self.database)
+                .await
+                .unwrap_or_else(|failure| {
+                    warn!(
+                        error = %failure.0,
+                        "Could not read whether the checkpoint of the bank balance is due for a verification"
+                    );
+                    false
+                });
+        if due
+            && let Err(failure) = checkpoint_verification::verify_head(
                 &self.database,
                 self.timing.verifies_the_sums_for_at_most,
                 self.timing
                     .a_verification_waits_for_a_comparison_for_at_most,
             )
-            .await;
-            if let Err(failure) = &head {
-                warn!(
-                    error = %failure.0,
-                    "The checkpoint of the bank balance was not verified, and it is verified again at the next look"
-                );
-            }
-            self.checkpoint_not_written.store(
-                matches!(
-                    head,
-                    Err(_)
-                        | Ok(checkpoint_verification::HeadRun::NotWritten
-                            | checkpoint_verification::HeadRun::AnotherVerifies)
-                ),
-                Ordering::Release,
+            .await
+        {
+            warn!(
+                error = %failure.0,
+                "The checkpoint of the bank balance was not verified, and it is verified again at the next look"
             );
         }
         Ok(run)
