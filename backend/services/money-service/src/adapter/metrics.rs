@@ -166,6 +166,7 @@ pub struct CheckpointCounts {
     pub eligibility: Option<Eligibility>,
     pub days_by_evidence: [(ShadowEvidence, i64); 4],
     pub days_failed: i64,
+    pub integrity_findings: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -252,6 +253,12 @@ impl Collector for BankBalanceGauges {
             "jaypay_bank_balance_shadow_failed_days",
             "Days observed in the last 35 days whose latest comparison of the bank balance could not read or write the checkpoint and was compared by the kept sums alone, or that a comparison finished without an observation",
             checkpoint.days_failed as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_integrity_findings",
+            "Lines of the ledger found with a transaction id other than the one of their entry, each added to an entry after it was posted, that a person has not looked at",
+            checkpoint.integrity_findings as f64,
         )
     }
 }

@@ -116,7 +116,10 @@ struct Books {
 
 impl Books {
     async fn start() -> Self {
-        let postgres = Postgres::start().await;
+        Self::start_on(Postgres::start().await).await
+    }
+
+    async fn start_on(postgres: Postgres) -> Self {
         let database = postgres.database().await;
         database.migrate(postgres.migrations()).await.unwrap();
         let banking = PretendBanking::default();
@@ -2451,6 +2454,7 @@ struct Checkpoint {
     generation_id: i64,
     summed: Vec<i64>,
     closed_since: Option<Vec<i64>>,
+    dated_since: Option<Vec<i64>>,
 }
 
 impl Books {
@@ -2467,7 +2471,7 @@ impl Books {
     async fn checkpoints(&self) -> Vec<Checkpoint> {
         sqlx::query_as(
             "SELECT checkpoint_id, origin, root_checkpoint_id, built_on_checkpoint_id, generation_id, \
-               summed, closed_since \
+               summed, closed_since, dated_since \
              FROM bank_balance_checkpoint ORDER BY checkpoint_id",
         )
         .fetch_all(self.database.pool())
@@ -3014,4 +3018,513 @@ async fn an_incarnation_replaced_between_the_read_of_the_chain_and_the_read_of_t
     );
     assert_eq!(books.checkpoints().await.len(), 1);
     assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CheckpointVerification {
+    checkpoint_id: i64,
+    state: String,
+    eligibility_after: Option<String>,
+    kept: Vec<i64>,
+    counted: Option<Vec<i64>>,
+    lines_not_of_their_entry: Option<i64>,
+    failure: Option<String>,
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct Finding {
+    entry_key: String,
+    account_type: String,
+    amount: i64,
+    found_by: String,
+    found_in_checkpoint_id: Option<i64>,
+    found_by_verification_id: Option<i64>,
+}
+
+impl Books {
+    async fn checkpoint_verifications(&self) -> Vec<CheckpointVerification> {
+        sqlx::query_as(
+            "SELECT checkpoint_id, state, eligibility_after, kept, counted, lines_not_of_their_entry, failure \
+             FROM bank_balance_checkpoint_verification ORDER BY verification_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn findings(&self) -> Vec<Finding> {
+        sqlx::query_as(
+            "SELECT entry_key, account_type, amount, found_by, found_in_checkpoint_id, found_by_verification_id \
+             FROM bank_balance_integrity_finding ORDER BY line_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn quarantined_from(&self) -> Option<i64> {
+        sqlx::query_scalar(
+            "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn head(&self) -> Option<i64> {
+        sqlx::query_scalar("SELECT head_checkpoint_id FROM bank_balance_checkpoint_state")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn lines_added_later_to(&self, key: &str, lines: &[(&str, &str, i64)]) {
+        let mut sql = String::new();
+        for (account, owner, amount) in lines {
+            sql.push_str(&format!(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+                 VALUES ('{key}', '{account}', '{owner}', {amount}); "
+            ));
+        }
+        self.sql(&sql).await;
+    }
+
+    async fn legacy_entry(&self, key: &str, at: &str, amount: i64) {
+        self.sql(&format!(
+            "ALTER TABLE ledger_entry DROP CONSTRAINT ledger_entry_posted_under_a_transaction_id; \
+             ALTER TABLE ledger_line DROP CONSTRAINT ledger_line_posted_under_a_transaction_id; \
+             INSERT INTO ledger_entry (entry_key, recorded_at, posting_xid) VALUES ('{key}', '{at}', NULL); \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) \
+               VALUES ('{key}', 'BANK', '', {amount}, NULL), ('{key}', 'WALLET', '7', -{amount}, NULL); \
+             ALTER TABLE ledger_entry ADD CONSTRAINT ledger_entry_posted_under_a_transaction_id \
+               CHECK (posting_xid IS NOT NULL) NOT VALID; \
+             ALTER TABLE ledger_line ADD CONSTRAINT ledger_line_posted_under_a_transaction_id \
+               CHECK (posting_xid IS NOT NULL) NOT VALID"
+        ))
+        .await;
+    }
+
+    async fn other_database(&self) -> sqlx::PgConnection {
+        use sqlx::Connection;
+        let url = self._postgres.url.replace("/money", "/postgres");
+        sqlx::PgConnection::connect(&url).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_checkpoint_is_verified_against_the_whole_ledger_at_its_own_watermark_and_cut_off() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .booked_into_the_bank("top-up-late", "2026-01-09T11:00:00Z", 7)
+        .await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T10:00:00Z", 30)
+        .await;
+
+    books.verify().await;
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].checkpoint_id, books.head().await.unwrap());
+    assert_eq!(verified[0].state, "VERIFIED");
+    assert_eq!(verified[0].counted.as_ref(), Some(&verified[0].kept));
+    assert_eq!(verified[0].kept[3], 1000);
+    assert_eq!(verified[0].lines_not_of_their_entry, Some(0));
+    assert_eq!(verified[0].eligibility_after.as_deref(), Some("VERIFIED"));
+    assert_eq!(books.eligibility().await, "VERIFIED");
+
+    books.compared_on("2026-01-10", "2026-01-11", 1037).await;
+
+    assert_eq!(books.eligibility().await, "UNVERIFIED");
+}
+
+#[tokio::test]
+async fn a_checkpoint_wrong_in_one_category_with_the_same_total_is_quarantined_from_itself() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[3] = summed[3] + 5, summed[4] = summed[4] - 5")
+        .await;
+    let corrupted = books.head().await.unwrap();
+
+    books.verify().await;
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified[0].state, "SUM_MISMATCH", "{verified:?}");
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.quarantined_from().await, Some(corrupted));
+    assert!(books.gauge_line(
+        "jaypay_bank_balance_checkpoint_eligibility{eligibility=\"SUM_MISMATCH\"} 1.0"
+    ));
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books.verify().await;
+
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.quarantined_from().await, Some(corrupted));
+    assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
+}
+
+#[tokio::test]
+async fn a_verification_that_ends_after_the_head_moved_certifies_only_the_checkpoint_it_read() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let read = books.head().await.unwrap();
+    let mut holder = books.locked("bank_balance_checkpoint").await;
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, origin, \
+           watermark, cut_off, generation_id, algorithm_version, summed, closed_since, dated_since, read_at) \
+         SELECT checkpoint_id, checkpoint_id, 'INCREMENT', watermark, cut_off + interval '1 day', \
+           generation_id, algorithm_version, summed, ARRAY[0,0,0,0,0,0,0], ARRAY[0,0,0,0,0,0,0], now() \
+         FROM bank_balance_checkpoint WHERE checkpoint_id = {read}; \
+         UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = \
+           (SELECT max(checkpoint_id) FROM bank_balance_checkpoint), revision = revision + 1"
+    )))
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+
+    verifying.await.unwrap().unwrap();
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 1, "{verified:?}");
+    assert_eq!(verified[0].checkpoint_id, read);
+    assert_eq!(verified[0].state, "VERIFIED");
+    assert_ne!(books.head().await, Some(read));
+    assert_eq!(books.eligibility().await, "UNVERIFIED");
+}
+
+#[tokio::test]
+async fn a_mismatch_found_after_the_head_moved_quarantines_from_the_checkpoint_it_read() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let read = books.head().await.unwrap();
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let mut holder = books.locked("bank_balance_checkpoint").await;
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, origin, \
+           watermark, cut_off, generation_id, algorithm_version, summed, closed_since, dated_since, read_at) \
+         SELECT checkpoint_id, checkpoint_id, 'INCREMENT', watermark, cut_off + interval '1 day', \
+           generation_id, algorithm_version, summed, ARRAY[0,0,0,0,0,0,0], ARRAY[0,0,0,0,0,0,0], now() \
+         FROM bank_balance_checkpoint WHERE checkpoint_id = {read}; \
+         UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = \
+           (SELECT max(checkpoint_id) FROM bank_balance_checkpoint), revision = revision + 1"
+    )))
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(
+        books.checkpoint_verifications().await[0].state,
+        "SUM_MISMATCH"
+    );
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.quarantined_from().await, Some(read));
+}
+
+#[tokio::test]
+async fn a_checkpoint_verification_that_does_not_end_in_time_is_a_failure_of_the_head() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "VERIFIED");
+    let holder = books.locked("ledger_line").await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_millis(300),
+            ..BALANCE_TIMING
+        },
+    );
+
+    hurried.verify_sums(VerifyWhen::Now).await.unwrap();
+    drop(holder);
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.len(), 2, "{verified:?}");
+    assert_eq!(verified[1].state, "VERIFICATION_FAILED");
+    assert!(verified[1].failure.is_some());
+    assert_eq!(verified[1].counted, None);
+    assert_eq!(books.eligibility().await, "VERIFICATION_FAILED");
+}
+
+#[tokio::test]
+async fn a_line_added_later_to_a_posted_entry_is_an_integrity_finding_at_the_next_step() {
+    for (account, owner) in [
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", "7"),
+        ("MERCHANT", "shop-1"),
+    ] {
+        let books = Books::start().await;
+        books
+            .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+            .await;
+        books.compared_on("", "2026-01-10", 1000).await;
+        books
+            .lines_added_later_to("top-up-1", &[(account, owner, 5), ("WALLET", "7", -5)])
+            .await;
+
+        books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+        let findings = books.findings().await;
+        assert_eq!(findings.len(), 2, "{account}: {findings:?}");
+        assert_eq!(
+            findings[0],
+            Finding {
+                entry_key: "top-up-1".to_owned(),
+                account_type: account.to_owned(),
+                amount: 5,
+                found_by: "STEP".to_owned(),
+                found_in_checkpoint_id: books.head().await,
+                found_by_verification_id: None,
+            }
+        );
+        assert_eq!(books.eligibility().await, "INTEGRITY_FINDING", "{account}");
+        assert!(
+            books.gauge_line("jaypay_bank_balance_integrity_findings 2.0"),
+            "{account}"
+        );
+
+        books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+        books.verify().await;
+
+        assert_eq!(books.findings().await.len(), 2, "{account}");
+        assert_eq!(books.eligibility().await, "INTEGRITY_FINDING", "{account}");
+    }
+}
+
+#[tokio::test]
+async fn the_verification_finds_a_line_not_of_its_entry_that_no_step_has_closed_yet() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .lines_added_later_to("top-up-1", &[("WALLET", "8", 5), ("WALLET", "7", -5)])
+        .await;
+
+    books.verify().await;
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(
+        verified[0].lines_not_of_their_entry,
+        Some(2),
+        "{verified:?}"
+    );
+    let findings = books.findings().await;
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(
+        findings
+            .iter()
+            .all(|found| found.found_by == "VERIFICATION"
+                && found.found_by_verification_id.is_some())
+    );
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
+async fn entries_of_a_legacy_ledger_without_an_id_are_in_the_prefix_and_in_its_verification() {
+    let books = Books::start().await;
+    books
+        .legacy_entry("legacy-1", "2026-01-08T10:00:00Z", 400)
+        .await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 600)
+        .await;
+    books
+        .legacy_entry("legacy-2", "2026-01-10T20:00:00Z", 50)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1050).await;
+    books.verify().await;
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await),
+        [
+            ("2026-01-10", Some("ROOT"), "BOTH_MATCH"),
+            ("2026-01-11", Some("INCREMENT"), "BOTH_MATCH")
+        ]
+    );
+    let checkpoints = books.checkpoints().await;
+    assert_eq!(checkpoints[0].summed[5], 2);
+    assert_eq!(checkpoints[1].summed[5], 3);
+    assert_eq!(checkpoints[1].dated_since.as_ref().unwrap()[5], 1);
+    assert_eq!(books.checkpoint_verifications().await[0].state, "VERIFIED");
+    assert!(books.findings().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_prepared_transaction_holds_the_watermark_and_its_entry_joins_the_checkpoint_once_committed()
+ {
+    let books = Books::start_on(Postgres::start_with_prepared_transactions().await).await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "BEGIN; \
+             INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('prepared-1', '2026-01-10T09:00:00Z'); \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+               VALUES ('prepared-1', 'BANK', '', 50), ('prepared-1', 'WALLET', '7', -50); \
+             PREPARE TRANSACTION 'pinned'",
+        )
+        .await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T10:00:00Z", 70)
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1070).await;
+
+    let observations = books.observations().await;
+    assert_eq!(
+        days_and_evidence(&observations)[1],
+        ("2026-01-11", Some("INCREMENT"), "BOTH_MATCH")
+    );
+    assert_eq!(
+        observations[1].tail.as_ref().unwrap()[5],
+        1,
+        "{observations:?}"
+    );
+    let pinned: bool = sqlx::query_scalar(
+        "SELECT (SELECT watermark FROM bank_balance_checkpoint ORDER BY checkpoint_id DESC LIMIT 1) \
+           <= (SELECT transaction::text::xid8 FROM pg_prepared_xacts WHERE gid = 'pinned')",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(pinned);
+
+    books.sql("COMMIT PREPARED 'pinned'").await;
+    books.compared_on("2026-01-11", "2026-01-12", 1120).await;
+    books.verify().await;
+
+    let observations = books.observations().await;
+    assert_eq!(
+        days_and_evidence(&observations)[2],
+        ("2026-01-12", Some("INCREMENT"), "BOTH_MATCH")
+    );
+    assert_eq!(observations[2].tail.as_ref().unwrap()[5], 0);
+    assert_eq!(books.checkpoints().await[2].summed[5], 3);
+    assert_eq!(books.checkpoint_verifications().await[0].state, "VERIFIED");
+}
+
+#[tokio::test]
+async fn a_transaction_open_in_another_database_holds_the_watermark_and_the_day_still_adds_up() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let mut elsewhere = books.other_database().await;
+    sqlx::raw_sql("BEGIN; SELECT pg_current_xact_id()")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T10:00:00Z", 70)
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1070).await;
+
+    let observations = books.observations().await;
+    assert_eq!(
+        days_and_evidence(&observations)[1],
+        ("2026-01-11", Some("INCREMENT"), "BOTH_MATCH")
+    );
+    assert_eq!(
+        observations[1].tail.as_ref().unwrap()[5],
+        1,
+        "{observations:?}"
+    );
+
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books.compared_on("2026-01-11", "2026-01-12", 1070).await;
+
+    let observations = books.observations().await;
+    assert_eq!(
+        observations[2].tail.as_ref().unwrap()[5],
+        0,
+        "{observations:?}"
+    );
+    assert_eq!(books.checkpoints().await[2].summed[5], 2);
+}
+
+#[tokio::test]
+async fn a_database_restored_into_another_cluster_or_promoted_starts_the_checkpoint_again_from_a_root()
+ {
+    for (what, changed) in [
+        (
+            "restored with the incarnation copied",
+            "system_identifier = '1'",
+        ),
+        ("promoted to a new timeline", "timeline = timeline - 1"),
+    ] {
+        let books = Books::start().await;
+        books
+            .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+            .await;
+        books.compared_on("", "2026-01-10", 1000).await;
+        books.verify().await;
+        let before = books.head().await;
+        books
+            .sql(&format!("UPDATE bank_balance_generation SET {changed}"))
+            .await;
+
+        books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+        assert_eq!(
+            days_and_evidence(&books.observations().await)[1],
+            ("2026-01-11", Some("ROOT"), "BOTH_MATCH"),
+            "{what}"
+        );
+        let checkpoints = books.checkpoints().await;
+        assert_eq!(checkpoints.len(), 2, "{what}");
+        assert_eq!(checkpoints[1].origin, "REBUILT", "{what}");
+        assert_ne!(
+            checkpoints[1].generation_id, checkpoints[0].generation_id,
+            "{what}"
+        );
+        assert_ne!(books.head().await, before, "{what}");
+        assert_eq!(books.eligibility().await, "UNVERIFIED", "{what}");
+    }
 }

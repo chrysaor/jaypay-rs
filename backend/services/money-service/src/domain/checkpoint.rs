@@ -207,6 +207,69 @@ impl Eligibility {
             other => other,
         }
     }
+
+    pub fn after_verification(self, verdict: Verdict, of_the_head: bool) -> Self {
+        match (self, verdict) {
+            (
+                Self::WatermarkRegressed
+                | Self::GenerationUnknown
+                | Self::IntegrityFinding
+                | Self::RebuildPending
+                | Self::SumMismatch,
+                _,
+            ) => self,
+            (_, Verdict::Differs) => Self::SumMismatch,
+            (_, Verdict::Matches) if of_the_head => Self::Verified,
+            (_, Verdict::Failed) if of_the_head => Self::VerificationFailed,
+            _ => self,
+        }
+    }
+
+    pub fn with_findings_open(self, open: bool) -> Self {
+        if open && self.extends_the_chain() {
+            Self::IntegrityFinding
+        } else {
+            self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Matches,
+    Differs,
+    Failed,
+}
+
+impl Verdict {
+    pub fn of(kept: LedgerVector, counted: LedgerVector) -> Self {
+        if kept == counted {
+            Self::Matches
+        } else {
+            Self::Differs
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Matches => "VERIFIED",
+            Self::Differs => "SUM_MISMATCH",
+            Self::Failed => "VERIFICATION_FAILED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lineage {
+    pub root_checkpoint_id: i64,
+    pub checkpoint_id: i64,
+}
+
+impl Lineage {
+    pub fn holds(self, ancestor: Self) -> bool {
+        self.root_checkpoint_id == ancestor.root_checkpoint_id
+            && ancestor.checkpoint_id <= self.checkpoint_id
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -806,5 +869,94 @@ mod tests {
         );
         let entries: BTreeSet<_> = Eligibility::ALL.iter().map(|state| state.name()).collect();
         assert_eq!(entries.len(), 8);
+    }
+
+    #[test]
+    fn a_verification_certifies_only_the_head_it_read_and_a_mismatch_holds_whatever_the_head() {
+        let kept = LedgerVector::of_entry(Category::Other, false, 10, 1);
+        let moved = LedgerVector::of_entry(Category::Payout, false, 10, 1);
+        assert_eq!(Verdict::of(kept, kept), Verdict::Matches);
+        assert_eq!(Verdict::of(kept, moved), Verdict::Differs);
+
+        let unverified = Eligibility::Unverified;
+        assert_eq!(
+            unverified.after_verification(Verdict::Matches, true),
+            Eligibility::Verified
+        );
+        assert_eq!(
+            unverified.after_verification(Verdict::Matches, false),
+            Eligibility::Unverified
+        );
+        assert_eq!(
+            Eligibility::Verified.after_verification(Verdict::Failed, true),
+            Eligibility::VerificationFailed
+        );
+        assert_eq!(
+            Eligibility::Verified.after_verification(Verdict::Failed, false),
+            Eligibility::Verified
+        );
+        assert_eq!(
+            unverified.after_verification(Verdict::Differs, false),
+            Eligibility::SumMismatch
+        );
+        assert_eq!(
+            Eligibility::SumMismatch.after_verification(Verdict::Matches, true),
+            Eligibility::SumMismatch
+        );
+        for held in [
+            Eligibility::WatermarkRegressed,
+            Eligibility::GenerationUnknown,
+            Eligibility::IntegrityFinding,
+            Eligibility::RebuildPending,
+        ] {
+            for verdict in [Verdict::Matches, Verdict::Differs, Verdict::Failed] {
+                assert_eq!(held.after_verification(verdict, true), held);
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_finding_withdraws_trust_but_does_not_restart_a_stopped_chain() {
+        assert_eq!(
+            Eligibility::Verified.with_findings_open(true),
+            Eligibility::IntegrityFinding
+        );
+        assert_eq!(
+            Eligibility::SumMismatch.with_findings_open(true),
+            Eligibility::IntegrityFinding
+        );
+        assert_eq!(
+            Eligibility::Verified.with_findings_open(false),
+            Eligibility::Verified
+        );
+        assert_eq!(
+            Eligibility::GenerationUnknown.with_findings_open(true),
+            Eligibility::GenerationUnknown
+        );
+        assert_eq!(
+            Eligibility::WatermarkRegressed.with_findings_open(true),
+            Eligibility::WatermarkRegressed
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_holds_its_ancestors_of_the_same_root_only() {
+        let head = Lineage {
+            root_checkpoint_id: 3,
+            checkpoint_id: 7,
+        };
+        assert!(head.holds(head));
+        assert!(head.holds(Lineage {
+            root_checkpoint_id: 3,
+            checkpoint_id: 3
+        }));
+        assert!(!head.holds(Lineage {
+            root_checkpoint_id: 3,
+            checkpoint_id: 8
+        }));
+        assert!(!head.holds(Lineage {
+            root_checkpoint_id: 1,
+            checkpoint_id: 2
+        }));
     }
 }

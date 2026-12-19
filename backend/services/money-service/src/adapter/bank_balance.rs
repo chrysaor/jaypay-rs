@@ -10,7 +10,7 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
-        checkpoint,
+        checkpoint, checkpoint_verification,
         metrics::{BankBalanceCounts, BankBalanceGauges},
         sum_verification,
     },
@@ -940,7 +940,7 @@ impl BalanceBooks for PgBalances {
     }
 
     async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
-        sum_verification::verify(
+        let run = sum_verification::verify(
             &self.database,
             self.timing.verifies_the_sums,
             self.timing.verifies_the_sums_for_at_most,
@@ -948,7 +948,22 @@ impl BalanceBooks for PgBalances {
                 .a_verification_waits_for_a_comparison_for_at_most,
             when,
         )
-        .await
+        .await?;
+        if matches!(run, SumsRun::Ended(_) | SumsRun::NothingKept)
+            && let Err(failure) = checkpoint_verification::verify_head(
+                &self.database,
+                self.timing.verifies_the_sums_for_at_most,
+                self.timing
+                    .a_verification_waits_for_a_comparison_for_at_most,
+            )
+            .await
+        {
+            warn!(
+                error = %failure.0,
+                "The checkpoint of the bank balance was not verified, and the sums the comparison kept were"
+            );
+        }
+        Ok(run)
     }
 
     async fn comparisons(
