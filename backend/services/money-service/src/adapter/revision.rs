@@ -43,16 +43,37 @@ impl Budget {
     async fn within<'c>(
         &self,
         connection: &'c mut PgConnection,
-    ) -> Result<Option<Transaction<'c, Postgres>>, Failed> {
-        let Some(left) = self.left() else {
+    ) -> Result<Option<(Transaction<'c, Postgres>, Deadline)>, Failed> {
+        if self.left().is_none() {
             return Ok(None);
-        };
-        statements_take_at_most(connection, left).await?;
-        Ok(Some(Connection::begin(connection).await?))
+        }
+        Ok(Some((
+            Connection::begin(connection).await?,
+            Deadline::At(self.started + self.timing.for_at_most),
+        )))
     }
 
     async fn restored(&self, connection: &mut PgConnection) -> Result<(), Failed> {
         statements_take_at_most(connection, self.statements_for_at_most).await
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Deadline {
+    OfTheReads,
+    At(Instant),
+}
+
+impl Deadline {
+    async fn next_statement(self, connection: &mut PgConnection) -> Result<(), Failed> {
+        let Self::At(at) = self else {
+            return Ok(());
+        };
+        let left = at.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Failed("the batch ran out of its time".to_owned()));
+        }
+        statements_take_at_most(connection, left).await
     }
 }
 
@@ -106,9 +127,11 @@ fn vector(columns: &[i64], what: &str) -> Result<LedgerVector, Failed> {
 
 async fn tail_now(
     connection: &mut PgConnection,
+    deadline: Deadline,
     watermark: &str,
     cut_off: OffsetDateTime,
 ) -> Result<TailRow, Failed> {
+    deadline.next_statement(connection).await?;
     Ok(
         sqlx::query_as(sqlx::AssertSqlSafe(TAIL_OF_AN_ORIGINAL.as_str()))
             .bind(watermark)
@@ -120,10 +143,12 @@ async fn tail_now(
 
 async fn latest_cut_off_of_the_chain(
     connection: &mut PgConnection,
+    deadline: Deadline,
     generation_id: i64,
     observation_id: i64,
     including_it: bool,
 ) -> Result<Option<OriginalRow>, Failed> {
+    deadline.next_statement(connection).await?;
     let before = if including_it { "<=" } else { "<" };
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT observation_id, watermark, cut_off, tail FROM ({ORIGINALS}) chain \
@@ -138,15 +163,19 @@ async fn latest_cut_off_of_the_chain(
 
 async fn checked(
     connection: &mut PgConnection,
+    deadline: Deadline,
     generation_id: i64,
     observation_id: i64,
 ) -> Result<LateEntryCheck, Failed> {
-    let next_base = latest_cut_off_of_the_chain(connection, generation_id, observation_id, true)
-        .await?
-        .ok_or_else(|| Failed(format!("original {observation_id} is not in its chain")))?;
+    let next_base =
+        latest_cut_off_of_the_chain(connection, deadline, generation_id, observation_id, true)
+            .await?
+            .ok_or_else(|| Failed(format!("original {observation_id} is not in its chain")))?;
     let Some(base) =
-        latest_cut_off_of_the_chain(connection, generation_id, observation_id, false).await?
+        latest_cut_off_of_the_chain(connection, deadline, generation_id, observation_id, false)
+            .await?
     else {
+        deadline.next_statement(connection).await?;
         sqlx::query(
             "INSERT INTO bank_balance_late_entry_check (observation_id, next_base_observation_id, \
                generation_id, algorithm_version, result, read_xmin, read_at) \
@@ -161,6 +190,7 @@ async fn checked(
         .await?;
         return Ok(LateEntryCheck::First);
     };
+    deadline.next_statement(connection).await?;
     let seen_last: Option<Vec<i64>> = sqlx::query_scalar(
         "SELECT tail_seen FROM bank_balance_late_entry_check WHERE base_observation_id = $1 \
          ORDER BY check_id DESC LIMIT 1",
@@ -177,8 +207,9 @@ async fn checked(
             )));
         }
     };
-    let now = tail_now(connection, &base.watermark, base.cut_off).await?;
+    let now = tail_now(connection, deadline, &base.watermark, base.cut_off).await?;
     let result = LateEntryCheck::of(before, vector(&now.tail, "the tail of the check")?);
+    deadline.next_statement(connection).await?;
     let check_id: i64 = sqlx::query_scalar(
         "INSERT INTO bank_balance_late_entry_check (observation_id, base_observation_id, \
            next_base_observation_id, generation_id, algorithm_version, result, tail_seen, \
@@ -198,6 +229,7 @@ async fn checked(
     .fetch_one(&mut *connection)
     .await?;
     if result == LateEntryCheck::LateEntry {
+        deadline.next_statement(connection).await?;
         let (first_day, last_day): (Date, Date) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO bank_balance_revision_work (check_id, generation_id, algorithm_version, \
                reason, first_day, last_day, next_day) \
@@ -269,9 +301,14 @@ pub(super) async fn checked_at_completion(
         );
         return Ok(None);
     }
-    checked(connection, generation_id, observation_id)
-        .await
-        .map(Some)
+    checked(
+        connection,
+        Deadline::OfTheReads,
+        generation_id,
+        observation_id,
+    )
+    .await
+    .map(Some)
 }
 
 pub(super) async fn checks_caught_up(
@@ -284,12 +321,12 @@ pub(super) async fn checks_caught_up(
     let mut checked_now = 0;
     while checked_now < budget.timing.checks_at_once {
         let found = if checked_now == 0 {
-            next_checked(connection, generation_id).await?
+            next_checked(connection, Deadline::OfTheReads, generation_id).await?
         } else {
-            let Some(mut item) = budget.within(connection).await? else {
+            let Some((mut item, deadline)) = budget.within(connection).await? else {
                 break;
             };
-            match next_checked(&mut item, generation_id).await {
+            match next_checked(&mut item, deadline, generation_id).await {
                 Ok(found) => {
                     item.commit().await?;
                     found
@@ -311,7 +348,12 @@ pub(super) async fn checks_caught_up(
     Ok(checked_now)
 }
 
-async fn next_checked(connection: &mut PgConnection, generation_id: i64) -> Result<bool, Failed> {
+async fn next_checked(
+    connection: &mut PgConnection,
+    deadline: Deadline,
+    generation_id: i64,
+) -> Result<bool, Failed> {
+    deadline.next_statement(connection).await?;
     let next: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT chain.observation_id FROM ({ORIGINALS}) chain \
          WHERE NOT EXISTS (SELECT 1 FROM bank_balance_late_entry_check late \
@@ -325,7 +367,7 @@ async fn next_checked(connection: &mut PgConnection, generation_id: i64) -> Resu
     let Some(observation_id) = next else {
         return Ok(false);
     };
-    checked(connection, generation_id, observation_id).await?;
+    checked(connection, deadline, generation_id, observation_id).await?;
     Ok(true)
 }
 
@@ -417,13 +459,13 @@ pub(super) async fn days_revised(
     let mut stopped_at = None;
     for (index, day) in days.iter().enumerate() {
         let outcome = if index == 0 {
-            day_revised(connection, generation_id, &work, *day).await?
+            day_revised(connection, Deadline::OfTheReads, generation_id, &work, *day).await?
         } else {
-            let Some(mut item) = budget.within(connection).await? else {
+            let Some((mut item, deadline)) = budget.within(connection).await? else {
                 stopped_at = Some(*day);
                 break;
             };
-            match day_revised(&mut item, generation_id, &work, *day).await {
+            match day_revised(&mut item, deadline, generation_id, &work, *day).await {
                 Ok(outcome) => {
                     item.commit().await?;
                     outcome
@@ -479,10 +521,12 @@ pub(super) async fn days_revised(
 
 async fn day_revised(
     connection: &mut PgConnection,
+    deadline: Deadline,
     generation_id: i64,
     work: &WorkRow,
     day: Date,
 ) -> Result<Day, Failed> {
+    deadline.next_statement(connection).await?;
     let row: DayRow = sqlx::query_as(
         "SELECT original.observation_id, original.observed_watermark::text AS watermark, \
            original.cut_off, original.tail, original.reference, \
@@ -506,6 +550,7 @@ async fn day_revised(
     ) else {
         return Ok(Day::Inspected { revised: false });
     };
+    deadline.next_statement(connection).await?;
     let deferred: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {DEFERRED_BEFORE} FROM (SELECT $1::timestamptz AS cut_off) original"
     )))
@@ -515,6 +560,7 @@ async fn day_revised(
     if deferred {
         return Ok(Day::Deferred);
     }
+    deadline.next_statement(connection).await?;
     let last: Option<LastRevisionRow> = sqlx::query_as(
         "SELECT number, tail, total FROM bank_balance_comparison_revision \
          WHERE day = $1 ORDER BY number DESC LIMIT 1",
@@ -532,13 +578,14 @@ async fn day_revised(
         ),
         None => (1, original_tail, None),
     };
-    let now = tail_now(connection, &watermark, cut_off).await?;
+    let now = tail_now(connection, deadline, &watermark, cut_off).await?;
     let tail_now = vector(&now.tail, "the tail of the revision")?;
     if tail_now == accepted_tail {
         return Ok(Day::Inspected { revised: false });
     }
     let revision = Revised::of(reference, original_tail, accepted_total, tail_now)
         .ok_or_else(|| Failed(format!("the revision of {day} does not fit in a bigint")))?;
+    deadline.next_statement(connection).await?;
     sqlx::query(
         "INSERT INTO bank_balance_comparison_revision (day, number, original_observation_id, work_id, \
            reason, tail, total, changed_from_the_original_reference, changed_from_the_last_accepted, \
