@@ -316,6 +316,13 @@ impl PgBalances {
         )
         .await
         .map_err(|StoreFailed| NotRead(built_on))?;
+        revision::original_accepted(&mut transaction, day)
+            .await
+            .map_err(|failure| {
+                warn!(%day, error = %failure.0, "The accepted basis of the day of the bank balance was not written, so the day is compared again");
+                StoreFailed
+            })
+            .map_err(|StoreFailed| NotRead(built_on))?;
         Self::late_entries_checked(&mut transaction, day, observation_id)
             .await
             .map_err(|StoreFailed| NotRead(built_on))?;

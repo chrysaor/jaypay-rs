@@ -3794,7 +3794,7 @@ impl Books {
     }
 
     async fn checkpoint_stopped(&self) {
-        self.sql("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED'")
+        self.sql("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED', history_stopped = 'WATERMARK_REGRESSED'")
             .await;
     }
 }

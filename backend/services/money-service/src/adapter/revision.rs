@@ -4,10 +4,11 @@ use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
 
-use super::checkpoint::{
-    Failed, FoundBy, TAIL_OF_AN_ORIGINAL, findings_kept, generation_trusted_now,
+use super::{
+    checkpoint::{Failed, FoundBy, TAIL_OF_AN_ORIGINAL, findings_kept, generation_trusted_now},
+    checkpoint_state,
 };
-use crate::domain::checkpoint::{ALGORITHM_VERSION, LateEntryCheck, LedgerVector, Revised};
+use crate::domain::checkpoint::{ALGORITHM_VERSION, Basis, LateEntryCheck, LedgerVector, Revised};
 
 pub const LATE_ENTRY: &str = "LATE_ENTRY";
 const ABANDONED_HISTORY: &str = "ABANDONED_HISTORY";
@@ -399,22 +400,36 @@ struct DayRow {
     observation_id: Option<i64>,
     watermark: Option<String>,
     cut_off: Option<OffsetDateTime>,
-    tail: Option<Vec<i64>>,
-    reference: Option<Vec<i64>>,
     of_the_chain: bool,
 }
 
 #[derive(FromRow)]
-struct LastRevisionRow {
+struct BasisRow {
     number: i32,
-    tail: Vec<i64>,
     total: Vec<i64>,
+    tail: Vec<i64>,
+    original_total: Vec<i64>,
+    original_basis: String,
+    generation_id: i64,
+    algorithm_version: i32,
 }
 
+const ACCEPTED_BASIS: &str = "\
+SELECT latest.number, latest.total, latest.tail, original.total AS original_total, \
+  latest.original_basis, latest.generation_id, latest.algorithm_version \
+FROM bank_balance_accepted_basis latest \
+JOIN bank_balance_accepted_basis original ON original.day = latest.day AND original.number = 1 \
+WHERE latest.day = $1 ORDER BY latest.number DESC LIMIT 1";
+
 const DEFERRED_BEFORE: &str = "\
-EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+(EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
   JOIN ledger_entry entry ON entry.entry_key = found.entry_key \
-  WHERE entry.recorded_at < original.cut_off)";
+  WHERE entry.recorded_at < original.cut_off \
+    AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_event event \
+      WHERE event.finding_id = found.finding_id AND event.closes)) \
+ OR EXISTS (SELECT 1 FROM bank_balance_recount_work recount \
+  WHERE recount.ended_at IS NULL AND comparison.day >= recount.next_day \
+    AND comparison.day <= recount.last_day))";
 
 enum Day {
     Inspected { revised: bool },
@@ -509,7 +524,8 @@ pub(super) async fn days_revised(
     sqlx::query(
         "UPDATE bank_balance_revision_work SET next_day = $2, \
            days_inspected = days_inspected + $3, days_revised = days_revised + $4, \
-           ended_at = CASE WHEN $2 = last_day + 1 THEN now() END \
+           ended_at = CASE WHEN $2 = last_day + 1 THEN now() END, \
+           ended_as = CASE WHEN $2 = last_day + 1 THEN 'COVERED' END \
          WHERE work_id = $1",
     )
     .bind(work.work_id)
@@ -532,7 +548,7 @@ async fn day_revised(
     deadline.next_statement(connection).await?;
     let row: DayRow = sqlx::query_as(
         "SELECT original.observation_id, original.observed_watermark::text AS watermark, \
-           original.cut_off, original.tail, original.reference, \
+           original.cut_off, \
            coalesce(original.baseline_generation_id = $2 AND original.algorithm_version = $3 \
              AND original.observed_watermark IS NOT NULL, false) AS of_the_chain \
          FROM (SELECT day, observation_id FROM bank_balance_comparison WHERE day = $1 FOR UPDATE) comparison \
@@ -543,64 +559,73 @@ async fn day_revised(
     .bind(ALGORITHM_VERSION)
     .fetch_one(&mut *connection)
     .await?;
-    let (Some(observation_id), Some(watermark), Some(cut_off), Some(tail), Some(reference), true) = (
+    let (Some(observation_id), Some(watermark), Some(cut_off), true) = (
         row.observation_id,
         row.watermark,
         row.cut_off,
-        row.tail,
-        row.reference,
         row.of_the_chain,
     ) else {
         return Ok(Day::Inspected { revised: false });
     };
     deadline.next_statement(connection).await?;
     let deferred: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT {DEFERRED_BEFORE} FROM (SELECT $1::timestamptz AS cut_off) original"
+        "SELECT {DEFERRED_BEFORE} FROM (SELECT $1::timestamptz AS cut_off) original, \
+           (SELECT $2::date AS day) comparison"
     )))
     .bind(cut_off)
+    .bind(day)
     .fetch_one(&mut *connection)
     .await?;
     if deferred {
         return Ok(Day::Deferred);
     }
     deadline.next_statement(connection).await?;
-    let last: Option<LastRevisionRow> = sqlx::query_as(
-        "SELECT number, tail, total FROM bank_balance_comparison_revision \
-         WHERE day = $1 ORDER BY number DESC LIMIT 1",
-    )
-    .bind(day)
-    .fetch_optional(&mut *connection)
-    .await?;
-    let original_tail = vector(&tail, "the tail of the original")?;
-    let reference = vector(&reference, "the reference of the original")?;
-    let (number, accepted_tail, accepted_total) = match &last {
-        Some(last) => (
-            last.number
-                .checked_add(1)
-                .ok_or_else(|| Failed(format!("the revisions of {day} ran out of numbers")))?,
-            vector(&last.tail, "the tail of the last revision")?,
-            Some(vector(&last.total, "the total of the last revision")?),
-        ),
-        None => (1, original_tail, None),
+    let Some(basis): Option<BasisRow> = sqlx::query_as(ACCEPTED_BASIS)
+        .bind(day)
+        .fetch_optional(&mut *connection)
+        .await?
+    else {
+        return Ok(Day::Inspected { revised: false });
     };
+    let accepted = Basis {
+        total: vector(&basis.total, "the total of the accepted basis")?,
+        tail: vector(&basis.tail, "the tail of the accepted basis")?,
+    };
+    let original = vector(&basis.original_total, "the total of the original basis")?;
     let now = tail_now(connection, deadline, &watermark, cut_off).await?;
     if !now.lines_added_later.is_empty() {
         deadline.next_statement(connection).await?;
         findings_kept(connection, &now.lines_added_later, FoundBy::Revision).await?;
+        incident_noted(connection).await?;
         return Ok(Day::Deferred);
     }
     let tail_now = vector(&now.tail, "the tail of the revision")?;
-    if tail_now == accepted_tail {
+    if tail_now == accepted.tail {
         return Ok(Day::Inspected { revised: false });
     }
-    let revision = Revised::of(reference, original_tail, accepted_total, tail_now)
+    let revision = Revised::of(original, accepted, tail_now)
         .ok_or_else(|| Failed(format!("the revision of {day} does not fit in a bigint")))?;
     deadline.next_statement(connection).await?;
-    sqlx::query(
+    let last_number: Option<i32> = sqlx::query_scalar(
+        "SELECT max(number) FROM bank_balance_comparison_revision WHERE day = $1",
+    )
+    .bind(day)
+    .fetch_one(&mut *connection)
+    .await?;
+    let number = last_number
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| Failed(format!("the revisions of {day} ran out of numbers")))?;
+    let basis_number = basis
+        .number
+        .checked_add(1)
+        .ok_or_else(|| Failed(format!("the bases of {day} ran out of numbers")))?;
+    deadline.next_statement(connection).await?;
+    let revision_id: i64 = sqlx::query_scalar(
         "INSERT INTO bank_balance_comparison_revision (day, number, original_observation_id, work_id, \
-           reason, tail, total, changed_from_the_original_reference, changed_from_the_last_accepted, \
-           read_xmin, observed_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::xid8, $11)",
+           reason, tail, total, changed_from_the_original, changed_from_the_last_accepted, \
+           read_xmin, observed_at, original_basis) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::xid8, $11, $12) RETURNING revision_id",
     )
     .bind(day)
     .bind(number)
@@ -609,19 +634,72 @@ async fn day_revised(
     .bind(&work.reason)
     .bind(tail_now.columns().to_vec())
     .bind(revision.total.columns().to_vec())
-    .bind(revision.changed_from_the_original_reference.columns().to_vec())
+    .bind(revision.changed_from_the_original.columns().to_vec())
     .bind(revision.changed_from_the_last_accepted.columns().to_vec())
     .bind(&now.read_xmin)
     .bind(now.read_at)
+    .bind(&basis.original_basis)
+    .fetch_one(&mut *connection)
+    .await?;
+    deadline.next_statement(connection).await?;
+    sqlx::query(
+        "INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, tail, \
+           cut_off, watermark, generation_id, algorithm_version, source, original_basis, read_xmin, \
+           revision_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7::text::xid8, $8, $9, $10, $11, $12::text::xid8, $13)",
+    )
+    .bind(day)
+    .bind(basis_number)
+    .bind(observation_id)
+    .bind(revision.total.columns().to_vec())
+    .bind(tail_now.columns().to_vec())
+    .bind(cut_off)
+    .bind(&watermark)
+    .bind(basis.generation_id)
+    .bind(basis.algorithm_version)
+    .bind(LATE_ENTRY)
+    .bind(&basis.original_basis)
+    .bind(&now.read_xmin)
+    .bind(revision_id)
     .execute(connection)
     .await?;
     warn!(
         %day,
         number,
-        changed_from_the_original_reference = ?revision.changed_from_the_original_reference,
+        changed_from_the_original = ?revision.changed_from_the_original,
         "Entries that became visible after a completed day of the bank balance change what the ledger held at its cut-off, so the day is revised; its outcome and differences stay as they are"
     );
     Ok(Day::Inspected { revised: true })
+}
+
+async fn incident_noted(connection: &mut PgConnection) -> Result<(), Failed> {
+    let stored = checkpoint_state::read(&mut *connection).await?;
+    checkpoint_state::written(connection, &stored, stored.unmoved(), "REVISION").await?;
+    Ok(())
+}
+
+pub(super) async fn original_accepted(
+    connection: &mut PgConnection,
+    day: Date,
+) -> Result<(), Failed> {
+    sqlx::query(
+        "INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, tail, \
+           cut_off, watermark, generation_id, algorithm_version, source, original_basis, read_xmin) \
+         SELECT comparison.day, 1, original.observation_id, \
+           CASE WHEN original.mode = 'CHECKPOINT' THEN original.new_total ELSE original.reference END, \
+           original.tail, original.cut_off, original.observed_watermark, original.baseline_generation_id, \
+           original.algorithm_version, 'ORIGINAL', \
+           CASE WHEN original.mode = 'CHECKPOINT' THEN 'PUBLISHED' ELSE 'REFERENCE' END, \
+           original.observed_watermark \
+         FROM bank_balance_comparison comparison \
+         JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
+         WHERE comparison.day = $1 AND comparison.compared_at IS NOT NULL \
+           AND original.baseline_generation_id IS NOT NULL",
+    )
+    .bind(day)
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn history_abandoned(

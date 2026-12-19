@@ -4,6 +4,7 @@ pub mod balance_rows;
 pub mod bank_balance;
 pub mod banking;
 pub mod checkpoint;
+mod checkpoint_state;
 pub mod checkpoint_verification;
 pub mod commands;
 pub mod defects;

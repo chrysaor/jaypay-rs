@@ -23,7 +23,7 @@ const ONLY_BEFORE_IT: &str = "bank_balance_comparison_before_the_fence_only_befo
 const OF_ITS_DAY: &str = "bank_balance_comparison_evidence_is_of_its_day";
 const OF_ITS_MODE: &str = "bank_balance_observation_has_the_evidence_of_its_mode";
 const NOTHING_READ: &str = "bank_balance_observation_failed_with_nothing_read";
-const ITS_GENERATION: &str = "bank_balance_observation_baseline_is_its_generation";
+const ITS_GENERATION: &str = "bank_balance_observation_baseline_has_the_basis_of_its_mode";
 const WHOLE: &str = "bank_balance_observation_sums_are_whole";
 
 struct Schema {
@@ -480,6 +480,62 @@ async fn an_observation_carries_the_evidence_its_mode_needs_and_a_failure_carrie
         .map(str::to_owned)
     );
     assert_eq!(completed, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_original_has_its_basis_in_its_published_total_and_needs_no_reference() {
+    let schema = Schema::migrated().await;
+    let generation = schema.generation().await;
+    let checkpoint: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (origin, watermark, cut_off, generation_id, \
+           algorithm_version, summed, read_at) \
+         VALUES ('REBUILT', '700', '2026-01-10T15:00:00Z', {generation}, 1, '{{0,0,0,0,0,0,0}}', now()) \
+         RETURNING checkpoint_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    let zeros = "'{0,0,0,0,0,0,0}'";
+    let of_the_checkpoint = format!(
+        "mode, chain, checkpoint_id, observed_watermark, tail, generation_id, baseline_generation_id, \
+         evidence"
+    );
+
+    let published = schema
+        .observation(
+            "2026-01-10",
+            &format!("{of_the_checkpoint}, new_total"),
+            &format!(
+                "'CHECKPOINT', 'ROOT', {checkpoint}, '700', {zeros}, {generation}, {generation}, \
+                 'NOT_COMPARABLE', {zeros}"
+            ),
+        )
+        .await;
+    let without_a_total = schema
+        .refused(&format!(
+            "INSERT INTO bank_balance_observation (day, cut_off, algorithm_version, compared, \
+               payouts_not_confirmed, remittances_not_sent, remittances_not_confirmed, \
+               top_ups_not_credited, observed_at, {of_the_checkpoint}) \
+             VALUES ('2026-01-11', '2026-01-11T15:00:00Z', 1, '{{0,0,0,0,0}}', 0, 0, 0, 0, now(), \
+               'CHECKPOINT', 'ROOT', {checkpoint}, '700', {zeros}, {generation}, {generation}, \
+               'NOT_COMPARABLE')"
+        ))
+        .await;
+    let legacy_without_a_reference = schema
+        .refused(&format!(
+            "INSERT INTO bank_balance_observation (day, cut_off, algorithm_version, compared, \
+               payouts_not_confirmed, remittances_not_sent, remittances_not_confirmed, \
+               top_ups_not_credited, observed_at, mode, chain, observed_watermark, new_total, tail, \
+               generation_id, baseline_generation_id, evidence) \
+             VALUES ('2026-01-11', '2026-01-11T15:00:00Z', 1, '{{0,0,0,0,0}}', 0, 0, 0, 0, now(), \
+               'LEGACY_WITH_SHADOW', 'ROOT', '700', {zeros}, {zeros}, {generation}, {generation}, \
+               'NOT_COMPARABLE')"
+        ))
+        .await;
+
+    assert!(published > 0);
+    assert_eq!(without_a_total, ITS_GENERATION);
+    assert_eq!(legacy_without_a_reference, ITS_GENERATION);
 }
 
 #[tokio::test(flavor = "multi_thread")]

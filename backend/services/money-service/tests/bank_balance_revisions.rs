@@ -214,7 +214,7 @@ impl Books {
 
     async fn revisions(&self) -> Vec<Revision> {
         sqlx::query_as(
-            "SELECT day::text, number, changed_from_the_original_reference, \
+            "SELECT day::text, number, changed_from_the_original, \
                changed_from_the_last_accepted \
              FROM bank_balance_comparison_revision ORDER BY revision_id",
         )
@@ -275,7 +275,7 @@ fn work(range: (&str, &str), next_day: &str, inspected: i32, revised: i32, ended
 struct Revision {
     day: String,
     number: i32,
-    changed_from_the_original_reference: Vec<i64>,
+    changed_from_the_original: Vec<i64>,
     changed_from_the_last_accepted: Vec<i64>,
 }
 
@@ -328,7 +328,7 @@ async fn a_late_entry_between_two_days_completed_before_the_checks_is_found_by_t
         [Revision {
             day: D1.to_owned(),
             number: 1,
-            changed_from_the_original_reference: other(400, 1),
+            changed_from_the_original: other(400, 1),
             changed_from_the_last_accepted: other(400, 1),
         }]
     );
@@ -500,10 +500,7 @@ async fn late_entries_of_equal_and_opposite_amounts_change_the_counts_and_revise
 
     let revisions = books.revisions().await;
     assert_eq!(revisions[0].day, D1);
-    assert_eq!(
-        revisions[0].changed_from_the_original_reference,
-        other(0, 2)
-    );
+    assert_eq!(revisions[0].changed_from_the_original, other(0, 2));
 }
 
 #[tokio::test]
@@ -748,7 +745,7 @@ async fn a_second_change_after_a_revision_is_a_second_revision_and_two_changes_b
         .map(|revision| {
             (
                 revision.number,
-                revision.changed_from_the_original_reference,
+                revision.changed_from_the_original,
                 revision.changed_from_the_last_accepted,
             )
         })
@@ -1187,11 +1184,19 @@ async fn checks_works_and_revisions_of_a_wrong_shape_are_refused() {
         books
             .refused("UPDATE bank_balance_revision_work SET ended_at = now()")
             .await,
-        "bank_balance_revision_work_ends_at_the_end_of_its_range"
+        "bank_balance_revision_work_ends_by_its_range"
+    );
+    assert_eq!(
+        books
+            .refused(
+                "UPDATE bank_balance_revision_work SET ended_at = now(), ended_as = 'ABANDONED'"
+            )
+            .await,
+        "bank_balance_revision_work_ends_by_its_range"
     );
     books.revise().await;
     for delta in [
-        "changed_from_the_original_reference",
+        "changed_from_the_original",
         "changed_from_the_last_accepted",
     ] {
         assert_eq!(
@@ -1207,13 +1212,42 @@ async fn checks_works_and_revisions_of_a_wrong_shape_are_refused() {
         books
             .refused(
                 "INSERT INTO bank_balance_comparison_revision (day, number, original_observation_id, \
-                   work_id, reason, tail, total, changed_from_the_original_reference, \
-                   changed_from_the_last_accepted, read_xmin, observed_at) \
+                   work_id, reason, tail, total, changed_from_the_original, \
+                   changed_from_the_last_accepted, read_xmin, observed_at, original_basis) \
                  SELECT '2026-01-11', 9, original_observation_id, work_id, reason, tail, total, \
-                   changed_from_the_original_reference, changed_from_the_last_accepted, read_xmin, \
-                   observed_at FROM bank_balance_comparison_revision WHERE day = '2026-01-10'"
+                   changed_from_the_original, changed_from_the_last_accepted, read_xmin, \
+                   observed_at, original_basis \
+                 FROM bank_balance_comparison_revision WHERE day = '2026-01-10'"
             )
             .await,
         "bank_balance_comparison_revision_is_of_the_original_of_its_day"
     );
+    assert_eq!(
+        books
+            .refused(
+                "UPDATE bank_balance_comparison_revision SET recount_work_id = NULL, work_id = NULL"
+            )
+            .await,
+        "bank_balance_comparison_revision_has_one_work"
+    );
+    for (wrong, constraint) in [
+        (
+            "UPDATE bank_balance_accepted_basis SET revision_id = NULL WHERE source = 'LATE_ENTRY'",
+            "bank_balance_accepted_basis_has_the_shape_of_its_source",
+        ),
+        (
+            "UPDATE bank_balance_accepted_basis SET number = 2 WHERE source = 'ORIGINAL'",
+            "bank_balance_accepted_basis_has_the_shape_of_its_source",
+        ),
+        (
+            "UPDATE bank_balance_accepted_basis SET tail[3] = NULL",
+            "bank_balance_accepted_basis_vectors_are_whole",
+        ),
+        (
+            "UPDATE bank_balance_accepted_basis SET day = '2026-01-20' WHERE day = '2026-01-10'",
+            "bank_balance_accepted_basis_is_of_the_original_of_its_day",
+        ),
+    ] {
+        assert_eq!(books.refused(wrong).await, constraint, "{wrong}");
+    }
 }
