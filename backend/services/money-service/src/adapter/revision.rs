@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use sqlx::{FromRow, PgConnection};
+use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
 
@@ -15,6 +15,64 @@ pub struct RevisionTiming {
     pub checks_at_once: u32,
     pub days_at_once: u32,
     pub for_at_most: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Budget {
+    started: Instant,
+    timing: RevisionTiming,
+    statements_for_at_most: Duration,
+}
+
+impl Budget {
+    pub(super) fn from_now(timing: RevisionTiming, statements_for_at_most: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            timing,
+            statements_for_at_most,
+        }
+    }
+
+    fn left(&self) -> Option<Duration> {
+        self.timing
+            .for_at_most
+            .checked_sub(self.started.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+
+    async fn within<'c>(
+        &self,
+        connection: &'c mut PgConnection,
+    ) -> Result<Option<Transaction<'c, Postgres>>, Failed> {
+        let Some(left) = self.left() else {
+            return Ok(None);
+        };
+        statements_take_at_most(connection, left).await?;
+        Ok(Some(Connection::begin(connection).await?))
+    }
+
+    async fn restored(&self, connection: &mut PgConnection) -> Result<(), Failed> {
+        statements_take_at_most(connection, self.statements_for_at_most).await
+    }
+}
+
+async fn statements_take_at_most(
+    connection: &mut PgConnection,
+    limit: Duration,
+) -> Result<(), Failed> {
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{}ms", limit.as_millis().max(1)))
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+fn out_of_budget(item: &str, failure: &Failed) {
+    warn!(
+        item,
+        error = %failure.0,
+        "An item of the revision of the bank balance did not finish within what was left of its batch, so the batch keeps what it finished and the item runs first at the next look"
+    );
 }
 
 const ORIGINALS: &str = "\
@@ -218,34 +276,57 @@ pub(super) async fn checked_at_completion(
 
 pub(super) async fn checks_caught_up(
     connection: &mut PgConnection,
-    timing: RevisionTiming,
+    budget: Budget,
 ) -> Result<u32, Failed> {
     let Some(generation_id) = generation_trusted_now(connection).await? else {
         return Ok(0);
     };
-    let started = Instant::now();
     let mut checked_now = 0;
-    while checked_now < timing.checks_at_once
-        && (checked_now == 0 || started.elapsed() < timing.for_at_most)
-    {
-        let next: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT chain.observation_id FROM ({ORIGINALS}) chain \
-             WHERE NOT EXISTS (SELECT 1 FROM bank_balance_late_entry_check late \
-               WHERE late.observation_id = chain.observation_id) \
-             ORDER BY chain.observation_id LIMIT 1"
-        )))
-        .bind(generation_id)
-        .bind(ALGORITHM_VERSION)
-        .fetch_optional(&mut *connection)
-        .await?;
-        let Some(observation_id) = next else {
-            break;
+    while checked_now < budget.timing.checks_at_once {
+        let found = if checked_now == 0 {
+            next_checked(connection, generation_id).await?
+        } else {
+            let Some(mut item) = budget.within(connection).await? else {
+                break;
+            };
+            match next_checked(&mut item, generation_id).await {
+                Ok(found) => {
+                    item.commit().await?;
+                    found
+                }
+                Err(failure) => {
+                    item.rollback().await?;
+                    out_of_budget("CHECK_LATE_ENTRIES", &failure);
+                    break;
+                }
+            }
         };
-        checked(connection, generation_id, observation_id).await?;
+        if !found {
+            break;
+        }
         checked_now += 1;
     }
+    budget.restored(connection).await?;
     still_the_generation(connection, generation_id).await?;
     Ok(checked_now)
+}
+
+async fn next_checked(connection: &mut PgConnection, generation_id: i64) -> Result<bool, Failed> {
+    let next: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT chain.observation_id FROM ({ORIGINALS}) chain \
+         WHERE NOT EXISTS (SELECT 1 FROM bank_balance_late_entry_check late \
+           WHERE late.observation_id = chain.observation_id) \
+         ORDER BY chain.observation_id LIMIT 1"
+    )))
+    .bind(generation_id)
+    .bind(ALGORITHM_VERSION)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(observation_id) = next else {
+        return Ok(false);
+    };
+    checked(connection, generation_id, observation_id).await?;
+    Ok(true)
 }
 
 async fn still_the_generation(
@@ -297,8 +378,9 @@ enum Day {
 
 pub(super) async fn days_revised(
     connection: &mut PgConnection,
-    timing: RevisionTiming,
+    budget: Budget,
 ) -> Result<u32, Failed> {
+    let timing = budget.timing;
     let Some(generation_id) = generation_trusted_now(connection).await? else {
         return Ok(0);
     };
@@ -330,16 +412,31 @@ pub(super) async fn days_revised(
     .bind(i64::from(timing.days_at_once))
     .fetch_all(&mut *connection)
     .await?;
-    let started = Instant::now();
     let mut inspected: i32 = 0;
     let mut revised: i32 = 0;
     let mut stopped_at = None;
     for (index, day) in days.iter().enumerate() {
-        if index > 0 && started.elapsed() >= timing.for_at_most {
-            stopped_at = Some(*day);
-            break;
-        }
-        match day_revised(connection, generation_id, &work, *day).await? {
+        let outcome = if index == 0 {
+            day_revised(connection, generation_id, &work, *day).await?
+        } else {
+            let Some(mut item) = budget.within(connection).await? else {
+                stopped_at = Some(*day);
+                break;
+            };
+            match day_revised(&mut item, generation_id, &work, *day).await {
+                Ok(outcome) => {
+                    item.commit().await?;
+                    outcome
+                }
+                Err(failure) => {
+                    item.rollback().await?;
+                    out_of_budget("REVISE_DAYS", &failure);
+                    stopped_at = Some(*day);
+                    break;
+                }
+            }
+        };
+        match outcome {
             Day::Inspected { revised: written } => {
                 inspected += 1;
                 revised += i32::from(written);
@@ -355,6 +452,7 @@ pub(super) async fn days_revised(
             }
         }
     }
+    budget.restored(connection).await?;
     let after_the_range = work.last_day.next_day().unwrap_or(work.last_day);
     let next_day = match (stopped_at, days.last()) {
         (Some(day), _) => day,

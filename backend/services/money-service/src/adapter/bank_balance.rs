@@ -350,6 +350,10 @@ impl PgBalances {
     }
 
     async fn revision_batch(&self, work: RevisionWork) -> rules::RevisionBatch {
+        let budget = revision::Budget::from_now(
+            self.timing.revises,
+            self.timing.reads_the_ledger_for_at_most,
+        );
         let mut transaction = match sum_verification::fenced(
             &self.database,
             A_PENDING_DAY_IS_WRITTEN_WITHIN,
@@ -366,12 +370,8 @@ impl PgBalances {
             }
         };
         let ran = match work {
-            RevisionWork::Checks => {
-                revision::checks_caught_up(&mut transaction, self.timing.revises).await
-            }
-            RevisionWork::Days => {
-                revision::days_revised(&mut transaction, self.timing.revises).await
-            }
+            RevisionWork::Checks => revision::checks_caught_up(&mut transaction, budget).await,
+            RevisionWork::Days => revision::days_revised(&mut transaction, budget).await,
         };
         let done = match ran {
             Ok(done) => done,

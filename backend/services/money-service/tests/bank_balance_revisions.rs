@@ -1033,6 +1033,43 @@ async fn a_batch_over_its_time_budget_commits_what_it_finished_and_goes_on_at_th
 }
 
 #[tokio::test]
+async fn a_day_that_does_not_finish_within_what_is_left_of_the_batch_is_rolled_back_alone_and_runs_first_at_the_next_run()
+ {
+    let books = Books::revising(RevisionTiming {
+        for_at_most: Duration::from_secs(2),
+        ..BALANCE_TIMING.revises
+    })
+    .await;
+    books.completed(D1).await;
+    let late = books.open("top-up-late", BEFORE_D1, 10).await;
+    books.completed(D2).await;
+    books.completed(D3).await;
+    late.commit().await.unwrap();
+    books.completed(D4).await;
+    let mut held = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM bank_balance_comparison WHERE day = $1::date FOR UPDATE")
+        .bind(D2)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let first = books.revise().await;
+    held.rollback().await.unwrap();
+
+    assert_eq!(first.days, RevisionBatch::Ran(1));
+    assert_eq!(books.days_revised().await, [(D1.to_owned(), 1)]);
+    assert_eq!(books.works().await, [work((D1, D4), D2, 1, 1, false)]);
+
+    let second = books.revise().await;
+
+    assert_eq!(second.days, RevisionBatch::Ran(3));
+    assert_eq!(
+        books.days_revised().await,
+        [(D1.to_owned(), 1), (D2.to_owned(), 1), (D3.to_owned(), 1)]
+    );
+}
+
+#[tokio::test]
 async fn days_of_another_algorithm_start_no_chain_of_the_current_one() {
     let books = Books::start().await;
     books.completed(D1).await;
