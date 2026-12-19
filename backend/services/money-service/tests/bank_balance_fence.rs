@@ -681,6 +681,10 @@ impl Schema {
             .execute(&mut *reader)
             .await
             .unwrap();
+        sqlx::query("SET LOCAL deadlock_timeout = '1h'")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
         sqlx::query("SELECT count(*) FROM bank_balance_observation")
             .execute(&mut *reader)
             .await
