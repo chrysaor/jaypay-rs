@@ -2,6 +2,16 @@
 
 [CLAUDE.md](CLAUDE.md) holds the rules of this repository for every agent: the workflow, the code rules, the documents and the dependencies. Read it first. The rules of a review that belong to one folder are in [backend/AGENTS.md](backend/AGENTS.md), [deploy/AGENTS.md](deploy/AGENTS.md) and [infra/terraform/AGENTS.md](infra/terraform/AGENTS.md).
 
+## Codex and Claude
+
+Codex (Astra) normally handles DevOps while Claude leads application development. When the owner asks Codex to take over an issue, including when Claude reaches its token limit, continue the existing work in any affected part of the project, including the backend.
+
+After reading the repository rules, read any local notes in `.codex/MEMORY.md`, `.codex/HANDOFF.md` and `.codex/DEVOPS.md`. These files are optional. Check the notes against the current issue, linked PR, CI results and local Git state.
+
+Before editing, identify the branch and worktree for the issue. Inspect recent commits and uncommitted changes. Preserve Claude's work and avoid concurrent edits in the same worktree. Use a separate worktree for independent work.
+
+Resume from the last verified step. When handing work back, record the issue, branch, worktree, last commit, pending changes, test results and next step in `.codex/HANDOFF.md`. Keep secrets out of all notes.
+
 ## Code Review Rules
 
 JayPay moves money between services that each run as several instances. Review a change as if two instances run it at once, any call is repeated, and any process stops between two statements.
