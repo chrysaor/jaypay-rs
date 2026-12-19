@@ -159,7 +159,7 @@ impl Collector for LedgerGauges {
 pub struct BankBalanceCounts {
     pub unresolved: i64,
     pub not_compared: i64,
-    pub last_compared_seconds: Option<f64>,
+    pub last_compared_seconds: f64,
     pub superseded: bool,
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
@@ -263,10 +263,8 @@ impl Collector for BankBalanceGauges {
         gauge(
             &mut encoder,
             "jaypay_bank_balance_last_compared_seconds",
-            "Seconds since the cut-off of the last day whose bank balance was compared, since the first attempt of the oldest day not compared while none was, and 0 while no day was tried, growing from the last count to each scrape",
-            counts
-                .last_compared_seconds
-                .map_or(0.0, |seconds| seconds + counted_at.elapsed().as_secs_f64()),
+            "Seconds since the cut-off of the last day whose bank balance was compared, since the first attempt of the oldest day not compared while none was, and since the last count while no day was tried, growing from the last count to each scrape",
+            counts.last_compared_seconds + counted_at.elapsed().as_secs_f64(),
         )?;
         gauge(
             &mut encoder,

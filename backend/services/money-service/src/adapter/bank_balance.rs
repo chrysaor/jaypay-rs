@@ -1032,19 +1032,16 @@ impl BalanceBooks for PgBalances {
         }
     }
     async fn recount(&self) -> Result<(), StoreFailed> {
-        let (unresolved, not_compared, last_compared_seconds, superseded): (
-            i64,
-            i64,
-            Option<f64>,
-            bool,
-        ) = sqlx::query_as(
+        let (unresolved, not_compared, last_compared_seconds, superseded): (i64, i64, f64, bool) =
+            sqlx::query_as(
             "SELECT (SELECT count(*) FROM bank_balance_difference WHERE state <> 'RESOLVED'), \
                (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL), \
-               coalesce( \
+               greatest(coalesce( \
                  (SELECT extract(epoch FROM now() - max(cut_off)) FROM bank_balance_comparison \
                    WHERE compared_at IS NOT NULL), \
                  (SELECT extract(epoch FROM now() - min(first_tried_at)) FROM bank_balance_comparison \
-                   WHERE compared_at IS NULL))::float8, \
+                   WHERE compared_at IS NULL), \
+                 0), 0)::float8, \
                EXISTS (SELECT 1 FROM bank_balance_checkpoint_activation)",
         )
         .fetch_one(self.database.pool())
@@ -1063,7 +1060,7 @@ impl BalanceBooks for PgBalances {
         self.gauges.counted(BankBalanceCounts {
             unresolved,
             not_compared,
-            last_compared_seconds: last_compared_seconds.map(|seconds| seconds.max(0.0)),
+            last_compared_seconds,
             superseded,
             sums: sums.built_on.map(|on| on.sums),
             sums_not_verified_seconds: sums.not_verified_seconds,

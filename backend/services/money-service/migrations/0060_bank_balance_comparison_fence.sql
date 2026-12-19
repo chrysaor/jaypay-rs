@@ -77,9 +77,11 @@ DO $$
 BEGIN
     EXECUTE format(
         'ALTER TABLE bank_balance_comparison ADD CONSTRAINT bank_balance_comparison_before_the_fence_only_before_it '
-        'CHECK (completion_mode IS DISTINCT FROM %L OR comparison_id <= %s)',
+        'CHECK (completion_mode IS DISTINCT FROM %L OR (comparison_id <= %s AND comparison_id <> ALL (%L::bigint[])))',
         'BEFORE_THE_FENCE',
-        (SELECT coalesce(max(comparison_id), 0) FROM bank_balance_comparison)
+        (SELECT coalesce(max(comparison_id), 0) FROM bank_balance_comparison WHERE compared_at IS NOT NULL),
+        (SELECT coalesce(array_agg(comparison_id ORDER BY comparison_id), '{}') FROM bank_balance_comparison
+          WHERE compared_at IS NULL)
     );
 END;
 $$;

@@ -4366,7 +4366,7 @@ impl Books {
 async fn the_age_of_the_last_comparison_runs_from_the_first_attempt_until_a_day_is_compared() {
     let books = Books::start().await;
     books.compare().await;
-    assert_eq!(books.last_compared_seconds(), 0.0);
+    assert!(books.last_compared_seconds() < 60.0);
 
     books
         .sql(
@@ -4418,13 +4418,19 @@ async fn the_age_of_the_last_comparison_keeps_growing_while_nothing_counts_it_ag
 }
 
 #[tokio::test]
-async fn no_age_grows_while_no_day_was_tried() {
+async fn while_no_day_was_tried_the_age_runs_from_the_last_count() {
     let books = Books::start().await;
     books.compare().await;
+    let counted = books.last_compared_seconds();
 
     sleep(Duration::from_millis(1100)).await;
 
-    assert_eq!(books.last_compared_seconds(), 0.0);
+    let scraped = books.last_compared_seconds();
+    assert!(counted < 60.0, "{counted}");
+    assert!(
+        (counted + 1.0..60.0).contains(&scraped),
+        "{counted} {scraped}"
+    );
 }
 
 fn bound(day: &Value) -> (Value, Value, Value, Value) {

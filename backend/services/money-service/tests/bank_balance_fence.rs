@@ -546,6 +546,42 @@ async fn a_day_completed_before_the_fence_is_marked_so_and_no_later_day_can_be()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_day_pending_at_the_fence_cannot_be_completed_as_if_before_it() {
+    let schema = Schema::before_the_fence().await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_comparison (day, outcome, attempts, first_tried_at) \
+         VALUES ('2026-01-09', 'STATEMENT_NOT_RECONCILED', 3, now())",
+    )
+    .execute(schema.pool())
+    .await
+    .unwrap();
+    let tenth = day("2026-01-10");
+    let mut connection = schema.pool().acquire().await.unwrap();
+    schema
+        .completed_by_the_releases_before(&mut connection, tenth)
+        .await
+        .unwrap();
+
+    schema.fenced().await;
+    let completed = sqlx::raw_sql(
+        "UPDATE bank_balance_comparison SET outcome = 'AGREES', cut_off = '2026-01-09T15:00:00Z', \
+           ledger_balance = 0, bank_balance = 0, unexplained = 0, statement_revision = 1, \
+           compared_at = now(), completion_mode = 'BEFORE_THE_FENCE' \
+         WHERE day = '2026-01-09'",
+    )
+    .execute(schema.pool())
+    .await;
+
+    assert_eq!(
+        completed
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|failure| failure.constraint()),
+        Some(ONLY_BEFORE_IT)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_fence_waits_for_a_worker_that_has_read_the_day_and_commits_after_it() {
     let schema = Schema::before_the_fence().await;
     let tenth = day("2026-01-10");
