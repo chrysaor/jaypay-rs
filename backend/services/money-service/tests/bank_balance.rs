@@ -5107,7 +5107,11 @@ async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_hea
         ))
         .await;
 
-    books.balances.verify_sums(VerifyWhen::WhenDue).await.unwrap();
+    books
+        .balances
+        .verify_sums(VerifyWhen::WhenDue)
+        .await
+        .unwrap();
 
     assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
     assert_eq!(books.eligibility().await, "VERIFIED");

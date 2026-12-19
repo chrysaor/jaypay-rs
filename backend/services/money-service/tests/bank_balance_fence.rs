@@ -501,10 +501,8 @@ async fn a_checkpoint_original_has_its_basis_in_its_published_total_and_needs_no
     .await
     .unwrap();
     let zeros = "'{0,0,0,0,0,0,0}'";
-    let of_the_checkpoint = format!(
-        "mode, chain, checkpoint_id, observed_watermark, tail, generation_id, baseline_generation_id, \
-         evidence"
-    );
+    let of_the_checkpoint = "mode, chain, checkpoint_id, observed_watermark, tail, generation_id, \
+         baseline_generation_id, evidence";
 
     let published = schema
         .observation(

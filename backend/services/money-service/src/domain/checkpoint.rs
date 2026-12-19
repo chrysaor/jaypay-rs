@@ -1571,13 +1571,12 @@ mod tests {
             .eligibility(),
             Eligibility::IntegrityFinding
         );
-        assert_eq!(
+        assert!(
             Facts {
                 incident: finding,
                 ..Facts::FIRST
             }
-            .extends_the_chain(),
-            true
+            .extends_the_chain()
         );
         assert!(
             stopped_with_a_finding
