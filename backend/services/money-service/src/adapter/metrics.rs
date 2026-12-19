@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use outlast::projection::{Part, status};
@@ -159,7 +159,7 @@ impl Collector for LedgerGauges {
 pub struct BankBalanceCounts {
     pub unresolved: i64,
     pub not_compared: i64,
-    pub last_compared_seconds: f64,
+    pub last_compared_seconds: Option<f64>,
     pub superseded: bool,
     pub sums: Option<SumsState>,
     pub sums_not_verified_seconds: f64,
@@ -176,7 +176,7 @@ pub struct CheckpointCounts {
 
 #[derive(Debug, Default)]
 struct BankBalanceSeen {
-    counts: Mutex<Option<BankBalanceCounts>>,
+    counts: Mutex<Option<(BankBalanceCounts, Instant)>>,
     comparison_enabled: Mutex<Option<bool>>,
     checkpoint_verifications_not_recorded: AtomicU64,
 }
@@ -196,7 +196,7 @@ impl BankBalanceGauges {
             .0
             .counts
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(counts);
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((counts, Instant::now()));
     }
 
     pub fn comparison_enabled(&self, enabled: bool) {
@@ -245,7 +245,7 @@ impl Collector for BankBalanceGauges {
             .counts
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(counts) = latest else {
+        let Some((counts, counted_at)) = latest else {
             return Ok(());
         };
         gauge(
@@ -263,8 +263,10 @@ impl Collector for BankBalanceGauges {
         gauge(
             &mut encoder,
             "jaypay_bank_balance_last_compared_seconds",
-            "Seconds since the cut-off of the last day whose bank balance was compared, since the first attempt of the oldest day not compared while none was, and 0 while no day was tried",
-            counts.last_compared_seconds,
+            "Seconds since the cut-off of the last day whose bank balance was compared, since the first attempt of the oldest day not compared while none was, and 0 while no day was tried, growing from the last count to each scrape",
+            counts
+                .last_compared_seconds
+                .map_or(0.0, |seconds| seconds + counted_at.elapsed().as_secs_f64()),
         )?;
         gauge(
             &mut encoder,

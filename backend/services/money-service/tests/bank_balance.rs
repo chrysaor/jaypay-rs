@@ -4399,6 +4399,34 @@ async fn the_age_of_the_last_comparison_runs_from_the_first_attempt_until_a_day_
     );
 }
 
+#[tokio::test]
+async fn the_age_of_the_last_comparison_keeps_growing_while_nothing_counts_it_again() {
+    let books = Books::start().await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts, first_tried_at) \
+             VALUES ('2026-01-10', 'STATEMENT_NOT_RECONCILED', 9, now() - interval '3 days')",
+        )
+        .await;
+    books.compare().await;
+    let counted = books.last_compared_seconds();
+
+    sleep(Duration::from_millis(1100)).await;
+
+    let scraped = books.last_compared_seconds();
+    assert!(scraped >= counted + 1.0, "{counted} {scraped}");
+}
+
+#[tokio::test]
+async fn no_age_grows_while_no_day_was_tried() {
+    let books = Books::start().await;
+    books.compare().await;
+
+    sleep(Duration::from_millis(1100)).await;
+
+    assert_eq!(books.last_compared_seconds(), 0.0);
+}
+
 fn bound(day: &Value) -> (Value, Value, Value, Value) {
     (
         day["day"].clone(),

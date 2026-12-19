@@ -30,7 +30,15 @@ pub fn switch(name: &str) -> Result<bool, ConfigError> {
 }
 
 pub fn switch_on_unless_false(name: &str) -> Result<bool, ConfigError> {
-    parse_switch_or(name, env::var(name).ok(), true)
+    parse_switch_or(name, set(name, env::var(name))?, true)
+}
+
+fn set(name: &str, read: Result<String, env::VarError>) -> Result<Option<String>, ConfigError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError(format!("{name} is not unicode"))),
+    }
 }
 
 fn parse_switch(name: &str, value: Option<String>) -> Result<bool, ConfigError> {
@@ -106,6 +114,13 @@ mod tests {
         assert_eq!(parse_switch("A", Some("true".into())), Ok(true));
         assert!(parse_switch("A", Some("yes".into())).is_err());
         assert!(parse_switch("A", Some(String::new())).is_err());
+    }
+
+    #[test]
+    fn a_value_that_is_not_unicode_is_refused_and_not_taken_as_not_set() {
+        assert_eq!(set("A", Err(env::VarError::NotPresent)), Ok(None));
+        assert_eq!(set("A", Ok("false".into())), Ok(Some("false".into())));
+        assert!(set("A", Err(env::VarError::NotUnicode("\u{fffd}".into()))).is_err());
     }
 
     #[test]
