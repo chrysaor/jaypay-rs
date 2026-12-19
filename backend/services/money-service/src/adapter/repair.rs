@@ -475,6 +475,19 @@ async fn stopped_by(
     Ok(RepairRun::Stopped)
 }
 
+async fn stopped_if_still_held(
+    mut transaction: Transaction<'_, Postgres>,
+    stored: &Stored,
+) -> Result<RepairRun, Failed> {
+    match held_by(generation_held_now(&mut transaction).await?) {
+        Some(held) => stopped_by(transaction, stored, held).await,
+        None => {
+            transaction.rollback().await?;
+            Ok(RepairRun::Reading)
+        }
+    }
+}
+
 async fn writer_stopped(
     alone: &mut PgConnection,
     timing: RepairTiming,
@@ -853,9 +866,10 @@ async fn read_once(
         (Bound::Fenced, _) => return Ok(RepairRun::Fenced),
         _ => return Ok(RepairRun::Superseded),
     };
-    if let Some(held) = held_by(generation_seen_now(&mut transaction).await?) {
-        return stopped_by(transaction, &stored, held).await;
+    if held_by(generation_seen_now(&mut transaction).await?).is_some() {
+        return stopped_if_still_held(transaction, &stored).await;
     }
+    let mut kept = transaction.begin().await?;
     let read_id: i64 = sqlx::query_scalar(READ_KEPT)
         .bind(run.repair_id)
         .bind(&run.watermark)
@@ -869,13 +883,13 @@ async fn read_once(
         .bind(complete)
         .bind(&read.failure)
         .bind(read.read_at)
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut *kept)
         .await?;
     let earlier: Option<EarlierRow> = if complete {
         sqlx::query_as(EARLIER_COMPLETE)
             .bind(run.repair_id)
             .bind(read_id)
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&mut *kept)
             .await?
     } else {
         None
@@ -885,18 +899,15 @@ async fn read_once(
             sqlx::query(MOVED_TO)
                 .bind(run.repair_id)
                 .bind("CONFIRMED")
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
-            let pending = checkpoint_state::written_by_the_repair(
-                &mut transaction,
-                &stored,
-                stored.unmoved(),
-            )
-            .await?;
+            let pending =
+                checkpoint_state::written_by_the_repair(&mut kept, &stored, stored.unmoved())
+                    .await?;
             sqlx::query(REBOUND)
                 .bind(run.repair_id)
                 .bind(pending.revision)
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
             sqlx::query(CANDIDATE)
                 .bind(run.repair_id)
@@ -904,7 +915,7 @@ async fn read_once(
                 .bind(read_id)
                 .bind(now)
                 .bind(pending.revision)
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
             RepairRun::Confirmed
         }
@@ -912,18 +923,15 @@ async fn read_once(
             sqlx::query(MOVED_TO)
                 .bind(run.repair_id)
                 .bind("READS_DIFFER")
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
-            let differing = checkpoint_state::written_by_the_repair(
-                &mut transaction,
-                &stored,
-                stored.unmoved(),
-            )
-            .await?;
+            let differing =
+                checkpoint_state::written_by_the_repair(&mut kept, &stored, stored.unmoved())
+                    .await?;
             sqlx::query(REBOUND)
                 .bind(run.repair_id)
                 .bind(differing.revision)
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
             RepairRun::ReadsDiffer
         }
@@ -932,15 +940,16 @@ async fn read_once(
                 .bind(run.repair_id)
                 .bind(&read.failure)
                 .bind(complete)
-                .execute(&mut *transaction)
+                .execute(&mut *kept)
                 .await?;
             RepairRun::Reading
         }
     };
-    if held_by(generation_held_now(&mut transaction).await?).is_some() {
-        transaction.rollback().await?;
-        return Ok(RepairRun::Reading);
+    if held_by(generation_held_now(&mut kept).await?).is_some() {
+        kept.rollback().await?;
+        return stopped_if_still_held(transaction, &stored).await;
     }
+    kept.commit().await?;
     transaction.commit().await?;
     match reached {
         RepairRun::Confirmed => warn!(

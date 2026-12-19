@@ -6007,6 +6007,60 @@ async fn an_incarnation_replaced_while_a_read_of_the_candidate_is_kept_is_not_he
 }
 
 #[tokio::test]
+async fn an_incarnation_seen_replaced_under_the_lock_as_a_read_is_kept_stops_the_history_although_it_comes_back()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let original: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    let holder = books.locked("bank_balance_checkpoint_candidate").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint_candidate")
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    let pool = books.database.pool().clone();
+    let comparing = tokio::spawn(async move {
+        let mut comparison = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '10s'")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        comparison
+    });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    holder.rollback().await.unwrap();
+    let comparison = comparing.await.unwrap();
+    books
+        .sql(&format!(
+            "UPDATE payout_control SET incarnation = '{original}'"
+        ))
+        .await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        books.until_waiting_for_the_lock_of_the_comparison(1),
+    )
+    .await;
+    comparison.commit().await.unwrap();
+
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
 async fn a_repair_with_nothing_quarantined_does_not_wait_on_the_findings_under_the_lock_of_the_comparison()
  {
     let books = Books::start().await;
