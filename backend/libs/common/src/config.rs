@@ -25,6 +25,22 @@ pub fn count_or(name: &str, default: u32) -> Result<u32, ConfigError> {
     parse_count(name, env::var(name).ok(), default)
 }
 
+pub fn count_at_least_or(name: &str, least: u32, default: u32) -> Result<u32, ConfigError> {
+    parse_count_at_least(name, env::var(name).ok(), least, default)
+}
+
+fn parse_count_at_least(
+    name: &str,
+    value: Option<String>,
+    least: u32,
+    default: u32,
+) -> Result<u32, ConfigError> {
+    parse_count(name, value, default)
+        .ok()
+        .filter(|count| *count >= least)
+        .ok_or_else(|| ConfigError(format!("{name} must be a whole number of at least {least}")))
+}
+
 pub fn switch(name: &str) -> Result<bool, ConfigError> {
     parse_switch(name, env::var(name).ok())
 }
@@ -184,6 +200,27 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "RECHARGE_DEADLINE_ATTEMPTS must be a whole number above 0",
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_count_below_its_least() {
+        assert_eq!(
+            parse_count_at_least("DATABASE_POOL_SIZE", Some("2".into()), 2, 10),
+            Ok(2)
+        );
+        assert_eq!(
+            parse_count_at_least("DATABASE_POOL_SIZE", None, 2, 10),
+            Ok(10)
+        );
+        for value in ["1", "0", "two"] {
+            assert_eq!(
+                parse_count_at_least("DATABASE_POOL_SIZE", Some(value.into()), 2, 10)
+                    .unwrap_err()
+                    .to_string(),
+                "DATABASE_POOL_SIZE must be a whole number of at least 2",
                 "{value}"
             );
         }

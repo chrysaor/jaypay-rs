@@ -34,7 +34,7 @@ SELECT (SELECT count(*) FROM ledger_line line \
     JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
     WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines, \
   coalesce(array_agg(line_id ORDER BY line_id) FILTER (WHERE ordinal <= $1), '{}') AS line_ids, \
-  count(*) AS unseen \
+  count(*) AS unseen, (SELECT revision FROM bank_balance_checkpoint_state) AS revision \
 FROM (SELECT line.line_id, row_number() OVER (ORDER BY line.line_id) AS ordinal \
   FROM ledger_line line \
   JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
@@ -103,6 +103,7 @@ struct NotOfTheirEntry {
     lines: i64,
     line_ids: Vec<i64>,
     unseen: i64,
+    revision: i64,
 }
 
 struct Read {
@@ -178,6 +179,7 @@ async fn judged(
     scan: Option<&NotOfTheirEntry>,
 ) -> Result<Judged, Failed> {
     let stored = checkpoint_state::read(&mut *connection).await?;
+    let scan = scan.filter(|scan| scan.revision == stored.revision);
     let head = match stored.head {
         Some(head) => Some(Lineage {
             root_checkpoint_id: sqlx::query_scalar(LINEAGE_OF_THE_HEAD)

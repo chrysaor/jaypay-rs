@@ -353,13 +353,15 @@ static READ_WITH_THE_SHADOW: LazyLock<String> = LazyLock::new(|| {
          FROM ({parts}) parts CROSS JOIN ({LEDGER_SUMMED_FROM_ITS_START}) reference \
          CROSS JOIN ({LEDGER_SINCE_THE_LAST_SUM}) since \
          CROSS JOIN (SELECT coalesce(array_agg(line_id ORDER BY line_id) \
-             FILTER (WHERE ordinal <= {FINDINGS_KEPT_AT_ONCE}), '{{}}') AS lines_not_of_their_entry, \
+             FILTER (WHERE closed AND ordinal <= {FINDINGS_KEPT_AT_ONCE}), '{{}}') AS lines_not_of_their_entry, \
            count(*) AS lines_unseen \
-           FROM (SELECT line.line_id, row_number() OVER (ORDER BY line.line_id) AS ordinal \
+           FROM (SELECT line.line_id, closed.closed, \
+               row_number() OVER (PARTITION BY closed.closed ORDER BY line.line_id) AS ordinal \
              FROM ledger_line line \
              JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-             WHERE line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()) \
-               AND line.posting_xid IS DISTINCT FROM entry.posting_xid \
+             CROSS JOIN LATERAL (SELECT coalesce(line.posting_xid < pg_snapshot_xmin(pg_current_snapshot()), \
+               false) AS closed) closed \
+             WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid \
                AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
                  WHERE found.line_id = line.line_id)) closed) found"
     )
@@ -502,7 +504,6 @@ pub(super) async fn recorded(
         watermark: shadow.watermark,
         cut_off,
     };
-    let lines_unseen = unseen_after_the_scan(shadow.lines_unseen, &shadow.lines_not_of_their_entry);
     let before = &chain.stored;
     let (checkpoint_id, generation_id, moved) = match step {
         Step::Root {
@@ -600,6 +601,10 @@ pub(super) async fn recorded(
         FoundBy::Step(checkpoint_id),
     )
     .await?;
+    let lines_unseen = shadow
+        .lines_unseen
+        .saturating_sub(i64::try_from(found).unwrap_or(i64::MAX))
+        .max(0);
     let mut moved = moved;
     moved.facts.incident.lines_unseen = lines_unseen;
     moved.findings_added = found;

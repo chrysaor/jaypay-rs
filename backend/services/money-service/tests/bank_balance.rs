@@ -3635,6 +3635,90 @@ async fn lines_unseen_stay_while_a_scan_does_not_end_and_a_scan_that_ends_clears
 }
 
 #[tokio::test]
+async fn a_comparison_counts_the_lines_no_finding_holds_that_its_watermark_does_not_close() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let mut elsewhere = books.other_database().await;
+    sqlx::raw_sql("BEGIN; SELECT pg_current_xact_id()")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    let unseen = || async {
+        sqlx::query_scalar::<_, i64>("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap()
+    };
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+    assert!(books.findings().await.is_empty());
+    assert_eq!(unseen().await, 2);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    assert_eq!(books.findings().await.len(), 2);
+    assert_eq!(unseen().await, 0);
+}
+
+#[tokio::test]
+async fn a_verification_does_not_replace_lines_unseen_written_after_its_scan() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_state \
+               SET verification_owed_for_checkpoint_id = head_checkpoint_id, \
+                 verification_owed_since = now(), revision = revision + 1",
+        )
+        .await;
+    let verified = books.checkpoint_verifications().await.len();
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    assert_eq!(books.checkpoint_verifications().await.len(), verified);
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint_state SET lines_unseen = 5, \
+           eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 5));
+}
+
+#[tokio::test]
 async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
     let books = Books::start().await;
     books
