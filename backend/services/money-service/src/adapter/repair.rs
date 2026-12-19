@@ -25,12 +25,14 @@ const ALONE: &str = "SELECT pg_try_advisory_lock(hashtext('bank_balance_checkpoi
 const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoint_repair'))";
 
 const OPEN: &str = "\
-SELECT repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
-  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
-  bound_at_revision, EXISTS (SELECT 1 FROM bank_balance_checkpoint head \
-    WHERE head.checkpoint_id = repair.head_checkpoint_id \
-      AND head.watermark = repair.watermark AND head.cut_off = repair.cut_off) AS boundary_holds \
-FROM bank_balance_checkpoint_repair repair WHERE ended_at IS NULL FOR UPDATE";
+SELECT repair.repair_id, repair.head_checkpoint_id, repair.generation_id, \
+  repair.quarantined_from_checkpoint_id, repair.watermark::text AS watermark, repair.cut_off, \
+  repair.cursor_checkpoint_id, repair.validated, repair.scope, repair.state, \
+  repair.bound_at_revision, \
+  head.watermark = repair.watermark AND head.cut_off = repair.cut_off AS boundary_holds \
+FROM bank_balance_checkpoint_repair repair \
+JOIN bank_balance_checkpoint head ON head.checkpoint_id = repair.head_checkpoint_id \
+WHERE repair.ended_at IS NULL FOR UPDATE OF repair FOR SHARE OF head";
 
 const STARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, head_checkpoint_id, \
@@ -687,8 +689,11 @@ async fn walked(
     let mut parent: Option<(Link, LedgerVector)> = match (run.cursor_checkpoint_id, &run.validated)
     {
         (Some(cursor), Some(validated)) => match links.next() {
-            Some(Ok(link)) if link.checkpoint_id == cursor => {
-                Some((link, vector(validated, cursor)?))
+            Some(Ok(link))
+                if link.checkpoint_id == cursor && link.summed == vector(validated, cursor)? =>
+            {
+                let prefix = link.summed;
+                Some((link, prefix))
             }
             _ => {
                 return Ok(Err(located(

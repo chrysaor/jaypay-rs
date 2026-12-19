@@ -6786,6 +6786,43 @@ async fn a_repair_whose_progress_moved_under_it_writes_nothing() {
 }
 
 #[tokio::test]
+async fn a_walk_that_resumes_at_a_step_whose_sums_moved_since_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = {0}, \
+               validated = (SELECT summed FROM bank_balance_checkpoint WHERE checkpoint_id = {0})",
+            chain[1]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 3 WHERE checkpoint_id = {}",
+            chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
 async fn the_first_walk_of_a_repair_recounts_no_more_than_its_budget() {
     let books = Books::start().await;
     books
@@ -6900,6 +6937,58 @@ async fn a_head_whose_boundary_moved_while_it_is_repaired_supersedes_the_repair_
         .await;
 
     books.repair().await;
+
+    let runs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT repair.state, repair.superseded_why, repair.cut_off = head.cut_off \
+         FROM bank_balance_checkpoint_repair repair \
+         JOIN bank_balance_checkpoint head ON head.checkpoint_id = repair.head_checkpoint_id \
+         ORDER BY repair.repair_id",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(runs[0].0, "SUPERSEDED", "{runs:?}");
+    assert_eq!(runs[0].1.as_deref(), Some("STATE_MOVED"));
+    assert!(runs[1].2, "{runs:?}");
+}
+
+#[tokio::test]
+async fn a_repair_waits_for_a_boundary_of_its_head_being_changed_and_is_superseded_by_it() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+    let head = books.head().await.unwrap();
+    let mut changer = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut changing = changer.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '1 second' \
+         WHERE checkpoint_id = $1",
+    )
+    .bind(head)
+    .execute(&mut *changing)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until(
+            "the repair waiting for the head being changed",
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'transactionid')",
+        )
+        .await;
+    changing.commit().await.unwrap();
+
+    repairing.await.unwrap().unwrap();
 
     let runs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
         "SELECT repair.state, repair.superseded_why, repair.cut_off = head.cut_off \
