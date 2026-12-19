@@ -27,7 +27,9 @@ const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoin
 const OPEN: &str = "\
 SELECT repair.repair_id, repair.head_checkpoint_id, repair.generation_id, \
   repair.quarantined_from_checkpoint_id, repair.watermark::text AS watermark, repair.cut_off, \
-  repair.cursor_checkpoint_id, repair.validated, repair.scope, repair.state, \
+  repair.cursor_checkpoint_id, repair.validated, \
+  repair.validated_watermark::text AS validated_watermark, repair.validated_cut_off, \
+  repair.scope, repair.state, \
   repair.bound_at_revision, \
   head.watermark = repair.watermark AND head.cut_off = repair.cut_off AS boundary_holds \
 FROM bank_balance_checkpoint_repair repair \
@@ -40,7 +42,8 @@ INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, he
 SELECT $4, $5, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
-  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
+  watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, \
+  validated_watermark::text AS validated_watermark, validated_cut_off, scope, state, \
   bound_at_revision, true AS boundary_holds";
 
 const SUPERSEDED: &str = "\
@@ -81,7 +84,7 @@ FROM steps, head GROUP BY head.root";
 
 const WALKED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = $2, validated = $3, \
-  last_failure = NULL, changed_at = now(), progressed_at = now() \
+  validated_watermark = $4::text::xid8, validated_cut_off = $5, last_failure = NULL, changed_at = now(), progressed_at = now() \
 WHERE repair_id = $1";
 
 const LOCATED: &str = "\
@@ -158,6 +161,8 @@ struct Run {
     cut_off: OffsetDateTime,
     cursor_checkpoint_id: Option<i64>,
     validated: Option<Vec<i64>>,
+    validated_watermark: Option<String>,
+    validated_cut_off: Option<OffsetDateTime>,
     scope: Option<String>,
     state: String,
     bound_at_revision: i64,
@@ -648,14 +653,13 @@ async fn chain_read(
         .bind(LINKS_A_RUN + i64::from(run.cursor_checkpoint_id.is_some()))
         .fetch_all(&mut *alone)
         .await?;
-    let leads_to_its_root = run.cursor_checkpoint_id.is_some()
-        || sqlx::query_scalar::<_, bool>(LEADS_TO_ITS_ROOT)
-            .bind(run.head_checkpoint_id)
-            .bind(run.generation_id)
-            .bind(ALGORITHM_VERSION)
-            .fetch_optional(&mut *alone)
-            .await?
-            .unwrap_or(false);
+    let leads_to_its_root = sqlx::query_scalar::<_, bool>(LEADS_TO_ITS_ROOT)
+        .bind(run.head_checkpoint_id)
+        .bind(run.generation_id)
+        .bind(ALGORITHM_VERSION)
+        .fetch_optional(&mut *alone)
+        .await?
+        .unwrap_or(false);
     Ok((rows, leads_to_its_root))
 }
 
@@ -690,7 +694,11 @@ async fn walked(
     {
         (Some(cursor), Some(validated)) => match links.next() {
             Some(Ok(link))
-                if link.checkpoint_id == cursor && link.summed == vector(validated, cursor)? =>
+                if link.checkpoint_id == cursor
+                    && link.summed == vector(validated, cursor)?
+                    && run.validated_watermark.as_deref()
+                        == Some(link.boundary.watermark.text().as_str())
+                    && run.validated_cut_off == Some(link.boundary.cut_off) =>
             {
                 let prefix = link.summed;
                 Some((link, prefix))
@@ -767,6 +775,8 @@ async fn walked(
                     .bind(run.repair_id)
                     .bind(link.checkpoint_id)
                     .bind(prefix.columns().to_vec())
+                    .bind(link.boundary.watermark.text())
+                    .bind(link.boundary.cut_off)
                     .execute(&mut *transaction)
                     .await?;
                 if link.checkpoint_id == run.head_checkpoint_id {

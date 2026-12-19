@@ -121,6 +121,8 @@ CREATE TABLE bank_balance_checkpoint_repair (
     validated bigint[]
         CONSTRAINT bank_balance_checkpoint_repair_validated_is_whole
         CHECK (cardinality(validated) = 7 AND array_position(validated, NULL) IS NULL),
+    validated_watermark xid8,
+    validated_cut_off timestamptz,
     earliest_invalid_checkpoint_id bigint REFERENCES bank_balance_checkpoint,
     scope text
         CONSTRAINT bank_balance_checkpoint_repair_scope_is_named
@@ -140,7 +142,9 @@ CREATE TABLE bank_balance_checkpoint_repair (
     progressed_at timestamptz NOT NULL DEFAULT now(),
     ended_at timestamptz,
     CONSTRAINT bank_balance_checkpoint_repair_cursor_has_its_prefix
-        CHECK ((cursor_checkpoint_id IS NULL) = (validated IS NULL)),
+        CHECK ((cursor_checkpoint_id IS NULL) = (validated IS NULL)
+            AND (validated IS NULL) = (validated_watermark IS NULL)
+            AND (validated IS NULL) = (validated_cut_off IS NULL)),
     CONSTRAINT bank_balance_checkpoint_repair_scope_has_its_step CHECK (
         (scope IS NULL AND scope_reason IS NULL)
         OR (scope = 'FROM_STEP' AND earliest_invalid_checkpoint_id IS NOT NULL)
