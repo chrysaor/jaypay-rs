@@ -260,7 +260,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
+    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -291,7 +291,7 @@ services:
   settlement-clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
+    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
