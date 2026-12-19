@@ -46,6 +46,8 @@ We chose 2. The entry is found later, not lost, and PR F of [#679](https://githu
 - A work over many days reads the ledger again for each day. PR F measures whether overlapping works should be merged.
 - An activation, which writes and sweeps the obligation of its chain, comes with C2. Until then the obligations are written and counted, and nothing works on them.
 - The revisions are kept and counted, and the console shows them with PR D.
+- A day completed before the fence of decision [0184](0184-a-completed-day-of-the-bank-balance-is-bound-to-its-observation-and-a-fence-stops-the-releases-before.md) has no original, so it is neither revised nor counted as a day that cannot be revised: its `completion_mode` `BEFORE_THE_FENCE` says so. Counting it would keep `BankBalanceDayNotRevisable` firing for 35 days after the upgrade, for a state that is known and does not change.
+- Only the instance that advances the generation writes the obligation of the old chain, in the same transaction. Releases before 0.21.0 do not know the generation and can no longer complete a day, and the fence of decision 0184 and this one ship in the same release, so no instance advances it without writing the obligation.
 
 ## When to decide again
 
