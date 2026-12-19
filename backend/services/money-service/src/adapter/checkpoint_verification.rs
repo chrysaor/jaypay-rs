@@ -291,52 +291,23 @@ pub(super) enum HeadRun {
     Superseded,
 }
 
-const SCANS_A_HEAD_AT_MOST: usize = 3;
-
-enum Scanned {
-    Done(HeadRun),
-    MovedPast(Pinned),
-}
-
-#[derive(Clone, Copy)]
-struct Pinned {
-    checkpoint_id: i64,
-    started_at: OffsetDateTime,
+pub(super) struct HeadTiming {
+    pub(super) at_most: Duration,
+    pub(super) waits_for_a_comparison_for_at_most: Duration,
+    pub(super) scans_again_under_the_lock_for_at_most: Duration,
 }
 
 pub(super) async fn verify_head(
     database: &Database,
-    at_most: Duration,
-    waits_for_a_comparison_for_at_most: Duration,
+    timing: HeadTiming,
     sums_verified: SumsVerified,
 ) -> Result<HeadRun, Failed> {
-    let mut pinned = None;
-    for attempt in 1..=SCANS_A_HEAD_AT_MOST {
-        match verified_once(
-            database,
-            at_most,
-            waits_for_a_comparison_for_at_most,
-            sums_verified,
-            pinned,
-            attempt == SCANS_A_HEAD_AT_MOST,
-        )
-        .await?
-        {
-            Scanned::Done(run) => return Ok(run),
-            Scanned::MovedPast(read) => pinned = Some(read),
-        }
-    }
-    Ok(HeadRun::NotRecorded)
-}
+    let HeadTiming {
+        at_most,
+        waits_for_a_comparison_for_at_most,
+        scans_again_under_the_lock_for_at_most,
+    } = timing;
 
-async fn verified_once(
-    database: &Database,
-    at_most: Duration,
-    waits_for_a_comparison_for_at_most: Duration,
-    sums_verified: SumsVerified,
-    pinned: Option<Pinned>,
-    last: bool,
-) -> Result<Scanned, Failed> {
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -346,37 +317,25 @@ async fn verified_once(
         .fetch_one(&mut *transaction)
         .await?;
     if !alone
-        || (pinned.is_none()
-            && sums_verified == SumsVerified::Yes
+        || (sums_verified == SumsVerified::Yes
             && !sqlx::query_scalar::<_, bool>(THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS)
                 .fetch_one(&mut *transaction)
                 .await?)
     {
         transaction.rollback().await?;
-        return Ok(Scanned::Done(HeadRun::NothingToVerify));
+        return Ok(HeadRun::NothingToVerify);
     }
-    let head = match pinned {
-        Some(pinned) => Some(pinned),
-        None => sqlx::query_as::<_, HeadRow>(HEAD)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .and_then(|head| {
-                head.head_checkpoint_id.map(|checkpoint_id| Pinned {
-                    checkpoint_id,
-                    started_at: head.started_at,
-                })
-            }),
-    };
-    let Some(Pinned {
-        checkpoint_id,
-        started_at,
-    }) = head
+    let head: Option<HeadRow> = sqlx::query_as(HEAD)
+        .fetch_optional(&mut *transaction)
+        .await?;
+    let Some((checkpoint_id, started_at)) =
+        head.and_then(|head| head.head_checkpoint_id.map(|id| (id, head.started_at)))
     else {
         transaction.rollback().await?;
-        return Ok(Scanned::Done(HeadRun::NothingToVerify));
+        return Ok(HeadRun::NothingToVerify);
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
-    let read = match read(&mut transaction, checkpoint_id).await {
+    let mut read = match read(&mut transaction, checkpoint_id).await {
         Ok(read) => {
             savepoint(&mut transaction, "RELEASE SAVEPOINT the_read").await?;
             read
@@ -391,8 +350,7 @@ async fn verified_once(
                 at_most,
                 waits_for_a_comparison_for_at_most,
             )
-            .await
-            .map(Scanned::Done);
+            .await;
         }
     };
     match lock_of_the_comparison(
@@ -405,7 +363,7 @@ async fn verified_once(
         Ok(Fence::Ours) => {}
         Ok(Fence::Superseded) => {
             transaction.rollback().await?;
-            return Ok(Scanned::Done(HeadRun::Superseded));
+            return Ok(HeadRun::Superseded);
         }
         Err(not_locked) if waited_too_long(&not_locked) => {
             warn!(
@@ -413,7 +371,7 @@ async fn verified_once(
                 "The checkpoint of the bank balance was summed again, and the result was not written because a comparison held its lock for too long; it is verified again at the next look"
             );
             transaction.rollback().await?;
-            return Ok(Scanned::Done(HeadRun::NotRecorded));
+            return Ok(HeadRun::NotRecorded);
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
@@ -421,12 +379,20 @@ async fn verified_once(
         let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
             .fetch_one(&mut *transaction)
             .await?;
-        if scan.revision != revision_now && !last {
-            transaction.rollback().await?;
-            return Ok(Scanned::MovedPast(Pinned {
-                checkpoint_id,
-                started_at,
-            }));
+        if scan.revision != revision_now {
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(
+                    scans_again_under_the_lock_for_at_most
+                        .as_millis()
+                        .to_string(),
+                )
+                .execute(&mut *transaction)
+                .await?;
+            read.scan = scanned(&mut transaction).await?;
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(at_most.as_millis().to_string())
+                .execute(&mut *transaction)
+                .await?;
         }
     }
     let counted = read.counted.vector();
@@ -490,7 +456,7 @@ async fn verified_once(
         written.facts.incident.holds_lines(),
         &judged,
     );
-    Ok(Scanned::Done(HeadRun::Recorded))
+    Ok(HeadRun::Recorded)
 }
 
 fn report(

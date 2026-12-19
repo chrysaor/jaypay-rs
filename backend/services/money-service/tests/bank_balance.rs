@@ -3827,18 +3827,41 @@ async fn a_mismatch_a_verification_read_before_a_comparison_moved_the_head_quara
 }
 
 #[tokio::test]
-async fn a_verification_whose_scan_the_state_moved_past_scans_again_without_the_lock_of_the_comparison()
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_is_a_scan_failure_and_the_mismatch_holds()
  {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
         .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'move-' || n, '2026-01-09T11:00:00Z'::timestamptz FROM generate_series(1, 50000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'move-' || n, 'WALLET', side.owner, side.amount \
+             FROM generate_series(1, 50000) n, (VALUES ('7', 1), ('8', -1)) side (owner, amount)",
+        )
+        .await;
     books.compared_on("", "2026-01-10", 1000).await;
     books.verify().await;
+    let read: i64 =
+        sqlx::query_scalar("SELECT head_checkpoint_id FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
     books
-        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
     books.verification_owed_again().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            reads_the_ledger_for_at_most: Duration::from_millis(2),
+            ..BALANCE_TIMING
+        },
+    );
     let mut comparison = books.database.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
@@ -3847,47 +3870,34 @@ async fn a_verification_whose_scan_the_state_moved_past_scans_again_without_the_
     .execute(&mut *comparison)
     .await
     .unwrap();
-    let balances = books.balances.clone();
-    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
     books.until_waiting_for_the_lock_of_the_comparison(1).await;
-    let mut holder = books.database.pool().begin().await.unwrap();
-    let queued = tokio::spawn(async move {
-        sqlx::raw_sql(
-            "SET LOCAL lock_timeout = '30s'; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE",
-        )
-        .execute(&mut *holder)
-        .await
-        .unwrap();
-        holder
-    });
-    books.until_a_statement_waits_for("ledger_line").await;
     sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
         .execute(&mut *comparison)
         .await
         .unwrap();
     comparison.commit().await.unwrap();
-    let holder = queued.await.unwrap();
-    books.until_a_statement_waits_for("ledger_line").await;
-
-    let mut another = books.database.pool().begin().await.unwrap();
-    let taken: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('bank_balance_comparison'))")
-            .fetch_one(&mut *another)
-            .await
-            .unwrap();
-    another.rollback().await.unwrap();
-    let found_while_the_lines_were_held = books.findings().await.len();
-    holder.rollback().await.unwrap();
     verifying.await.unwrap().unwrap();
 
-    assert!(taken);
-    assert_eq!(found_while_the_lines_were_held, 0);
-    assert_eq!(books.findings().await.len(), 2);
-    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    let failed: Option<String> = sqlx::query_scalar(
+        "SELECT scan_failure FROM bank_balance_checkpoint_verification \
+         ORDER BY verification_id DESC LIMIT 1",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(failed.is_some());
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(quarantined, Some(read));
 }
 
 #[tokio::test]
-async fn a_verification_whose_scan_the_state_moved_past_scans_again_and_writes_the_lines_as_findings()
+async fn a_verification_whose_scan_the_state_moved_past_scans_again_under_the_lock_and_writes_the_lines_as_findings()
  {
     let books = Books::start().await;
     books

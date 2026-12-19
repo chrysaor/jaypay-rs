@@ -1233,9 +1233,14 @@ impl BalanceBooks for PgBalances {
         }
         match checkpoint_verification::verify_head(
             &self.database,
-            self.timing.verifies_the_sums_for_at_most,
-            self.timing
-                .a_verification_waits_for_a_comparison_for_at_most,
+            checkpoint_verification::HeadTiming {
+                at_most: self.timing.verifies_the_sums_for_at_most,
+                waits_for_a_comparison_for_at_most: self
+                    .timing
+                    .a_verification_waits_for_a_comparison_for_at_most,
+                scans_again_under_the_lock_for_at_most: self.timing.reads_the_ledger_for_at_most
+                    / 2,
+            },
             if run == SumsRun::NothingKept {
                 checkpoint_verification::SumsVerified::NothingKept
             } else {
