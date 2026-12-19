@@ -250,7 +250,7 @@ impl Collector for BankBalanceGauges {
         gauge(
             &mut encoder,
             "jaypay_bank_balance_shadow_failed_days",
-            "Days observed in the last 35 days whose latest comparison of the bank balance could not read or write the checkpoint and was compared by the kept sums alone",
+            "Days observed in the last 35 days whose latest comparison of the bank balance could not read or write the checkpoint and was compared by the kept sums alone, or that a comparison finished without an observation",
             checkpoint.days_failed as f64,
         )
     }

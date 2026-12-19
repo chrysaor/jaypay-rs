@@ -33,7 +33,8 @@ CREATE TABLE bank_balance_checkpoint_state (
     eligibility text NOT NULL,
     quarantined_from_checkpoint_id bigint REFERENCES bank_balance_checkpoint,
     revision bigint NOT NULL CHECK (revision >= 0),
-    changed_at timestamptz NOT NULL DEFAULT now()
+    changed_at timestamptz NOT NULL DEFAULT now(),
+    observed_since timestamptz NOT NULL DEFAULT now()
 );
 
 INSERT INTO bank_balance_checkpoint_state (algorithm_version, eligibility, revision)

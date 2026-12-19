@@ -2928,3 +2928,27 @@ async fn a_stopped_checkpoint_stays_stopped_when_the_generation_changes() {
     assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
     assert_eq!(books.checkpoints().await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_comparison_that_kept_no_observation_counts_as_a_day_the_shadow_failed() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    let restricted = books
+        .instance_of_a_role_that_cannot_read_the_control_of_the_cluster()
+        .await;
+    books
+        .sql("REVOKE INSERT ON bank_balance_observation FROM money_without_the_control")
+        .await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+
+    restricted.compare_due_days().await.unwrap();
+    books.compare().await;
+
+    assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
+    assert!(books.observations().await.is_empty());
+    assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 1.0"));
+}

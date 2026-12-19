@@ -611,12 +611,18 @@ pub(super) async fn counted(pool: &sqlx::PgPool) -> Result<CheckpointCounts, Fai
            WHERE observed_at >= now() - make_interval(days => $1) \
            ORDER BY day, observation_id DESC \
          ) \
+         , not_observed AS ( \
+           SELECT count(*) AS days FROM bank_balance_comparison comparison \
+           WHERE comparison.compared_at >= greatest(now() - make_interval(days => $1), \
+               (SELECT observed_since FROM bank_balance_checkpoint_state)) \
+             AND NOT EXISTS (SELECT 1 FROM bank_balance_observation seen WHERE seen.day = comparison.day) \
+         ) \
          SELECT (SELECT eligibility FROM bank_balance_checkpoint_state) AS eligibility, \
            count(*) FILTER (WHERE evidence = 'BOTH_MATCH') AS both_match, \
            count(*) FILTER (WHERE evidence = 'OLD_DIFFERS') AS old_differs, \
            count(*) FILTER (WHERE evidence = 'NEW_DIFFERS') AS new_differs, \
            count(*) FILTER (WHERE evidence = 'NOT_COMPARABLE') AS not_comparable, \
-           count(*) FILTER (WHERE failure IS NOT NULL) AS failed \
+           count(*) FILTER (WHERE failure IS NOT NULL) + (SELECT days FROM not_observed) AS failed \
          FROM latest",
     )
     .bind(DAYS_COUNTED)
