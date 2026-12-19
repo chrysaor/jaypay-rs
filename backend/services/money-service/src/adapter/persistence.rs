@@ -6,13 +6,18 @@ use outlast::outbox::Wake;
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, migrate::Migrator, types::Json};
+use sqlx::{
+    Connection, FromRow, PgConnection, Postgres, Row, Transaction,
+    migrate::{MigrateError, Migrator},
+    types::Json,
+};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
 };
 use time::OffsetDateTime;
-use tracing::error;
+use tokio::time::sleep;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -43,6 +48,116 @@ use crate::{
 
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
+}
+
+const MIGRATIONS_OF_MONEY: &str =
+    "SELECT pg_try_advisory_lock(hashtext('money-service migrations'))";
+const MIGRATIONS_OF_MONEY_LOOKED_AT_AGAIN: Duration = Duration::from_millis(200);
+const MIGRATIONS_OF_MONEY_DONE: &str =
+    "SELECT pg_advisory_unlock(hashtext('money-service migrations'))";
+const NO_LIMIT_ON_LOCKS: &str = "SET lock_timeout = 0";
+const NO_LIMIT_ON_STATEMENTS: &str = "SET statement_timeout = 0";
+const INDEX_BUILT_CONCURRENTLY: &str = "ledger_entry_posting_xid";
+const INDEX_AS_ITS_MIGRATION_BUILDS_IT: &str =
+    "CREATE INDEX ledger_entry_posting_xid ON public.ledger_entry USING btree (posting_xid)";
+const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \
+     FROM pg_index WHERE indexrelid = to_regclass($1)";
+const INDEX_DROPPED: &str = "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid";
+const MIGRATION_OF_THE_INDEX: i64 = 57;
+const MIGRATION_RECORDED: &str =
+    "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+pub const MIGRATION_ATTEMPTS: u32 = 60;
+pub const MIGRATION_PAUSE: Duration = Duration::from_secs(1);
+
+pub async fn migrate(database: &Database) -> Result<(), MigrateError> {
+    let mut alone = database.acquire().await?.detach();
+    let migrated = migrate_alone(&mut alone).await;
+    let released = sqlx::query(MIGRATIONS_OF_MONEY_DONE)
+        .execute(&mut alone)
+        .await;
+    alone.close().await?;
+    migrated?;
+    released?;
+    Ok(())
+}
+
+async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
+    sqlx::query(NO_LIMIT_ON_LOCKS).execute(&mut *alone).await?;
+    sqlx::query(NO_LIMIT_ON_STATEMENTS)
+        .execute(&mut *alone)
+        .await?;
+    while !sqlx::query_scalar::<_, bool>(MIGRATIONS_OF_MONEY)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sleep(MIGRATIONS_OF_MONEY_LOOKED_AT_AGAIN).await;
+    }
+    drop_an_index_left_by_a_build_that_did_not_end(alone).await?;
+    let mut migrator = migrations();
+    migrator.set_ignore_missing(true);
+    migrator.set_locking(false);
+    let mut attempt = 1;
+    loop {
+        match migrator.run(&mut *alone).await {
+            Err(failure) if lock_was_not_available(&failure) && attempt < MIGRATION_ATTEMPTS => {
+                warn!(
+                    attempt,
+                    error = %failure,
+                    "A migration did not get the locks of the ledger in time, and is tried again"
+                );
+                attempt += 1;
+                sleep(MIGRATION_PAUSE).await;
+            }
+            migrated => return migrated,
+        }
+    }
+}
+
+async fn drop_an_index_left_by_a_build_that_did_not_end(
+    alone: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    let found: Option<(bool, String)> = sqlx::query_as(INDEX_AS_IT_IS)
+        .bind(INDEX_BUILT_CONCURRENTLY)
+        .fetch_optional(&mut *alone)
+        .await?;
+    let Some((usable, definition)) = found else {
+        return Ok(());
+    };
+    if usable && definition == INDEX_AS_ITS_MIGRATION_BUILDS_IT {
+        return Ok(());
+    }
+    let recorded: bool = sqlx::query_scalar(MIGRATION_RECORDED)
+        .bind(MIGRATION_OF_THE_INDEX)
+        .fetch_one(&mut *alone)
+        .await?;
+    if recorded {
+        error!(
+            index = INDEX_BUILT_CONCURRENTLY,
+            usable,
+            definition,
+            "An index whose migration is recorded is not the one it built, and is left for a person to look at"
+        );
+        return Ok(());
+    }
+    warn!(
+        index = INDEX_BUILT_CONCURRENTLY,
+        usable,
+        definition,
+        "An index that a migration builds concurrently is left from a build that did not end, so it is dropped and built again"
+    );
+    sqlx::query(INDEX_DROPPED).execute(&mut *alone).await?;
+    Ok(())
+}
+
+fn lock_was_not_available(failure: &MigrateError) -> bool {
+    let (MigrateError::Execute(error) | MigrateError::ExecuteMigration(error, _)) = failure else {
+        return false;
+    };
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == LOCK_NOT_AVAILABLE)
 }
 
 macro_rules! counted {
