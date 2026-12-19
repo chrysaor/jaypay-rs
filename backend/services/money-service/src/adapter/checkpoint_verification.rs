@@ -372,6 +372,18 @@ pub(super) async fn verify_head(
         read.scan.as_ref().ok(),
     )
     .await?;
+    if let Ok(scan) = read.scan.as_ref()
+        && !judged.scan_current
+        && scan.unseen > 0
+    {
+        warn!(
+            checkpoint_id,
+            lines = scan.unseen,
+            "The scan of the checkpoint of the bank balance saw lines without a finding, but the state moved before its result was written, so nothing is recorded and the checkpoint is verified again at the next look"
+        );
+        transaction.rollback().await?;
+        return Ok(HeadRun::NotRecorded);
+    }
     let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,

@@ -3732,7 +3732,8 @@ async fn a_verification_does_not_replace_lines_unseen_written_after_its_scan() {
 }
 
 #[tokio::test]
-async fn a_verification_whose_scan_the_state_moved_past_writes_none_of_its_lines_as_findings() {
+async fn a_verification_whose_scan_the_state_moved_past_records_nothing_and_the_next_look_writes_its_lines_as_findings()
+ {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
@@ -3743,6 +3744,7 @@ async fn a_verification_whose_scan_the_state_moved_past_writes_none_of_its_lines
         .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
         .await;
     books.verification_owed_again().await;
+    let verified = books.checkpoint_verifications().await.len();
     let mut comparison = books.database.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
@@ -3770,10 +3772,16 @@ async fn a_verification_whose_scan_the_state_moved_past_writes_none_of_its_lines
         .await
         .unwrap();
     assert_eq!(unseen, 2);
+    assert_eq!(books.checkpoint_verifications().await.len(), verified);
 
-    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+    books
+        .balances
+        .verify_sums(VerifyWhen::WhenDue)
+        .await
+        .unwrap();
 
     assert_eq!(books.findings().await.len(), 2);
+    assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
 }
 
 #[tokio::test]
