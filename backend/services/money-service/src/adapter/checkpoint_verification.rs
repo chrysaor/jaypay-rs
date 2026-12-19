@@ -404,7 +404,7 @@ pub(super) async fn verify_head(
         )
         .await?;
     }
-    state_written(&mut transaction, verification_id, &mut judged, moved).await?;
+    let written = state_written(&mut transaction, verification_id, &mut judged, moved).await?;
     transaction.commit().await?;
     if let Err(failure) = &read.scan {
         error!(
@@ -419,6 +419,7 @@ pub(super) async fn verify_head(
         &read.kept,
         &counted,
         found.unwrap_or_default(),
+        written.facts.incident.holds_lines(),
         &judged,
     );
     Ok(HeadRun::Recorded)
@@ -430,9 +431,16 @@ fn report(
     kept: &LedgerVector,
     counted: &LedgerVector,
     found: i64,
+    lines_held: bool,
     judged: &Judged,
 ) {
-    if found > 0 {
+    if found > 0 && !lines_held {
+        info!(
+            checkpoint_id,
+            lines = found,
+            "Lines of the ledger carry a transaction id other than the one of their entry, and a person settled the finding of each"
+        );
+    } else if found > 0 {
         error!(
             checkpoint_id,
             lines = found,
@@ -526,7 +534,7 @@ async fn state_written(
     verification_id: i64,
     judged: &mut Judged,
     moved: Moved,
-) -> Result<(), Failed> {
+) -> Result<Stored, Failed> {
     let written =
         checkpoint_state::written(&mut *connection, &judged.stored, moved, "VERIFICATION").await?;
     if written.eligibility != judged.after {
@@ -537,5 +545,5 @@ async fn state_written(
             .await?;
         judged.after = written.eligibility;
     }
-    Ok(())
+    Ok(written)
 }

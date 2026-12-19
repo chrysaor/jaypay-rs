@@ -334,6 +334,10 @@ impl Incident {
     pub fn open(self) -> bool {
         self.lines_unseen > 0 || self.findings_unsettled > 0 || self.reads_differ
     }
+
+    pub fn holds_lines(self) -> bool {
+        self.lines_unseen > 0 || self.findings_unsettled > 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -854,6 +858,31 @@ impl ShadowEvidence {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_whose_findings_were_all_settled_hold_no_incident_of_lines() {
+        let settled = Incident {
+            lines_unseen: 0,
+            findings_unsettled: 0,
+            reads_differ: true,
+        };
+
+        assert!(!settled.holds_lines());
+        assert!(
+            Incident {
+                findings_unsettled: 1,
+                ..settled
+            }
+            .holds_lines()
+        );
+        assert!(
+            Incident {
+                lines_unseen: 1,
+                ..settled
+            }
+            .holds_lines()
+        );
+    }
+
     #[test]
     fn a_late_entry_is_any_change_of_the_seven_values_even_when_the_sums_cancel() {
         let before = vector([10, 0, 0, 5, 0, 2, 3]);

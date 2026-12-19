@@ -156,6 +156,9 @@ pub(super) async fn viewed(
         .execute(&mut *transaction)
         .await?;
     let stored = checkpoint_state::read(&mut transaction).await?;
+    if !stored.findings_read {
+        return Err(Failed("the unsettled integrity findings".to_owned()));
+    }
     let head = match stored.head {
         Some(head) => {
             let row: HeadRow = sqlx::query_as(HEAD)

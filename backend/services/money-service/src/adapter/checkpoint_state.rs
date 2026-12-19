@@ -62,7 +62,7 @@ pub(super) struct Stored {
     pub(super) head: Option<i64>,
     pub(super) generation_id: Option<i64>,
     pub(super) facts: Facts,
-    findings_read: bool,
+    pub(super) findings_read: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

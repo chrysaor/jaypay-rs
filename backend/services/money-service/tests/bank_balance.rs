@@ -5318,6 +5318,49 @@ async fn a_writer_that_changes_while_the_head_is_frozen_stops_the_history_and_su
 }
 
 #[tokio::test]
+async fn the_checkpoint_is_not_answered_with_findings_it_could_not_count() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let mut holding = books.database.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let client = books.client.clone();
+    let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
+    let reading = tokio::spawn(async move {
+        client
+            .get(url)
+            .header("x-jaypay-staff", STAFF)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    books
+        .until_a_statement_waits_for("bank_balance_integrity_finding")
+        .await;
+    for _ in 0..4000 {
+        let page_waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT finding_id, line_id%')",
+        )
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+        if page_waits || reading.is_finished() {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    holding.commit().await.unwrap();
+
+    let status = reading.await.unwrap();
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
 async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
