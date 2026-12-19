@@ -22,8 +22,8 @@ use jaypay_common::{
     paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{
-        ReasonSent, Requester, SERVICE_NOT_NAMED, STAFF_NOT_NAMED, StaffReason, reason_of,
-        requester, service_named, staff_named, staff_reason,
+        LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
+        StaffReason, reason_of, requester, service_named, staff_named, staff_reason,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -5452,10 +5452,10 @@ impl From<BalanceDifferenceChange> for BalanceChangeView {
 fn checkpoint_reader(headers: &HeaderMap) -> Result<(), Refused> {
     match (
         requester(headers),
-        service_named(headers),
-        staff_named(headers),
+        headers.contains_key(SERVICE_HEADER),
+        staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF),
     ) {
-        (Requester::AdminConsole, None, Some(_)) => Ok(()),
+        (Requester::AdminConsole, false, Some(_)) => Ok(()),
         _ => Err(Refused::Answered(Box::new(
             STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ))),

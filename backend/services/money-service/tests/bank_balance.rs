@@ -3721,6 +3721,14 @@ async fn a_verification_does_not_replace_lines_unseen_written_after_its_scan() {
             .await
             .unwrap();
     assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 5));
+    let recorded: Option<i64> = sqlx::query_scalar(
+        "SELECT lines_unseen FROM bank_balance_checkpoint_verification \
+         ORDER BY verification_id DESC LIMIT 1",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(recorded, Some(0));
 }
 
 #[tokio::test]
@@ -3796,14 +3804,21 @@ async fn a_head_that_owes_a_verification_cannot_be_verified() {
 async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
     let books = Books::start().await;
     let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
+    let overlong_service = "s".repeat(65);
+    let overlong_staff = "k".repeat(201);
     for (header, value) in [
         (None, ""),
         (Some("x-jaypay-service"), "payment-service"),
+        (Some("x-jaypay-service"), overlong_service.as_str()),
         (Some("x-jaypay-site"), "customer"),
+        (Some("x-jaypay-staff"), overlong_staff.as_str()),
     ] {
         let mut asked = books.client.get(&url);
         if let Some(header) = header {
             asked = asked.header(header, value);
+        }
+        if header.is_some_and(|header| header != "x-jaypay-staff") && value != "customer" {
+            asked = asked.header("x-jaypay-staff", STAFF);
         }
         let response = asked.send().await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{header:?}");

@@ -383,11 +383,13 @@ pub(super) async fn verify_head(
             scan_failure: read.scan.as_ref().err().map(Failed::reason),
             failure: None,
             started_at,
-            lines_unseen: read
-                .scan
-                .as_ref()
-                .ok()
-                .map(|_| judged.moved.facts.incident.lines_unseen),
+            lines_unseen: read.scan.as_ref().ok().map(|scan| {
+                if judged.scan_current {
+                    judged.moved.facts.incident.lines_unseen
+                } else {
+                    scan.unseen
+                }
+            }),
         },
     )
     .await?;

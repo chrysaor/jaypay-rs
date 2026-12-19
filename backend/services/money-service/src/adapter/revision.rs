@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::{
     checkpoint::{Failed, FoundBy, TAIL_OF_AN_ORIGINAL, findings_kept, generation_trusted_now},
@@ -434,6 +434,7 @@ const DEFERRED_BEFORE: &str = "\
 enum Day {
     Inspected { revised: bool },
     Deferred,
+    WithoutBasis,
 }
 
 pub(super) async fn days_revised(
@@ -500,6 +501,15 @@ pub(super) async fn days_revised(
             Day::Inspected { revised: written } => {
                 inspected += 1;
                 revised += i32::from(written);
+            }
+            Day::WithoutBasis => {
+                error!(
+                    work_id = work.work_id,
+                    %day,
+                    "A day of the bank balance the chain completed has no accepted basis, so its revision stops here and the work stays open until the basis is written again"
+                );
+                stopped_at = Some(*day);
+                break;
             }
             Day::Deferred => {
                 warn!(
@@ -585,7 +595,7 @@ async fn day_revised(
         .fetch_optional(&mut *connection)
         .await?
     else {
-        return Ok(Day::Inspected { revised: false });
+        return Ok(Day::WithoutBasis);
     };
     let accepted = Basis {
         total: vector(&basis.total, "the total of the accepted basis")?,

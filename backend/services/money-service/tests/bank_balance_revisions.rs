@@ -1290,3 +1290,28 @@ async fn checks_works_and_revisions_of_a_wrong_shape_are_refused() {
         assert_eq!(books.refused(wrong).await, constraint, "{wrong}");
     }
 }
+
+#[tokio::test]
+async fn a_late_entry_for_a_day_with_no_accepted_basis_leaves_its_work_open() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books
+        .sql(&format!(
+            "DELETE FROM bank_balance_accepted_basis WHERE day = '{D1}'"
+        ))
+        .await;
+    books.booked("top-up-late", BEFORE_D1, 15).await;
+    books.completed(D2).await;
+
+    books.revise().await;
+
+    assert!(books.revisions().await.is_empty());
+    let open: i64 = books
+        .sql_counted(&format!(
+            "SELECT count(*) FROM bank_balance_revision_work \
+             WHERE ended_at IS NULL AND next_day = '{D1}'"
+        ))
+        .await;
+    assert_eq!(open, 1);
+}
