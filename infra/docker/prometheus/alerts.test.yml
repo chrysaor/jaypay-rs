@@ -1572,6 +1572,63 @@ tests:
             exp_annotations:
               summary: The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank
 
+  - name: a checkpoint of the bank balance that differs from the whole ledger raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_shadow_days{instance="money-service:9080", job="jaypay", service="money-service", evidence="NEW_DIFFERS"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointDiffers
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceCheckpointDiffers
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: On 1 of the days observed in the last 35 days the checkpoint of the bank balance and its tail did not add up to the whole ledger of the same snapshot, so the checkpoint must not decide a comparison, and the comparison of those days used the kept sums
+
+  - name: a checkpoint of the bank balance that stopped raises the alert at once, and one that is only unverified does not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="UNVERIFIED"}'
+        values: '1x15'
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="WATERMARK_REGRESSED"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointStopped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceCheckpointStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              eligibility: WATERMARK_REGRESSED
+            exp_annotations:
+              summary: The checkpoint of the bank balance stopped as WATERMARK_REGRESSED and does not move until a person looks at why, and the comparison goes on with the kept sums
+
+  - name: a comparison of the bank balance that could not read its checkpoint for a day raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_shadow_failed_days{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 1x1600'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceShadowFailed
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceShadowFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: On 1 of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it
+
   - name: kept sums of the bank balance that nothing verified for 2 days raise the alert
     interval: 1h
     input_series:

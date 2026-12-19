@@ -586,6 +586,28 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_sums_not_verified_seconds) > 172800
         annotations:
           summary: 'No sums of the comparison of the bank balance were verified against the whole ledger for {{ $value | humanizeDuration }}, because the verification failed or did not run'
+      - alert: BankBalanceCheckpointDiffers
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_shadow_days{evidence="NEW_DIFFERS"}) > 0
+        annotations:
+          summary: 'On {{ $value }} of the days observed in the last 35 days the checkpoint of the bank balance and its tail did not add up to the whole ledger of the same snapshot, so the checkpoint must not decide a comparison, and the comparison of those days used the kept sums'
+      - alert: BankBalanceCheckpointStopped
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace, eligibility) (jaypay_bank_balance_checkpoint_eligibility{eligibility=~"WATERMARK_REGRESSED|GENERATION_UNKNOWN"}) > 0
+        annotations:
+          summary: 'The checkpoint of the bank balance stopped as {{ $labels.eligibility }} and does not move until a person looks at why, and the comparison goes on with the kept sums'
+      - alert: BankBalanceShadowFailed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_shadow_failed_days) > 0
+        for: 1d
+        annotations:
+          summary: 'On {{ $value }} of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it'
       - alert: FlowStepsDropped
         labels:
           severity: warning
