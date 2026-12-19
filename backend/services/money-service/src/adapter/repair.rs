@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use jaypay_common::database::Database;
-use sqlx::{FromRow, PgConnection, Postgres, Transaction};
+use sqlx::{Connection, FromRow, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
 
@@ -52,6 +52,23 @@ WHERE coalesce(root_checkpoint_id, checkpoint_id) = \
       WHERE checkpoint_id = $1) \
   AND checkpoint_id <= $1 AND checkpoint_id >= coalesce($2, 0) \
 ORDER BY checkpoint_id LIMIT $3";
+
+const LEADS_TO_ITS_ROOT: &str = "\
+WITH RECURSIVE head AS (SELECT checkpoint_id, coalesce(root_checkpoint_id, checkpoint_id) AS root \
+    FROM bank_balance_checkpoint WHERE checkpoint_id = $1), \
+  steps (checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, depth) AS ( \
+    SELECT checkpoint_id, built_on_checkpoint_id, root_checkpoint_id, 1 \
+    FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
+    UNION ALL \
+    SELECT parent.checkpoint_id, parent.built_on_checkpoint_id, parent.root_checkpoint_id, steps.depth + 1 \
+    FROM bank_balance_checkpoint parent JOIN steps ON parent.checkpoint_id = steps.built_on_checkpoint_id \
+    WHERE steps.depth <= (SELECT count(*) FROM bank_balance_checkpoint)) \
+SELECT coalesce(bool_and(coalesce(steps.root_checkpoint_id, steps.checkpoint_id) = head.root) \
+    AND bool_or(steps.built_on_checkpoint_id IS NULL AND steps.checkpoint_id = head.root) \
+    AND count(*) = (SELECT count(*) FROM bank_balance_checkpoint chained \
+      WHERE coalesce(chained.root_checkpoint_id, chained.checkpoint_id) = head.root \
+        AND chained.checkpoint_id <= $1), false) \
+FROM steps, head GROUP BY head.root";
 
 const WALKED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = $2, validated = $3, \
@@ -263,16 +280,15 @@ pub(super) struct RepairTiming {
 }
 
 pub(super) async fn repair(database: &Database, timing: RepairTiming) -> Result<RepairRun, Failed> {
-    let mut alone = database.pool().acquire().await?;
-    alone.close_on_drop();
+    let mut alone = PgConnection::connect_with(&database.pool().connect_options()).await?;
     if !sqlx::query_scalar::<_, bool>(ALONE)
-        .fetch_one(&mut *alone)
+        .fetch_one(&mut alone)
         .await?
     {
         return Ok(RepairRun::AnotherInstance);
     }
     let run = repaired(database, timing).await;
-    if let Err(failure) = sqlx::query(LET_GO).execute(&mut *alone).await {
+    if let Err(failure) = sqlx::query(LET_GO).execute(&mut alone).await {
         warn!(
             error = %failure,
             "Could not give back the lock of the repair of the checkpoint of the bank balance, so it is given back when its connection closes"
@@ -569,9 +585,16 @@ async fn walked(
         .bind(LINKS_A_RUN + i64::from(run.cursor_checkpoint_id.is_some()))
         .fetch_all(database.pool())
         .await?;
-    if rows
-        .iter()
-        .any(|row| row.generation_id != run.generation_id)
+    let leads_to_its_root = run.cursor_checkpoint_id.is_some()
+        || sqlx::query_scalar::<_, bool>(LEADS_TO_ITS_ROOT)
+            .bind(run.head_checkpoint_id)
+            .fetch_optional(database.pool())
+            .await?
+            .unwrap_or(false);
+    if !leads_to_its_root
+        || rows
+            .iter()
+            .any(|row| row.generation_id != run.generation_id)
     {
         return Ok(Err(located(
             database,
