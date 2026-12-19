@@ -27,8 +27,10 @@ const LET_GO: &str = "SELECT pg_advisory_unlock(hashtext('bank_balance_checkpoin
 const OPEN: &str = "\
 SELECT repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
   watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
-  bound_at_revision \
-FROM bank_balance_checkpoint_repair WHERE ended_at IS NULL FOR UPDATE";
+  bound_at_revision, EXISTS (SELECT 1 FROM bank_balance_checkpoint head \
+    WHERE head.checkpoint_id = repair.head_checkpoint_id \
+      AND head.watermark = repair.watermark AND head.cut_off = repair.cut_off) AS boundary_holds \
+FROM bank_balance_checkpoint_repair repair WHERE ended_at IS NULL FOR UPDATE";
 
 const STARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, head_checkpoint_id, \
@@ -37,7 +39,7 @@ SELECT $4, $5, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
   watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, scope, state, \
-  bound_at_revision";
+  bound_at_revision, true AS boundary_holds";
 
 const SUPERSEDED: &str = "\
 UPDATE bank_balance_checkpoint_repair SET state = 'SUPERSEDED', superseded_why = $2, \
@@ -157,11 +159,13 @@ struct Run {
     scope: Option<String>,
     state: String,
     bound_at_revision: i64,
+    boundary_holds: bool,
 }
 
 impl Run {
     fn bound_to(&self, stored: &Stored) -> bool {
-        stored.revision == self.bound_at_revision
+        self.boundary_holds
+            && stored.revision == self.bound_at_revision
             && stored.head == Some(self.head_checkpoint_id)
             && stored.generation_id == Some(self.generation_id)
             && stored.facts.quarantined_from == Some(self.quarantined_from_checkpoint_id)

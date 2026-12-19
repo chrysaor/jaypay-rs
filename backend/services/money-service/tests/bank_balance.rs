@@ -6883,6 +6883,39 @@ async fn a_repair_that_cannot_read_the_findings_gives_them_up_within_the_lock_wa
 }
 
 #[tokio::test]
+async fn a_head_whose_boundary_moved_while_it_is_repaired_supersedes_the_repair_and_is_repaired_at_its_boundary_now()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+    let head = books.head().await.unwrap();
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '1 second' \
+             WHERE checkpoint_id = {head}"
+        ))
+        .await;
+
+    books.repair().await;
+
+    let runs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT repair.state, repair.superseded_why, repair.cut_off = head.cut_off \
+         FROM bank_balance_checkpoint_repair repair \
+         JOIN bank_balance_checkpoint head ON head.checkpoint_id = repair.head_checkpoint_id \
+         ORDER BY repair.repair_id",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(runs[0].0, "SUPERSEDED", "{runs:?}");
+    assert_eq!(runs[0].1.as_deref(), Some("STATE_MOVED"));
+    assert!(runs[1].2, "{runs:?}");
+}
+
+#[tokio::test]
 async fn a_chain_that_cannot_be_read_is_written_as_the_last_failure_of_the_repair() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
