@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 const base = '/ledger/bank-balance'
 
-const whole = z.number().refine(Number.isSafeInteger, 'A number is outside the integers this console keeps exactly.')
+export const whole = z.number().refine(Number.isSafeInteger, 'A number is outside the integers this console keeps exactly.')
 
 const sumsSchema = z.object({
   openings: whole,
@@ -112,13 +112,16 @@ export function findCheckpoint(before: number | null) {
 
 export type Asked = { requestId: string; revision: number; reason: string }
 
-export type CheckpointStep =
-  | { step: 'approve'; candidateId: number }
-  | { step: 'record'; findingIds: number[]; event: 'REPORTED'; trackedAt: string }
-  | { step: 'record'; findingIds: number[]; event: 'ACCEPTED_AS_POSTED'; explanation: string }
-  | { step: 'dispose'; repairId: number; disposition: string }
-  | { step: 'restart' }
-  | { step: 'end'; obligationId: number }
+export const stepSchema = z.union([
+  z.object({ step: z.literal('approve'), candidateId: whole }),
+  z.object({ step: z.literal('record'), findingIds: z.array(whole), event: z.literal('REPORTED'), trackedAt: z.string() }),
+  z.object({ step: z.literal('record'), findingIds: z.array(whole), event: z.literal('ACCEPTED_AS_POSTED'), explanation: z.string() }),
+  z.object({ step: z.literal('dispose'), repairId: whole, disposition: z.string() }),
+  z.object({ step: z.literal('restart') }),
+  z.object({ step: z.literal('end'), obligationId: whole }),
+])
+
+export type CheckpointStep = z.output<typeof stepSchema>
 
 function pathOf(step: CheckpointStep) {
   switch (step.step) {

@@ -5,7 +5,16 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createContext, useContext, useState, type ReactNode } from 'react'
-import { findCheckpoint, takeCheckpointStep, type Asked, type CheckpointStep, type Finding, type OwedWork, type Sums } from '../api/checkpoint'
+import {
+  findCheckpoint,
+  takeCheckpointStep,
+  type CheckpointStep,
+  type Finding,
+  type OwedWork,
+  type Sums,
+} from '../api/checkpoint'
+import { useStaff } from '../session'
+import { keepUnanswered, unansweredOf, type UnansweredStep } from './unanswered'
 import { useAccess } from '../permissions'
 
 const queryKey = ['bank-statement', 'balance', 'checkpoint']
@@ -53,7 +62,7 @@ function figure(sums: Sums | null | undefined, key: keyof Sums, money: boolean) 
   return money ? formatWon(sums[key]) : String(sums[key])
 }
 
-type Pending = { label: string; step: CheckpointStep; asked: Asked; unanswered: string | null }
+type Pending = UnansweredStep & { unanswered: string | null }
 
 type Steps = { take: (label: string, step: CheckpointStep, revision: number, reason: string) => void; blocked: boolean }
 
@@ -261,6 +270,7 @@ function Findings({
               value={event}
               onChange={(change) => {
                 setEvent(change.target.value === 'ACCEPTED_AS_POSTED' ? 'ACCEPTED_AS_POSTED' : 'REPORTED')
+                setDetail('')
               }}
             >
               <option value="REPORTED">Reported, keeps them open</option>
@@ -358,7 +368,15 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
   const { approveCheckpoint, repairCheckpoint } = useAccess()
   const queryClient = useQueryClient()
   const [refusal, setRefusal] = useState<string | null>(null)
-  const [pending, setPending] = useState<Pending | null>(null)
+  const { username } = useStaff().staff
+  const [pending, setPendingShown] = useState<Pending | null>(() => {
+    const kept = unansweredOf(username)
+    return kept === null ? null : { ...kept, unanswered: 'The answer of this step was not seen. Send it again: the same request is taken once.' }
+  })
+  const setPending = (next: Pending | null) => {
+    keepUnanswered(username, next === null ? null : { label: next.label, step: next.step, asked: next.asked })
+    setPendingShown(next)
+  }
   const send = useMutation({
     mutationFn: (sent: Pending) => takeCheckpointStep(sent.step, sent.asked),
     onSuccess: (_, sent) => {

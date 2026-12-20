@@ -1,5 +1,5 @@
 import { fakeServer, heldReply, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
-import { screen, waitFor, within } from '@testing-library/react'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
@@ -380,6 +380,40 @@ describe('the checkpoint of the bank balance', () => {
     renderApp('/bank-statement')
 
     expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
+  })
+
+  test('a step whose answer was lost is kept when the person leaves the screen and comes back', async () => {
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: { body: quarantined },
+      [approvalRoute]: answers(
+        { status: 502 },
+        { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } },
+      ),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
+
+    cleanup()
+    signedInAs('OPERATOR')
+    renderApp('/bank-statement')
+    await user.click(await screen.findByRole('button', { name: 'Approve the candidate again' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Approve the candidate was taken.')
+    const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+  })
+
+  test('changing the event of findings clears what was written for the other event', async () => {
+    serve('ADMIN', { [checkpointRoute]: { body: stopped } })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Where the incident is tracked'), 'INC-42')
+    await user.selectOptions(screen.getByLabelText('Event'), 'ACCEPTED_AS_POSTED')
+    expect(screen.getByLabelText('Explanation')).toHaveValue('')
   })
 
   test('an admin disposes of reads that differ with what they found', async () => {
