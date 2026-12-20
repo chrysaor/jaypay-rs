@@ -923,7 +923,8 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 }
 
 #[tokio::test]
-async fn a_comparison_counts_again_the_sums_a_day_before_the_fence_counted_as_held_by_the_end_of_a_key() {
+async fn a_comparison_counts_again_the_sums_a_day_before_the_fence_counted_as_held_by_the_end_of_a_key()
+ {
     let books = Books::start_with_a_day_written_before_the_fence(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \

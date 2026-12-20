@@ -5,9 +5,7 @@ use std::time::Duration;
 use jaypay_common::database::Database;
 use money_service::adapter::schema::{SchemaFailed, migrate};
 use sqlx::{PgPool, Postgres as Pg, Transaction};
-use support::{
-    Postgres,
-};
+use support::Postgres;
 use tokio::time::sleep;
 
 const FENCE: i64 = 60;
