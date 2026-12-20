@@ -10,6 +10,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [payout-authority-cutover.md](payout-authority-cutover.md) | The stops of the payouts are handed over to money-service, once in each environment, `PayoutAuthorityInHandoverTooLong` |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
+| [revgate.md](revgate.md) | Check the Collector and ClickHouse with synthetic traces before comparing two revisions |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
 | [bank-balance-checkpoint.md](bank-balance-checkpoint.md) | The checkpoint of the bank balance is not trusted or its repair does not move, `BankBalanceCheckpointMismatch`, `BankBalanceCheckpointRepairStuck`, `BankBalanceCheckpointReadsDiffer`, `BankBalanceCheckpointRebuildWaits`, `BankBalanceRecountStuck`, `BankBalanceCheckpointVerificationOwed` |
