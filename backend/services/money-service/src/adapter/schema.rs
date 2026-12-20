@@ -1,11 +1,11 @@
-use std::{error::Error, fmt, time::Duration};
+use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 
 use jaypay_common::database::Database;
-use sqlx::{Connection, FromRow, PgConnection, migrate::MigrateError};
+use sqlx::{Connection, FromRow, PgConnection, PgPool, migrate::MigrateError};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::adapter::persistence::{applied, held_for_migrations, released};
+use crate::adapter::persistence::{applied, held_for_migrations, migrations, released};
 
 pub const DATABASE: &str = "money";
 pub const OWNER: &str = "money_owner";
@@ -57,6 +57,42 @@ SELECT kind, name, pg_get_userbyid(owner)::text AS owner, of_an_extension,
        owner = current_user::regrole AS ours
 FROM found WHERE owner <> 'money_owner'::regrole ORDER BY kind, name";
 
+const WHAT_THE_SERVICE_HOLDS_TOO_MUCH_OF: &str = "\
+WITH me AS (SELECT * FROM pg_roles WHERE rolname = current_user)
+SELECT why FROM (
+  SELECT 'signed in as ' || session_user || ' but acting as ' || current_user AS why
+    WHERE session_user <> current_user
+  UNION ALL SELECT 'is a superuser' FROM me WHERE rolsuper
+  UNION ALL SELECT 'may create databases' FROM me WHERE rolcreatedb
+  UNION ALL SELECT 'may create roles' FROM me WHERE rolcreaterole
+  UNION ALL SELECT 'may replicate' FROM me WHERE rolreplication
+  UNION ALL SELECT 'bypasses row level security' FROM me WHERE rolbypassrls
+  UNION ALL SELECT 'owns the database' FROM pg_database, me
+    WHERE datname = current_database() AND datdba = me.oid
+  UNION ALL SELECT 'owns the schema public' FROM pg_namespace, me
+    WHERE nspname = 'public' AND nspowner = me.oid
+  UNION ALL SELECT 'owns ' || c.oid::regclass FROM pg_class c, me
+    WHERE c.relnamespace = 'public'::regnamespace AND c.relowner = me.oid
+  UNION ALL SELECT 'owns ' || p.oid::regprocedure FROM pg_proc p, me
+    WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = me.oid
+  UNION ALL SELECT 'owns ' || t.oid::regtype FROM pg_type t, me
+    WHERE t.typnamespace = 'public'::regnamespace AND t.typowner = me.oid AND t.typrelid = 0
+  UNION ALL SELECT 'is a member of ' || r.rolname FROM pg_roles r, me
+    WHERE r.oid <> me.oid AND pg_has_role(me.oid, r.oid, 'MEMBER')
+  UNION ALL SELECT 'may CREATE in the schema public' FROM me
+    WHERE has_schema_privilege(me.oid, 'public', 'CREATE')
+  UNION ALL SELECT 'may CREATE in the database' FROM me
+    WHERE has_database_privilege(me.oid, current_database(), 'CREATE')
+  UNION ALL SELECT format('may %s %s', privilege, journal) FROM me,
+    unnest(ARRAY['ledger_entry', 'ledger_line']) journal,
+    unnest(ARRAY['UPDATE', 'DELETE', 'TRUNCATE']) privilege
+    WHERE to_regclass('public.' || journal) IS NOT NULL
+      AND (has_table_privilege(me.oid, to_regclass('public.' || journal), privilege)
+        OR (privilege = 'UPDATE'
+          AND has_any_column_privilege(me.oid, to_regclass('public.' || journal), privilege)))
+) found ORDER BY why";
+const HISTORY: &str = "SELECT version, success, checksum FROM public._sqlx_migrations";
+
 #[derive(Debug)]
 pub enum SchemaFailed {
     NotTheDatabase(String),
@@ -68,6 +104,8 @@ pub enum SchemaFailed {
     OfAnExtension(Vec<String>),
     LeftWithAnotherOwner(Vec<String>),
     OwnerMayCreateRoles,
+    HoldsTooMuch(String, Vec<String>),
+    NotMigrated(Vec<String>),
     Migration(MigrateError),
     Database(sqlx::Error),
 }
@@ -110,6 +148,16 @@ impl fmt::Display for SchemaFailed {
                 objects.join(", ")
             ),
             Self::OwnerMayCreateRoles => write!(f, "the role {OWNER} has CREATEROLE"),
+            Self::HoldsTooMuch(role, why) => write!(
+                f,
+                "money-service signed in as {role}, which holds more than the service may: {}; sign in as money_service",
+                why.join(", ")
+            ),
+            Self::NotMigrated(why) => write!(
+                f,
+                "the database {DATABASE} is not at the migrations of this release: {}; run money-service migrate first",
+                why.join(", ")
+            ),
             Self::Migration(failure) => write!(f, "a migration failed: {failure}"),
             Self::Database(failure) => write!(f, "the database failed: {failure}"),
         }
@@ -327,4 +375,69 @@ fn lock_was_not_available(failure: &sqlx::Error) -> bool {
         .as_database_error()
         .and_then(|database| database.code())
         .is_some_and(|code| code == LOCK_NOT_AVAILABLE)
+}
+
+pub async fn ready_to_serve(pool: &PgPool) -> Result<(), SchemaFailed> {
+    let (database, role): (String, String) = sqlx::query_as(WHERE_AND_WHO).fetch_one(pool).await?;
+    if database != DATABASE {
+        return Err(SchemaFailed::NotTheDatabase(database));
+    }
+    let too_much: Vec<String> = sqlx::query_scalar(WHAT_THE_SERVICE_HOLDS_TOO_MUCH_OF)
+        .fetch_all(pool)
+        .await?;
+    if !too_much.is_empty() {
+        return Err(SchemaFailed::HoldsTooMuch(role, too_much));
+    }
+    let not_migrated = not_migrated(pool).await?;
+    if !not_migrated.is_empty() {
+        return Err(SchemaFailed::NotMigrated(not_migrated));
+    }
+    Ok(())
+}
+
+async fn not_migrated(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    if !sqlx::query_scalar::<_, bool>(HISTORY_EXISTS)
+        .fetch_one(pool)
+        .await?
+    {
+        return Ok(vec!["no migration is applied".to_owned()]);
+    }
+    let history: BTreeMap<i64, (bool, Vec<u8>)> =
+        sqlx::query_as::<_, (i64, bool, Vec<u8>)>(HISTORY)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|(version, success, checksum)| (version, (success, checksum)))
+            .collect();
+    let known = migrations();
+    let known: BTreeMap<i64, &[u8]> = known
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration())
+        .map(|migration| (migration.version, migration.checksum.as_ref()))
+        .collect();
+    let newest_known = known.keys().max().copied().unwrap_or_default();
+    let mut why = Vec::new();
+    for (version, checksum) in &known {
+        match history.get(version) {
+            None => why.push(format!("{version} is not applied")),
+            Some((false, _)) => why.push(format!("{version} failed")),
+            Some((true, applied)) if applied.as_slice() != *checksum => {
+                why.push(format!("{version} was applied with another checksum"))
+            }
+            Some(_) => {}
+        }
+    }
+    for (version, (success, _)) in &history {
+        if known.contains_key(version) {
+            continue;
+        }
+        if !success {
+            why.push(format!("{version} failed"));
+        } else if *version < newest_known {
+            why.push(format!(
+                "{version} is unknown to this release and older than its newest"
+            ));
+        }
+    }
+    Ok(why)
 }

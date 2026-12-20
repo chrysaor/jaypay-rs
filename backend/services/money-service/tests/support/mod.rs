@@ -201,6 +201,14 @@ impl Postgres {
         self.signed_in_as(ADMINISTRATOR).await
     }
 
+    pub async fn handed_to_the_owner(&self) {
+        bootstrap(&self.owner().await).await.unwrap();
+    }
+
+    pub async fn migrator(&self) -> Database {
+        self.signed_in_as(MIGRATOR).await
+    }
+
     pub fn migrations(&self) -> Migrator {
         migrations()
     }

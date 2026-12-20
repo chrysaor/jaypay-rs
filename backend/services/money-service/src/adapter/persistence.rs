@@ -7,7 +7,7 @@ use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{
-    Connection, FromRow, PgConnection, Postgres, Row, Transaction,
+    FromRow, PgConnection, Postgres, Row, Transaction,
     migrate::{MigrateError, Migrator},
     types::Json,
 };
@@ -71,21 +71,6 @@ const LOCK_NOT_AVAILABLE: &str = "55P03";
 const DEADLOCK_DETECTED: &str = "40P01";
 pub const MIGRATION_ATTEMPTS: u32 = 60;
 pub const MIGRATION_PAUSE: Duration = Duration::from_secs(1);
-
-pub async fn migrate(database: &Database) -> Result<(), MigrateError> {
-    let mut alone = database.acquire().await?.detach();
-    let migrated = migrate_alone(&mut alone).await;
-    let released = released(&mut alone).await;
-    alone.close().await?;
-    migrated?;
-    released?;
-    Ok(())
-}
-
-async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
-    held_for_migrations(alone).await?;
-    applied(alone, None).await
-}
 
 pub(crate) async fn held_for_migrations(alone: &mut PgConnection) -> Result<(), MigrateError> {
     sqlx::query(NO_LIMIT_ON_LOCKS).execute(&mut *alone).await?;

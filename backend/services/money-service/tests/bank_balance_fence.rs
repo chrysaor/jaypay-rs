@@ -3,6 +3,7 @@ mod support;
 use std::time::Duration;
 
 use jaypay_common::database::Database;
+use money_service::adapter::schema::{SchemaFailed, migrate};
 use sqlx::{PgPool, Postgres as Pg, Transaction};
 use support::{
     Postgres,
@@ -55,6 +56,7 @@ impl Schema {
             .cloned()
             .collect();
         before.run(database.pool()).await.unwrap();
+        postgres.handed_to_the_owner().await;
         Self { database, postgres }
     }
 
@@ -797,8 +799,8 @@ async fn a_worker_queued_behind_the_fence_cannot_complete_its_day_after_it() {
 }
 
 impl Schema {
-    async fn fenced_as_the_service_does(&self) -> Result<(), sqlx::migrate::MigrateError> {
-        money_service::adapter::persistence::migrate(&self.database).await
+    async fn fenced_as_the_job_does(&self) -> Result<(), SchemaFailed> {
+        migrate(&self.postgres.migrator().await).await
     }
 
     async fn reading_the_observations(&self) -> Transaction<'static, Pg> {
@@ -850,7 +852,7 @@ async fn a_fence_that_loses_a_deadlock_to_a_reader_of_both_tables_runs_again_and
         read
     };
 
-    let (fenced, read) = tokio::join!(schema.fenced_as_the_service_does(), reading);
+    let (fenced, read) = tokio::join!(schema.fenced_as_the_job_does(), reading);
 
     assert!(read.is_ok(), "{read:?}");
     fenced.unwrap();
@@ -862,7 +864,7 @@ async fn a_fence_and_a_reader_of_both_tables_left_to_their_own_order_both_end() 
     let schema = Schema::before_the_fence().await;
     let done = std::sync::atomic::AtomicBool::new(false);
     let fencing = async {
-        let fenced = schema.fenced_as_the_service_does().await;
+        let fenced = schema.fenced_as_the_job_does().await;
         done.store(true, std::sync::atomic::Ordering::SeqCst);
         fenced
     };
