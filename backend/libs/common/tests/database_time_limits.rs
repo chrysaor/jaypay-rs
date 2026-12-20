@@ -110,6 +110,84 @@ async fn a_migration_runs_longer_than_a_request_may() {
 }
 
 #[tokio::test]
+async fn a_transaction_runs_for_five_minutes_at_most_unless_set() {
+    let service = connected(Pool::default()).await;
+
+    let shown: String = sqlx::query_scalar("SELECT current_setting('transaction_timeout')")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(shown, "5min");
+}
+
+#[tokio::test]
+async fn a_transaction_of_short_statements_longer_than_the_limit_is_ended_and_counted_and_the_pool_goes_on()
+ {
+    let service = connected(Pool {
+        size: 1,
+        transaction: LIMIT,
+        ..Pool::default()
+    })
+    .await;
+    let started = Instant::now();
+    let mut transaction = service.database.begin().await.unwrap();
+    let ended = loop {
+        match sqlx::query("SELECT pg_sleep(0.05)")
+            .execute(&mut *transaction)
+            .await
+        {
+            Ok(_) if started.elapsed() < Duration::from_secs(5) => {}
+            Ok(_) => panic!(
+                "the transaction was not ended within {:?}",
+                started.elapsed()
+            ),
+            Err(ended) => break ended,
+        }
+    };
+    let took = started.elapsed();
+    jaypay_common::database::noted(&ended);
+    drop(transaction);
+    let after: i32 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+
+    assert!(took < Duration::from_secs(3), "ended after {took:?}");
+    assert_eq!(after, 1);
+    let text = service.metrics.encode();
+    assert!(text.contains("db_transaction_timeouts_total"), "{text}");
+    assert!(
+        !text.contains("db_transaction_timeouts_total 0"),
+        "{ended:?} {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_migration_runs_longer_than_a_transaction_may() {
+    let service = connected(Pool {
+        transaction: LIMIT,
+        ..Pool::default()
+    })
+    .await;
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("a_migration_runs_longer_than_a_transaction_may");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("0001_takes_a_second.sql"),
+        "SELECT pg_sleep(0.1); SELECT pg_sleep(0.1); SELECT pg_sleep(0.1); SELECT pg_sleep(0.1); SELECT pg_sleep(0.1);",
+    )
+    .unwrap();
+    let migrator = sqlx::migrate::Migrator::new(folder.as_path())
+        .await
+        .unwrap();
+
+    let migrated = service.database.migrate(migrator).await;
+
+    assert!(migrated.is_ok(), "{migrated:?}");
+}
+
+#[tokio::test]
 async fn the_oldest_open_transaction_and_the_dead_rows_of_a_queue_table_are_measured() {
     let service = connected(Pool::default()).await;
     sqlx::query("CREATE TABLE outlast_outbox (id int PRIMARY KEY)")
