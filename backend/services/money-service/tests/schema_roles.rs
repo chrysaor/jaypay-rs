@@ -122,15 +122,14 @@ impl Server {
     async fn provisioned(&self) {
         let mut run = self
             .container
-            .exec(ExecCommand::new([
-                "env",
-                &format!("SETTLEMENT_COPY_PASSWORD={}", generated()),
-                &format!("WALLET_DATABASE_PASSWORD={}", generated()),
-                &format!("MONEY_DATABASE_PASSWORD={}", self.signs_in[SERVICE]),
-                &format!("MONEY_MIGRATOR_PASSWORD={}", self.signs_in[MIGRATOR]),
-                "sh",
-                "/usr/local/bin/create-databases.sh",
-            ]))
+            .exec(
+                ExecCommand::new(["sh", "/usr/local/bin/create-databases.sh"]).with_env_vars([
+                    ("SETTLEMENT_COPY_PASSWORD", generated()),
+                    ("WALLET_DATABASE_PASSWORD", generated()),
+                    ("MONEY_DATABASE_PASSWORD", self.signs_in[SERVICE].clone()),
+                    ("MONEY_MIGRATOR_PASSWORD", self.signs_in[MIGRATOR].clone()),
+                ]),
+            )
             .await
             .unwrap();
         let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
@@ -325,6 +324,30 @@ async fn the_migrator_refuses_a_database_the_bootstrap_has_not_prepared_and_name
             .await
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn the_migrator_refuses_a_database_whose_bootstrap_stopped_half_way() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
+    migrations().run(&mut administrator).await.unwrap();
+    sqlx::raw_sql(
+        "ALTER DATABASE money OWNER TO money_owner; \
+         ALTER TABLE _sqlx_migrations OWNER TO money_owner",
+    )
+    .execute(&mut administrator)
+    .await
+    .unwrap();
+
+    let refused = migrate(&server.database(MIGRATOR).await).await.unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::BootstrapNotFinished(_)),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("money-service bootstrap"));
+    assert!(refused.to_string().contains("ledger_entry"));
 }
 
 #[tokio::test]

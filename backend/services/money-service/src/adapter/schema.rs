@@ -63,6 +63,7 @@ pub enum SchemaFailed {
     NoOwnerRole,
     NotTheOwner(String),
     BootstrapFirst,
+    BootstrapNotFinished(Vec<String>),
     OwnedByAnother(Vec<String>),
     OfAnExtension(Vec<String>),
     LeftWithAnotherOwner(Vec<String>),
@@ -87,6 +88,11 @@ impl fmt::Display for SchemaFailed {
             Self::BootstrapFirst => write!(
                 f,
                 "migration {LAST_MIGRATION_OF_AN_ADMINISTRATOR} is not applied; run money-service bootstrap as the administrator first"
+            ),
+            Self::BootstrapNotFinished(objects) => write!(
+                f,
+                "objects of {DATABASE} do not belong to {OWNER} yet; run money-service bootstrap as the administrator again: {}",
+                objects.join(", ")
             ),
             Self::OwnedByAnother(objects) => write!(
                 f,
@@ -206,6 +212,21 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     held_for_migrations(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         return Err(SchemaFailed::BootstrapFirst);
+    }
+    let mut left: Vec<String> = sqlx::query_as::<_, Object>(OBJECTS_OF_ANOTHER_OWNER)
+        .fetch_all(&mut *alone)
+        .await?
+        .iter()
+        .map(Object::named)
+        .collect();
+    if sqlx::query_scalar::<_, bool>(DATABASE_OWNED_BY_ANOTHER)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        left.push(format!("DATABASE {DATABASE}"));
+    }
+    if !left.is_empty() {
+        return Err(SchemaFailed::BootstrapNotFinished(left));
     }
     applied(alone, None).await?;
     Ok(())
