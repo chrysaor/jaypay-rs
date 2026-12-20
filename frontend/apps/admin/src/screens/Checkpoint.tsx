@@ -45,7 +45,6 @@ const categories: [keyof Sums, string, boolean][] = [
 
 const refusals: Record<string, string> = {
   STATE_MOVED: 'The state moved since you read it. It is shown again: read it and decide again.',
-  CHECKPOINT_BUSY: 'A comparison held the checkpoint. Nothing changed: send it again.',
   CHECKPOINT_SUPERSEDED: 'The payout control took over the checkpoint. Nothing changed.',
 }
 
@@ -78,20 +77,25 @@ function StepForm({
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const [sent, setSent] = useState<{ step: CheckpointStep; revision: number; reason: string } | null>(null)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const [read, setRead] = useState<number | null>(null)
   const take = useMutation({
     mutationFn: (asked: { step: CheckpointStep; revision: number; reason: string }) =>
       takeCheckpointStep(asked.step, { requestId, revision: asked.revision, reason: asked.reason }),
     onSuccess: () => {
       setOutcome(null)
       setSent(null)
+      setRead(null)
       setReason('')
       setRequestId(crypto.randomUUID())
       onDone(`${label} was taken.`)
       void queryClient.invalidateQueries({ queryKey })
     },
     onError: (error) => {
-      if (error instanceof ServerError && error.code !== null) {
+      if (error instanceof ServerError && error.code === 'CHECKPOINT_BUSY') {
+        setOutcome({ kind: 'unknown', message: 'A comparison held the checkpoint. Send it again: the same request is taken once.' })
+      } else if (error instanceof ServerError && error.code !== null) {
         setSent(null)
+        setRead(null)
         setRequestId(crypto.randomUUID())
         setOutcome({ kind: 'refused', message: refusals[error.code] ?? error.message })
         void queryClient.invalidateQueries({ queryKey })
@@ -102,7 +106,7 @@ function StepForm({
   })
   const locked = sent !== null
   const send = () => {
-    const asked = sent ?? (step === null ? null : { step, revision, reason: reason.trim() })
+    const asked = sent ?? (step === null ? null : { step, revision: read ?? revision, reason: reason.trim() })
     if (asked === null) return
     setSent(asked)
     take.mutate(asked)
@@ -110,6 +114,9 @@ function StepForm({
   return (
     <form
       className="card stack"
+      onFocus={() => {
+        if (read === null) setRead(revision)
+      }}
       onSubmit={(event) => {
         event.preventDefault()
         send()
@@ -227,6 +234,7 @@ function Findings({
   onDone: (message: string) => void
 }) {
   const [chosen, setChosen] = useState<number[]>([])
+  const [chosenOn, setChosenOn] = useState<number | null>(null)
   const [event, setEvent] = useState<'REPORTED' | 'ACCEPTED_AS_POSTED'>('REPORTED')
   const [detail, setDetail] = useState('')
   const open = findings.filter((finding) => !finding.settled)
@@ -261,6 +269,7 @@ function Findings({
                       aria-label={`Choose finding ${String(finding.findingId)}`}
                       checked={chosen.includes(finding.findingId)}
                       onChange={(change) => {
+                        if (chosenOn === null) setChosenOn(revision)
                         setChosen((current) =>
                           change.target.checked ? [...current, finding.findingId] : current.filter((id) => id !== finding.findingId),
                         )
@@ -288,11 +297,12 @@ function Findings({
         <StepForm
           label="Record the event"
           subject="the findings"
-          revision={revision}
+          revision={chosenOn ?? revision}
           step={step}
           ready={step !== null}
           onDone={(message) => {
             setChosen([])
+            setChosenOn(null)
             setDetail('')
             onDone(message)
           }}
@@ -372,9 +382,36 @@ function Works({ works, revision, admin, onDone }: { works: OwedWork[]; revision
   )
 }
 
+function Disposition({ repairId, revision, onDone }: { repairId: number; revision: number; onDone: (message: string) => void }) {
+  const [disposition, setDisposition] = useState('')
+  return (
+    <StepForm
+      label="Dispose of the reads"
+      subject={`repair ${String(repairId)}`}
+      revision={revision}
+      step={disposition.trim() === '' ? null : { step: 'dispose', repairId, disposition: disposition.trim() }}
+      ready={disposition.trim() !== ''}
+      onDone={(message) => {
+        setDisposition('')
+        onDone(message)
+      }}
+    >
+      <label>
+        What you found
+        <textarea
+          value={disposition}
+          maxLength={1000}
+          onChange={(change) => {
+            setDisposition(change.target.value)
+          }}
+        />
+      </label>
+    </StepForm>
+  )
+}
+
 export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
   const { approveCheckpoint, repairCheckpoint } = useAccess()
-  const [disposition, setDisposition] = useState('')
   const trail = useTrail('findingTrail')
   const read = useQuery({
     queryKey: [...queryKey, trail.before],
@@ -412,6 +449,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           <Values state={state} />
           {approveCheckpoint && candidate !== null && state.blockers.includes('CANDIDATE_WAITS_FOR_APPROVAL') ? (
             <StepForm
+              key={candidate.candidateId}
               label="Approve the candidate"
               subject={`candidate ${String(candidate.candidateId)}`}
               revision={state.revision}
@@ -423,28 +461,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           <h4>Scan</h4>
           <Scans state={state} />
           {repairCheckpoint && state.repair !== null && state.repair.state === 'READS_DIFFER' ? (
-            <StepForm
-              label="Dispose of the reads"
-              subject={`repair ${String(state.repair.repairId)}`}
-              revision={state.revision}
-              step={disposition.trim() === '' ? null : { step: 'dispose', repairId: state.repair.repairId, disposition: disposition.trim() }}
-              ready={disposition.trim() !== ''}
-              onDone={(message) => {
-                setDisposition('')
-                onDone(message)
-              }}
-            >
-              <label>
-                What you found
-                <textarea
-                  value={disposition}
-                  maxLength={1000}
-                  onChange={(change) => {
-                    setDisposition(change.target.value)
-                  }}
-                />
-              </label>
-            </StepForm>
+            <Disposition key={state.repair.repairId} repairId={state.repair.repairId} revision={state.revision} onDone={onDone} />
           ) : null}
           {repairCheckpoint && state.facts.historyStopped !== null ? (
             <StepForm label="Restart the history" subject="the restart" revision={state.revision} step={{ step: 'restart' }} ready onDone={onDone} />
@@ -453,7 +470,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           {state.findings.length === 0 ? (
             <p className="empty">No line was found changed after it was posted.</p>
           ) : (
-            <Findings findings={state.findings} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
+            <Findings key={String(trail.before)} findings={state.findings} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
           )}
           <CursorPager trail={trail} nextBefore={state.nextBefore} busy={read.isFetching} label="Pages of the integrity findings" />
           <h4>Owed work, {state.worksOpen} open</h4>
