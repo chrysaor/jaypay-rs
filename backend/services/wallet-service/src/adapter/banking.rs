@@ -40,6 +40,7 @@ pub enum RefundAnswer {
 }
 
 const REFUSED: &str = "REFUSED";
+const ACCOUNT_NOT_VALID: &str = "INVALID_BANK_ACCOUNT";
 
 pub struct BankingService {
     client: HttpClient,
@@ -55,7 +56,6 @@ struct InfoRequest<'a> {
 
 #[derive(Deserialize)]
 struct Info {
-    #[serde(default)]
     valid: bool,
 }
 
@@ -196,7 +196,14 @@ impl BankingService {
         };
         match self.ask::<_, Info>("/banking/info", &request).await? {
             Answer::Body(info) => Ok(info.valid),
-            Answer::Refused { .. } => Ok(false),
+            Answer::Refused {
+                status: StatusCode::BAD_REQUEST,
+                error: Some(error),
+            } if error == ACCOUNT_NOT_VALID => Ok(false),
+            Answer::Refused { status, error } => Err(NotAnswered(format!(
+                "banking-service answered the check of an account with the status {} and the error {error:?}, which says nothing about the account",
+                status.as_u16()
+            ))),
         }
     }
 

@@ -8,6 +8,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 
+### Fixed
+
+- The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

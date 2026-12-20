@@ -206,3 +206,51 @@ async fn a_charge_answered_about_another_top_up_or_another_amount_is_not_answere
     more["moneyAmount"] = json!(AMOUNT + 1);
     assert_eq!(charged(200, more).await, None);
 }
+
+const INFO: &str = "/banking/info";
+
+async fn checked(status: u16, body: impl ToString) -> Option<bool> {
+    bank_that_answers(INFO, status, body.to_string())
+        .await
+        .check_account("bank", "1234")
+        .await
+        .ok()
+}
+
+#[tokio::test]
+async fn an_account_is_what_the_bank_said_about_it() {
+    assert_eq!(checked(200, json!({"valid": true})).await, Some(true));
+    assert_eq!(checked(200, json!({"valid": false})).await, Some(false));
+    assert_eq!(
+        checked(400, rejection("INVALID_BANK_ACCOUNT")).await,
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn an_account_check_that_the_route_refused_is_not_an_account_that_is_not_valid() {
+    for status in [400, 401, 403, 404, 409, 415, 422, 429] {
+        for body in [
+            String::new(),
+            "{".to_owned(),
+            json!({"valid": false}).to_string(),
+            rejection("TOKEN_REFUSED").to_string(),
+            json!({"status": status, "error": "Too Many Requests", "path": INFO}).to_string(),
+        ] {
+            assert_eq!(checked(status, &body).await, None, "{status} {body}");
+        }
+    }
+    for (status, error) in [
+        (401, "INVALID_BANK_ACCOUNT"),
+        (403, "INVALID_BANK_ACCOUNT"),
+        (429, "INVALID_BANK_ACCOUNT"),
+        (400, "INVALID_REQUEST"),
+    ] {
+        assert_eq!(
+            checked(status, rejection(error)).await,
+            None,
+            "{status} {error}"
+        );
+    }
+    assert_eq!(checked(200, json!({})).await, None);
+}
