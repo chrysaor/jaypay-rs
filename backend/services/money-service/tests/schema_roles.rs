@@ -106,10 +106,16 @@ impl Server {
     }
 
     async fn provisioned(&self) {
+        self.provisioned_by(ADMINISTRATOR).await;
+    }
+
+    async fn provisioned_by(&self, administrator: &'static str) {
         let mut run = self
             .container
             .exec(
                 ExecCommand::new(["sh", "/usr/local/bin/create-databases.sh"]).with_env_vars([
+                    ("PGUSER", administrator.to_owned()),
+                    ("PGPASSWORD", self.signs_in[administrator].clone()),
                     ("SETTLEMENT_COPY_PASSWORD", generated()),
                     ("WALLET_DATABASE_PASSWORD", generated()),
                     ("MONEY_DATABASE_PASSWORD", self.signs_in[SERVICE].clone()),
@@ -206,20 +212,23 @@ async fn an_empty_database_is_built_by_the_bootstrap_and_the_migrator_and_belong
     );
 }
 
-#[tokio::test]
-async fn an_administrator_that_is_not_a_superuser_prepares_an_empty_database() {
-    let mut server = Server::start().await;
-    server.provisioned().await;
-    let signs_in = generated();
+async fn of_a_cloud(server: &mut Server) {
     let mut superuser = server.connection(ADMINISTRATOR).await.unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "CREATE ROLE {ADMINISTRATOR_OF_A_CLOUD} LOGIN NOSUPERUSER CREATEDB CREATEROLE; \
-         GRANT money_owner TO {ADMINISTRATOR_OF_A_CLOUD} WITH INHERIT TRUE, SET TRUE; \
-         ALTER DATABASE money OWNER TO {ADMINISTRATOR_OF_A_CLOUD}"
+        "CREATE ROLE {ADMINISTRATOR_OF_A_CLOUD} LOGIN NOSUPERUSER CREATEDB CREATEROLE"
     )))
     .execute(&mut superuser)
     .await
     .unwrap();
+    let given: Vec<String> = sqlx::query_scalar(
+        "SELECT format('ALTER DATABASE %I OWNER TO %I', datname, $1::text) FROM pg_database \
+         WHERE NOT datistemplate AND datname <> 'postgres'",
+    )
+    .bind(ADMINISTRATOR_OF_A_CLOUD)
+    .fetch_all(&mut superuser)
+    .await
+    .unwrap();
+    let signs_in = generated();
     let signs_in_with: String =
         sqlx::query_scalar("SELECT format('ALTER ROLE %I PASSWORD %L', $1::text, $2::text)")
             .bind(ADMINISTRATOR_OF_A_CLOUD)
@@ -227,22 +236,203 @@ async fn an_administrator_that_is_not_a_superuser_prepares_an_empty_database() {
             .fetch_one(&mut superuser)
             .await
             .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(signs_in_with))
-        .execute(&mut superuser)
-        .await
-        .unwrap();
+    for statement in given.into_iter().chain([signs_in_with]) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+            .execute(&mut superuser)
+            .await
+            .unwrap();
+    }
     server.signs_in.insert(ADMINISTRATOR_OF_A_CLOUD, signs_in);
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+}
 
+async fn the_cloud_may_act_as_the_owner(server: &Server) -> bool {
+    let mut superuser = server.connection(ADMINISTRATOR).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT pg_has_role($1::text, 'money_owner', 'USAGE') \
+             OR pg_has_role($1::text, 'money_owner', 'SET')",
+    )
+    .bind(ADMINISTRATOR_OF_A_CLOUD)
+    .fetch_one(&mut superuser)
+    .await
+    .unwrap()
+}
+
+async fn as_the_cloud(server: &Server, statements: &'static str) {
+    let mut cloud = server.connection(ADMINISTRATOR_OF_A_CLOUD).await.unwrap();
+    sqlx::raw_sql(statements).execute(&mut cloud).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_script_run_by_an_administrator_that_is_not_a_superuser_leaves_it_unable_to_act_as_the_owner()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+}
+
+async fn bootstrapped_and_migrated(server: &Server) {
     bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
         .await
         .unwrap();
     migrate(&server.database(MIGRATOR).await).await.unwrap();
-
     assert_eq!(server.applied().await, embedded());
     assert_eq!(
         server.objects_of_another_owner().await,
         Vec::<String>::new()
     );
+    assert!(!the_cloud_may_act_as_the_owner(server).await);
+}
+
+#[tokio::test]
+async fn an_administrator_that_is_not_a_superuser_prepares_a_database_again_and_again_and_gives_the_owner_back()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+
+    bootstrapped_and_migrated(&server).await;
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn the_membership_of_the_owner_the_release_before_granted_the_administrator_is_taken_back_by_the_bootstrap()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+    )
+    .await;
+    as_the_cloud(&server, "ALTER DATABASE money OWNER TO money_owner").await;
+
+    bootstrapped_and_migrated(&server).await;
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn a_bootstrap_of_an_administrator_that_is_not_a_superuser_gives_the_owner_back_when_it_fails()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "CREATE ROLE stranger NOLOGIN; \
+         CREATE TABLE left_by_a_stranger (id int); \
+         GRANT stranger TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
+         GRANT CREATE ON SCHEMA public TO stranger; \
+         ALTER TABLE left_by_a_stranger OWNER TO stranger",
+    )
+    .await;
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::OwnedByAnother(_)),
+        "{refused}"
+    );
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    as_the_cloud(
+        &server,
+        "SET ROLE stranger; DROP TABLE left_by_a_stranger; RESET ROLE",
+    )
+    .await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn a_failed_bootstrap_on_a_database_the_release_before_gave_away_leaves_the_administrator_able_to_run_it_again()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE; \
+         ALTER DATABASE money OWNER TO money_owner",
+    )
+    .await;
+    as_the_cloud(
+        &server,
+        "CREATE ROLE stranger NOLOGIN; \
+         CREATE TABLE left_by_a_stranger (id int); \
+         GRANT stranger TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
+         GRANT CREATE ON SCHEMA public TO stranger; \
+         ALTER TABLE left_by_a_stranger OWNER TO stranger",
+    )
+    .await;
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::OwnedByAnother(_)),
+        "{refused}"
+    );
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    as_the_cloud(
+        &server,
+        "SET ROLE stranger; DROP TABLE left_by_a_stranger; RESET ROLE",
+    )
+    .await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn a_bootstrap_keeps_a_database_whose_provisioning_stopped_half_way_until_the_script_ran_again()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(&server, "GRANT CONNECT ON DATABASE money TO PUBLIC").await;
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&refused, SchemaFailed::NotYetProvisioned(found) if found == &["PUBLIC may connect"]),
+        "{refused}"
+    );
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn a_bootstrap_that_never_held_the_lock_takes_back_no_membership() {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+    )
+    .await;
+    let elsewhere = Database::connect(
+        &format!(
+            "postgres://{ADMINISTRATOR_OF_A_CLOUD}@127.0.0.1:{}/postgres",
+            server.port
+        ),
+        Some(&server.signs_in[ADMINISTRATOR_OF_A_CLOUD]),
+        &Metrics::default(),
+    )
+    .await
+    .unwrap();
+
+    let refused = bootstrap(&elsewhere).await.unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::NotTheDatabase(_)),
+        "{refused}"
+    );
+    assert!(the_cloud_may_act_as_the_owner(&server).await);
 }
 
 #[tokio::test]

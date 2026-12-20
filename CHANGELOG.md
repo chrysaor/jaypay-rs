@@ -13,6 +13,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
+### Security
+
+- On a PostgreSQL whose administrator is not a superuser, the administrator no longer holds the owner of the database `money`: `create-databases.sh` no longer grants the membership, and `money-service bootstrap` grants it for its own run only and takes back the one 0.21.0 granted, so 0.20.x is no rollback target there ([#804](https://github.com/chrysaor/jaypay-rs/issues/804))
+
 ## [0.21.0] - 2026-12-21
 
 ### Added
