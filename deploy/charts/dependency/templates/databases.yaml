@@ -8,7 +8,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: databases-{{ printf "%s\n%s" (include "dependency.filesChecksum" .) (toJson .Values.env) | sha256sum | trunc 10 }}
+  name: databases-{{ printf "%s\n%s\n%s\n%s\n%s" (include "dependency.filesChecksum" .) (.Files.Get "files/postgres/create-databases.sh") (.Files.Get "files/postgres/initdb.d/01-databases.sql") (toJson .Values.env) (toJson .Values.secretEnv) | sha256sum | trunc 10 }}
   labels:
     {{- include "dependency.labels" . | nindent 4 }}
 spec:
