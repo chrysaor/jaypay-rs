@@ -286,6 +286,16 @@ impl Database {
         Ok(database)
     }
 
+    pub async fn one_from_env(metrics: &Metrics) -> Result<Self, Box<dyn Error>> {
+        let url = config::required("DATABASE_URL")?;
+        let password = config::required("DATABASE_PASSWORD")?;
+        let one = Pool {
+            size: 1,
+            ..Pool::default()
+        };
+        Ok(Self::connect_sized(&url, Some(&password), metrics, START_WAIT, one).await?)
+    }
+
     async fn measured_every(self, pause: Duration) {
         loop {
             sleep(pause).await;

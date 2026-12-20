@@ -7165,6 +7165,97 @@ async fn a_repair_waits_for_a_boundary_of_its_head_being_changed_and_is_supersed
 }
 
 #[tokio::test]
+async fn a_role_that_may_only_lock_a_checkpoint_holds_its_row_and_changes_nothing_of_it() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let head = books.head().await.unwrap();
+    books
+        .sql(
+            "CREATE ROLE locks_only LOGIN; \
+             GRANT SELECT, INSERT, UPDATE (row_lock_permit) ON bank_balance_checkpoint TO locks_only",
+        )
+        .await;
+    let mut locker = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .username("locks_only")
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut locking = locker.begin().await.unwrap();
+    let held: i64 = sqlx::query_scalar(
+        "SELECT checkpoint_id FROM bank_balance_checkpoint WHERE checkpoint_id = $1 FOR SHARE",
+    )
+    .bind(head)
+    .fetch_one(&mut *locking)
+    .await
+    .unwrap();
+    assert_eq!(held, head);
+    let mut changing = books.database.pool().begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '200ms'")
+        .execute(&mut *changing)
+        .await
+        .unwrap();
+    let waited = sqlx::query(
+        "UPDATE bank_balance_checkpoint SET cut_off = cut_off WHERE checkpoint_id = $1",
+    )
+    .bind(head)
+    .execute(&mut *changing)
+    .await
+    .unwrap_err();
+    changing.rollback().await.unwrap();
+    assert_eq!(code_of(&waited).as_deref(), Some("55P03"), "{waited:?}");
+    locking.rollback().await.unwrap();
+
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT attname::text || ' = ' || CASE WHEN attidentity = 'a' THEN 'DEFAULT' ELSE attname::text END \
+         FROM pg_attribute \
+         WHERE attrelid = 'bank_balance_checkpoint'::regclass AND attnum > 0 AND NOT attisdropped \
+           AND attname <> 'row_lock_permit' ORDER BY attnum",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert!(columns.len() > 5, "{columns:?}");
+    for column in columns {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE bank_balance_checkpoint SET {column}"
+        )))
+        .execute(&mut locker)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            code_of(&refused).as_deref(),
+            Some("42501"),
+            "{column}: {refused:?}"
+        );
+    }
+    let deleted = sqlx::query("DELETE FROM bank_balance_checkpoint")
+        .execute(&mut locker)
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&deleted).as_deref(), Some("42501"), "{deleted:?}");
+    let permitted = sqlx::query("UPDATE bank_balance_checkpoint SET row_lock_permit = true")
+        .execute(&mut locker)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        code_of(&permitted).as_deref(),
+        Some("23514"),
+        "{permitted:?}"
+    );
+}
+
+fn code_of(failure: &sqlx::Error) -> Option<String> {
+    failure
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned())
+}
+
+#[tokio::test]
 async fn a_chain_that_cannot_be_read_is_written_as_the_last_failure_of_the_repair() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
@@ -7724,6 +7815,43 @@ async fn a_report_leaves_a_finding_open_and_an_acceptance_after_it_closes_it() {
     assert_eq!(
         (unknown, missing["error"].as_str()),
         (StatusCode::NOT_FOUND, Some("FINDING_NOT_FOUND"))
+    );
+}
+
+#[tokio::test]
+async fn two_people_accepting_a_finding_at_once_close_it_once() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let finding_id = books.finding_opened().await;
+    let findings = [finding_id];
+    let holding = books.holding_the_lock_of_the_comparison().await;
+
+    let accepting = async {
+        tokio::join!(
+            books.finding_events("ACCEPTED_AS_POSTED", &findings),
+            books.finding_events("ACCEPTED_AS_POSTED", &findings)
+        )
+    };
+    let released = async {
+        books.until_waiting_for_the_lock_of_the_comparison(2).await;
+        holding.rollback().await.unwrap();
+    };
+    let ((first, second), ()) = tokio::join!(accepting, released);
+
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{first:?} {second:?}"
+    );
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_integrity_event WHERE finding_id = {finding_id} AND closes"
+            ))
+            .await,
+        1
     );
 }
 

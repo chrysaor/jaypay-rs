@@ -75,9 +75,7 @@ pub const MIGRATION_PAUSE: Duration = Duration::from_secs(1);
 pub async fn migrate(database: &Database) -> Result<(), MigrateError> {
     let mut alone = database.acquire().await?.detach();
     let migrated = migrate_alone(&mut alone).await;
-    let released = sqlx::query(MIGRATIONS_OF_MONEY_DONE)
-        .execute(&mut alone)
-        .await;
+    let released = released(&mut alone).await;
     alone.close().await?;
     migrated?;
     released?;
@@ -85,6 +83,11 @@ pub async fn migrate(database: &Database) -> Result<(), MigrateError> {
 }
 
 async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
+    held_for_migrations(alone).await?;
+    applied(alone, None).await
+}
+
+pub(crate) async fn held_for_migrations(alone: &mut PgConnection) -> Result<(), MigrateError> {
     sqlx::query(NO_LIMIT_ON_LOCKS).execute(&mut *alone).await?;
     sqlx::query(NO_LIMIT_ON_STATEMENTS)
         .execute(&mut *alone)
@@ -98,13 +101,31 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
     {
         sleep(MIGRATIONS_OF_MONEY_LOOKED_AT_AGAIN).await;
     }
+    Ok(())
+}
+
+pub(crate) async fn released(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(MIGRATIONS_OF_MONEY_DONE)
+        .execute(&mut *alone)
+        .await
+        .map(drop)
+}
+
+pub(crate) async fn applied(
+    alone: &mut PgConnection,
+    until: Option<i64>,
+) -> Result<(), MigrateError> {
     drop_an_index_left_by_a_build_that_did_not_end(alone).await?;
     let mut migrator = migrations();
     migrator.set_ignore_missing(true);
     migrator.set_locking(false);
     let mut attempt = 1;
     loop {
-        match migrator.run(&mut *alone).await {
+        let run = match until {
+            Some(last) => migrator.run_to(last, &mut *alone).await,
+            None => migrator.run(&mut *alone).await,
+        };
+        match run {
             Err(failure) if lock_was_not_available(&failure) && attempt < MIGRATION_ATTEMPTS => {
                 warn!(
                     attempt,
