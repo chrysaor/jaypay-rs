@@ -3,7 +3,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 
 TIMINGS = os.path.join("scripts", "verify", "backend-timings.json")
 
@@ -80,7 +80,7 @@ def stamp(line):
     found = STAMP.search(line)
     if not found:
         return None
-    return datetime.fromisoformat(found.group(1)).timestamp() + float(found.group(2) or 0)
+    return datetime.fromisoformat(found.group(1)).replace(tzinfo=timezone.utc).timestamp() + float(found.group(2) or 0)
 
 
 def measured(log):

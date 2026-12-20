@@ -2,6 +2,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 
@@ -128,6 +129,25 @@ class BackendTimingsTest(unittest.TestCase):
             ]
         )
         self.assertEqual(backend_shares.measured(log), {"slow": 61, "quick": 11})
+
+    def test_the_times_of_the_log_are_read_as_utc_whatever_the_zone_of_the_machine(self):
+        log = "\n".join(
+            [
+                "backend-tests\tRun\t2026-03-08T02:59:50.0000000Z      Running tests/slow.rs (target/debug/deps/slow-2)",
+                "backend-tests\tRun\t2026-03-08T03:00:10.0000000Z test result: ok. 3 passed",
+            ]
+        )
+        zone = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            self.assertEqual(backend_shares.measured(log), {"slow": 20})
+        finally:
+            if zone is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = zone
+            time.tzset()
 
     def test_a_refresh_keeps_the_time_of_a_binary_no_log_ran(self):
         root = repository(TIMED)
