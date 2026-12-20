@@ -106,8 +106,8 @@ echo 'fn main() {}' >"$dir/backend/services/money-service/tests/planted_binary.r
 expect_run "a test binary of money-service without a measured time runs in one share and is named" pass "planted_binary has no measured time" \
   bash -c 'money_shares() { for k in 1 2 3; do python3 "$1" "$2" "$k/3" money-service | tr " " "\n"; done; }; money_shares "$@" 2>&1 >/dev/null; [ "$(money_shares "$@" 2>/dev/null | grep -cx planted_binary)" = 1 ]' _ "$root/scripts/verify/backend_shares.py" "$dir"
 dir=$(copy_repo backend-timings)
-perl -0pi -e 's/("approvals": \d+,)/$1\n    "approvals": 1,/' "$dir/scripts/verify/backend-timings.json"
-expect_run "a test binary of money-service measured twice" fail "approvals is measured twice" python3 "$root/scripts/verify/backend_shares.py" "$dir" 1/3 money-service
+perl -0pi -e 's/("money-service": \{\s*"([^"]+)": \d+,)/$1\n    "$2": 1,/' "$dir/scripts/verify/backend-timings.json"
+expect_run "a test binary of money-service measured twice" fail "is measured twice in scripts/verify/backend-timings.json" python3 "$root/scripts/verify/backend_shares.py" "$dir" 1/3 money-service
 
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
 scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | tr ' ' '\n' | sed -n 's/^jaypay\///p' | sort -u; }
