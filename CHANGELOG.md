@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
+
 ## [0.21.0] - 2026-12-21
 
 ### Added
