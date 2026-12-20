@@ -115,6 +115,14 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
 
 const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
 
+const CLOSED: &[&str] = &[
+    "durably_deadline",
+    "durably_event",
+    "durably_inbox",
+    "durably_outbox",
+    "durably_saga",
+];
+
 const FUNCTIONS: &[&str] = &[
     "approval_decision_is_kept",
     "bank_balance_comparison_is_kept",
@@ -158,6 +166,21 @@ fn listed() -> BTreeSet<String> {
             .iter()
             .map(|function| format!("function {function} EXECUTE")),
     );
+    list.extend(
+        [
+            INSERT_ONLY,
+            &["bank_balance_checkpoint"],
+            CHANGED,
+            CHANGED_NEVER_ADDED,
+            DELETED_FROM,
+            READ_ONLY,
+            SELECTED_WITH_COLUMNS,
+            CLOSED,
+        ]
+        .concat()
+        .iter()
+        .map(|relation| format!("relation {relation}")),
+    );
     list.insert("schema public USAGE".to_owned());
     list.insert("database money CONNECT".to_owned());
     list
@@ -174,6 +197,8 @@ WITH relations AS ( \
   WHERE has_table_privilege($1, relations.oid, privilege) \
 ) \
 SELECT format('table %s %s', relname, privilege) FROM table_privileges \
+UNION ALL \
+SELECT format('relation %s', relname) FROM relations \
 UNION ALL \
 SELECT format('column %s.%s %s', relations.relname, a.attname, privilege) FROM relations \
 JOIN pg_attribute a ON a.attrelid = relations.oid AND a.attnum > 0 AND NOT a.attisdropped \
@@ -238,7 +263,16 @@ async fn the_service_grants_nothing_on_and_owns_nothing() {
          UNION ALL \
          SELECT format('%s.%s', c.relname, a.attname) FROM pg_attribute a \
          JOIN pg_class c ON c.oid = a.attrelid, aclexplode(a.attacl) acl \
-         WHERE c.relnamespace = 'public'::regnamespace AND acl.grantee = $1::regrole AND acl.is_grantable",
+         WHERE c.relnamespace = 'public'::regnamespace AND acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT p.proname::text FROM pg_proc p, aclexplode(p.proacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT n.nspname::text FROM pg_namespace n, aclexplode(n.nspacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT d.datname::text FROM pg_database d, aclexplode(d.datacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable",
     )
     .bind(SERVICE)
     .fetch_all(&mut connection)
