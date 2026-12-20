@@ -61,6 +61,7 @@ help:
 	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
+	@echo "make check-revgate             compare synthetic traces with revgate 0.6.0 in local Docker"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-oidc-check            check two test identities against local Argo CD and Keycloak"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
@@ -246,6 +247,10 @@ down:
 
 k8s-up: infra/docker/.env images
 	scripts/cluster/k8s.sh up
+
+.PHONY: check-revgate
+check-revgate:
+	@env -i PATH="$$PATH" HOME="$$HOME" DOCKER_HOST="$$DOCKER_HOST" DOCKER_CONTEXT="$$DOCKER_CONTEXT" DOCKER_CONFIG="$$DOCKER_CONFIG" bash scripts/verify/check-revgate.sh
 
 k8s-smoke:
 	scripts/cluster/k8s.sh smoke
