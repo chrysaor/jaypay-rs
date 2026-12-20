@@ -29,7 +29,8 @@ const DATABASE_GIVEN: &str = "ALTER DATABASE money OWNER TO money_owner";
 const MAY_NOT_ACT_AS_THE_OWNER: &str = "SELECT NOT (pg_has_role(current_user, 'money_owner', 'USAGE') \
      AND pg_has_role(current_user, 'money_owner', 'SET'))";
 const OWNER_LENT: &str = "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE";
-const NOT_A_SUPERUSER: &str = "SELECT NOT rolsuper FROM pg_roles WHERE rolname = current_user";
+const NEEDS_CONNECT_OF_ITS_OWN: &str = "SELECT NOT r.rolsuper AND d.datdba = 'money_owner'::regrole \
+     FROM pg_roles r, pg_database d WHERE r.rolname = current_user AND d.datname = current_database()";
 const MAY_CONNECT_WITHOUT_THE_OWNER: &str = "GRANT CONNECT ON DATABASE money TO CURRENT_USER";
 const OWNER_LENT_TO_ITSELF: &str = "SELECT EXISTS (SELECT FROM pg_auth_members m \
      JOIN pg_roles r ON r.oid = m.roleid \
@@ -205,11 +206,9 @@ impl Object {
 pub async fn bootstrap(database: &Database) -> Result<(), SchemaFailed> {
     let mut alone = database.acquire().await?.detach();
     let done = bootstrap_alone(&mut alone).await;
-    let given_back = owner_given_back(&mut alone).await;
     let let_go = released(&mut alone).await;
     alone.close().await?;
     done?;
-    given_back?;
     let_go?;
     Ok(())
 }
@@ -234,7 +233,16 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     }
     owner_may_not_create_roles(alone).await?;
     held_for_migrations(alone).await?;
+    let done = bootstrap_held(alone).await;
+    let given_back = owner_given_back(alone).await;
+    done?;
+    given_back?;
+    Ok(())
+}
+
+async fn bootstrap_held(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     owner_lent(alone).await?;
+    may_connect_without_the_owner(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         info!(
             through = LAST_MIGRATION_OF_AN_ADMINISTRATOR,
@@ -294,6 +302,18 @@ async fn owner_lent(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
         .await?
     {
         sqlx::query(OWNER_LENT).execute(&mut *alone).await?;
+    }
+    Ok(())
+}
+
+async fn may_connect_without_the_owner(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(NEEDS_CONNECT_OF_ITS_OWN)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(MAY_CONNECT_WITHOUT_THE_OWNER)
+            .execute(&mut *alone)
+            .await?;
     }
     Ok(())
 }
@@ -366,14 +386,7 @@ async fn given_to_the_owner(alone: &mut PgConnection) -> Result<(), SchemaFailed
     {
         given(alone, DATABASE_GIVEN).await?;
     }
-    if sqlx::query_scalar::<_, bool>(NOT_A_SUPERUSER)
-        .fetch_one(&mut *alone)
-        .await?
-    {
-        sqlx::query(MAY_CONNECT_WITHOUT_THE_OWNER)
-            .execute(&mut *alone)
-            .await?;
-    }
+    may_connect_without_the_owner(alone).await?;
     for object in &found {
         given(
             alone,

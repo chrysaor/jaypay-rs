@@ -349,6 +349,73 @@ async fn a_bootstrap_of_an_administrator_that_is_not_a_superuser_gives_the_owner
 }
 
 #[tokio::test]
+async fn a_failed_bootstrap_on_a_database_the_release_before_gave_away_leaves_the_administrator_able_to_run_it_again()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE; \
+         ALTER DATABASE money OWNER TO money_owner",
+    )
+    .await;
+    as_the_cloud(
+        &server,
+        "CREATE ROLE stranger NOLOGIN; \
+         CREATE TABLE left_by_a_stranger (id int); \
+         GRANT stranger TO CURRENT_USER WITH INHERIT FALSE, SET TRUE; \
+         GRANT CREATE ON SCHEMA public TO stranger; \
+         ALTER TABLE left_by_a_stranger OWNER TO stranger",
+    )
+    .await;
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::OwnedByAnother(_)),
+        "{refused}"
+    );
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    as_the_cloud(
+        &server,
+        "SET ROLE stranger; DROP TABLE left_by_a_stranger; RESET ROLE",
+    )
+    .await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn a_bootstrap_that_never_held_the_lock_takes_back_no_membership() {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+    )
+    .await;
+    let elsewhere = Database::connect(
+        &format!(
+            "postgres://{ADMINISTRATOR_OF_A_CLOUD}@127.0.0.1:{}/postgres",
+            server.port
+        ),
+        Some(&server.signs_in[ADMINISTRATOR_OF_A_CLOUD]),
+        &Metrics::default(),
+    )
+    .await
+    .unwrap();
+
+    let refused = bootstrap(&elsewhere).await.unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::NotTheDatabase(_)),
+        "{refused}"
+    );
+    assert!(the_cloud_may_act_as_the_owner(&server).await);
+}
+
+#[tokio::test]
 async fn a_database_that_the_administrator_built_is_given_to_the_owner_and_migrated_on() {
     let server = Server::start().await;
     let administrator = server.database(ADMINISTRATOR).await;
