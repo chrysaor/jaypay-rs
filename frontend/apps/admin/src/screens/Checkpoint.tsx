@@ -377,22 +377,25 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
     keepUnanswered(username, next === null ? null : { label: next.label, step: next.step, asked: next.asked })
     setPendingShown(next)
   }
+  const answered = (sent: Pending, next: Pending | null) => {
+    if (unansweredOf(username)?.asked.requestId !== sent.asked.requestId) return false
+    setPending(next)
+    return true
+  }
   const send = useMutation({
     mutationFn: (sent: Pending) => takeCheckpointStep(sent.step, sent.asked),
     onSuccess: (_, sent) => {
-      setPending(null)
-      onDone(`${sent.label} was taken.`)
       void queryClient.invalidateQueries({ queryKey })
+      if (answered(sent, null)) onDone(`${sent.label} was taken.`)
     },
     onError: (error, sent) => {
       if (error instanceof ServerError && error.code === 'CHECKPOINT_BUSY') {
-        setPending({ ...sent, unanswered: 'A comparison held the checkpoint. Send it again: the same request is taken once.' })
+        answered(sent, { ...sent, unanswered: 'A comparison held the checkpoint. Send it again: the same request is taken once.' })
       } else if (error instanceof ServerError && error.code !== null) {
-        setPending(null)
-        setRefusal(`${sent.label} was refused: ${refusals[error.code] ?? error.message}`)
         void queryClient.invalidateQueries({ queryKey })
+        if (answered(sent, null)) setRefusal(`${sent.label} was refused: ${refusals[error.code] ?? error.message}`)
       } else {
-        setPending({ ...sent, unanswered: 'The answer was lost. Send it again: the same request is taken once.' })
+        answered(sent, { ...sent, unanswered: 'The answer was lost. Send it again: the same request is taken once.' })
       }
     },
   })

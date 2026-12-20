@@ -382,6 +382,41 @@ describe('the checkpoint of the bank balance', () => {
     expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
   })
 
+  test('a late answer to a step sent before the person left does not drop a later step whose answer is unknown', async () => {
+    const first = heldReply()
+    const approved = { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } }
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: { body: quarantined },
+      [approvalRoute]: answers<Answer>(first.reply, approved, { status: 502 }),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    await waitFor(() => {
+      expect(received.filter((request) => `${request.method} ${request.url}` === approvalRoute)).toHaveLength(1)
+    })
+
+    cleanup()
+    signedInAs('OPERATOR')
+    renderApp('/bank-statement')
+    await user.click(await screen.findByRole('button', { name: 'Approve the candidate again' }))
+    await screen.findByText('Approve the candidate was taken.')
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Checked again')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
+    first.release(approved)
+    await waitFor(() => {
+      expect(received.filter((request) => `${request.method} ${request.url}` === approvalRoute)).toHaveLength(3)
+    })
+    await new Promise((settled) => setTimeout(settled, 50))
+
+    cleanup()
+    signedInAs('OPERATOR')
+    renderApp('/bank-statement')
+    expect(await screen.findByRole('button', { name: 'Approve the candidate again' })).toBeInTheDocument()
+  })
+
   test('a step whose answer was lost is kept when the person leaves the screen and comes back', async () => {
     const received = serve('OPERATOR', {
       [checkpointRoute]: { body: quarantined },
