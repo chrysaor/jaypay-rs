@@ -34,6 +34,7 @@ help:
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
@@ -95,6 +96,10 @@ coverage: $(FRONTEND_DEPS)
 
 verify:
 	scripts/verify/verify.sh $(STEPS)
+
+.PHONY: payment-budget
+payment-budget:
+	@python3 scripts/cluster/payment_budget.py
 
 rollout-dev:
 	@python3 scripts/cluster/rollout.py

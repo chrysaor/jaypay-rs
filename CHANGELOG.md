@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- Operators can calculate the 28-day decision and latency budgets from daily payment counts with `make payment-budget` ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
+
 ### Changed
 
 - `POST /ledger/adjustments` of money-service and its gateway route are removed: an adjustment is asked with `POST /ledger/adjustment-requests` and a `requestId`, as the admin console does since 0.21.0 ([#759](https://github.com/chrysaor/jaypay-rs/issues/759))

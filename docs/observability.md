@@ -64,7 +64,7 @@ Prometheus scrapes `/metrics` on the management port 9080 of every service, eval
 
 The `jaypay-rollout` job scrapes ready Dev payment endpoints every 10 seconds. Look up `up{job="jaypay-rollout",namespace="dev"}` and compare the distinct instances with the ready endpoints. The original `jaypay` job and its `ServiceDown` alert remain in place. Keep their counters separate from `rollout_http_server_requests_seconds_count`. An IP can be reused. Check Pod UIDs and image digests independently before comparing revisions.
 
-The trial allows 0.1% 5xx responses. A burn rate of 1 means that the observed error fraction equals this allowance. At a steady request volume, 13.44 times the allowance for one hour consumes 2% of a 28-day budget. A rate of 5.6 for six hours consumes 5%. With variable traffic, use event totals. For one million eligible events and 600 errors, the allowance is 1,000 and 400 remain. Never average the daily ratios. The current three days of samples cannot show the actual 28-day remainder.
+The trial allows 0.1% 5xx responses. A burn rate of 1 means that the observed error fraction equals this allowance. At a steady request volume, 13.44 times the allowance for one hour consumes 2% of a 28-day budget. A rate of 5.6 for six hours consumes 5%. With variable traffic, use event totals. For one million eligible events and 600 errors, the allowance is 1,000 and 400 remain. Never average the daily ratios. The current three days of samples cannot show the actual 28-day remainder. Use the [payment budget report](runbooks/payment-budget.md) with independently verified logical payment counts.
 
 | Recording rule | When the value is 1 | What to check in Dev |
 | --- | --- | --- |
