@@ -21,7 +21,7 @@ Current.
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
 | Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
 | Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
-| Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and checks CI and Security for the same push before publishing | An image that was not checked |
+| Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and verifies image archives in separate publishing jobs. The candidate checks CI and Security for the same push | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
 | Every day | `images.yml` scans the images of others and of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 

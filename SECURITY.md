@@ -12,7 +12,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | Dependency review | `security.yml` | PR |
 | Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. The findings under `frontend/` are uploaded as the category `trivy-frontend` and all others as `trivy-backend`. | `security.yml` | Push to a long-lived branch and weekly. PR that changes `backend/`, `frontend/`, `infra/`, `deploy/`, `.trivyignore.yaml` or the scan |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
-| Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
+| Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**` |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
 | OWASP ZAP baseline scan of the six sites of the running stack after `make smoke`, `make zap`, which fails as [Stack findings](#stack-findings) says. The reports are the artifact `zap-reports` of the run. | `.github/actions/smoke`, used by `smoke.yml` and the amd64 job of `release.yml` | Push to `develop` and to `release/**` |
 | Trivy image scan of the images of the newest release, read from the registry by the newest tag `v*`, `make scan-release-images`, with the same rules and the exceptions of the image as it is built. A vulnerability that is published after a release is found here. | `images.yml` | Daily and by hand |
@@ -75,6 +75,10 @@ Two Discord channels receive what the checks find, each through a webhook that i
 - A message is sent once a day at the latest, by the digest, not at the moment an alert appears. GitHub mails the owner at that moment.
 - The token of a workflow cannot read the alerts of secret scanning. They are counted only when the owner stores a token that may read them as `SECURITY_SECRET_ALERTS_TOKEN`.
 - An alert of CodeQL is closed by a person, with the reason: fixed, not reachable with the evidence, or a false positive.
+
+## Release job permissions
+
+Release build and scan jobs have read-only repository access. A separate job reports scan failures using allowlisted image names and counts. Platform publishing jobs verify the archive and the IDs and platform of the loaded images before signing in to the registry. See the [release procedure](CONTRIBUTING.md#release-and-hotfix-step-by-step).
 
 ## Provenance of an image
 
