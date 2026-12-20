@@ -6,8 +6,8 @@ import sys
 
 def backend_entries(workflow):
     entries = []
-    for line in workflow.splitlines():
-        found = re.match(r"\s*(- )?(part|packages|exclude|half): (.+)$", line)
+    for line in (job_block(workflow, "backend-tests") or "").splitlines():
+        found = re.match(r"\s*(- )?(part|packages|exclude|share): (.+)$", line)
         if not found:
             continue
         if found.group(1) or not entries:
@@ -19,26 +19,27 @@ def backend_entries(workflow):
 def backend_parts(workflow):
     packages, excluded = [], []
     for entry in backend_entries(workflow):
-        if "half" in entry and entry.get("half") != "first":
+        if "share" in entry and not entry["share"].startswith("1/"):
             continue
         packages.extend(entry.get("packages", "").split())
         excluded.extend(entry.get("exclude", "").split())
     return packages, excluded
 
 
-def half_problems(workflow):
-    found, halves = [], {}
+def share_problems(workflow):
+    found, shares = [], {}
     for entry in backend_entries(workflow):
-        if "half" not in entry:
+        if "share" not in entry:
             continue
         named = entry.get("packages", "").split()
         if len(named) != 1:
-            found.append(f"the part {entry.get('part')} splits {' '.join(named)} into halves, and a half names one package")
+            found.append(f"the part {entry.get('part')} splits {' '.join(named)} into shares, and a share names one package")
             continue
-        halves.setdefault(named[0], []).append(entry["half"])
-    for package, listed in sorted(halves.items()):
-        if sorted(listed) != ["first", "second"]:
-            found.append(f"{package} is tested in the halves {', '.join(listed)}, not in first and second")
+        shares.setdefault(named[0], []).append(entry["share"])
+    for package, listed in sorted(shares.items()):
+        count = listed[0].split("/")[-1]
+        if sorted(listed) != [f"{share}/{count}" for share in range(1, len(listed) + 1)] or str(len(listed)) != count:
+            found.append(f"{package} is tested in the shares {', '.join(sorted(listed))}, not in 1/{count} to {count}/{count}")
     return sorted(set(found))
 
 
@@ -122,7 +123,7 @@ def problems(root):
         found.append("ci.yml names no shares of the self-test")
     elif sorted(shares[0]) != list(range(1, shares[1] + 1)):
         found.append(f"ci.yml runs the shares {', '.join(str(share) for share in shares[0])} of the self-test, not 1 to {shares[1]}")
-    return found + half_problems(workflow) + gate_problems(workflow)
+    return found + share_problems(workflow) + gate_problems(workflow)
 
 
 def main():

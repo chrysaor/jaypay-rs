@@ -66,31 +66,41 @@ class CiWorkflowTest(unittest.TestCase):
         found = ci_workflow.problems(repository(WORKFLOW.replace("packages: two three", "packages: two")))
         self.assertEqual(found, ["three is excluded from the last part and tested in no part"])
 
-    def test_a_package_in_two_halves_is_tested_once(self):
-        halved = WORKFLOW.replace(
+    def test_a_package_in_three_shares_is_tested_once(self):
+        shared = WORKFLOW.replace(
             "          - part: one\n            packages: one\n",
-            "          - part: one\n            packages: one\n            half: first\n          - part: one\n            packages: one\n            half: second\n",
+            "".join(f"          - part: one\n            packages: one\n            share: {share}/3\n" for share in (1, 2, 3)),
         )
-        self.assertEqual(ci_workflow.problems(repository(halved)), [])
+        self.assertEqual(ci_workflow.problems(repository(shared)), [])
 
-    def test_a_package_in_one_half_only_is_named(self):
-        halved = WORKFLOW.replace(
+    def test_a_package_missing_a_share_is_named(self):
+        shared = WORKFLOW.replace(
             "          - part: one\n            packages: one\n",
-            "          - part: one\n            packages: one\n            half: first\n",
+            "".join(f"          - part: one\n            packages: one\n            share: {share}/3\n" for share in (1, 3)),
         )
         self.assertEqual(
-            ci_workflow.problems(repository(halved)),
-            ["one is tested in the halves first, not in first and second"],
+            ci_workflow.problems(repository(shared)),
+            ["one is tested in the shares 1/3, 3/3, not in 1/3 to 3/3"],
         )
 
-    def test_a_half_of_more_than_one_package_is_named(self):
-        halved = WORKFLOW.replace(
+    def test_a_package_in_one_share_twice_is_named(self):
+        shared = WORKFLOW.replace(
+            "          - part: one\n            packages: one\n",
+            "".join(f"          - part: one\n            packages: one\n            share: {share}\n" for share in ("1/2", "2/2", "2/2")),
+        )
+        self.assertEqual(
+            ci_workflow.problems(repository(shared)),
+            ["one is tested in the shares 1/2, 2/2, 2/2, not in 1/2 to 2/2"],
+        )
+
+    def test_a_share_of_more_than_one_package_is_named(self):
+        shared = WORKFLOW.replace(
             "          - part: two\n            packages: two three\n",
-            "          - part: two\n            packages: two three\n            half: first\n          - part: two\n            packages: two three\n            half: second\n",
+            "".join(f"          - part: two\n            packages: two three\n            share: {share}/2\n" for share in (1, 2)),
         )
         self.assertEqual(
-            ci_workflow.problems(repository(halved)),
-            ["the part two splits two three into halves, and a half names one package"],
+            ci_workflow.problems(repository(shared)),
+            ["the part two splits two three into shares, and a share names one package"],
         )
 
     def test_a_package_in_two_parts_is_named(self):

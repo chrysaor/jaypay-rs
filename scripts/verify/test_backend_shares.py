@@ -1,0 +1,118 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+
+import backend_shares
+
+
+def repository(timings, tests=("slow", "slower", "quick", "middle")):
+    root = tempfile.mkdtemp()
+    os.makedirs(os.path.join(root, "scripts", "verify"))
+    with open(os.path.join(root, "scripts", "verify", "backend-timings.json"), "w", encoding="utf-8") as file:
+        file.write(timings if isinstance(timings, str) else json.dumps(timings))
+    folder = os.path.join(root, "backend", "services", "one", "tests")
+    os.makedirs(os.path.join(folder, "support"))
+    for test in tests:
+        open(os.path.join(folder, f"{test}.rs"), "w", encoding="utf-8").close()
+    open(os.path.join(folder, "support", "mod.rs"), "w", encoding="utf-8").close()
+    return root
+
+
+TIMED = {"one": {"slower": 100, "slow": 60, "middle": 50, "quick": 20}}
+
+
+def shares(root, count, crate="one"):
+    return [backend_shares.targets(root, f"{share}/{count}", [crate]) for share in range(1, count + 1)]
+
+
+class BackendSharesTest(unittest.TestCase):
+    def test_the_shares_are_balanced_by_the_measured_time_and_the_first_runs_the_unit_tests(self):
+        self.assertEqual(
+            shares(repository(TIMED), 2),
+            [
+                ["--lib", "--bins", "--test", "slower", "--test", "quick"],
+                ["--test", "slow", "--test", "middle"],
+            ],
+        )
+
+    def test_every_binary_runs_in_one_share_and_none_in_two(self):
+        root = repository(TIMED)
+        for count in (1, 2, 3, 4):
+            named = [arg for share in shares(root, count) for arg in share if arg not in ("--lib", "--bins", "--test")]
+            self.assertEqual(sorted(named), ["middle", "quick", "slow", "slower"], count)
+
+    def test_a_binary_without_a_measured_time_runs_in_the_share_with_the_least_time_and_is_named(self):
+        root = repository(TIMED, tests=("slow", "slower", "quick", "middle", "new"))
+        said = io.StringIO()
+        with redirect_stderr(said):
+            found = shares(root, 2)
+        self.assertEqual(found[1], ["--test", "slow", "--test", "middle", "--test", "new"])
+        self.assertIn("new has no measured time in scripts/verify/backend-timings.json", said.getvalue())
+
+    def test_a_measured_name_that_is_no_test_binary_of_the_crate_fails(self):
+        root = repository({"one": {**TIMED["one"], "renamed": 5}})
+        with self.assertRaisesRegex(backend_shares.Refused, "renamed has a measured time for one, and one has no tests/renamed.rs"):
+            backend_shares.targets(root, "1/2", ["one"])
+
+    def test_a_binary_measured_twice_fails(self):
+        root = repository('{"one": {"slower": 100, "slow": 60, "middle": 50, "quick": 20, "slow": 70}}')
+        with self.assertRaisesRegex(backend_shares.Refused, "slow is measured twice in scripts/verify/backend-timings.json"):
+            backend_shares.targets(root, "1/2", ["one"])
+
+    def test_a_time_that_is_not_a_number_of_seconds_fails(self):
+        root = repository({"one": {**TIMED["one"], "slow": "a minute"}})
+        with self.assertRaisesRegex(backend_shares.Refused, "the time of slow is no number of seconds"):
+            backend_shares.targets(root, "1/2", ["one"])
+
+    def test_a_share_of_a_crate_without_timings_fails(self):
+        with self.assertRaisesRegex(backend_shares.Refused, "two has no timings in scripts/verify/backend-timings.json"):
+            backend_shares.targets(repository(TIMED), "1/2", ["two"])
+
+    def test_a_share_of_more_than_one_crate_fails(self):
+        with self.assertRaisesRegex(backend_shares.Refused, "a share names one crate, not one two"):
+            backend_shares.targets(repository(TIMED), "1/2", ["one", "two"])
+
+    def test_a_share_that_is_not_k_of_n_fails(self):
+        for share in ("first", "0/3", "4/3", "1/0", "1"):
+            with self.assertRaisesRegex(backend_shares.Refused, f"{share} is no share, send k/n with k from 1 to n"):
+                backend_shares.targets(repository(TIMED), share, ["one"])
+
+    def test_more_shares_than_binaries_fails(self):
+        with self.assertRaisesRegex(backend_shares.Refused, "one has 4 test binaries, too few for 5 shares"):
+            backend_shares.targets(repository(TIMED), "1/5", ["one"])
+
+    def test_the_timings_of_the_repository_name_test_binaries_of_its_crates(self):
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        with open(os.path.join(root, "scripts", "verify", "backend-timings.json"), encoding="utf-8") as file:
+            timings = json.load(file)
+        for crate in timings:
+            said = io.StringIO()
+            with redirect_stderr(said):
+                self.assertTrue(all(shares(root, 3, crate)))
+            self.assertEqual(said.getvalue(), "")
+
+
+class BackendTimingsTest(unittest.TestCase):
+    LOG = "\n".join(
+        [
+            "backend-tests\tRun\t2026-12-20T23:20:00.0000000Z      Running unittests src/lib.rs (target/debug/deps/one-1)",
+            "backend-tests\tRun\t2026-12-20T23:20:01.5000000Z      Running tests/slow.rs (target/debug/deps/slow-2)",
+            "backend-tests\tRun\t2026-12-20T23:21:02.4000000Z      Running tests/quick.rs (target/debug/deps/quick-3)",
+            "backend-tests\tRun\t2026-12-20T23:21:12.6000000Z    Doc-tests one",
+            "backend-tests\tRun\t2026-12-20T23:21:13.0000000Z test result: ok.",
+        ]
+    )
+
+    def test_the_time_of_each_binary_is_read_from_the_log_of_a_job(self):
+        self.assertEqual(backend_shares.measured(self.LOG), {"slow": 61, "quick": 10})
+
+    def test_a_binary_that_ran_last_is_measured_to_the_end_of_the_log(self):
+        log = "\n".join(self.LOG.splitlines()[:3] + [self.LOG.splitlines()[4]])
+        self.assertEqual(backend_shares.measured(log), {"slow": 61, "quick": 11})
+
+
+if __name__ == "__main__":
+    unittest.main()
