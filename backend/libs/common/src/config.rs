@@ -13,6 +13,12 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
+impl ConfigError {
+    pub(crate) fn because(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
 pub fn required(name: &str) -> Result<String, ConfigError> {
     env::var(name).map_err(|_| ConfigError(format!("{name} is not set")))
 }

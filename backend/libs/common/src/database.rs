@@ -46,9 +46,12 @@ pub const IDLE_TRANSACTION: Duration = Duration::from_secs(10);
 const IDLE_TRANSACTION_MS: u32 = 10_000;
 pub const STATEMENT: Duration = Duration::from_secs(10);
 const STATEMENT_MS: u32 = 10_000;
+pub const TRANSACTION: Duration = Duration::from_secs(5 * 60);
+const TRANSACTION_MS: u32 = 300_000;
 pub const MEASURED_EVERY: Duration = Duration::from_secs(15);
 pub const QUEUE_TABLES: [&str; 3] = ["outlast_outbox", "outlast_deadline", "outlast_inbox"];
 const STATEMENT_ENDED: &str = "57014";
+const TRANSACTION_ENDED: &str = "25P04";
 const LOCK_NOT_GIVEN: &str = "55P03";
 const DEADLOCK: &str = "40P01";
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -63,6 +66,7 @@ static TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
 static LOCK_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
 static DEADLOCKS: LazyLock<Counter> = LazyLock::new(Counter::default);
 static STATEMENT_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
+static TRANSACTION_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub(crate) struct Table {
@@ -108,6 +112,10 @@ pub fn noted(failure: &sqlx::Error) {
                     STATEMENT_TIMEOUTS.inc();
                     return;
                 }
+                Some(TRANSACTION_ENDED) => {
+                    TRANSACTION_TIMEOUTS.inc();
+                    return;
+                }
                 Some(LOCK_NOT_GIVEN) => &LOCK_TIMEOUTS,
                 Some(DEADLOCK) => &DEADLOCKS,
                 _ => return,
@@ -133,6 +141,10 @@ pub(crate) fn deadlocks() -> Counter {
 
 pub(crate) fn statement_timeouts() -> Counter {
     STATEMENT_TIMEOUTS.clone()
+}
+
+pub(crate) fn transaction_timeouts() -> Counter {
+    TRANSACTION_TIMEOUTS.clone()
 }
 
 pub(crate) async fn telling_busy<F: Future>(
@@ -173,6 +185,7 @@ pub struct Pool {
     pub lock_wait: Duration,
     pub idle_transaction: Duration,
     pub statement: Duration,
+    pub transaction: Duration,
 }
 
 impl Default for Pool {
@@ -183,13 +196,14 @@ impl Default for Pool {
             lock_wait: LOCK_WAIT,
             idle_transaction: IDLE_TRANSACTION,
             statement: STATEMENT,
+            transaction: TRANSACTION,
         }
     }
 }
 
 impl Pool {
     pub fn from_env() -> Result<Self, ConfigError> {
-        Ok(Self {
+        Self {
             size: config::count_at_least_or("DATABASE_POOL_SIZE", POOL_SIZE_AT_LEAST, POOL_SIZE)?,
             wait: Duration::from_millis(u64::from(config::count_or(
                 "DATABASE_POOL_WAIT_MS",
@@ -207,7 +221,24 @@ impl Pool {
                 "DATABASE_STATEMENT_MS",
                 STATEMENT_MS,
             )?)),
-        })
+            transaction: Duration::from_millis(u64::from(config::count_or(
+                "DATABASE_TRANSACTION_MS",
+                TRANSACTION_MS,
+            )?)),
+        }
+        .checked()
+    }
+
+    pub fn checked(self) -> Result<Self, ConfigError> {
+        let longest = self.statement.max(self.idle_transaction);
+        if self.transaction > longest {
+            Ok(self)
+        } else {
+            Err(ConfigError::because(format!(
+                "DATABASE_TRANSACTION_MS must be longer than DATABASE_STATEMENT_MS and DATABASE_IDLE_TRANSACTION_MS, {} ms, or PostgreSQL ends the whole session in their place",
+                longest.as_millis()
+            )))
+        }
     }
 }
 
@@ -322,6 +353,7 @@ impl Database {
                 sized.idle_transaction.as_millis(),
             ),
             ("statement_timeout", sized.statement.as_millis()),
+            ("transaction_timeout", sized.transaction.as_millis()),
         ]);
         let pool = PgPoolOptions::new()
             .max_connections(sized.size)
@@ -347,6 +379,9 @@ impl Database {
             .execute(&mut *connection)
             .await?;
         sqlx::query("SET statement_timeout = 0")
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query("SET transaction_timeout = 0")
             .execute(&mut *connection)
             .await?;
         let migrated = migrator.run(&mut *connection).await;

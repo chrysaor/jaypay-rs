@@ -2789,6 +2789,29 @@ tests:
         alertname: DatabaseStatementTimedOut
         exp_alerts: []
 
+  - name: a transaction that ran longer than its time limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_transaction_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x2 2x30'
+      - series: 'db_transaction_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: PostgreSQL ended about 2 transactions of money-service in the last 10 minutes because they ran longer than the time limit of a transaction, so what they wrote was not kept
+      - eval_time: 30m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts: []
+
   - name: a transaction that stays open for five minutes raises the alert
     interval: 1m
     input_series:

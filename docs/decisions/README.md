@@ -129,3 +129,4 @@ This table holds the recent records. The older ones are in [archive/0001-0050](a
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 | [0189](0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md) | The steps on the checkpoint of the bank balance are granted by the roles of the admin console | 0.21.0 | accepted | [#679](https://github.com/chrysaor/jaypay-rs/issues/679) |
 | [0190](0190-kind-runs-the-platform-with-one-application-environment.md) | Kind runs the platform with one application environment | 0.21.0 | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
+| [0191](0191-a-transaction-runs-for-five-minutes-at-most.md) | A transaction runs for five minutes at most | 0.21.0 | accepted | [#679](https://github.com/chrysaor/jaypay-rs/issues/679) |

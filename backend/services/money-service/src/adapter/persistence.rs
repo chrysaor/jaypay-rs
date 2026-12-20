@@ -57,6 +57,7 @@ const MIGRATIONS_OF_MONEY_DONE: &str =
     "SELECT pg_advisory_unlock(hashtext('money-service migrations'))";
 const NO_LIMIT_ON_LOCKS: &str = "SET lock_timeout = 0";
 const NO_LIMIT_ON_STATEMENTS: &str = "SET statement_timeout = 0";
+const NO_LIMIT_ON_TRANSACTIONS: &str = "SET transaction_timeout = 0";
 const INDEX_BUILT_CONCURRENTLY: &str = "ledger_entry_posting_xid";
 const INDEX_AS_ITS_MIGRATION_BUILDS_IT: &str =
     "CREATE INDEX ledger_entry_posting_xid ON public.ledger_entry USING btree (posting_xid)";
@@ -86,6 +87,9 @@ pub async fn migrate(database: &Database) -> Result<(), MigrateError> {
 async fn migrate_alone(alone: &mut PgConnection) -> Result<(), MigrateError> {
     sqlx::query(NO_LIMIT_ON_LOCKS).execute(&mut *alone).await?;
     sqlx::query(NO_LIMIT_ON_STATEMENTS)
+        .execute(&mut *alone)
+        .await?;
+    sqlx::query(NO_LIMIT_ON_TRANSACTIONS)
         .execute(&mut *alone)
         .await?;
     while !sqlx::query_scalar::<_, bool>(MIGRATIONS_OF_MONEY)
