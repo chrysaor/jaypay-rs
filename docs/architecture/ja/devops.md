@@ -21,7 +21,7 @@ flowchart LR
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
 | Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
-| `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
+| `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、公開専用のジョブがイメージのアーカイブを検証し、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
 | 毎日 | `images.yml` が外部のイメージと最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 

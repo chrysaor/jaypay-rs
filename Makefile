@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -129,11 +129,17 @@ scan-release-images:
 	@test -n "$(RELEASE)" || { echo "usage: make scan-release-images RELEASE=<vX.Y.Z>, no tag v* found"; exit 2; }
 	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) --ours $(REGISTRY) $(foreach image,$(filter-out gateway,$(IMAGES)),$(REGISTRY)/jaypay-rs-$(image):$(RELEASE))
 
+image-fingerprint save-images load-images:
+	@python3 scripts/release/image_handoff.py $@ $(filter-out gateway,$(IMAGES))
+
+scan-notice:
+	@python3 scripts/release/image_handoff.py $@ $(IMAGES)
+
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
 	  docker tag jaypay/$$name $(REGISTRY)/jaypay-rs-$$name:$(TAG) && \
-	  docker push $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
+	  docker push $(if $(ARCH),--platform linux/$(ARCH)) $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
 	done
 
 ARCHITECTURES ?= amd64 arm64
