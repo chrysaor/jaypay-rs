@@ -189,3 +189,21 @@ async fn the_service_does_not_start_beside_an_unknown_migration_between_those_it
 
     assert!(matches!(refused, SchemaFailed::NotMigrated(_)), "{refused}");
 }
+
+#[tokio::test]
+async fn the_release_before_signed_in_as_money_service_cannot_run_its_migration() {
+    let postgres = Postgres::start().await;
+
+    let failed = postgres
+        .database()
+        .await
+        .migrate(money_service::adapter::persistence::migrations())
+        .await;
+
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|it| it.to_string().contains("permission denied")),
+        "{failed:?}"
+    );
+}

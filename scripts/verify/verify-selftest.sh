@@ -181,8 +181,8 @@ perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/docs/system-reference
 expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo stack-memory)
-perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
-expect docs fail "$dir" "infra/docker/README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
+perl -pi -e 's/add up to 7,488 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
+expect docs fail "$dir" "infra/docker/README.md: says 33 containers and 7,000 MiB, compose.yaml has 33 containers and 7,488 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
