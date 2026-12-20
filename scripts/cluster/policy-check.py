@@ -84,12 +84,16 @@ def outside_callers(manifests, inactive_namespaces=()):
     return found
 
 
-def one_shot_callers(manifests):
+def one_shot_callers(jobs):
     return {
-        manifest["spec"]["template"]["metadata"]["labels"][network_policy.NAME]
-        for manifest in manifests
-        if manifest.get("kind") == "Job" and network_policy.NAME in manifest["spec"]["template"]["metadata"].get("labels", {})
+        job["spec"]["template"]["metadata"]["labels"][network_policy.NAME]
+        for job in jobs
+        if network_policy.NAME in job["spec"]["template"]["metadata"].get("labels", {})
     }
+
+
+def jobs_of(context, namespace):
+    return json.loads(kubectl(context, "--namespace", namespace, "get", "jobs", "--output", "json").stdout)["items"]
 
 
 def stand_in_name(caller):
@@ -221,9 +225,11 @@ def main():
 
         callers = [(name, namespace, pod, name) for name, pod in sorted(running_pods(context, namespace).items())]
         callers.append((STRANGER, OUTSIDE_NAMESPACE, PROBE, None))
-        one_shots = one_shot_callers(manifests)
+        one_shots = {}
         for caller, (caller_namespace, selector) in sorted(outside.items()):
-            if caller.rsplit("/", 1)[-1] in one_shots:
+            if caller_namespace not in one_shots:
+                one_shots[caller_namespace] = one_shot_callers(jobs_of(context, caller_namespace))
+            if caller.rsplit("/", 1)[-1] in one_shots[caller_namespace]:
                 stand_in = stand_in_name(caller)
                 stand_ins.append((caller_namespace, stand_in))
                 kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(caller_namespace, caller.rsplit("/", 1)[-1], image, stand_in)))

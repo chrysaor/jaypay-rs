@@ -91,6 +91,7 @@ run_migrations_again() {
   namespace=$(env_namespace "$env")
   jobs=$(rendered_migrations "$env" "$name")
   [ -n "$jobs" ] || return 0
+  [ -n "$(cluster --namespace "$namespace" get job $jobs --ignore-not-found --output name)" ] || return 0
   cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null
   until_true "Argo CD ran the migration of $name again in $env" migrations_completed "$namespace" $jobs
 }
@@ -330,9 +331,9 @@ up() {
   for name in ${changed_images[@]+"${changed_images[@]}"}; do
     for env in "${envs[@]}"; do
       is_repository_env "$env" && continue
+      run_migrations_again "$env" "$name"
       for kind in deployment statefulset; do
         if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
-          [ "$kind" = statefulset ] || run_migrations_again "$env" "$name"
           cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
         fi
       done
