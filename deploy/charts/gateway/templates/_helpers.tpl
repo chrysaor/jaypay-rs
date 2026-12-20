@@ -37,7 +37,8 @@ app.kubernetes.io/part-of: jaypay
 {{- if not (hasKey $.Values.staff.roles .role) }}{{ fail (printf "the route %s %s needs the role %s, which staff.roles does not list" .method .path .role) }}{{ end }}
 {{- if not (hasKey $.Values.adminConsole.services .service) }}{{ fail (printf "the route %s %s goes to %s, which adminConsole.services does not list" .method .path .service) }}{{ end }}
 {{- $moved := default "" .moved }}
-{{- $_ := set $names (printf "admin-%s-%s%s" .role .service (ternary (printf "-to-%s" $moved) "" (ne $moved ""))) (dict "role" .role "service" .service "moved" $moved) }}
+{{- $roles := default false .roles }}
+{{- $_ := set $names (printf "admin-%s-%s%s%s" .role .service (ternary (printf "-to-%s" $moved) "" (ne $moved "")) (ternary "-with-roles" "" $roles)) (dict "role" .role "service" .service "moved" $moved "roles" $roles) }}
 {{- end }}
 {{- toJson $names }}
 {{- end }}

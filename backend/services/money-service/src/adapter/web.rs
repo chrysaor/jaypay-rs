@@ -5296,15 +5296,13 @@ pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
         .with_state(balances)
 }
 
-const CHECKPOINT_STEP_GROUPS: [&str; 2] = ["finance", "risk"];
-
 const CHECKPOINT_STEP_NOT_GRANTED: Refusal = Refusal {
     error: "CHECKPOINT_STEP_NOT_GRANTED",
-    message: "Your settlement role or your groups do not grant this step on the checkpoint of the bank balance.",
+    message: "Your role in the admin console does not grant this step on the checkpoint of the bank balance.",
 };
 
 fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refused> {
-    use jaypay_common::settlement_staff::{SettlementRole, groups_held, highest_role};
+    use jaypay_common::settlement_staff::{ROLES_HEADER, listed};
     let refused = |refusal: Refusal| {
         Err(Refused::Answered(Box::new(
             refusal.answer(StatusCode::FORBIDDEN),
@@ -5322,16 +5320,17 @@ fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refu
     else {
         return refused(STAFF_NOT_NAMED);
     };
-    let needed = match step.needs() {
-        Grant::SettlementManager => SettlementRole::Manager,
-        Grant::SettlementAdmin => SettlementRole::Admin,
+    let granting: &[&str] = match step.needs() {
+        Grant::Operator => &["operator", "admin"],
+        Grant::Admin => &["admin"],
     };
-    let in_a_group = groups_held(headers)
+    if listed(headers, ROLES_HEADER)
         .iter()
-        .any(|group| CHECKPOINT_STEP_GROUPS.contains(group));
-    match highest_role(headers) {
-        Some(role) if role >= needed && in_a_group => Ok(staff.to_owned()),
-        _ => refused(CHECKPOINT_STEP_NOT_GRANTED),
+        .any(|role| granting.contains(&role.as_str()))
+    {
+        Ok(staff.to_owned())
+    } else {
+        refused(CHECKPOINT_STEP_NOT_GRANTED)
     }
 }
 
