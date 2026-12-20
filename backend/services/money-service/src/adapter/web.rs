@@ -2973,7 +2973,6 @@ async fn payout_control_read(
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
-        .route("/ledger/adjustments", post(adjust))
         .route("/ledger/adjustment-requests", post(ask_adjustment))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
@@ -3530,23 +3529,13 @@ async fn settle_direct_top_up(
     }
 }
 
-async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Made).await
-}
-
 async fn ask_adjustment(
     State(staff): Staff,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Sent).await
-}
-
-#[derive(Clone, Copy)]
-enum RequestIdOf {
-    Made,
-    Sent,
+    adjustment_asked(&staff, uri.path(), &headers, &body).await
 }
 
 fn adjustment_request_id(sent: &Sent<String>) -> Option<Uuid> {
@@ -3567,7 +3556,6 @@ async fn adjustment_asked(
     path: &str,
     headers: &HeaderMap,
     body: &Bytes,
-    of: RequestIdOf,
 ) -> Response {
     let acting = match acting(headers, body) {
         Ok(acting) => acting,
@@ -3576,17 +3564,11 @@ async fn adjustment_asked(
     if acting.reason.reference.is_none() {
         return evidence_required();
     }
-    let request_id = match of {
-        RequestIdOf::Made => Uuid::now_v7(),
-        RequestIdOf::Sent => match adjustment_request_id(&acting.sent.request_id) {
-            Some(request_id) => request_id,
-            None => {
-                return invalid_adjustment(
-                    "Send the requestId of the adjustment, a UUID made once for it and sent again with every copy.",
-                )
-                .answer(path);
-            }
-        },
+    let Some(request_id) = adjustment_request_id(&acting.sent.request_id) else {
+        return invalid_adjustment(
+            "Send the requestId of the adjustment, a UUID made once for it and sent again with every copy.",
+        )
+        .answer(path);
     };
     let incident = acting.sent.incident.read().ok().flatten();
     let Some(adjustment) = acting
