@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ .Release.Name }}
-          image: {{ printf "%s/jaypay-rs-%s:%s" .Values.image.registry .Release.Name .Values.image.tag }}{{ if ne .Values.image.pullPolicy "Never" }}@{{ required (printf "image.digests pins no digest of %s, which pulls from %s" .Release.Name .Values.image.registry) (get (.Values.image.digests | default dict) .Release.Name) }}{{ end }}
+          image: {{ include "service.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
