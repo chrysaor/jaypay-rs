@@ -78,6 +78,7 @@ impl Books {
             .cloned()
             .collect();
         before.run(postgres.owner().await.pool()).await.unwrap();
+        postgres.handed_to_the_owner().await;
         Self::started_on(postgres, database).await
     }
 
@@ -5292,6 +5293,7 @@ async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_wit
     books
         .banking
         .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    let migrator = books._postgres.migrator().await;
     let mut reader = books.owner.pool().begin().await.unwrap();
     sqlx::query("SET LOCAL lock_timeout = 0")
         .execute(&mut *reader)
@@ -5310,10 +5312,8 @@ async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_wit
         while_the_fence_waits
     };
 
-    let (fenced, while_the_fence_waits) = tokio::join!(
-        money_service::adapter::persistence::migrate(&books.owner),
-        waiting
-    );
+    let (fenced, while_the_fence_waits) =
+        tokio::join!(money_service::adapter::schema::migrate(&migrator), waiting);
     fenced.unwrap();
     books.compare().await;
     books.compare().await;

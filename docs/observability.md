@@ -73,7 +73,7 @@ The trial allows 0.1% 5xx responses. A burn rate of 1 means that the observed er
 
 These are [multi-window burn rates](https://sre.google/workbook/alerting-on-slos/) for inspection. They send no notification and change no traffic. A value of zero means the pair did not fire. A missing result means no decision. Check the target list, `jaypay:rollout_http:scrapes30s`, traffic and the Prometheus rule evaluation log. Allow a full window to rebuild after a gap. Check sustained and fast signals independently.
 
-The rules need three successful scrapes per 30-second interval and a response counter on each observed endpoint. A Pod that never appeared in DNS is invisible. A new 5xx counter first seen above zero without a sample in the preceding interval invalidates the affected windows. A restart between scrapes can still conceal errors. Server responses omit requests that never reached the service and cannot identify a unique payment across retries. Never use these signals alone to approve a release. See [decision 0196](decisions/0196-dev-payment-pods-have-a-separate-metrics-job.md).
+The rules need three successful scrapes per 30-second interval and a response counter on each observed endpoint. A Pod that never appeared in DNS is invisible. A new 5xx counter first seen above zero without a sample in the preceding interval invalidates the affected windows. A restart between scrapes can still conceal errors. Server responses omit requests that never reached the service and cannot identify a unique payment across retries. Never use these signals alone to approve a release. See [decision 0197](decisions/0197-dev-payment-pods-have-a-separate-metrics-job.md).
 
 ## Metrics of money-service
 

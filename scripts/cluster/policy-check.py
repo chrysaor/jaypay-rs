@@ -45,11 +45,11 @@ def kubectl(context, *args, stdin=None, check=True):
     return result
 
 
-def probe_pod(namespace, label, image):
+def probe_pod(namespace, label, image, name=PROBE):
     return {
         "apiVersion": "v1",
         "kind": "Pod",
-        "metadata": {"name": PROBE, "namespace": namespace, "labels": {network_policy.NAME: label}},
+        "metadata": {"name": name, "namespace": namespace, "labels": {network_policy.NAME: label}},
         "spec": {
             "automountServiceAccountToken": False,
             "enableServiceLinks": False,
@@ -82,6 +82,22 @@ def outside_callers(manifests, inactive_namespaces=()):
                     name = network_policy.GATEWAY if network_policy.GATEWAY_POD_LABEL in labels else f"{namespace}/{labels[network_policy.NAME]}"
                     found[name] = (namespace, selector)
     return found
+
+
+def one_shot_callers(jobs):
+    return {
+        job["spec"]["template"]["metadata"]["labels"][network_policy.NAME]
+        for job in jobs
+        if network_policy.NAME in job["spec"]["template"]["metadata"].get("labels", {})
+    }
+
+
+def jobs_of(context, namespace):
+    return json.loads(kubectl(context, "--namespace", namespace, "get", "jobs", "--output", "json").stdout)["items"]
+
+
+def stand_in_name(caller):
+    return f"{PROBE}-as-{caller.rsplit('/', 1)[-1]}"
 
 
 def first_running_pod(context, namespace, selector):
@@ -200,16 +216,34 @@ def main():
     outside = outside_callers(manifests, inactive_namespaces)
     kubectl(context, "wait", "--for=delete", f"namespace/{OUTSIDE_NAMESPACE}", "--timeout=180s", check=False)
     kubectl(context, "apply", "--filename", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": OUTSIDE_NAMESPACE}}))
+    stand_ins = []
     try:
         for probe_namespace, label in ((namespace, PROBE), (OUTSIDE_NAMESPACE, OUTSIDE_LABEL)):
             kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(probe_namespace, label, image)))
         for probe_namespace in (namespace, OUTSIDE_NAMESPACE):
             kubectl(context, "--namespace", probe_namespace, "wait", "--for=condition=Ready", f"pod/{PROBE}", "--timeout=180s")
 
-        callers = [(name, namespace, pod, name) for name, pod in sorted(running_pods(context, namespace).items())]
+        running = running_pods(context, namespace)
+        callers = [(name, namespace, pod, name) for name, pod in sorted(running.items())]
+        for job in sorted(one_shot_callers(jobs_of(context, namespace)) - set(running)):
+            stand_in = stand_in_name(job)
+            stand_ins.append((namespace, stand_in))
+            kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(namespace, job, image, stand_in)))
+            kubectl(context, "--namespace", namespace, "wait", "--for=condition=Ready", f"pod/{stand_in}", "--timeout=180s")
+            callers.append((job, namespace, stand_in, job))
         callers.append((STRANGER, OUTSIDE_NAMESPACE, PROBE, None))
+        one_shots = {}
         for caller, (caller_namespace, selector) in sorted(outside.items()):
-            callers.append((caller, caller_namespace, first_running_pod(context, caller_namespace, selector), caller))
+            if caller_namespace not in one_shots:
+                one_shots[caller_namespace] = one_shot_callers(jobs_of(context, caller_namespace))
+            if caller.rsplit("/", 1)[-1] in one_shots[caller_namespace]:
+                stand_in = stand_in_name(caller)
+                stand_ins.append((caller_namespace, stand_in))
+                kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(caller_namespace, caller.rsplit("/", 1)[-1], image, stand_in)))
+                kubectl(context, "--namespace", caller_namespace, "wait", "--for=condition=Ready", f"pod/{stand_in}", "--timeout=180s")
+                callers.append((caller, caller_namespace, stand_in, caller))
+            else:
+                callers.append((caller, caller_namespace, first_running_pod(context, caller_namespace, selector), caller))
 
         results = []
         for name, pod_namespace, pod, identity in callers:
@@ -229,6 +263,8 @@ def main():
               f"from {len(callers) - len(untestable)} callers to {len(targets)} Service ports")
     finally:
         kubectl(context, "--namespace", namespace, "delete", "pod", PROBE, "--ignore-not-found", "--wait=false", check=False)
+        for stand_in_namespace, stand_in in stand_ins:
+            kubectl(context, "--namespace", stand_in_namespace, "delete", "pod", stand_in, "--ignore-not-found", "--wait=false", check=False)
         kubectl(context, "delete", "namespace", OUTSIDE_NAMESPACE, "--ignore-not-found", "--wait=false", check=False)
 
 

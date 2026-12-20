@@ -181,8 +181,8 @@ perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/docs/system-reference
 expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo stack-memory)
-perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
-expect docs fail "$dir" "infra/docker/README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
+perl -pi -e 's/add up to 7,488 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
+expect docs fail "$dir" "infra/docker/README.md: says 33 containers and 7,000 MiB, compose.yaml has 33 containers and 7,488 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -504,6 +504,18 @@ expect_later charts fail "$dir" "keycloak-config: compose.yaml passes KEYCLOAK_P
 dir=$(copy_repo charts-job-policy)
 perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "keycloak-config calls keycloak on port http, but no NetworkPolicy allows it"
+
+dir=$(copy_repo charts-migration-credential)
+perl -pi -e 's/^  DATABASE_PASSWORD: MONEY_DATABASE_PASSWORD$/  DATABASE_PASSWORD: MONEY_MIGRATOR_PASSWORD/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect_later charts fail "$dir" "money-service: the Deployment reads the Secret key MONEY_MIGRATOR_PASSWORD, which only its migration Jobs may read"
+
+dir=$(copy_repo charts-migration-job)
+perl -0pi -e 's/\n  money-migrate:\n.*?\n\n/\n/s; s/      money-migrate:\n        condition: service_completed_successfully\n//' "$dir/infra/docker/compose.yaml"
+expect_later charts fail "$dir" "money-migrate: deploy/envs/local runs the Job money-migrate but compose.yaml does not"
+
+dir=$(copy_repo charts-migration-connections)
+perl -0pi -e 's/(\n  money-migrate:\n(?:.*\n)*?)    restart: "no"\n/$1/' "$dir/infra/docker/compose.yaml"
+expect_later charts fail "$dir" "workloads can hold"
 
 expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts/stack" -p test_realm_check.py
 

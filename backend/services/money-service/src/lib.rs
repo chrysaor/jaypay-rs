@@ -110,7 +110,7 @@ use crate::{
         metrics::ReconciliationMetrics,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
-        persistence::{self, PgMoney},
+        persistence::PgMoney,
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         revision::RevisionTiming,
@@ -239,7 +239,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let settings = Settings::from_env()?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
-    persistence::migrate(&database).await?;
+    adapter::schema::ready_to_serve(database.pool()).await?;
+    let reconciling_pool = reconciliation_pool(&database, 1);
+    let ready = adapter::schema::ready_to_serve(&reconciling_pool).await;
+    reconciling_pool.close().await;
+    ready?;
     let flow = FlowEvents::start(&kafka, &metrics);
     let pool = database.pool().clone();
     let workers = Workers::new(&metrics);

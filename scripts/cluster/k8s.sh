@@ -44,6 +44,7 @@ mirror_git() { git --git-dir "$mirror" "$@"; }
 in_node() { docker exec --interactive "$node" "$@"; }
 loaded_image() { in_node cat "/var/lib/jaypay-images/$1" 2>/dev/null </dev/null || true; }
 changed_images=()
+changed_ids=()
 published=""
 repository_envs=()
 
@@ -64,6 +65,34 @@ for path in sys.argv[2:]:
             container = manifest["spec"]["template"]["spec"]["containers"][0]
             print(manifest["metadata"]["name"], container["image"], container.get("imagePullPolicy", ""))
 PY
+}
+
+rendered_migrations() {
+  python3 - "$2" "build/charts/$1.json" <<'PY2'
+import json, sys
+for line in open(sys.argv[2]):
+    manifest = json.loads(line)
+    labels = manifest["metadata"].get("labels", {})
+    if manifest["kind"] == "Job" and labels.get("app.kubernetes.io/component") == "migration" and labels.get("app.kubernetes.io/name") == sys.argv[1]:
+        print(manifest["metadata"]["name"])
+PY2
+}
+
+migrations_completed() {
+  local namespace=$1 job
+  shift
+  for job in "$@"; do
+    cluster --namespace "$namespace" wait --for=condition=complete "job/$job" --timeout=5s >"$state/last" 2>&1 || return 1
+  done
+}
+
+run_migrations_again() {
+  local env=$1 name=$2 namespace jobs
+  namespace=$(env_namespace "$env")
+  jobs=$(rendered_migrations "$env" "$name")
+  [ -n "$jobs" ] || return 0
+  cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null || fail "could not delete the migration Jobs of $name in $env"
+  until_true "Argo CD ran the migration of $name again in $env" migrations_completed "$namespace" $jobs
 }
 
 stop_tree() {
@@ -109,12 +138,20 @@ load_images() {
   [ ${#sources[@]} -gt 0 ] || { log "the node already has every working tree image"; return; }
   log "loading ${#sources[@]} working tree image(s) into the node"
   docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
-  in_node mkdir -p /var/lib/jaypay-images </dev/null
   for index in "${!sources[@]}"; do
+    in_node rm -f "/var/lib/jaypay-images/${names[$index]}" </dev/null
     in_node ctr --namespace k8s.io images tag --force "docker.io/${sources[$index]}:latest" "${targets[$index]}" >/dev/null </dev/null
-    in_node tee "/var/lib/jaypay-images/${names[$index]}" <<<"${ids[$index]}" >/dev/null
   done
   changed_images=("${names[@]}")
+  changed_ids=("${ids[@]}")
+}
+
+record_loaded_images() {
+  local index
+  in_node mkdir -p /var/lib/jaypay-images </dev/null
+  for index in ${changed_images[@]+"${!changed_images[@]}"}; do
+    in_node tee "/var/lib/jaypay-images/${changed_images[$index]}" <<<"${changed_ids[$index]}" >/dev/null
+  done
 }
 
 require_docker_disk() {
@@ -294,6 +331,7 @@ up() {
   for name in ${changed_images[@]+"${changed_images[@]}"}; do
     for env in "${envs[@]}"; do
       is_repository_env "$env" && continue
+      run_migrations_again "$env" "$name"
       for kind in deployment statefulset; do
         if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
           cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
@@ -301,6 +339,7 @@ up() {
       done
     done
   done
+  record_loaded_images
   until_true "the dependencies are synced and healthy" converged dependency "${envs[@]}"
   log "dependencies ready after $((SECONDS - started))s"
   until_true "every application is synced and healthy" converged "" "${envs[@]}"

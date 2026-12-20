@@ -1,0 +1,27 @@
+{{- with .Values.migration }}
+{{- $root := $ }}
+{{- $generation := .runGeneration | default 0 }}
+{{- $steps := .steps }}
+{{- range $index, $step := $steps }}
+{{- $env := dict }}
+{{- range $name, $value := $root.Values.env }}
+{{- if hasPrefix "OTEL_" $name }}
+{{- $_ := set $env $name $value }}
+{{- end }}
+{{- end }}
+{{- $env = merge (deepCopy ($step.env | default dict)) $env }}
+{{- $image := include "service.image" $root }}
+{{- $spec := include "service.migrationSpec" (dict "root" $root "step" $step "env" $env "image" $image) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $step.name }}-{{ printf "%s\n%v" $spec $generation | sha256sum | trunc 10 }}
+  labels:
+    {{- include "service.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ sub $index (len $steps) | quote }}
+{{ $spec | trim }}
+{{- end }}
+{{- end }}

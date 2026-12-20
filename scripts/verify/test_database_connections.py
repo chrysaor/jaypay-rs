@@ -86,6 +86,13 @@ class Problems(unittest.TestCase):
 
         self.assertEqual(database_connections.held([postgres(), bare]), {})
 
+    def test_a_job_counts_the_one_connection_it_holds_and_no_surge(self):
+        job = service("money-migrate", replicas=1)
+        job["kind"] = "Job"
+        del job["spec"]["replicas"]
+
+        self.assertEqual(database_connections.held([postgres(), job]), {"money-migrate": 1})
+
     def test_an_environment_without_postgres_has_nothing_to_check(self):
         self.assertEqual(database_connections.problems([service("s")]), [])
 
@@ -108,6 +115,16 @@ class Compose(unittest.TestCase):
         self.assertEqual(len(database_connections.compose_problems(services)), 1)
         services["postgres"]["command"] = ["-c", "max_connections=25", "-c", "jit=off"]
         self.assertEqual(database_connections.compose_problems(services), [])
+
+
+    def test_compose_counts_one_connection_for_a_service_that_runs_once(self):
+        services = {"postgres": {"command": ["-c", "max_connections=200", "-c", "jit=off"]},
+                    "money-bootstrap": {"restart": "no",
+                                        "environment": {"DATABASE_URL": "postgres://jaypay@postgres:5432/money"}},
+                    "money-migrate": {"restart": "no",
+                                      "environment": {"DATABASE_URL": "postgres://money_migrator@postgres:5432/money"}}}
+
+        self.assertEqual(database_connections.compose_held(services), {"money-bootstrap": 1, "money-migrate": 1})
 
 
 class Jit(unittest.TestCase):

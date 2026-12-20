@@ -46,6 +46,7 @@ Current.
 | The ledger is compared with the balance of the bank | Implemented | [0080](../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). It reads the whole ledger, [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | Every event is written in the envelope | Partial | Readers take both shapes. [Events](../events.md) says where the producers stand, [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | A released migration does not change | Verified | The `migrations` step of the gate |
+| money-service serves only on the migrations it was built with | Verified | `tests/start_checks.rs` of money-service, [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | The previous release runs on the new schema | Implemented | A rule of [CONTRIBUTING](../../CONTRIBUTING.md#schema-changes). No check starts the previous image on the new schema |
 | A top-up moves once, whether the answer of the ledger or the fact of its entry comes first, and a repeat of the fact moves nothing | Verified | `tests/top_up_saga.rs` of wallet-service against PostgreSQL, with the record built by the type money-service writes with |
 | Each reader applied every event the ledger published | Planned | Decided in [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md), [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |

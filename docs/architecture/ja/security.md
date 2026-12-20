@@ -42,6 +42,7 @@ flowchart LR
 | スタッフが二つ目の認証手段でログインする | Partial | 提供していますが、強制していません |
 | サービス間のトラフィックを暗号化する | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | サービスごとにデータベースのロールが分かれ、Kafka が接続者を確認する | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
+| money-service は何も所有しないロールで接続し、それ以上を持つと起動しない | Verified | money-service の `tests/privileges.rs` と `tests/start_checks.rs`、[0194](../../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md)、[0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md)。ほかのサービスは管理者で接続する、[#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | 動いているスタックを外からスキャンする | Partial | OWASP ZAP baseline scan が `develop` と release ブランチの smoke の後に 6 つのサイトの応答を読み、[SECURITY](../../../SECURITY.md#stack-findings) が受け入れていない発見があれば失敗します。攻撃は送りません、[#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 不審に見える取引を保留する | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | カードのデータを扱う | Not Implemented | カード番号はシステムに入りません。[#237](https://github.com/chrysaor/jaypay-rs/issues/237) が PCI DSS 環境の練習としてカードでのチャージを計画しています |
@@ -63,6 +64,7 @@ flowchart LR
 | 0.15.0 | お金の操作が金額に応じて承認を待ち、API サーバーがすべての pod を確認 | [0077](../../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)、[0097](../../decisions/archive/0051-0100/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
 | 0.19.0 (unreleased) | npm がインストールスクリプトを実行せず、イメージが出所の証明を持ち、ZAP が動いているスタックのサイトをスキャン | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md)、[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)、[0145](../../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
 | 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、AWS の環境が規則に反した pod を拒否 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.21.0 (unreleased) | money-service が何も所有しないロールで接続し、マイグレーションがサービスより先に実行される | [0194](../../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md)、[0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 次のステップ
 

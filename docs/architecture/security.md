@@ -42,6 +42,7 @@ Current.
 | Staff sign in with a second factor | Partial | Offered and not required |
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
+| money-service signs in with a role that owns nothing, and refuses to start with more | Verified | `tests/privileges.rs` and `tests/start_checks.rs` of money-service, [0194](../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). The other services sign in as the administrator, [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | A running stack is scanned from the outside | Partial | The OWASP ZAP baseline scan reads what the six sites answer after the smoke on `develop` and on a release branch, and fails on a finding [SECURITY](../../SECURITY.md#stack-findings) does not accept. It sends no attack, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | A transaction that looks wrong is held | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | Card data is handled | Not Implemented | No card number enters the system. [#237](https://github.com/chrysaor/jaypay-rs/issues/237) plans a top-up by card as practice of a PCI DSS environment |
@@ -63,6 +64,7 @@ Current.
 | 0.15.0 | Actions on money wait for approval by amount, and the API server checks every pod | [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../decisions/archive/0051-0100/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
 | 0.19.0 (unreleased) | npm runs no install script, an image carries its provenance, and ZAP scans the sites of a running stack | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
 | 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environments on AWS refuse a pod that breaks a rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.21.0 (unreleased) | money-service signs in with a role that owns nothing, and its migrations run before it | [0194](../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## Next Steps
 
