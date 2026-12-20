@@ -1,0 +1,469 @@
+import { ServerError } from '@jaypay/api/client'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useTrail } from '@jaypay/ui/trail'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState, type ReactNode } from 'react'
+import { findCheckpoint, takeCheckpointStep, type CheckpointStep, type Finding, type OwedWork, type Sums } from '../api/checkpoint'
+import { useAccess } from '../permissions'
+
+const queryKey = ['bank-statement', 'balance', 'checkpoint']
+
+const eligibilities: Record<string, string> = {
+  VERIFIED: 'Verified',
+  UNVERIFIED: 'Not verified yet',
+  VERIFICATION_FAILED: 'Verification failed',
+  SUM_MISMATCH: 'Quarantined: its sums did not match the ledger',
+  REBUILD_PENDING: 'Waiting for its first root',
+  INTEGRITY_FINDING: 'An integrity incident is open',
+  WATERMARK_REGRESSED: 'History stopped: the ledger went back past the checkpoint',
+  GENERATION_UNKNOWN: 'History stopped: the writer of the ledger could not be told',
+}
+
+const blockerLabels: Record<string, string> = {
+  HISTORY_STOPPED: 'The history is stopped. An admin restarts it.',
+  FINDINGS_UNSETTLED: 'Integrity findings wait for a person.',
+  LINES_UNSEEN: 'Lines changed after posting were not all read yet.',
+  READS_DIFFER: 'Two complete reads of the candidate differ. An admin disposes of them.',
+  QUARANTINED: 'The head is quarantined and is being repaired.',
+  CANDIDATE_WAITS_FOR_APPROVAL: 'A confirmed candidate waits for an operator to approve it.',
+  VERIFICATION_OWED: 'The head owes a verification, which runs on its own.',
+  HEAD_NOT_VERIFIED: 'The head is not verified yet.',
+  VERIFICATION_FAILED: 'The last verification of the head failed.',
+}
+
+const categories: [keyof Sums, string, boolean][] = [
+  ['openings', 'Openings', true],
+  ['remittances', 'Remittances', true],
+  ['payouts', 'Payouts', true],
+  ['other', 'Other', true],
+  ['rechargesHeld', 'Recharges held', true],
+  ['entries', 'Entries', false],
+  ['lines', 'Lines', false],
+]
+
+const refusals: Record<string, string> = {
+  STATE_MOVED: 'The state moved since you read it. It is shown again: read it and decide again.',
+  CHECKPOINT_BUSY: 'A comparison held the checkpoint. Nothing changed: send it again.',
+  CHECKPOINT_SUPERSEDED: 'The payout control took over the checkpoint. Nothing changed.',
+}
+
+function figure(sums: Sums | null | undefined, key: keyof Sums, money: boolean) {
+  if (sums === null || sums === undefined) return '-'
+  return money ? formatWon(sums[key]) : String(sums[key])
+}
+
+type Outcome = { kind: 'refused' | 'unknown'; message: string }
+
+function StepForm({
+  label,
+  subject,
+  revision,
+  step,
+  ready,
+  children,
+  onDone,
+}: {
+  label: string
+  subject: string
+  revision: number
+  step: CheckpointStep | null
+  ready: boolean
+  children?: ReactNode
+  onDone: (message: string) => void
+}) {
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState('')
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [sent, setSent] = useState<{ step: CheckpointStep; revision: number; reason: string } | null>(null)
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const take = useMutation({
+    mutationFn: (asked: { step: CheckpointStep; revision: number; reason: string }) =>
+      takeCheckpointStep(asked.step, { requestId, revision: asked.revision, reason: asked.reason }),
+    onSuccess: () => {
+      setOutcome(null)
+      setSent(null)
+      setReason('')
+      setRequestId(crypto.randomUUID())
+      onDone(`${label} was taken.`)
+      void queryClient.invalidateQueries({ queryKey })
+    },
+    onError: (error) => {
+      if (error instanceof ServerError && error.code !== null) {
+        setSent(null)
+        setRequestId(crypto.randomUUID())
+        setOutcome({ kind: 'refused', message: refusals[error.code] ?? error.message })
+        void queryClient.invalidateQueries({ queryKey })
+      } else {
+        setOutcome({ kind: 'unknown', message: 'The answer was lost. Send it again: the same request is taken once.' })
+      }
+    },
+  })
+  const locked = sent !== null
+  const send = () => {
+    const asked = sent ?? (step === null ? null : { step, revision, reason: reason.trim() })
+    if (asked === null) return
+    setSent(asked)
+    take.mutate(asked)
+  }
+  return (
+    <form
+      className="card stack"
+      onSubmit={(event) => {
+        event.preventDefault()
+        send()
+      }}
+    >
+      <fieldset className="stack" disabled={locked}>
+        {children}
+        <label>
+          Reason for {subject}
+          <textarea
+            value={reason}
+            maxLength={1000}
+            onChange={(event) => {
+              setReason(event.target.value)
+            }}
+          />
+        </label>
+      </fieldset>
+      <div className="toolbar">
+        <button className="primary" disabled={take.isPending || (!locked && (!ready || reason.trim() === '' || step === null))}>
+          {locked ? `${label} again` : label}
+        </button>
+      </div>
+      {outcome === null ? null : (
+        <p className="notice notice-error" role="alert">
+          {outcome.message}
+        </p>
+      )}
+    </form>
+  )
+}
+
+function Values({ state }: { state: NonNullable<Awaited<ReturnType<typeof findCheckpoint>>> }) {
+  const reads = state.repair?.reads ?? []
+  const candidate = state.repair?.candidate ?? null
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>Category</th>
+          <th>Head {state.head === null ? '' : String(state.head.checkpointId)}</th>
+          {reads.map((read) => (
+            <th key={read.ordinal}>Read {read.ordinal}</th>
+          ))}
+          <th>Proposed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {categories.map(([key, name, money]) => (
+          <tr key={key}>
+            <td>{name}</td>
+            <td>{figure(state.head?.summed, key, money)}</td>
+            {reads.map((read) => (
+              <td key={read.ordinal}>{figure(read.summed, key, money)}</td>
+            ))}
+            <td>{figure(candidate?.summed, key, money)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+function Scans({ state }: { state: NonNullable<Awaited<ReturnType<typeof findCheckpoint>>> }) {
+  const repair = state.repair
+  if (repair === null) return <p className="empty">No repair is open.</p>
+  return (
+    <>
+      <p>
+        Repair {repair.repairId} is {repair.state.toLowerCase().replaceAll('_', ' ')}
+        {repair.scope === null ? '' : `, from ${repair.scope === 'ROOT' ? 'the root' : `step ${String(repair.earliestInvalidCheckpointId ?? '-')}`}`}
+        {repair.lastFailure === null ? '' : `. Last failure: ${repair.lastFailure}`}.
+      </p>
+      {repair.reads.length === 0 ? null : (
+        <table>
+          <thead>
+            <tr>
+              <th>Read</th>
+              <th>Complete</th>
+              <th>Scan finished</th>
+              <th>Lines unseen</th>
+              <th>Lines not of their entry</th>
+              <th>Findings unsettled</th>
+              <th>Read at</th>
+            </tr>
+          </thead>
+          <tbody>
+            {repair.reads.map((read) => (
+              <tr key={read.ordinal}>
+                <td>{read.ordinal}</td>
+                <td>{read.complete ? 'Yes' : read.failure ?? 'No'}</td>
+                <td>{read.scanFinished ? 'Yes' : 'No'}</td>
+                <td>{read.linesUnseen ?? '-'}</td>
+                <td>{read.linesNotOfTheirEntry ?? '-'}</td>
+                <td>{read.findingsUnsettled ?? '-'}</td>
+                <td>{formatDateTime(read.readAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  )
+}
+
+function Findings({
+  findings,
+  revision,
+  admin,
+  onDone,
+}: {
+  findings: Finding[]
+  revision: number
+  admin: boolean
+  onDone: (message: string) => void
+}) {
+  const [chosen, setChosen] = useState<number[]>([])
+  const [event, setEvent] = useState<'REPORTED' | 'ACCEPTED_AS_POSTED'>('REPORTED')
+  const [detail, setDetail] = useState('')
+  const open = findings.filter((finding) => !finding.settled)
+  const step: CheckpointStep | null =
+    chosen.length === 0 || detail.trim() === ''
+      ? null
+      : event === 'REPORTED'
+        ? { step: 'record', findingIds: chosen, event, trackedAt: detail.trim() }
+        : { step: 'record', findingIds: chosen, event, explanation: detail.trim() }
+  return (
+    <>
+      <table>
+        <thead>
+          <tr>
+            {admin ? <th>Choose</th> : null}
+            <th>Finding</th>
+            <th>Entry</th>
+            <th>Account</th>
+            <th>Amount</th>
+            <th>Found</th>
+            <th>Events</th>
+          </tr>
+        </thead>
+        <tbody>
+          {findings.map((finding) => (
+            <tr key={finding.findingId}>
+              {admin ? (
+                <td>
+                  {finding.settled ? null : (
+                    <input
+                      type="checkbox"
+                      aria-label={`Choose finding ${String(finding.findingId)}`}
+                      checked={chosen.includes(finding.findingId)}
+                      onChange={(change) => {
+                        setChosen((current) =>
+                          change.target.checked ? [...current, finding.findingId] : current.filter((id) => id !== finding.findingId),
+                        )
+                      }}
+                    />
+                  )}
+                </td>
+              ) : null}
+              <td>
+                {finding.findingId}
+                {finding.settled ? ', settled' : ''}
+              </td>
+              <td>{finding.entryKey}</td>
+              <td>{finding.accountType}</td>
+              <td>{formatWon(finding.amount)}</td>
+              <td>
+                {formatDateTime(finding.foundAt)} by {finding.foundBy}
+              </td>
+              <td>{finding.events.length === 0 ? '-' : finding.events.map((recorded) => recorded.event).join(', ')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {admin && open.length > 0 ? (
+        <StepForm
+          label="Record the event"
+          subject="the findings"
+          revision={revision}
+          step={step}
+          ready={step !== null}
+          onDone={(message) => {
+            setChosen([])
+            setDetail('')
+            onDone(message)
+          }}
+        >
+          <label>
+            Event
+            <select
+              value={event}
+              onChange={(change) => {
+                setEvent(change.target.value === 'ACCEPTED_AS_POSTED' ? 'ACCEPTED_AS_POSTED' : 'REPORTED')
+              }}
+            >
+              <option value="REPORTED">Reported, keeps them open</option>
+              <option value="ACCEPTED_AS_POSTED">Accepted as posted, closes them</option>
+            </select>
+          </label>
+          <label>
+            {event === 'REPORTED' ? 'Where the incident is tracked' : 'Explanation'}
+            <input
+              value={detail}
+              maxLength={event === 'REPORTED' ? 200 : 1000}
+              onChange={(change) => {
+                setDetail(change.target.value)
+              }}
+            />
+          </label>
+        </StepForm>
+      ) : null}
+    </>
+  )
+}
+
+function Works({ works, revision, admin, onDone }: { works: OwedWork[]; revision: number; admin: boolean; onDone: (message: string) => void }) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>Owed</th>
+          <th>Reason</th>
+          <th>Generation</th>
+          <th>Days</th>
+          <th>Since</th>
+          {admin ? <th>Action</th> : null}
+        </tr>
+      </thead>
+      <tbody>
+        {works.map((work) => (
+          <tr key={`${work.work}-${String(work.id)}`}>
+            <td>
+              {work.work.toLowerCase()} {work.id}
+            </td>
+            <td>{work.reason}</td>
+            <td>{work.generationId}</td>
+            <td>
+              {work.firstDay ?? '-'} to {work.lastDay ?? '-'}
+              {work.nextDay === null ? '' : `, next ${work.nextDay}`}
+            </td>
+            <td>{formatDateTime(work.since)}</td>
+            {admin ? (
+              <td>
+                {work.work === 'COVERAGE' && work.reason === 'ABANDONED_HISTORY' ? (
+                  <StepForm
+                    label="End the obligation"
+                    subject={`obligation ${String(work.id)}`}
+                    revision={revision}
+                    step={{ step: 'end', obligationId: work.id }}
+                    ready
+                    onDone={onDone}
+                  />
+                ) : null}
+              </td>
+            ) : null}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
+  const { approveCheckpoint, repairCheckpoint } = useAccess()
+  const [disposition, setDisposition] = useState('')
+  const trail = useTrail('findingTrail')
+  const read = useQuery({
+    queryKey: [...queryKey, trail.before],
+    queryFn: () => findCheckpoint(trail.before),
+    placeholderData: keepPreviousData,
+  })
+  const state = read.data
+  const candidate = state?.repair?.candidate ?? null
+  return (
+    <>
+      <h3>Checkpoint of the comparison</h3>
+      <p className="summary">
+        The comparison counts the ledger from a checkpoint instead of from the start. When the checkpoint cannot be
+        trusted, the comparison does not use it, and a person decides each step below. Every step is taken once, on the
+        state you read: when the state moved, it is refused and shown again.
+      </p>
+      <ErrorNotice error={read.error} />
+      {state === undefined ? null : (
+        <>
+          <p>
+            <strong>{eligibilities[state.eligibility] ?? state.eligibility}</strong>
+            {state.trusted ? ', the comparison uses it.' : ', the comparison does not use it.'}
+            {state.facts.verificationOwedForCheckpointId === null
+              ? ''
+              : ` A verification of checkpoint ${String(state.facts.verificationOwedForCheckpointId)} is owed.`}
+          </p>
+          {state.blockers.length === 0 ? null : (
+            <ul aria-label="What keeps it from being trusted">
+              {state.blockers.map((blocker) => (
+                <li key={blocker}>{blockerLabels[blocker] ?? blocker}</li>
+              ))}
+            </ul>
+          )}
+          <h4>Values by category</h4>
+          <Values state={state} />
+          {approveCheckpoint && candidate !== null && state.blockers.includes('CANDIDATE_WAITS_FOR_APPROVAL') ? (
+            <StepForm
+              label="Approve the candidate"
+              subject={`candidate ${String(candidate.candidateId)}`}
+              revision={state.revision}
+              step={{ step: 'approve', candidateId: candidate.candidateId }}
+              ready
+              onDone={onDone}
+            />
+          ) : null}
+          <h4>Scan</h4>
+          <Scans state={state} />
+          {repairCheckpoint && state.repair !== null && state.repair.state === 'READS_DIFFER' ? (
+            <StepForm
+              label="Dispose of the reads"
+              subject={`repair ${String(state.repair.repairId)}`}
+              revision={state.revision}
+              step={disposition.trim() === '' ? null : { step: 'dispose', repairId: state.repair.repairId, disposition: disposition.trim() }}
+              ready={disposition.trim() !== ''}
+              onDone={(message) => {
+                setDisposition('')
+                onDone(message)
+              }}
+            >
+              <label>
+                What you found
+                <textarea
+                  value={disposition}
+                  maxLength={1000}
+                  onChange={(change) => {
+                    setDisposition(change.target.value)
+                  }}
+                />
+              </label>
+            </StepForm>
+          ) : null}
+          {repairCheckpoint && state.facts.historyStopped !== null ? (
+            <StepForm label="Restart the history" subject="the restart" revision={state.revision} step={{ step: 'restart' }} ready onDone={onDone} />
+          ) : null}
+          <h4>Integrity findings</h4>
+          {state.findings.length === 0 ? (
+            <p className="empty">No line was found changed after it was posted.</p>
+          ) : (
+            <Findings findings={state.findings} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
+          )}
+          <CursorPager trail={trail} nextBefore={state.nextBefore} busy={read.isFetching} label="Pages of the integrity findings" />
+          <h4>Owed work, {state.worksOpen} open</h4>
+          {state.works.length === 0 ? (
+            <p className="empty">No coverage, revision or recount is owed.</p>
+          ) : (
+            <Works works={state.works} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
+          )}
+        </>
+      )}
+    </>
+  )
+}

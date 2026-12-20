@@ -1,0 +1,285 @@
+import { fakeServer, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test } from 'vitest'
+import { renderApp, signedInAs } from '../test/render'
+
+const checkpointRoute = 'GET /api/money/ledger/bank-balance/checkpoint'
+const approvalRoute = 'POST /api/money/ledger/bank-balance/checkpoints/candidates/31/approval'
+const dispositionRoute = 'POST /api/money/ledger/bank-balance/checkpoints/repairs/12/disposition'
+const restartRoute = 'POST /api/money/ledger/bank-balance/checkpoints/restart'
+const eventsRoute = 'POST /api/money/ledger/bank-balance/integrity-findings/events'
+const endRoute = 'POST /api/money/ledger/bank-balance/coverage-obligations/44/end'
+
+const sums = (openings: number) => ({ openings, remittances: -200, payouts: -300, other: 0, rechargesHeld: 50, entries: 9, lines: 18 })
+
+const read = (ordinal: number, openings: number) => ({
+  ordinal,
+  summed: sums(openings),
+  complete: true,
+  scanFinished: true,
+  linesNotOfTheirEntry: 0,
+  linesUnseen: 0,
+  findingsUnsettled: 0,
+  failure: null,
+  readAt: '2026-12-19T01:00:00.000Z',
+})
+
+const quarantined = {
+  revision: 7,
+  eligibility: 'SUM_MISMATCH',
+  trusted: false,
+  blockers: ['QUARANTINED', 'CANDIDATE_WAITS_FOR_APPROVAL'],
+  facts: {
+    historyStopped: null,
+    quarantinedFromCheckpointId: 5,
+    linesUnseen: 0,
+    findingsUnsettled: 0,
+    readsDiffer: false,
+    candidateConfirmed: true,
+    headStanding: 'VERIFIED',
+    verificationOwedForCheckpointId: null,
+  },
+  head: { checkpointId: 5, origin: 'STEP', watermark: '900', cutOff: '2026-12-18T15:00:00.000Z', summed: sums(1000) },
+  repair: {
+    repairId: 12,
+    state: 'CONFIRMED',
+    quarantinedFromCheckpointId: 5,
+    scope: 'ROOT',
+    scopeReason: 'NOTHING_FOUND',
+    earliestInvalidCheckpointId: null,
+    cursorCheckpointId: null,
+    lastFailure: null,
+    startedAt: '2026-12-19T00:00:00.000Z',
+    changedAt: '2026-12-19T01:00:00.000Z',
+    readsKept: 2,
+    reads: [read(1, 1100), read(2, 1100)],
+    candidate: { candidateId: 31, summed: sums(1100), pendingRevision: 2, confirmedAt: '2026-12-19T01:00:00.000Z' },
+  },
+  works: [],
+  worksOpen: 0,
+  findings: [],
+  nextBefore: null,
+}
+
+const differing = {
+  ...quarantined,
+  revision: 8,
+  blockers: ['READS_DIFFER', 'QUARANTINED'],
+  facts: { ...quarantined.facts, readsDiffer: true, candidateConfirmed: false },
+  repair: { ...quarantined.repair, state: 'READS_DIFFER', reads: [read(1, 1100), read(2, 1200)], candidate: null },
+}
+
+const stopped = {
+  ...quarantined,
+  revision: 9,
+  eligibility: 'WATERMARK_REGRESSED',
+  blockers: ['HISTORY_STOPPED', 'FINDINGS_UNSETTLED'],
+  facts: { ...quarantined.facts, historyStopped: 'WATERMARK_REGRESSED', findingsUnsettled: 1, quarantinedFromCheckpointId: null, candidateConfirmed: false },
+  repair: null,
+  findings: [
+    {
+      findingId: 61,
+      lineId: 600,
+      entryKey: 'payout-1',
+      accountType: 'BANK',
+      amount: -300,
+      foundBy: 'compare-bank-balance',
+      foundAt: '2026-12-19T02:00:00.000Z',
+      settled: false,
+      events: [],
+    },
+  ],
+  works: [
+    {
+      work: 'COVERAGE',
+      id: 44,
+      reason: 'ABANDONED_HISTORY',
+      generationId: 2,
+      firstDay: '2026-12-01',
+      nextDay: '2026-12-03',
+      lastDay: null,
+      since: '2026-12-19T02:00:00.000Z',
+    },
+  ],
+  worksOpen: 1,
+}
+
+const others = {
+  'GET /api/banking/banking/statement-reconciliation/differences': { body: { differences: [], nextBefore: null } },
+  'GET /api/banking/banking/statement-reconciliation/runs': { body: { runs: [], nextBefore: null } },
+  'GET /api/money/ledger/bank-balance/comparisons': { body: { comparisons: [], nextBefore: null } },
+  'GET /api/money/ledger/bank-balance/differences': { body: { differences: [], nextBefore: null } },
+}
+
+type Answer = { status?: number; body?: unknown }
+
+function serve(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', routes: Record<string, Answer | (() => Answer)>) {
+  const all: Record<string, Answer | (() => Answer)> = { ...signedInAs(role), ...others, ...routes }
+  return fakeServer((request) => {
+    const answer = all[`${request.method} ${request.url}`]
+    return typeof answer === 'function' ? answer() : (answer ?? { status: 404 })
+  })
+}
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+function sentTo(received: ReceivedRequest[], route: string) {
+  const { requestId, ...body } = jsonBody(received.find((request) => `${request.method} ${request.url}` === route)) as { requestId: string }
+  expect(requestId).toMatch(uuid)
+  return body
+}
+
+function answers<T>(...replies: T[]) {
+  let next = 0
+  return () => replies[Math.min(next++, replies.length - 1)] as T
+}
+
+describe('the checkpoint of the bank balance', () => {
+  test('shows what keeps it from being trusted and the head, each read and the candidate by category, and a viewer takes no step', async () => {
+    serve('VIEWER', { [checkpointRoute]: { body: quarantined } })
+    renderApp('/bank-statement')
+
+    expect(await screen.findByText('Quarantined: its sums did not match the ledger')).toBeInTheDocument()
+    const blockers = within(screen.getByRole('list', { name: 'What keeps it from being trusted' }))
+    expect(blockers.getByText('A confirmed candidate waits for an operator to approve it.')).toBeInTheDocument()
+    const openings = within(screen.getByRole('row', { name: /^Openings/ }))
+    expect(openings.getByText('₩1,000')).toBeInTheDocument()
+    expect(openings.getAllByText('₩1,100')).toHaveLength(3)
+    expect(screen.getByText(/Repair 12 is confirmed, from the root/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve the candidate' })).not.toBeInTheDocument()
+  })
+
+  test('an operator approves the candidate with a reason on the revision they read', async () => {
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: answers({ body: quarantined }, { body: { ...quarantined, revision: 8, blockers: [], repair: null } }),
+      [approvalRoute]: { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    const approve = await screen.findByRole('button', { name: 'Approve the candidate' })
+    expect(approve).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for candidate 31'), ' Both reads agree ')
+    await user.click(approve)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Approve the candidate was taken.')
+    expect(sentTo(received, approvalRoute)).toEqual({ revision: 7, reason: 'Both reads agree' })
+    expect(await screen.findByText('No repair is open.')).toBeInTheDocument()
+  })
+
+  test('an operator does not see the steps of an admin', async () => {
+    serve('OPERATOR', { [checkpointRoute]: { body: stopped } })
+    renderApp('/bank-statement')
+
+    expect(await screen.findByText('History stopped: the ledger went back past the checkpoint')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Restart the history' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Record the event' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'End the obligation' })).not.toBeInTheDocument()
+  })
+
+  test('a step refused because the state moved shows the state again and a new step sends a new request id', async () => {
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: answers({ body: quarantined }, { body: { ...quarantined, revision: 9 } }),
+      [approvalRoute]: answers(
+        { status: 409, body: { error: 'STATE_MOVED', message: 'The state moved.' } },
+        { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } },
+      ),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The state moved since you read it.')
+
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Approve the candidate was taken.')
+    const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request) as { requestId: string; revision: number })
+    expect(sent.map((body) => body.revision)).toEqual([7, 9])
+    expect(sent[0]?.requestId).not.toEqual(sent[1]?.requestId)
+  })
+
+  test('a step whose answer was lost is sent again with the same request and body', async () => {
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: { body: quarantined },
+      [approvalRoute]: answers(
+        { status: 502 },
+        { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } },
+      ),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
+    expect(screen.getByLabelText('Reason for candidate 31')).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate again' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Approve the candidate was taken.')
+    const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+  })
+
+  test('an admin disposes of reads that differ with what they found', async () => {
+    const received = serve('ADMIN', {
+      [checkpointRoute]: { body: differing },
+      [dispositionRoute]: { body: { action: 'DISPOSE_READS' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('What you found'), 'A late line moved between the reads')
+    await user.type(screen.getByLabelText('Reason for repair 12'), 'Read again from the root')
+    await user.click(screen.getByRole('button', { name: 'Dispose of the reads' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Dispose of the reads was taken.')
+    expect(sentTo(received, dispositionRoute)).toEqual({
+      revision: 8,
+      reason: 'Read again from the root',
+      disposition: 'A late line moved between the reads',
+    })
+  })
+
+  test('an admin restarts a stopped history, reports a finding and ends an obligation of an abandoned history', async () => {
+    const received = serve('ADMIN', {
+      [checkpointRoute]: { body: stopped },
+      [restartRoute]: { body: { action: 'RESTART_HISTORY' } },
+      [eventsRoute]: { body: { action: 'RECORD_FINDING_EVENTS' } },
+      [endRoute]: { body: { action: 'END_OBLIGATION' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for the restart'), 'The database was restored')
+    await user.click(screen.getByRole('button', { name: 'Restart the history' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Restart the history was taken.')
+    expect(sentTo(received, restartRoute)).toEqual({
+      revision: 9,
+      reason: 'The database was restored',
+    })
+
+    await user.click(screen.getByLabelText('Choose finding 61'))
+    await user.type(screen.getByLabelText('Where the incident is tracked'), 'INC-42')
+    await user.type(screen.getByLabelText('Reason for the findings'), 'Under investigation')
+    await user.click(screen.getByRole('button', { name: 'Record the event' }))
+    await screen.findByText('Record the event was taken.')
+    expect(sentTo(received, eventsRoute)).toEqual({
+      revision: 9,
+      reason: 'Under investigation',
+      findingIds: [61],
+      event: 'REPORTED',
+      trackedAt: 'INC-42',
+    })
+
+    await user.type(screen.getByLabelText('Reason for obligation 44'), 'The old generation is gone')
+    await user.click(screen.getByRole('button', { name: 'End the obligation' }))
+    await screen.findByText('End the obligation was taken.')
+    expect(sentTo(received, endRoute)).toEqual({
+      revision: 9,
+      reason: 'The old generation is gone',
+    })
+  })
+})

@@ -10,8 +10,8 @@ pub const LONGEST_DISPOSITION: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grant {
-    SettlementManager,
-    SettlementAdmin,
+    Operator,
+    Admin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,11 +36,11 @@ impl Step {
 
     pub fn needs(self) -> Grant {
         match self {
-            Self::ApproveCandidate => Grant::SettlementManager,
+            Self::ApproveCandidate => Grant::Operator,
             Self::RecordFindingEvents
             | Self::DisposeReads
             | Self::RestartHistory
-            | Self::EndObligation => Grant::SettlementAdmin,
+            | Self::EndObligation => Grant::Admin,
         }
     }
 }
@@ -248,15 +248,15 @@ mod tests {
     }
 
     #[test]
-    fn the_approval_of_a_candidate_needs_a_settlement_manager_and_every_other_step_an_admin() {
-        assert_eq!(Step::ApproveCandidate.needs(), Grant::SettlementManager);
+    fn the_approval_of_a_candidate_needs_an_operator_and_every_other_step_an_admin() {
+        assert_eq!(Step::ApproveCandidate.needs(), Grant::Operator);
         for step in [
             Step::RecordFindingEvents,
             Step::DisposeReads,
             Step::RestartHistory,
             Step::EndObligation,
         ] {
-            assert_eq!(step.needs(), Grant::SettlementAdmin, "{step:?}");
+            assert_eq!(step.needs(), Grant::Admin, "{step:?}");
         }
     }
 

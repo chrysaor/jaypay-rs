@@ -308,6 +308,9 @@
               "moved": {
                 "$ref": "#/definitions/name"
               },
+              "roles": {
+                "type": "boolean"
+              },
               "method": {
                 "enum": [
                   "GET",

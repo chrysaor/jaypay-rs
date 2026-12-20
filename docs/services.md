@@ -386,6 +386,7 @@ On the listener `admin`, port 8091:
 - Without a valid token the answer is 401 `UNAUTHENTICATED`, and with a token that lacks the role or names another audience 403 `FORBIDDEN`, both as JSON.
 - This listener sets no `X-JayPay-Customer-Site`, so the services answer staff as they answer each other, for any member.
 - Before it routes a request, the gateway removes the headers `X-JayPay-Staff`, `X-JayPay-Staff-Roles`, `X-JayPay-Staff-Groups` and `X-JayPay-Service` that the client sent, and on a route of the table it writes the claim `preferred_username` of the staff token into `X-JayPay-Staff`, so a service learns who acts and the client cannot name someone else.
+- On the steps on the checkpoint of the bank balance, the routes marked `roles: true` in `adminConsole.routes`, it also writes the roles of the token into `X-JayPay-Staff-Roles`, and money-service checks the role again, decision [0189](decisions/0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md).
 - Everything else goes to frontend-admin.
 
 | Method and path | Role |
