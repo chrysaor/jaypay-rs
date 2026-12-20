@@ -26,7 +26,7 @@ What the service checks when it starts:
 
 ## Decision
 
-- Option 2 for where. `money-service bootstrap`, as the administrator, and `money-service migrate`, as `money_migrator`, run once before the service: in Compose as the services `money-bootstrap` and `money-migrate`, and in a cluster as two Jobs of the chart `service` in sync waves before the Deployment. The name of each Job ends in a hash of its image, its command, its environment that is not secret and `runGeneration`, which runs them again when an operator raises it.
+- Option 2 for where. `money-service bootstrap`, as the administrator, and `money-service migrate`, as `money_migrator`, run once before the service: in Compose as the services `money-bootstrap` and `money-migrate`, and in a cluster as two Jobs of the chart `service` in sync waves before the Deployment. The name of each Job ends in a hash of its whole spec and `runGeneration`, so every change of what it runs with runs it again, and an operator runs it again by raising `runGeneration`.
 - Option 2 for the check. On its pool and on the pool of the reconciliation money-service refuses to start when its role is a superuser or may create databases, roles, replicate or bypass row security, owns the database, the schema or an object of it, is a member of any role, may create in the schema or the database, or may update, delete or truncate the journal, and when a migration it was built with is not applied, failed or was applied with another checksum, or an unknown one is older than its newest.
 - The Deployment reads `MONEY_DATABASE_PASSWORD` and no key of its Jobs, which the gate checks.
 - The gate counts one connection for a Job and for a Compose service that runs once.

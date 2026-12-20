@@ -66,6 +66,34 @@ for path in sys.argv[2:]:
 PY
 }
 
+rendered_migrations() {
+  python3 - "$2" "build/charts/$1.json" <<'PY2'
+import json, sys
+for line in open(sys.argv[2]):
+    manifest = json.loads(line)
+    labels = manifest["metadata"].get("labels", {})
+    if manifest["kind"] == "Job" and labels.get("app.kubernetes.io/component") == "migration" and labels.get("app.kubernetes.io/name") == sys.argv[1]:
+        print(manifest["metadata"]["name"])
+PY2
+}
+
+migrations_completed() {
+  local namespace=$1 job
+  shift
+  for job in "$@"; do
+    cluster --namespace "$namespace" wait --for=condition=complete "job/$job" --timeout=5s >"$state/last" 2>&1 || return 1
+  done
+}
+
+run_migrations_again() {
+  local env=$1 name=$2 namespace jobs
+  namespace=$(env_namespace "$env")
+  jobs=$(rendered_migrations "$env" "$name")
+  [ -n "$jobs" ] || return 0
+  cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null
+  until_true "Argo CD ran the migration of $name again in $env" migrations_completed "$namespace" $jobs
+}
+
 stop_tree() {
   local child
   for child in $(pgrep -P "$1"); do
@@ -296,6 +324,7 @@ up() {
       is_repository_env "$env" && continue
       for kind in deployment statefulset; do
         if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
+          [ "$kind" = statefulset ] || run_migrations_again "$env" "$name"
           cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
         fi
       done

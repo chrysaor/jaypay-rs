@@ -1,5 +1,6 @@
 {{- with .Values.migration }}
 {{- $root := $ }}
+{{- $generation := .runGeneration | default 0 }}
 {{- $steps := .steps }}
 {{- range $index, $step := $steps }}
 {{- $env := dict }}
@@ -10,79 +11,17 @@
 {{- end }}
 {{- $env = merge (deepCopy ($step.env | default dict)) $env }}
 {{- $image := include "service.image" $root }}
+{{- $spec := include "service.migrationSpec" (dict "root" $root "step" $step "env" $env "image" $image) }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $step.name }}-{{ printf "%s\n%s\n%s\n%s\n%v" $image $step.command (toJson $env) (toJson $step.secretEnv) $.runGeneration | sha256sum | trunc 10 }}
+  name: {{ $step.name }}-{{ printf "%s\n%v" $spec $generation | sha256sum | trunc 10 }}
   labels:
     {{- include "service.labels" $root | nindent 4 }}
     app.kubernetes.io/component: migration
   annotations:
     argocd.argoproj.io/sync-wave: {{ sub $index (len $steps) | quote }}
-spec:
-  backoffLimit: 3
-  activeDeadlineSeconds: 900
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/name: {{ $step.name }}
-        app.kubernetes.io/component: migration
-        app.kubernetes.io/part-of: jaypay
-    spec:
-      serviceAccountName: {{ $root.Release.Name }}
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      enableServiceLinks: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10001
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-        - name: {{ $step.name }}
-          image: {{ $image }}
-          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-          args: [{{ $step.command | quote }}]
-          env:
-            {{- range $name, $value := $env }}
-            - name: {{ $name }}
-              {{- if eq $name "OTEL_RESOURCE_ATTRIBUTES" }}
-              value: {{ printf "%s,k8s.namespace.name=%s,k8s.job.name=%s" $value $root.Release.Namespace $step.name | quote }}
-              {{- else }}
-              value: {{ $value | quote }}
-              {{- end }}
-            {{- end }}
-            {{- range $name, $key := $step.secretEnv }}
-            - name: {{ $name }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $root.Values.secretName }}
-                  key: {{ $key }}
-            {{- end }}
-          resources:
-            {{- toYaml $root.Values.resources | nindent 12 }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-            {{- if $root.Values.authority }}
-            - name: authority
-              mountPath: /etc/jaypay/authority
-              readOnly: true
-            {{- end }}
-      volumes:
-        - name: tmp
-          emptyDir: {}
-        {{- if $root.Values.authority }}
-        - name: authority
-          configMap:
-            name: {{ $root.Release.Name }}-authority
-        {{- end }}
+{{ $spec | trim }}
 {{- end }}
 {{- end }}
