@@ -224,6 +224,10 @@ pub(super) async fn taken(
         });
     }
     let stored = checkpoint_state::read(&mut transaction).await?;
+    if !stored.findings_read {
+        transaction.rollback().await?;
+        return Ok(Err(StepRefused::Busy));
+    }
     if stored.revision != asked.revision {
         transaction.rollback().await?;
         return Ok(Err(StepRefused::StateMoved));
@@ -276,6 +280,10 @@ pub(super) async fn taken(
             return Ok(Err(refused));
         }
     };
+    if !after.findings_read {
+        transaction.rollback().await?;
+        return Ok(Err(StepRefused::Busy));
+    }
     if let Value::Object(members) = &mut answer {
         members.insert("requestId".to_owned(), json!(asked.request_id.to_string()));
         members.insert("action".to_owned(), json!(receipt.step.name()));

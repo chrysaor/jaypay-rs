@@ -5365,7 +5365,7 @@ fn written_text(sent: Sent<String>, longest: usize) -> Result<Option<String>, ()
         Ok(None) => Ok(None),
         Ok(Some(text)) => {
             let text = text.trim().to_owned();
-            if text.is_empty() || text.chars().count() > longest {
+            if text.is_empty() || text.contains('\0') || text.chars().count() > longest {
                 Err(())
             } else {
                 Ok(Some(text))

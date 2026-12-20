@@ -47,7 +47,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CHARGE_NOT_CONFIRMED` | 409 | money-service, wallet-service | The bank did not confirm that the charge moved the money, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `CHARGE_OF_ANOTHER_AMOUNT` | 409 | money-service, wallet-service | The bank moved another amount than this top-up asks for, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
-| `CHECKPOINT_BUSY` | 503 | money-service | A comparison of the bank balance held the checkpoint longer than the step waits, so nothing changed. | Send the same request again. |
+| `CHECKPOINT_BUSY` | 503 | money-service | A comparison of the bank balance held the checkpoint longer than the step waits, or the integrity findings could not be read, so nothing changed. | Send the same request again. |
 | `CHECKPOINT_NOT_REPAIRABLE` | 409 | money-service | The history of the checkpoint is stopped or an incident is open, so no candidate is approved. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
 | `CHECKPOINT_STEP_NOT_GRANTED` | 403 | money-service | The settlement role or the groups of the staff member do not grant this step on the checkpoint of the bank balance, or the call does not come from the admin console. | Do not send it again as the same staff member. |
 | `CHECKPOINT_SUPERSEDED` | 409 | money-service | The payout control was activated, so the checkpoint of the bank balance takes no step of a person in this release. | Do not send it again. |

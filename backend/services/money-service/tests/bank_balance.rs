@@ -7997,3 +7997,67 @@ async fn the_obligation_of_a_generation_a_release_before_left_unretired_is_ended
         1
     );
 }
+
+#[tokio::test]
+async fn a_step_that_cannot_read_the_findings_is_refused_as_busy_and_keeps_nothing() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.checkpoint_stopped().await;
+    let revision = books.state_revision().await;
+    let mut holder = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut holding = holder.begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            "/ledger/bank-balance/checkpoints/restart",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "restored" }),
+        )
+        .await;
+    holding.rollback().await.unwrap();
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("CHECKPOINT_BUSY")),
+        "{answer}"
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_request")
+            .await,
+        0
+    );
+    assert_eq!(books.state_revision().await, revision);
+}
+
+#[tokio::test]
+async fn a_step_whose_reason_holds_a_nul_character_is_refused_before_it_is_written() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.checkpoint_stopped().await;
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            "/ledger/bank-balance/checkpoints/restart",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": books.state_revision().await, "reason": "restored\u{0}" }),
+        )
+        .await;
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("REASON_REQUIRED")),
+        "{answer}"
+    );
+}
