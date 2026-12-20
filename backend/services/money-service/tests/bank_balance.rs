@@ -69,7 +69,7 @@ impl Books {
 
     async fn start_before_the_fence() -> Self {
         let postgres = Postgres::start_unmigrated().await;
-        let database = postgres.database().await;
+        let database = postgres.owner().await;
         let mut before = postgres.migrations();
         before.migrations = before
             .migrations
