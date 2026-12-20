@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 use jaypay_common::database::Database;
 use sqlx::{Connection, FromRow, PgConnection, PgPool, migrate::MigrateError};
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::adapter::persistence::{applied, held_for_migrations, migrations, released};
 
@@ -235,6 +235,12 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     held_for_migrations(alone).await?;
     let done = bootstrap_held(alone).await;
     let given_back = owner_given_back(alone).await;
+    if let (Err(_), Err(failure)) = (&done, &given_back) {
+        error!(
+            %failure,
+            "The membership of {OWNER} that the bootstrap lent the administrator is not taken back"
+        );
+    }
     done?;
     given_back?;
     Ok(())
@@ -319,6 +325,7 @@ async fn may_connect_without_the_owner(alone: &mut PgConnection) -> Result<(), s
 }
 
 async fn owner_given_back(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    may_connect_without_the_owner(alone).await?;
     if sqlx::query_scalar::<_, bool>(OWNER_LENT_TO_ITSELF)
         .fetch_one(&mut *alone)
         .await?
