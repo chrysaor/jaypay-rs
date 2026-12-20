@@ -51,10 +51,9 @@ FROM bank_balance_integrity_event event \
 JOIN bank_balance_integrity_event_batch batch ON batch.batch_id = event.batch_id \
 WHERE event.finding_id = ANY($1) ORDER BY batch.recorded_at, batch.batch_id";
 
-const OWED: &str = "\
-SELECT owing, id, reason, generation_id, first_day, next_day, last_day, since, \
-  count(*) OVER () AS open \
-FROM (SELECT 'COVERAGE' AS owing, obligation_id AS id, reason, generation_id, first_day, next_day, \
+macro_rules! owed_sources {
+    () => {
+        "(SELECT 'COVERAGE' AS owing, obligation_id AS id, reason, generation_id, first_day, next_day, \
   last_day, created_at AS since \
 FROM bank_balance_coverage_obligation WHERE ended_at IS NULL \
 UNION ALL \
@@ -62,10 +61,18 @@ SELECT 'REVISION', work_id, reason, generation_id, first_day, next_day, last_day
 FROM bank_balance_revision_work WHERE ended_at IS NULL \
 UNION ALL \
 SELECT 'RECOUNT', work_id, reason, generation_id, first_day, next_day, last_day, detected_at \
-FROM bank_balance_recount_work WHERE ended_at IS NULL) owed \
-ORDER BY since, id LIMIT $1";
+FROM bank_balance_recount_work WHERE ended_at IS NULL) owed"
+    };
+}
 
-pub(super) const WORKS_SHOWN_AT_MOST: i64 = 100;
+const OWED_PAGE: &str = concat!(
+    "SELECT owing, id, reason, generation_id, first_day, next_day, last_day, since FROM ",
+    owed_sources!(),
+    " WHERE $1::timestamptz IS NULL OR (since, owing, id) > ($1, $2::text, $3) \
+     ORDER BY since, owing, id LIMIT $4"
+);
+
+const OWED_COUNT: &str = concat!("SELECT count(*) FROM ", owed_sources!());
 
 #[derive(FromRow)]
 struct HeadRow {
@@ -140,7 +147,6 @@ struct OwedRow {
     next_day: Option<Date>,
     last_day: Option<Date>,
     since: OffsetDateTime,
-    open: i64,
 }
 
 fn vector(columns: &[i64], what: &str) -> Result<LedgerVector, Failed> {
@@ -256,11 +262,9 @@ pub(super) async fn viewed(
         .bind(&ids)
         .fetch_all(&mut *transaction)
         .await?;
-    let owed: Vec<OwedRow> = sqlx::query_as(OWED)
-        .bind(WORKS_SHOWN_AT_MOST)
-        .fetch_all(&mut *transaction)
+    let works_open: i64 = sqlx::query_scalar(OWED_COUNT)
+        .fetch_one(&mut *transaction)
         .await?;
-    let works_open = owed.first().map_or(0, |row| row.open);
     transaction.rollback().await?;
     Ok(CheckpointView {
         revision: stored.revision,
@@ -290,25 +294,44 @@ pub(super) async fn viewed(
             })
             .collect(),
         works_open,
-        owed: owed
-            .into_iter()
-            .map(|row| {
-                Ok(Owed {
-                    id: row.id,
-                    owing: match row.owing.as_str() {
-                        "COVERAGE" => Owing::Coverage,
-                        "REVISION" => Owing::Revision,
-                        "RECOUNT" => Owing::Recount,
-                        other => return Err(Failed(format!("owing {other}"))),
-                    },
-                    reason: row.reason,
-                    generation_id: row.generation_id,
-                    first_day: row.first_day,
-                    next_day: row.next_day,
-                    last_day: row.last_day,
-                    since: row.since,
-                })
-            })
-            .collect::<Result<_, Failed>>()?,
     })
+}
+
+pub(super) async fn owed(
+    database: &Database,
+    after: Option<(OffsetDateTime, Owing, i64)>,
+    at_most: i64,
+) -> Result<(Vec<Owed>, i64), Failed> {
+    let mut transaction = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *transaction)
+        .await?;
+    let rows: Vec<OwedRow> = sqlx::query_as(OWED_PAGE)
+        .bind(after.map(|(since, _, _)| since))
+        .bind(after.map(|(_, owing, _)| owing.name()))
+        .bind(after.map(|(_, _, id)| id))
+        .bind(at_most)
+        .fetch_all(&mut *transaction)
+        .await?;
+    let total: i64 = sqlx::query_scalar(OWED_COUNT)
+        .fetch_one(&mut *transaction)
+        .await?;
+    transaction.rollback().await?;
+    let owed = rows
+        .into_iter()
+        .map(|row| {
+            Ok(Owed {
+                id: row.id,
+                owing: Owing::named(&row.owing)
+                    .ok_or_else(|| Failed(format!("owing {}", row.owing)))?,
+                reason: row.reason,
+                generation_id: row.generation_id,
+                first_day: row.first_day,
+                next_day: row.next_day,
+                last_day: row.last_day,
+                since: row.since,
+            })
+        })
+        .collect::<Result<_, Failed>>()?;
+    Ok((owed, total))
 }

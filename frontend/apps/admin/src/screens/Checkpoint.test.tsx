@@ -56,7 +56,6 @@ const quarantined = {
     reads: [read(1, 1100), read(2, 1100)],
     candidate: { candidateId: 31, summed: sums(1100), pendingRevision: 2, confirmedAt: '2026-12-19T01:00:00.000Z' },
   },
-  works: [],
   worksOpen: 0,
   findings: [],
   nextBefore: null,
@@ -90,26 +89,30 @@ const stopped = {
       events: [],
     },
   ],
-  works: [
-    {
-      work: 'COVERAGE',
-      id: 44,
-      reason: 'ABANDONED_HISTORY',
-      generationId: 2,
-      firstDay: '2026-12-01',
-      nextDay: '2026-12-03',
-      lastDay: null,
-      since: '2026-12-19T02:00:00.000Z',
-    },
-  ],
   worksOpen: 1,
 }
+
+const worksRoute = 'GET /api/money/ledger/bank-balance/checkpoint/works?size=50'
+
+const abandoned = (id: number) => ({
+  work: 'COVERAGE',
+  id,
+  reason: 'ABANDONED_HISTORY',
+  generationId: 2,
+  firstDay: '2026-12-01',
+  nextDay: '2026-12-03',
+  lastDay: null,
+  since: '2026-12-19T02:00:00.000Z',
+})
+
+const owed44 = { body: { works: [abandoned(44)], nextAfter: null, total: 1 } }
 
 const others = {
   'GET /api/banking/banking/statement-reconciliation/differences': { body: { differences: [], nextBefore: null } },
   'GET /api/banking/banking/statement-reconciliation/runs': { body: { runs: [], nextBefore: null } },
   'GET /api/money/ledger/bank-balance/comparisons': { body: { comparisons: [], nextBefore: null } },
   'GET /api/money/ledger/bank-balance/differences': { body: { differences: [], nextBefore: null } },
+  [worksRoute]: { body: { works: [], nextAfter: null, total: 0 } },
 }
 
 type Answer = Reply | Promise<Reply>
@@ -169,10 +172,11 @@ describe('the checkpoint of the bank balance', () => {
   })
 
   test('an operator does not see the steps of an admin', async () => {
-    serve('OPERATOR', { [checkpointRoute]: { body: stopped } })
+    serve('OPERATOR', { [checkpointRoute]: { body: stopped }, [worksRoute]: owed44 })
     renderApp('/bank-statement')
 
     expect(await screen.findByText('History stopped: the ledger went back past the checkpoint')).toBeInTheDocument()
+    expect(await screen.findByText('coverage 44')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Restart the history' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Record the event' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'End the obligation' })).not.toBeInTheDocument()
@@ -514,9 +518,30 @@ describe('the checkpoint of the bank balance', () => {
     })
   })
 
+  test('an obligation on a later page of the owed work is ended from that page', async () => {
+    const received = serve('ADMIN', {
+      [checkpointRoute]: { body: { ...stopped, worksOpen: 2 } },
+      [worksRoute]: { body: { works: [{ ...abandoned(43), reason: 'REPLACED' }], nextAfter: '1766109600000000.COVERAGE-43', total: 2 } },
+      [`${worksRoute}&after=1766109600000000.COVERAGE-43`]: owed44,
+      [endRoute]: { body: { action: 'END_OBLIGATION' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    expect(await screen.findByText('Owed work, 2 open')).toBeInTheDocument()
+    expect(await screen.findByText('coverage 43')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'End the obligation' })).not.toBeInTheDocument()
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the owed work' })).getByRole('button', { name: 'Next' }))
+    await user.type(await screen.findByLabelText('Reason for obligation 44'), 'The old generation is gone')
+    await user.click(screen.getByRole('button', { name: 'End the obligation' }))
+    await screen.findByText('End the obligation was taken.')
+    expect(sentTo(received, endRoute)).toEqual({ revision: 9, reason: 'The old generation is gone' })
+  })
+
   test('an admin restarts a stopped history, reports a finding and ends an obligation of an abandoned history', async () => {
     const received = serve('ADMIN', {
       [checkpointRoute]: { body: stopped },
+      [worksRoute]: owed44,
       [restartRoute]: { body: { action: 'RESTART_HISTORY' } },
       [eventsRoute]: { body: { action: 'RECORD_FINDING_EVENTS' } },
       [endRoute]: { body: { action: 'END_OBLIGATION' } },

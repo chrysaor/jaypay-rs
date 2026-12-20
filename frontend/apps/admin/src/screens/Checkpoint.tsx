@@ -2,11 +2,14 @@ import { ServerError } from '@jaypay/api/client'
 import { CursorPager } from '@jaypay/ui/CursorPager'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { QueuePager } from '@jaypay/ui/QueuePager'
+import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import {
   findCheckpoint,
+  findOwedWorks,
   takeCheckpointStep,
   type CheckpointStep,
   type Finding,
@@ -405,6 +408,12 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
     queryFn: () => findCheckpoint(trail.before),
     placeholderData: keepPreviousData,
   })
+  const worksMark = useQueueMark('worksAfter')
+  const owed = useQuery({
+    queryKey: [...queryKey, 'works', worksMark.after],
+    queryFn: () => findOwedWorks(worksMark.after),
+    placeholderData: keepPreviousData,
+  })
   const state = read.data
   const candidate = state?.repair?.candidate ?? null
   return (
@@ -481,7 +490,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
             <p className="empty">No line was found changed after it was posted.</p>
           ) : (
             <Findings
-              key={`${String(trail.before)}-${String(state.revision)}`}
+              key={`findings-${String(trail.before)}-${String(state.revision)}`}
               findings={state.findings}
               revision={state.revision}
               admin={repairCheckpoint && !read.isPlaceholderData}
@@ -489,11 +498,18 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           )}
           <CursorPager trail={trail} nextBefore={state.nextBefore} busy={read.isFetching} label="Pages of the integrity findings" />
           <h4>Owed work, {state.worksOpen} open</h4>
-          {state.works.length === 0 ? (
+          <ErrorNotice error={owed.error} />
+          {owed.data === undefined ? null : owed.data.works.length === 0 ? (
             <p className="empty">No coverage, revision or recount is owed.</p>
           ) : (
-            <Works works={state.works} revision={state.revision} admin={repairCheckpoint} />
+            <Works
+              key={`works-${String(worksMark.after)}-${String(state.revision)}`}
+              works={owed.data.works}
+              revision={state.revision}
+              admin={repairCheckpoint && !owed.isPlaceholderData}
+            />
           )}
+          <QueuePager mark={worksMark} nextAfter={owed.data?.nextAfter} busy={owed.isFetching} label="Pages of the owed work" />
         </StepsOfTheSection>
       )}
     </>

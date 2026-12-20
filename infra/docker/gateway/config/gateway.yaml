@@ -1570,6 +1570,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/ledger/bank-balance/checkpoint
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoint/works
       filters:
         - type: ExtensionRef
           extensionRef:

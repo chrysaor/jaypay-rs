@@ -240,6 +240,12 @@ impl Owing {
             Self::Recount => "RECOUNT",
         }
     }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Coverage, Self::Revision, Self::Recount]
+            .into_iter()
+            .find(|owing| owing.name() == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,7 +268,6 @@ pub struct CheckpointView {
     pub head: Option<HeadView>,
     pub repair: Option<RepairView>,
     pub findings: Vec<IntegrityFinding>,
-    pub owed: Vec<Owed>,
     pub works_open: i64,
 }
 
