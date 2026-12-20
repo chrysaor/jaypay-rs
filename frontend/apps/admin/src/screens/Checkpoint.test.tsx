@@ -538,6 +538,23 @@ describe('the checkpoint of the bank balance', () => {
     expect(sentTo(received, endRoute)).toEqual({ revision: 9, reason: 'The old generation is gone' })
   })
 
+  test('a page of owed work left empty says that earlier pages still hold work, not that nothing is owed', async () => {
+    serve('VIEWER', {
+      [checkpointRoute]: { body: { ...stopped, worksOpen: 1 } },
+      [worksRoute]: { body: { works: [abandoned(43)], nextAfter: '1766109600000000.COVERAGE-43', total: 1 } },
+      [`${worksRoute}&after=1766109600000000.COVERAGE-43`]: { body: { works: [], nextAfter: null, total: 1 } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await screen.findByText('coverage 43')
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the owed work' })).getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText('No open work is on this page. Open in all: 1.')).toBeInTheDocument()
+    expect(screen.queryByText('No coverage, revision or recount is owed.')).not.toBeInTheDocument()
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the owed work' })).getByRole('button', { name: 'Oldest' }))
+    expect(await screen.findByText('coverage 43')).toBeInTheDocument()
+  })
+
   test('an admin restarts a stopped history, reports a finding and ends an obligation of an abandoned history', async () => {
     const received = serve('ADMIN', {
       [checkpointRoute]: { body: stopped },
