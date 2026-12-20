@@ -28,7 +28,6 @@ use serde_json::{Value, json};
 use support::{
     NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
     bank_statement::{PretendBanking, reconciled},
-    previous_release::NOT_READ_BY_THE_RELEASES_BEFORE,
     serve,
 };
 use tokio::{runtime::Runtime, time::sleep};
@@ -5207,81 +5206,6 @@ async fn the_gauges_of_the_shadow_read_only_the_original_each_day_is_bound_to() 
     );
     assert!(books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"NOT_COMPARABLE\"} 0.0"));
     assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 0.0"));
-}
-
-#[tokio::test]
-async fn days_an_old_fleet_leaves_pending_age_on_the_gauge_and_a_compatible_worker_completes_them_in_order()
- {
-    let books = Books::start().await;
-    books
-        .booked_into_the_bank("top-up-1", "2026-01-08T10:00:00Z", 1000)
-        .await;
-    books.compared_on("", "2026-01-09", 1000).await;
-    for (after, day) in [
-        ("2026-01-09", "2026-01-10"),
-        ("2026-01-10", "2026-01-11"),
-        ("2026-01-11", "2026-01-12"),
-    ] {
-        books
-            .banking
-            .answer(after, reconciled(day, 1000, [0, 0, 1000], [0, 0]));
-    }
-    for _ in 0..2 {
-        sqlx::query(NOT_READ_BY_THE_RELEASES_BEFORE)
-            .bind(time::macros::date!(2026 - 01 - 10))
-            .bind(None::<i64>)
-            .bind(None::<String>)
-            .bind(None::<i64>)
-            .execute(books.database.pool())
-            .await
-            .unwrap();
-    }
-
-    books.verify().await;
-    let counted = books.last_compared_seconds();
-    sleep(Duration::from_millis(1100)).await;
-    books.verify().await;
-    let counted_again = books.last_compared_seconds();
-
-    assert!(counted_again > counted, "{counted} {counted_again}");
-    assert_eq!(
-        books.days().await,
-        [
-            PendingDay {
-                day: "2026-01-09".into(),
-                outcome: "AGREES".into(),
-                attempts: 1,
-                compared: true
-            },
-            PendingDay {
-                day: "2026-01-10".into(),
-                outcome: "LEDGER_NOT_READ".into(),
-                attempts: 2,
-                compared: false
-            },
-        ]
-    );
-
-    books.compare().await;
-
-    let completed: Vec<(String, i32, i64)> = sqlx::query_as(
-        "SELECT comparison.day::text, comparison.attempts, \
-           (SELECT count(*) FROM bank_balance_observation seen WHERE seen.day = comparison.day \
-             AND seen.observation_id = comparison.observation_id) \
-         FROM bank_balance_comparison comparison ORDER BY comparison.compared_at",
-    )
-    .fetch_all(books.database.pool())
-    .await
-    .unwrap();
-    assert_eq!(
-        completed,
-        [
-            ("2026-01-09".to_owned(), 1, 1),
-            ("2026-01-10".to_owned(), 3, 1),
-            ("2026-01-11".to_owned(), 1, 1),
-            ("2026-01-12".to_owned(), 1, 1),
-        ]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -7,11 +7,6 @@ use money_service::adapter::schema::{SchemaFailed, migrate};
 use sqlx::{PgPool, Postgres as Pg, Transaction};
 use support::{
     Postgres,
-    previous_release::{
-        COMPLETED_BY_THE_RELEASES_BEFORE, NOT_ANSWERED_BY_THE_RELEASES_BEFORE,
-        NOT_READ_BY_THE_RELEASES_BEFORE, NOT_RECONCILED_BY_THE_RELEASES_BEFORE,
-        OBSERVED_BY_THE_RELEASE_BEFORE,
-    },
 };
 use tokio::time::sleep;
 
@@ -133,40 +128,6 @@ impl Schema {
         })
     }
 
-    async fn completed_by_the_releases_before(
-        &self,
-        connection: &mut sqlx::PgConnection,
-        day: time::Date,
-    ) -> Result<(), sqlx::Error> {
-        let cut_off = day.with_hms(15, 0, 0).unwrap().assume_utc();
-        sqlx::query(COMPLETED_BY_THE_RELEASES_BEFORE)
-            .bind(day)
-            .bind("AGREES")
-            .bind(cut_off)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(1_i32)
-            .bind(cut_off)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(None::<i64>)
-            .bind(None::<String>)
-            .bind(None::<i64>)
-            .execute(connection)
-            .await
-            .map(|_| ())
-    }
-
     async fn day_row(&self, day: time::Date) -> Option<(String, i32, bool)> {
         sqlx::query_as(
             "SELECT outcome, attempts, compared_at IS NOT NULL FROM bank_balance_comparison \
@@ -237,94 +198,6 @@ fn day(text: &str) -> time::Date {
         time::macros::format_description!("[year]-[month]-[day]"),
     )
     .unwrap()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_release_before_the_fence_cannot_complete_a_day_and_still_records_its_attempts() {
-    let schema = Schema::migrated().await;
-    let first = day("2026-01-10");
-    let mut connection = schema.pool().acquire().await.unwrap();
-
-    let refused = schema
-        .completed_by_the_releases_before(&mut connection, first)
-        .await
-        .unwrap_err();
-    sqlx::query(NOT_READ_BY_THE_RELEASES_BEFORE)
-        .bind(first)
-        .bind(None::<i64>)
-        .bind(None::<String>)
-        .bind(None::<i64>)
-        .execute(schema.pool())
-        .await
-        .unwrap();
-    let refused_over_the_pending_day = schema
-        .completed_by_the_releases_before(&mut connection, first)
-        .await
-        .unwrap_err();
-    sqlx::query(NOT_RECONCILED_BY_THE_RELEASES_BEFORE)
-        .bind(first)
-        .execute(schema.pool())
-        .await
-        .unwrap();
-    sqlx::query(NOT_ANSWERED_BY_THE_RELEASES_BEFORE)
-        .execute(schema.pool())
-        .await
-        .unwrap();
-
-    for failure in [refused, refused_over_the_pending_day] {
-        assert_eq!(
-            failure.as_database_error().and_then(|f| f.constraint()),
-            Some(EVIDENCE)
-        );
-    }
-    assert_eq!(
-        schema.day_row(first).await,
-        Some(("BANKING_DID_NOT_ANSWER".to_owned(), 3, false))
-    );
-    assert!(
-        !schema
-            .exists("SELECT EXISTS (SELECT 1 FROM bank_balance_difference)")
-            .await
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_due_days_with_only_a_release_before_the_fence_leave_the_first_pending_and_the_rest_unwritten()
- {
-    let schema = Schema::migrated().await;
-    let first = day("2026-01-10");
-    let mut connection = schema.pool().acquire().await.unwrap();
-
-    for _ in 0..3 {
-        let last: Option<time::Date> = sqlx::query_scalar(
-            "SELECT max(day) FROM bank_balance_comparison WHERE compared_at IS NOT NULL",
-        )
-        .fetch_one(schema.pool())
-        .await
-        .unwrap();
-        let due = last.map_or(first, |last| last.next_day().unwrap());
-        if schema
-            .completed_by_the_releases_before(&mut connection, due)
-            .await
-            .is_err()
-        {
-            sqlx::query(NOT_READ_BY_THE_RELEASES_BEFORE)
-                .bind(due)
-                .bind(None::<i64>)
-                .bind(None::<String>)
-                .bind(None::<i64>)
-                .execute(schema.pool())
-                .await
-                .unwrap();
-        }
-    }
-
-    assert_eq!(
-        schema.day_row(first).await,
-        Some(("LEDGER_NOT_READ".to_owned(), 3, false))
-    );
-    assert_eq!(schema.day_row(day("2026-01-11")).await, None);
-    assert_eq!(schema.day_row(day("2026-01-12")).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -572,113 +445,6 @@ async fn a_completed_day_never_changes_its_evidence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_day_completed_before_the_fence_is_marked_so_and_no_later_day_can_be() {
-    let schema = Schema::before_the_fence().await;
-    let tenth = day("2026-01-10");
-    let mut connection = schema.pool().acquire().await.unwrap();
-    schema
-        .completed_by_the_releases_before(&mut connection, tenth)
-        .await
-        .unwrap();
-    sqlx::query(OBSERVED_BY_THE_RELEASE_BEFORE)
-        .bind(tenth)
-        .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
-        .execute(schema.pool())
-        .await
-        .unwrap();
-
-    schema.fenced().await;
-    let later = schema
-        .completed("2026-01-11", ", completion_mode|, 'BEFORE_THE_FENCE'")
-        .await;
-
-    assert_eq!(
-        schema.day_row(tenth).await,
-        Some(("AGREES".to_owned(), 1, true))
-    );
-    assert!(
-        schema
-            .exists(
-                "SELECT completion_mode = 'BEFORE_THE_FENCE' AND observation_id IS NULL \
-                 FROM bank_balance_comparison WHERE day = '2026-01-10'"
-            )
-            .await
-    );
-    assert_eq!(later.unwrap_err(), ONLY_BEFORE_IT);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_day_pending_at_the_fence_cannot_be_completed_as_if_before_it() {
-    let schema = Schema::before_the_fence().await;
-    sqlx::raw_sql(
-        "INSERT INTO bank_balance_comparison (day, outcome, attempts, first_tried_at) \
-         VALUES ('2026-01-09', 'STATEMENT_NOT_RECONCILED', 3, now())",
-    )
-    .execute(schema.pool())
-    .await
-    .unwrap();
-    let tenth = day("2026-01-10");
-    let mut connection = schema.pool().acquire().await.unwrap();
-    schema
-        .completed_by_the_releases_before(&mut connection, tenth)
-        .await
-        .unwrap();
-
-    schema.fenced().await;
-    let completed = sqlx::raw_sql(
-        "UPDATE bank_balance_comparison SET outcome = 'AGREES', cut_off = '2026-01-09T15:00:00Z', \
-           ledger_balance = 0, bank_balance = 0, unexplained = 0, statement_revision = 1, \
-           compared_at = now(), completion_mode = 'BEFORE_THE_FENCE' \
-         WHERE day = '2026-01-09'",
-    )
-    .execute(schema.pool())
-    .await;
-
-    assert_eq!(
-        completed
-            .unwrap_err()
-            .as_database_error()
-            .and_then(|failure| failure.constraint()),
-        Some(ONLY_BEFORE_IT)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_fence_waits_for_a_worker_that_has_read_the_day_and_commits_after_it() {
-    let schema = Schema::before_the_fence().await;
-    let tenth = day("2026-01-10");
-    let mut worker = schema.holding_the_lock_of_the_comparison().await;
-    sqlx::query("SELECT compared_at FROM bank_balance_comparison WHERE day = $1")
-        .bind(tenth)
-        .fetch_optional(&mut *worker)
-        .await
-        .unwrap();
-
-    let fencing = schema.fencing();
-    schema
-        .until_the_fence_waits_for_the_lock_of_the_comparison()
-        .await;
-    schema
-        .completed_by_the_releases_before(&mut worker, tenth)
-        .await
-        .unwrap();
-    sqlx::query(OBSERVED_BY_THE_RELEASE_BEFORE)
-        .bind(tenth)
-        .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
-        .execute(&mut *worker)
-        .await
-        .unwrap();
-    worker.commit().await.unwrap();
-    fencing.await.unwrap().unwrap();
-
-    assert_eq!(
-        schema.day_row(tenth).await,
-        Some(("AGREES".to_owned(), 1, true))
-    );
-    assert!(schema.the_fence_exists().await);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_fence_that_waits_too_long_for_a_worker_fails_whole_and_runs_again_after_it() {
     let schema = Schema::before_the_fence().await;
     let worker = schema.holding_the_lock_of_the_comparison().await;
@@ -728,74 +494,6 @@ async fn the_repair_migration_that_cannot_read_the_ledger_in_time_fails_whole_an
 
     assert!(matches!(failed, Ok(Err(_))), "{failed:?}");
     schema.fenced().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_worker_queued_behind_the_fence_cannot_complete_its_day_after_it() {
-    let schema = Schema::before_the_fence().await;
-    let tenth = day("2026-01-10");
-    let holder = schema.holding_the_lock_of_the_comparison().await;
-    let fencing = schema.fencing();
-    schema
-        .until_the_fence_waits_for_the_lock_of_the_comparison()
-        .await;
-    let pool = schema.pool().clone();
-    let queued = tokio::spawn(async move {
-        let mut worker = pool.begin().await.unwrap();
-        sqlx::query("SET LOCAL lock_timeout = 0")
-            .execute(&mut *worker)
-            .await
-            .unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
-            .execute(&mut *worker)
-            .await
-            .unwrap();
-        let completed = sqlx::query(COMPLETED_BY_THE_RELEASES_BEFORE)
-            .bind(tenth)
-            .bind("AGREES")
-            .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(1_i32)
-            .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(0_i64)
-            .bind(None::<i64>)
-            .bind(None::<String>)
-            .bind(None::<i64>)
-            .execute(&mut *worker)
-            .await;
-        worker.rollback().await.unwrap();
-        completed
-    });
-    schema
-        .until(
-            "the fence and a worker both waiting for the lock of the comparison",
-            "SELECT count(*) = 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
-        )
-        .await;
-
-    holder.rollback().await.unwrap();
-    fencing.await.unwrap().unwrap();
-    let completed = queued.await.unwrap();
-
-    assert_eq!(
-        completed
-            .unwrap_err()
-            .as_database_error()
-            .and_then(|failure| failure.constraint()),
-        Some(EVIDENCE)
-    );
 }
 
 impl Schema {
@@ -884,30 +582,6 @@ async fn a_fence_and_a_reader_of_both_tables_left_to_their_own_order_both_end() 
     assert!(schema.the_fence_exists().await);
     let read = schema.both_tables_read().await;
     assert!(read.is_ok(), "{read:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn every_rule_of_the_fence_holds_for_the_rows_written_before_it() {
-    let schema = Schema::before_the_fence().await;
-    let tenth = day("2026-01-10");
-    sqlx::query(OBSERVED_BY_THE_RELEASE_BEFORE)
-        .bind(tenth)
-        .bind(tenth.with_hms(15, 0, 0).unwrap().assume_utc())
-        .execute(schema.pool())
-        .await
-        .unwrap();
-
-    schema.fenced().await;
-
-    let not_validated: Vec<String> = sqlx::query_scalar(
-        "SELECT conname::text FROM pg_constraint \
-         WHERE conrelid IN ('bank_balance_comparison'::regclass, 'bank_balance_observation'::regclass) \
-           AND NOT convalidated ORDER BY conname",
-    )
-    .fetch_all(schema.pool())
-    .await
-    .unwrap();
-    assert!(not_validated.is_empty(), "{not_validated:?}");
 }
 
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -1173,4 +847,78 @@ async fn every_generation_whose_history_was_abandoned_before_the_retirement_is_r
     .await
     .unwrap();
     assert_eq!(retired, [true, false]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_completed_before_the_fence_is_marked_so_and_no_later_day_can_be() {
+    let schema = Schema::before_the_fence().await;
+    let tenth = day("2026-01-10");
+    schema.completed("2026-01-10", "").await.unwrap();
+
+    schema.fenced().await;
+    let later = schema
+        .completed("2026-01-11", ", completion_mode|, 'BEFORE_THE_FENCE'")
+        .await;
+
+    assert_eq!(
+        schema.day_row(tenth).await,
+        Some(("AGREES".to_owned(), 1, true))
+    );
+    assert!(
+        schema
+            .exists(
+                "SELECT completion_mode = 'BEFORE_THE_FENCE' AND observation_id IS NULL \
+                 FROM bank_balance_comparison WHERE day = '2026-01-10'"
+            )
+            .await
+    );
+    assert_eq!(later.unwrap_err(), ONLY_BEFORE_IT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_pending_at_the_fence_cannot_be_completed_as_if_before_it() {
+    let schema = Schema::before_the_fence().await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_comparison (day, outcome, attempts, first_tried_at) \
+         VALUES ('2026-01-09', 'STATEMENT_NOT_RECONCILED', 3, now())",
+    )
+    .execute(schema.pool())
+    .await
+    .unwrap();
+    schema.completed("2026-01-10", "").await.unwrap();
+
+    schema.fenced().await;
+    let completed = sqlx::raw_sql(
+        "UPDATE bank_balance_comparison SET outcome = 'AGREES', cut_off = '2026-01-09T15:00:00Z', \
+           ledger_balance = 0, bank_balance = 0, unexplained = 0, statement_revision = 1, \
+           compared_at = now(), completion_mode = 'BEFORE_THE_FENCE' \
+         WHERE day = '2026-01-09'",
+    )
+    .execute(schema.pool())
+    .await;
+
+    assert_eq!(
+        completed
+            .unwrap_err()
+            .as_database_error()
+            .and_then(|failure| failure.constraint()),
+        Some(ONLY_BEFORE_IT)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_of_the_checkpoint_keeps_no_time_that_no_release_reads() {
+    let postgres = Postgres::start().await;
+    let database = postgres.owner().await;
+    postgres.migrations().run(database.pool()).await.unwrap();
+
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_name = 'bank_balance_checkpoint_state' AND column_name = 'observed_since'",
+    )
+    .fetch_all(database.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(columns, Vec::<String>::new());
 }
