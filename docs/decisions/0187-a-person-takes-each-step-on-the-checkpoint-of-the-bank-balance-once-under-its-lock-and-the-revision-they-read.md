@@ -19,7 +19,7 @@ For who may take a step, decision D-Q6 and section 4.0 of the design:
 1. Leave the check to the gateway, as the reads of the admin console do.
 2. Check it in money-service, from the role and the groups the gateway sets from the token.
 
-We chose 2. D-2 is the first place a person changes the head, and a direct call cannot be trusted to carry the roles. The approval of a confirmed candidate needs `settlement-manager`, who resolves a difference today. Accepting a line, disposing of reads that differ, restarting a history and ending an obligation need `settlement-admin` of decision [0175](0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). No second approver.
+We chose 2. D-2 is the first place a person changes the head, and a direct call cannot be trusted to carry the roles. The approval of a confirmed candidate needs `settlement-manager`, who resolves a difference today. Accepting a line, disposing of reads that differ, restarting a history and ending an obligation need `settlement-admin` of decision [0175](0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). No second approver. Decision [0189](0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md) replaced these roles with those of the admin console.
 
 For a finding, decision D-Q5:
 
@@ -49,4 +49,5 @@ When the console of D-3 shows a step a person needs that is not here, and at the
 ## Links
 
 - [#679](https://github.com/chrysaor/jaypay-rs/issues/679)
+- [Decision 0189](0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md)
 - [Decision 0186](0186-a-quarantined-checkpoint-of-the-bank-balance-is-repaired-from-its-earliest-wrong-step-and-its-state-keeps-facts.md)

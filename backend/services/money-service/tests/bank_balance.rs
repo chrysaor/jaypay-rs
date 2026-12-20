@@ -7257,9 +7257,8 @@ async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_hea
     assert!(books.gauge_line("jaypay_bank_balance_checkpoint_verification_owed_seconds 0.0"));
 }
 
-const FINANCE: &str = "finance";
-const MANAGER: &str = "settlement-manager";
-const ADMIN: &str = "settlement-admin";
+const MANAGER: &str = "operator";
+const ADMIN: &str = "admin";
 
 impl Books {
     async fn step_as(
@@ -7290,11 +7289,7 @@ impl Books {
         self.step_as(
             path,
             body,
-            &[
-                ("x-jaypay-staff", staff),
-                ("x-jaypay-staff-roles", role),
-                ("x-jaypay-staff-groups", FINANCE),
-            ],
+            &[("x-jaypay-staff", staff), ("x-jaypay-staff-roles", role)],
         )
         .await
     }
@@ -7373,7 +7368,7 @@ impl Books {
 }
 
 #[tokio::test]
-async fn a_step_is_taken_only_by_a_staff_member_of_finance_or_risk_whose_role_grants_it() {
+async fn a_step_is_taken_only_by_a_staff_member_of_the_admin_console_whose_role_grants_it() {
     let books = Books::start().await;
     let candidate_id = books.confirmed_candidate().await;
     let path = format!("/ledger/bank-balance/checkpoints/candidates/{candidate_id}/approval");
@@ -7382,56 +7377,45 @@ async fn a_step_is_taken_only_by_a_staff_member_of_finance_or_risk_whose_role_gr
         json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "agree" });
     let staff = ("x-jaypay-staff", STAFF);
     let manager = ("x-jaypay-staff-roles", MANAGER);
-    let finance = ("x-jaypay-staff-groups", FINANCE);
     let overlong = "s".repeat(65);
 
     let refusals = [
         (
-            vec![("x-jaypay-staff-roles", MANAGER), finance],
+            vec![("x-jaypay-staff-roles", MANAGER)],
             StatusCode::FORBIDDEN,
             "STAFF_NOT_NAMED",
         ),
         (
-            vec![
-                staff,
-                manager,
-                finance,
-                ("x-jaypay-service", "payment-service"),
-            ],
+            vec![staff, manager, ("x-jaypay-service", "payment-service")],
             StatusCode::FORBIDDEN,
             "CHECKPOINT_STEP_NOT_GRANTED",
         ),
         (
-            vec![staff, manager, finance, ("x-jaypay-customer-site", "shop")],
+            vec![staff, manager, ("x-jaypay-customer-site", "shop")],
             StatusCode::FORBIDDEN,
             "CHECKPOINT_STEP_NOT_GRANTED",
         ),
         (
-            vec![
-                staff,
-                manager,
-                finance,
-                ("x-jaypay-service", overlong.as_str()),
-            ],
+            vec![staff, manager, ("x-jaypay-service", overlong.as_str())],
             StatusCode::FORBIDDEN,
             "CHECKPOINT_STEP_NOT_GRANTED",
         ),
         (
-            vec![staff, finance],
+            vec![staff],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![staff, ("x-jaypay-staff-roles", "viewer")],
             StatusCode::FORBIDDEN,
             "CHECKPOINT_STEP_NOT_GRANTED",
         ),
         (
             vec![
                 staff,
-                ("x-jaypay-staff-roles", "settlement-operator"),
-                finance,
+                ("x-jaypay-staff-roles", "settlement-admin"),
+                ("x-jaypay-staff-groups", "finance"),
             ],
-            StatusCode::FORBIDDEN,
-            "CHECKPOINT_STEP_NOT_GRANTED",
-        ),
-        (
-            vec![staff, manager, ("x-jaypay-staff-groups", "support")],
             StatusCode::FORBIDDEN,
             "CHECKPOINT_STEP_NOT_GRANTED",
         ),

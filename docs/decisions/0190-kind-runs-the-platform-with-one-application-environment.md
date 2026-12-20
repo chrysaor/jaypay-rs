@@ -6,7 +6,7 @@
 
 ## Status
 
-open
+accepted
 
 ## Context
 

@@ -620,6 +620,18 @@ All Applications sync at once. Every Service exists from the first sync, so the 
 
 The local images keep the tag `working-tree`, so a rebuilt image changes nothing that Argo CD compares. `make k8s-up` loads the new image and runs `kubectl rollout restart` on the workloads that use it. The restart only adds the annotation `kubectl.kubernetes.io/restartedAt` to the pod template. Argo CD compares only the fields that Git sets, so the Application stays synced and self-heal leaves the restart alone.
 
+### Check the development login on a local API server
+
+`make k8s-oidc-check` runs an optional Chromium check against a disposable test installation. It does not install a server, start a cluster, change permissions or sync an application. The Core overlays that `make k8s-up` installs have no login page. Use a separate test namespace and synthetic users. Keep production credentials and real workloads out of this test.
+
+1. Run an Argo CD API server with the [example policy](examples/argocd/argocd-rbac-cm.yaml). Disable the local admin and anonymous access. Use test Applications named `dev-money-service` and `dev-money-query-service` in project `dev` and `prod-money-service` in `prod`. A controller is unnecessary. Give the server access to read the fixtures.
+2. Configure [Keycloak OIDC](https://argo-cd.readthedocs.io/en/release-3.6/operator-manual/user-management/keycloak/) with the provider name `Keycloak`, realm `staff` and the exact Argo CD callback path `/auth/callback`. The client includes the `groups` claim in ID tokens, with group names without a leading slash. Assign `reader` to `example:money-readers` and leave `unmapped` outside the group. Both accounts need a password login without pending actions. Store the confidential client secret in the Argo CD Secret.
+3. Expose HTTPS on loopback only, with distinct hostnames `localhost` and `127.0.0.1` so the two sites do not share cookies. The server must also reach the issuer at its advertised URL and trust its certificate. In the test run the two servers shared the network of one pod. Each had a separate port and the certificate covered both names.
+4. Install Chromium with the Playwright version of `frontend`. Create `build/argocd-oidc.env` with owner-only permissions. Set `ARGOCD_TEST_URL` and `KEYCLOAK_TEST_URL` to their HTTPS origins without paths or trailing slashes, and `OIDC_READER_PASSWORD` and `OIDC_UNMAPPED_PASSWORD` to the temporary passwords. Set `OIDC_TEST_SPKI` to the base64 SHA-256 of the local certificate's public key in DER SubjectPublicKeyInfo form. Chromium accepts this self-signed test key in addition to normally trusted certificates.
+5. Run `make k8s-oidc-check`. Each account must sign in through its own browser context. Only the reader sees the money service. The check asks the server about access to a sibling, production, sync, override, logs and exec. It sends no deployment request. Remove the temporary input file, stop the port forwards and dispose of the test installation afterwards.
+
+The check exercises new logins. A change to an Argo CD policy and the expiry of an existing Keycloak group claim are separate tests.
+
 ## Next phases
 
 1. Cloud. Terraform modules for the network, an EKS cluster, workload identity for the secret store, validated in the gate and applied only from a private copy of this repository.

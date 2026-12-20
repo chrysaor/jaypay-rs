@@ -1208,6 +1208,13 @@ as_member "$merchant" request "the own changes of a member" GET "$web/api/member
   fail "the own changes of a member name the staff member or lack the change: $(response)"
 as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
 [ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "****${run: -4}" ] || fail "the changes of the bank account of the member answered $(response)"
+checkpoint_steps="$admin/api/money/ledger/bank-balance/checkpoints"
+as_staff VIEWER request "the checkpoint of the bank balance for a viewer" GET "$admin/api/money/ledger/bank-balance/checkpoint" "$(hex 16)"
+unreasoned='{"requestId":"'$(python3 -I -c 'import uuid; print(uuid.uuid4())')'","revision":'$(json_field revision)'}'
+as_staff OPERATOR expect "a restart of the checkpoint of the bank balance by an operator" 403 POST "$checkpoint_steps/restart" "$(hex 16)" "$unreasoned"
+as_staff ADMIN expect "a restart of the checkpoint of the bank balance by an admin without a reason" 400 POST "$checkpoint_steps/restart" "$(hex 16)" "$unreasoned"
+[ "$(json_field error)" = REASON_REQUIRED ] ||
+  fail "a restart of the checkpoint of the bank balance by an admin did not reach the grant of money-service: $(response)"
 expect "the member list without a token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the admin console with a customer token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the customer site" 404 GET "$web/api/membership/memberships?search=$membership_id" "$(hex 16)"
