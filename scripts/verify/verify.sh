@@ -127,7 +127,7 @@ step_actionlint() {
   docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color -config-file .github/actionlint.yaml "${workflows[@]}" || return
   python3 scripts/verify/security_workflow.py "$root" || return
   scripts/verify/pull-image.sh "$ZIZMOR_IMAGE" || return
-  docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows
+  docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows .github/actions
 }
 
 pinned_download() {

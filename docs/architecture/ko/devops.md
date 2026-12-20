@@ -21,7 +21,7 @@ flowchart LR
 | 개발자 컴퓨터 | `make verify`. 모든 검사를 명령 하나로 | 개발자와 CI가 서로 다른 것을 검사하는 일 |
 | Pull request | `ci.yml`이 gate의 모든 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임. 머지되면 `closed-issues.yml`이 그 PR이 가리킨 이슈를 닫음 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
 | `develop`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
-| `release/**`에 push | `release.yml`이 smoke 시험, amd64와 arm64 빌드, gate, 스캔을 거쳐 이미지와 차트를 후보로 게시 | 검사하지 않은 이미지 |
+| `release/**`에 push | `release.yml`이 두 플랫폼을 병렬로 빌드하고 스캔합니다. amd64 이미지로 smoke 시험을 실행하고 같은 푸시의 CI와 Security가 통과해야 후보를 게시합니다 | 검사하지 않은 이미지 |
 | 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
 | 매일 | `images.yml`이 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
 
@@ -67,6 +67,7 @@ flowchart LR
 | 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 
 ## 다음 단계
 

@@ -21,7 +21,7 @@ Current.
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
 | Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
 | Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
-| Push to `release/**` | `release.yml` runs the smoke test, builds for amd64 and arm64, runs the gate, scans and publishes the images and the charts as a candidate | An image that was not checked |
+| Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and checks CI and Security for the same push before publishing | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
 | Every day | `images.yml` scans the images of others and of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 
@@ -67,6 +67,7 @@ Current.
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 
 ## Next Steps
 
