@@ -4,7 +4,7 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
 import { findCheckpoint, takeCheckpointStep, type CheckpointStep, type Finding, type OwedWork, type Sums } from '../api/checkpoint'
 import { useAccess } from '../permissions'
 
@@ -53,7 +53,7 @@ function figure(sums: Sums | null | undefined, key: keyof Sums, money: boolean) 
   return money ? formatWon(sums[key]) : String(sums[key])
 }
 
-type Outcome = { kind: 'refused' | 'unknown'; message: string }
+const RefusalShown = createContext<(message: string | null) => void>(() => undefined)
 
 function StepForm({
   label,
@@ -76,7 +76,8 @@ function StepForm({
   const [reason, setReason] = useState('')
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const [sent, setSent] = useState<{ step: CheckpointStep; revision: number; reason: string } | null>(null)
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const showRefusal = useContext(RefusalShown)
+  const [outcome, setOutcome] = useState<string | null>(null)
   const [read, setRead] = useState<number | null>(null)
   const take = useMutation({
     mutationFn: (asked: { step: CheckpointStep; revision: number; reason: string }) =>
@@ -92,15 +93,16 @@ function StepForm({
     },
     onError: (error) => {
       if (error instanceof ServerError && error.code === 'CHECKPOINT_BUSY') {
-        setOutcome({ kind: 'unknown', message: 'A comparison held the checkpoint. Send it again: the same request is taken once.' })
+          setOutcome('A comparison held the checkpoint. Send it again: the same request is taken once.')
       } else if (error instanceof ServerError && error.code !== null) {
         setSent(null)
         setRead(null)
         setRequestId(crypto.randomUUID())
-        setOutcome({ kind: 'refused', message: refusals[error.code] ?? error.message })
+        setOutcome(null)
+        showRefusal(`${label} was refused: ${refusals[error.code] ?? error.message}`)
         void queryClient.invalidateQueries({ queryKey })
       } else {
-        setOutcome({ kind: 'unknown', message: 'The answer was lost. Send it again: the same request is taken once.' })
+        setOutcome('The answer was lost. Send it again: the same request is taken once.')
       }
     },
   })
@@ -108,6 +110,7 @@ function StepForm({
   const send = () => {
     const asked = sent ?? (step === null ? null : { step, revision: read ?? revision, reason: reason.trim() })
     if (asked === null) return
+    showRefusal(null)
     setSent(asked)
     take.mutate(asked)
   }
@@ -142,7 +145,7 @@ function StepForm({
       </div>
       {outcome === null ? null : (
         <p className="notice notice-error" role="alert">
-          {outcome.message}
+          {outcome}
         </p>
       )}
     </form>
@@ -248,7 +251,6 @@ function Findings({
       <table>
         <thead>
           <tr>
-            {admin ? <th>Choose</th> : null}
             <th>Finding</th>
             <th>Entry</th>
             <th>Account</th>
@@ -260,22 +262,6 @@ function Findings({
         <tbody>
           {findings.map((finding) => (
             <tr key={finding.findingId}>
-              {admin ? (
-                <td>
-                  {finding.settled ? null : (
-                    <input
-                      type="checkbox"
-                      aria-label={`Choose finding ${String(finding.findingId)}`}
-                      checked={chosen.includes(finding.findingId)}
-                      onChange={(change) => {
-                        setChosen((current) =>
-                          change.target.checked ? [...current, finding.findingId] : current.filter((id) => id !== finding.findingId),
-                        )
-                      }}
-                    />
-                  )}
-                </td>
-              ) : null}
               <td>
                 {finding.findingId}
                 {finding.settled ? ', settled' : ''}
@@ -304,6 +290,24 @@ function Findings({
             onDone(message)
           }}
         >
+          <fieldset>
+            <legend>Findings</legend>
+            {open.map((finding) => (
+              <label key={finding.findingId}>
+                <input
+                  type="checkbox"
+                  aria-label={`Choose finding ${String(finding.findingId)}`}
+                  checked={chosen.includes(finding.findingId)}
+                  onChange={(change) => {
+                    setChosen((current) =>
+                      change.target.checked ? [...current, finding.findingId] : current.filter((id) => id !== finding.findingId),
+                    )
+                  }}
+                />
+                {finding.findingId}, {finding.entryKey}, {formatWon(finding.amount)}
+              </label>
+            ))}
+          </fieldset>
           <label>
             Event
             <select
@@ -409,6 +413,7 @@ function Disposition({ repairId, revision, onDone }: { repairId: number; revisio
 
 export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
   const { approveCheckpoint, repairCheckpoint } = useAccess()
+  const [refusal, setRefusal] = useState<string | null>(null)
   const trail = useTrail('findingTrail')
   const read = useQuery({
     queryKey: [...queryKey, trail.before],
@@ -426,8 +431,13 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
         state you read: when the state moved, it is refused and shown again.
       </p>
       <ErrorNotice error={read.error} />
+      {refusal === null ? null : (
+        <p className="notice notice-error" role="alert">
+          {refusal}
+        </p>
+      )}
       {state === undefined ? null : (
-        <>
+        <RefusalShown value={setRefusal}>
           <p>
             <strong>{eligibilities[state.eligibility] ?? state.eligibility}</strong>
             {state.trusted ? ', the comparison uses it.' : ', the comparison does not use it.'}
@@ -482,7 +492,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           ) : (
             <Works works={state.works} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
           )}
-        </>
+        </RefusalShown>
       )}
     </>
   )

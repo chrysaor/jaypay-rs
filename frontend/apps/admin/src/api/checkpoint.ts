@@ -56,7 +56,7 @@ const findingSchema = z.object({
   lineId: z.number(),
   entryKey: z.string(),
   accountType: z.string(),
-  amount: z.number(),
+  amount: whole,
   foundBy: z.string(),
   foundAt: z.string(),
   settled: z.boolean(),

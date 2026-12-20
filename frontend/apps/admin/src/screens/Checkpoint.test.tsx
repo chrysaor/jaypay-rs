@@ -1,5 +1,5 @@
 import { fakeServer, heldReply, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
@@ -318,6 +318,43 @@ describe('the checkpoint of the bank balance', () => {
 
   test('a sum outside the safe integers is refused, not rounded', async () => {
     serve('VIEWER', { [checkpointRoute]: { text: JSON.stringify(quarantined).replace('"openings":1100', '"openings":9007199254740993') } })
+    renderApp('/bank-statement')
+
+    expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
+  })
+
+  test('the findings of a step whose answer was lost stay chosen and cannot be changed', async () => {
+    serve('ADMIN', { [checkpointRoute]: { body: stopped }, [eventsRoute]: { status: 502 } })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByLabelText('Choose finding 61'))
+    await user.type(screen.getByLabelText('Where the incident is tracked'), 'INC-42')
+    await user.type(screen.getByLabelText('Reason for the findings'), 'Under investigation')
+    await user.click(screen.getByRole('button', { name: 'Record the event' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
+    expect(screen.getByLabelText('Choose finding 61')).toBeChecked()
+    expect(screen.getByLabelText('Choose finding 61')).toBeDisabled()
+  })
+
+  test('a refusal stays on the screen after the state is read again', async () => {
+    serve('OPERATOR', {
+      [checkpointRoute]: answers({ body: quarantined }, { body: { ...quarantined, revision: 8, blockers: ['QUARANTINED'], repair: { ...quarantined.repair, candidate: null } } }),
+      [approvalRoute]: { status: 409, body: { error: 'STATE_MOVED', message: 'The state moved.' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Reason for candidate 31')).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent('Approve the candidate was refused: The state moved since you read it.')
+  })
+
+  test('an amount of a finding outside the safe integers is refused, not rounded', async () => {
+    serve('VIEWER', { [checkpointRoute]: { text: JSON.stringify(stopped).replace('"amount":-300', '"amount":-9007199254740993') } })
     renderApp('/bank-statement')
 
     expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
