@@ -147,7 +147,7 @@ services:
       WALLET_DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
       MONEY_DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
       MONEY_MIGRATOR_PASSWORD: ${MONEY_MIGRATOR_PASSWORD:?run scripts/stack/init-env.py}
-      PROVISIONED_MARK: /var/run/postgresql/provisioned
+      MARK_PROVISIONED: "true"
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -155,7 +155,7 @@ services:
     post_start:
       - command: ["sh", "/usr/local/bin/create-databases.sh"]
     healthcheck:
-      test: ["CMD", "sh", "-c", "mark=$$(cat /var/run/postgresql/provisioned 2>/dev/null) && [ -n \"$$mark\" ] && [ \"$$mark\" = \"$$(psql -h 127.0.0.1 -U jaypay -d keycloak -tAc 'select pg_postmaster_start_time()')\" ]"]
+      test: ["CMD", "sh", "-c", "[ \"$$(sha256sum /usr/local/bin/create-databases.sh | cut -c1-64)\" = \"$$(psql -h 127.0.0.1 -U jaypay -d postgres -tAc 'SELECT description FROM pg_shdescription JOIN pg_database ON pg_database.oid = objoid WHERE datname = current_database()')\" ]"]
       interval: 5s
       timeout: 5s
       start_period: 30s

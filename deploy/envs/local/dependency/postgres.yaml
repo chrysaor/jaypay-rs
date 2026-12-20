@@ -7,7 +7,7 @@ scratch:
 maxConnections: 200
 env:
   POSTGRES_USER: jaypay
-  PROVISIONED_MARK: /var/run/postgresql/provisioned
+  MARK_PROVISIONED: "true"
 secretEnv:
   POSTGRES_PASSWORD: POSTGRES_PASSWORD
   SETTLEMENT_COPY_PASSWORD: SETTLEMENT_COPY_PASSWORD

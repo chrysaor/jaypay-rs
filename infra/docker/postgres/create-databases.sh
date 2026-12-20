@@ -4,6 +4,12 @@ set -eu
 export PGHOST="${PGHOST:-127.0.0.1}"
 export PGUSER="${PGUSER:-$POSTGRES_USER}"
 
+settlement_copy=${SETTLEMENT_COPY_PASSWORD:?the password with which settlement-clickhouse reads PostgreSQL}
+wallet_signs_in=${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}
+money_service_signs_in=${MONEY_DATABASE_PASSWORD:?the password with which money-service signs in to its database}
+money_migrator_signs_in=${MONEY_MIGRATOR_PASSWORD:?the password with which the migrations of money-service sign in to its database}
+unset SETTLEMENT_COPY_PASSWORD WALLET_DATABASE_PASSWORD MONEY_DATABASE_PASSWORD MONEY_MIGRATOR_PASSWORD
+
 until pg_isready -q; do
   sleep 1
 done
@@ -15,8 +21,7 @@ for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypo
   fi
 done
 
-: "${SETTLEMENT_COPY_PASSWORD:?the password with which settlement-clickhouse reads PostgreSQL}"
-psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+SETTLEMENT_COPY_PASSWORD=$settlement_copy psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 \getenv password SETTLEMENT_COPY_PASSWORD
 SELECT format('CREATE ROLE %I NOLOGIN', account)
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account
@@ -25,8 +30,7 @@ SELECT format('ALTER ROLE %I LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L
 FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account \gexec
 SQL
 
-: "${WALLET_DATABASE_PASSWORD:?the password with which wallet-service signs in to its database}"
-psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+WALLET_DATABASE_PASSWORD=$wallet_signs_in psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 \getenv password WALLET_DATABASE_PASSWORD
 SELECT format('CREATE ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', :'password')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'wallet') \gexec
@@ -42,9 +46,7 @@ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relowner <> 'wallet'::regrole \gexec
 SQL
 
-: "${MONEY_DATABASE_PASSWORD:?the password with which money-service signs in to its database}"
-: "${MONEY_MIGRATOR_PASSWORD:?the password with which the migrations of money-service sign in to its database}"
-psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+MONEY_DATABASE_PASSWORD=$money_service_signs_in MONEY_MIGRATOR_PASSWORD=$money_migrator_signs_in psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 \getenv service_password MONEY_DATABASE_PASSWORD
 \getenv migrator_password MONEY_MIGRATOR_PASSWORD
 SELECT 'CREATE ROLE money_owner NOLOGIN'
@@ -80,6 +82,9 @@ FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money', 'wallet', 'money_own
 WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
 SQL
 
-if [ -n "${PROVISIONED_MARK:-}" ]; then
-  psql -d postgres -tAc 'SELECT pg_postmaster_start_time()' > "$PROVISIONED_MARK"
+if [ "${MARK_PROVISIONED:-}" = true ]; then
+  fingerprint=$(sha256sum "$0" | cut -c1-64)
+  psql -d postgres -q -v ON_ERROR_STOP=1 -v fingerprint="$fingerprint" >/dev/null <<'SQL'
+COMMENT ON DATABASE postgres IS :'fingerprint';
+SQL
 fi
