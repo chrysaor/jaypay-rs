@@ -28,7 +28,7 @@ Current.
 - **Branches**: `master` holds released code and `develop` integrates. Every change arrives through a pull request, and a merge into `master` and a tag wait for the word of the owner.
 - **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
-- **Environments**: `local` is a kind cluster that runs the working tree, and `dev` is on AWS. `staging` and `prod` hold no workload.
+- **Environments**: The [local kind cluster](../../deploy/README.md#local-cluster) runs `platform` with the working tree in `local` or with the environment repository in `dev`. AWS also uses the `dev` configuration. Kind excludes `staging` and `prod`.
 
 ## Assessment
 

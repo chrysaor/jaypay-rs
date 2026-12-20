@@ -23,7 +23,7 @@ Current.
 | Layer | What it is | Defined in |
 | --- | --- | --- |
 | Compose | Every workload on one machine, each with a memory limit | `infra/docker/compose.yaml` |
-| Local cluster | kind, with Argo CD reading the working tree | `make k8s-up`, `deploy/envs/local` |
+| Local cluster | kind with Argo CD reading the working tree or the environment repository | `make k8s-up`, `deploy/envs` |
 | Network | A VPC over two zones, public and private subnets, a NAT gateway in each zone | `modules/network` |
 | Cluster | EKS with one managed node group | `modules/cluster` |
 | Database | Aurora PostgreSQL Serverless v2, which pauses without a connection, on PostgreSQL 18 | `modules/database` |

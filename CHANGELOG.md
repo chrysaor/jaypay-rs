@@ -27,6 +27,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The kind cluster runs `platform` with either the working tree in `local` or released values in `dev`. Startup stops when an inactive environment is present and preserves its resources ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 - A service refuses to start when `DATABASE_POOL_SIZE` is below 2, so that a worker whose statement runs for long leaves a connection to the requests; the repair of the checkpoint of the bank balance runs on one more connection of its own, outside the pool ([#771](https://github.com/chrysaor/jaypay-rs/pull/771))
 - Release candidates reuse the CI and Security results of their push. Both platforms build in parallel and the amd64 smoke test runs on the scanned images ([#396](https://github.com/chrysaor/jaypay-rs/issues/396))
 - Envoy Gateway uses Valkey 8.1.13-alpine. The image scan accepts 37 HIGH findings in eight third-party images through 2027-01-03 UTC while upstream images await package updates ([#742](https://github.com/chrysaor/jaypay-rs/issues/742))
