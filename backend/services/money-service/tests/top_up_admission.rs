@@ -80,7 +80,9 @@ async fn a_top_up_that_races_with_the_closing_is_not_started_once_the_closing_co
     let member = money.member_with_balance(0).await;
     let new = new_request_id();
     assert_eq!(starts_top_ups(&money).await, true);
-    let mut closing = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut closing = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut closing).await.unwrap();
     sqlx::query(
         "UPDATE top_up_admission SET closed_at = now(), closed_by = 'money-service' WHERE closed_at IS NULL",
@@ -97,7 +99,9 @@ async fn a_top_up_that_races_with_the_closing_is_not_started_once_the_closing_co
             .body(change_body(&new, &member, "1000"));
         async move { request.send().await.unwrap() }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     waits_for_the_admission(&mut watching).await;
     sqlx::query("COMMIT").execute(&mut closing).await.unwrap();
     let answered = racing.await.unwrap();
@@ -114,7 +118,9 @@ async fn a_top_up_that_races_with_the_closing_is_not_started_once_the_closing_co
 async fn the_closing_waits_for_a_top_up_that_is_being_started_and_that_top_up_keeps_its_owner() {
     let banking = Banking::default();
     let money = Money::start_recharging(&banking, support::TEST_TIMEOUT).await;
-    let mut starting = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut starting = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut starting).await.unwrap();
     let admitted: bool =
         sqlx::query_scalar("SELECT closed_at IS NULL FROM top_up_admission FOR SHARE")
@@ -124,7 +130,7 @@ async fn the_closing_waits_for_a_top_up_that_is_being_started_and_that_top_up_ke
     assert!(admitted);
 
     let closing = tokio::spawn({
-        let url = money.postgres.url.clone();
+        let url = money.postgres.owner_url.clone();
         async move {
             let mut closing = PgConnection::connect(&url).await.unwrap();
             sqlx::query(
@@ -136,7 +142,9 @@ async fn the_closing_waits_for_a_top_up_that_is_being_started_and_that_top_up_ke
             .rows_affected()
         }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     waits_for_the_admission(&mut watching).await;
     assert_eq!(starts_top_ups(&money).await, true);
     sqlx::query("COMMIT").execute(&mut starting).await.unwrap();
@@ -152,10 +160,10 @@ async fn a_clean_database_holds_one_admission_row_that_is_open_and_takes_no_seco
 
     assert_eq!(closed(&money).await, (false, None));
     let second = sqlx::query("INSERT INTO top_up_admission (the_only_row) VALUES (false)")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await;
     let again = sqlx::query("INSERT INTO top_up_admission DEFAULT VALUES")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await;
     assert!(second.is_err());
     assert!(again.is_err());

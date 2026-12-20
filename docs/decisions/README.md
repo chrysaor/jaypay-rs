@@ -133,4 +133,5 @@ This table holds the recent records. The older ones are in [archive/0001-0050](a
 | [0192](0192-release-build-jobs-have-read-only-access.md) | Release build jobs have read-only access | 0.21.0 | open | [#20](https://github.com/chrysaor/jaypay-rs/issues/20) |
 | [0193](0193-dev-rehearsal-and-production-rollout-use-separate-thresholds.md) | Dev rehearsal and production rollout use separate thresholds | 0.21.0 | open | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | [0194](0194-money-service-signs-in-with-a-role-that-owns-nothing.md) | money-service signs in with a role that owns nothing | 0.21.0 | accepted | [#679](https://github.com/chrysaor/jaypay-rs/issues/679) |
-| [0195](0195-dev-payment-pods-have-a-separate-metrics-job.md) | Dev payment Pods have a separate metrics job | 0.21.0 | open | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
+| [0195](0195-the-grants-of-money-service-live-in-its-migrations-and-a-test-holds-their-list.md) | The grants of money-service live in its migrations and a test holds their list | 0.21.0 | accepted | [#679](https://github.com/chrysaor/jaypay-rs/issues/679) |
+| [0196](0196-dev-payment-pods-have-a-separate-metrics-job.md) | Dev payment Pods have a separate metrics job | 0.21.0 | open | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |

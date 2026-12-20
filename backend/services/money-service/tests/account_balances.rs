@@ -131,8 +131,8 @@ async fn a_line_the_release_before_wrote_is_reported_as_a_row_that_differs_from_
 
 #[tokio::test]
 async fn the_migration_fills_the_rows_from_the_journal() {
-    let postgres = Postgres::start().await;
-    let database = postgres.database().await;
+    let postgres = Postgres::start_unmigrated().await;
+    let database = postgres.owner().await;
     let mut before = postgres.migrations();
     before.migrations = before
         .migrations

@@ -77,7 +77,7 @@ async fn enforcing() -> Money {
     sqlx::query(
         "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = 3600",
     )
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     money
@@ -291,7 +291,7 @@ async fn two_payouts_of_one_merchant_are_not_both_recorded_over_what_the_merchan
         "UPDATE account_balance SET booked = 100 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
     )
     .bind(&merchant)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 
@@ -334,7 +334,7 @@ async fn a_payout_is_refused_when_the_merchant_has_no_balance_row() {
         "DELETE FROM account_balance WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
     )
     .bind(&paid.merchant)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 
@@ -352,7 +352,7 @@ async fn a_payout_recorded_without_an_obligation_gets_it_when_it_is_asked_again(
     payout(&money, &paid, PRICE).await;
     sqlx::query("DELETE FROM payout_obligation WHERE payment_id::text = $1")
         .bind(&paid.payment_id)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 

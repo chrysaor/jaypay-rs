@@ -194,7 +194,7 @@ async fn an_entry_keeps_the_number_it_is_counted_up_to() {
     for (key, _) in keys {
         sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
             .bind(key)
-            .execute(money.database.pool())
+            .execute(money.owner.pool())
             .await
             .unwrap();
     }

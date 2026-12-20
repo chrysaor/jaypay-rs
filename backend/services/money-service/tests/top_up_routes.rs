@@ -264,7 +264,7 @@ async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
 
     sqlx::query("DELETE FROM outlast_saga WHERE id = $1")
         .bind(&request_id)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     let (status, forgotten) = step(&money, &request_id, "void", &top_up(&member, 700)).await;
@@ -384,7 +384,7 @@ async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_show
     assert_eq!(status, StatusCode::OK, "{hold}");
     sqlx::query("UPDATE wallet_change SET review_needed_at = now() WHERE request_id = $1")
         .bind(&request_id)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 
@@ -582,7 +582,7 @@ async fn the_ledger_lists_to_wallet_service_the_top_ups_it_opened_with_what_each
     )
     .bind(&of_money_service)
     .bind(&member)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 

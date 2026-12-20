@@ -40,6 +40,7 @@ use money_service::{
         approvals::MoneyCarry,
         persistence::migrations,
         recharge::{Calls, Recharge, RechargeTiming},
+        schema::{bootstrap, migrate},
     },
 };
 use outlast::deadline::DeadlineWorker;
@@ -49,7 +50,7 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{IntoContainerPort, WaitFor},
+    core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
 use tokio::{
@@ -97,6 +98,8 @@ pub fn owner_tiers() -> Tiers {
 pub struct Postgres {
     pub container: Arc<ContainerAsync<GenericImage>>,
     pub url: String,
+    pub owner_url: String,
+    port: u16,
 }
 
 impl Postgres {
@@ -108,7 +111,27 @@ impl Postgres {
         Self::start_with_settings(&["-c", "max_prepared_transactions=4"]).await
     }
 
+    pub async fn start_unmigrated() -> Self {
+        let postgres = Self::bare(&[]).await;
+        postgres.roles_made().await;
+        postgres
+    }
+
+    pub async fn start_without_roles() -> Self {
+        Self::bare(&[]).await
+    }
+
     async fn start_with_settings(settings: &[&str]) -> Self {
+        let postgres = Self::bare(settings).await;
+        postgres.roles_made().await;
+        bootstrap(&postgres.owner().await).await.unwrap();
+        migrate(&postgres.signed_in_as(MIGRATOR).await)
+            .await
+            .unwrap();
+        postgres
+    }
+
+    async fn bare(settings: &[&str]) -> Self {
         let mut command = vec!["postgres"];
         command.extend_from_slice(settings);
         let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
@@ -116,30 +139,90 @@ impl Postgres {
             .with_cmd(command)
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
-            .with_env_var("POSTGRES_USER", "jaypay")
-            .with_env_var("POSTGRES_DB", "money")
+            .with_env_var("POSTGRES_USER", ADMINISTRATOR)
+            .with_mount(
+                Mount::bind_mount(of_the_stack("initdb.d"), "/docker-entrypoint-initdb.d")
+                    .with_access_mode(AccessMode::ReadOnly),
+            )
+            .with_mount(
+                Mount::bind_mount(
+                    of_the_stack("create-databases.sh"),
+                    "/usr/local/bin/create-databases.sh",
+                )
+                .with_access_mode(AccessMode::ReadOnly),
+            )
             .with_startup_timeout(Duration::from_secs(120))
             .start()
             .await
             .unwrap();
         let port = container.get_host_port_ipv4(5432).await.unwrap();
-        let url = format!("postgres://jaypay@127.0.0.1:{port}/money");
-        answers(&url).await;
-        Self {
+        let postgres = Self {
             container: Arc::new(container),
-            url,
-        }
+            url: role_url(port, SERVICE),
+            owner_url: role_url(port, ADMINISTRATOR),
+            port,
+        };
+        answers(&postgres.owner_url).await;
+        postgres
+    }
+
+    async fn roles_made(&self) {
+        let mut run = self
+            .container
+            .exec(
+                ExecCommand::new(["sh", "/usr/local/bin/create-databases.sh"]).with_env_vars([
+                    ("SETTLEMENT_COPY_PASSWORD", generated(24)),
+                    ("WALLET_DATABASE_PASSWORD", generated(24)),
+                    ("MONEY_DATABASE_PASSWORD", generated(24)),
+                    ("MONEY_MIGRATOR_PASSWORD", generated(24)),
+                ]),
+            )
+            .await
+            .unwrap();
+        let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
+        assert_eq!(run.exit_code().await.unwrap(), Some(0), "{said}");
+    }
+
+    pub fn url_of(&self, role: &str) -> String {
+        role_url(self.port, role)
+    }
+
+    pub async fn signed_in_as(&self, role: &str) -> Database {
+        Database::connect(&self.url_of(role), None, &Metrics::default())
+            .await
+            .unwrap()
     }
 
     pub async fn database(&self) -> Database {
-        Database::connect(&self.url, None, &Metrics::default())
-            .await
-            .unwrap()
+        self.signed_in_as(SERVICE).await
+    }
+
+    pub async fn owner(&self) -> Database {
+        self.signed_in_as(ADMINISTRATOR).await
     }
 
     pub fn migrations(&self) -> Migrator {
         migrations()
     }
+}
+
+pub const ADMINISTRATOR: &str = "jaypay";
+pub const SERVICE: &str = "money_service";
+pub const MIGRATOR: &str = "money_migrator";
+
+fn role_url(port: u16, role: &str) -> String {
+    format!("postgres://{role}@127.0.0.1:{port}/money")
+}
+
+pub fn of_the_stack(path: &str) -> String {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../infra/docker/postgres")
+        .join(path)
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
 
 async fn answers(url: &str) {
@@ -301,6 +384,7 @@ pub struct Money {
     pub service: String,
     pub management: String,
     pub database: Database,
+    pub owner: Database,
     pub members: Members,
     pub postgres: Postgres,
     pub settings: Settings,
@@ -523,7 +607,7 @@ impl Money {
         let database = Database::connect_sized(&postgres.url, None, &metrics, START_WAIT, pool)
             .await
             .unwrap();
-        database.migrate(postgres.migrations()).await.unwrap();
+        let owner = postgres.owner().await;
         let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
         let steps = steps_poll_every.map(|poll_interval| {
             money_service::recharge_steps(
@@ -572,6 +656,7 @@ impl Money {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             database,
+            owner,
             members,
             postgres,
             settings,
@@ -861,7 +946,7 @@ impl Money {
 
     pub async fn execute(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap();
     }
@@ -870,7 +955,7 @@ impl Money {
         sqlx::query(sql)
             .bind(id)
             .bind(seconds_ago)
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap();
     }

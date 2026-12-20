@@ -33,9 +33,8 @@ impl Books {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
         sqlx::raw_sql(BALANCED_IN_WON)
-            .execute(database.pool())
+            .execute(postgres.owner().await.pool())
             .await
             .unwrap();
         let metrics = Metrics::default();
@@ -66,11 +65,11 @@ impl Books {
 
     async fn holding(&self, sql: &'static str) {
         sqlx::raw_sql("DELETE FROM account_balance; DELETE FROM ledger_hold; DELETE FROM wallet")
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
         sqlx::raw_sql(sql)
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
     }
