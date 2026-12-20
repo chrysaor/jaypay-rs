@@ -164,7 +164,7 @@ fn listed() -> BTreeSet<String> {
     list.extend(
         FUNCTIONS
             .iter()
-            .map(|function| format!("function {function} EXECUTE")),
+            .map(|function| format!("function {function}() EXECUTE")),
     );
     list.extend(
         [
@@ -216,7 +216,7 @@ CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) AS privilege \
 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' \
   AND has_sequence_privilege($1, c.oid, privilege) \
 UNION ALL \
-SELECT format('function %s EXECUTE', p.proname) FROM pg_proc p \
+SELECT format('function %s EXECUTE', p.oid::regprocedure) FROM pg_proc p \
 WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE') \
 UNION ALL \
 SELECT format('schema public %s', privilege) FROM unnest(ARRAY['USAGE', 'CREATE']) AS privilege \
