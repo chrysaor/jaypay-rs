@@ -193,6 +193,8 @@ describe('the checkpoint of the bank balance', () => {
     await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The state moved since you read it.')
 
+    expect(await screen.findByLabelText('Reason for candidate 31')).toHaveValue('')
+    await user.type(screen.getByLabelText('Reason for candidate 31'), 'Both reads still agree')
     await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
     expect(await screen.findByRole('status')).toHaveTextContent('Approve the candidate was taken.')
     const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request) as { requestId: string; revision: number })
@@ -246,20 +248,15 @@ describe('the checkpoint of the bank balance', () => {
     expect(sent[1]).toEqual(sent[0])
   })
 
-  test('a draft keeps the revision the person read while the state is read again, and is dropped when its candidate changes', async () => {
-    const received = serve('OPERATOR', {
-      [checkpointRoute]: answers(
-        { body: quarantined },
-        { body: { ...quarantined, revision: 8 } },
-        { body: { ...quarantined, revision: 9, repair: { ...quarantined.repair, candidate: { ...quarantined.repair.candidate, candidateId: 32 } } } },
-      ),
+  test('a draft belongs to the state it was written on and is dropped when the state is read again with another revision', async () => {
+    serve('OPERATOR', {
+      [checkpointRoute]: answers({ body: quarantined }, { body: { ...quarantined, revision: 8 } }),
       'GET /api/money/ledger/bank-balance/differences': {
         body: { differences: [{ differenceId: 4, day: '2026-12-04', amount: 100, state: 'OPEN', resolution: null, closedByDay: null, foundAt: '2026-12-05T21:00:00.000Z', resolvedAt: null }], nextBefore: null },
       },
       'POST /api/money/ledger/bank-balance/differences/4/investigate': {
         body: { differenceId: 4, day: '2026-12-04', amount: 100, state: 'INVESTIGATING', resolution: null, closedByDay: null, foundAt: '2026-12-05T21:00:00.000Z', resolvedAt: null },
       },
-      [approvalRoute]: { status: 409, body: { error: 'STATE_MOVED', message: 'The state moved.' } },
     })
     renderApp('/bank-statement')
     const user = userEvent.setup()
@@ -268,10 +265,35 @@ describe('the checkpoint of the bank balance', () => {
     await user.type(screen.getByLabelText('Reason for balance difference 4'), 'Asked the bank')
     await user.click(screen.getByRole('button', { name: 'Investigate' }))
     await screen.findByRole('status')
-    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
-    expect(await screen.findByLabelText('Reason for candidate 32')).toHaveValue('')
-    expect(sentTo(received, approvalRoute)).toEqual({ revision: 7, reason: 'Both reads agree' })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Reason for candidate 31')).toHaveValue('')
+    })
     expect(screen.getByRole('button', { name: 'Approve the candidate' })).toBeDisabled()
+  })
+
+  test('a step whose answer was lost is kept while another page of findings is read, and sent again as it was', async () => {
+    const received = serve('ADMIN', {
+      [checkpointRoute]: { body: { ...stopped, nextBefore: 61 } },
+      [`${checkpointRoute}?before=61`]: { body: { ...stopped, findings: [] } },
+      [eventsRoute]: answers({ status: 502 }, { body: { action: 'RECORD_FINDING_EVENTS' } }),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByLabelText('Choose finding 61'))
+    await user.type(screen.getByLabelText('Where the incident is tracked'), 'INC-42')
+    await user.type(screen.getByLabelText('Reason for the findings'), 'Under investigation')
+    await user.click(screen.getByRole('button', { name: 'Record the event' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
+    expect(screen.getByRole('button', { name: 'Restart the history' })).toBeDisabled()
+
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the integrity findings' })).getByRole('button', { name: 'Older' }))
+    expect(await screen.findByText('No line was found changed after it was posted.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Record the event again' }))
+    await screen.findByText('Record the event was taken.')
+    const sent = received.filter((request) => `${request.method} ${request.url}` === eventsRoute).map((request) => jsonBody(request))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
   })
 
   test('choosing findings on one page is dropped on another page', async () => {

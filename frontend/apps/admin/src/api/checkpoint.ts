@@ -4,7 +4,7 @@ import { z } from 'zod'
 
 const base = '/ledger/bank-balance'
 
-const whole = z.number().refine(Number.isSafeInteger, 'A sum is outside the integers this console shows exactly.')
+const whole = z.number().refine(Number.isSafeInteger, 'A number is outside the integers this console keeps exactly.')
 
 const sumsSchema = z.object({
   openings: whole,
@@ -17,43 +17,43 @@ const sumsSchema = z.object({
 })
 
 const readSchema = z.object({
-  ordinal: z.number(),
+  ordinal: whole,
   summed: sumsSchema.nullable(),
   complete: z.boolean(),
   scanFinished: z.boolean(),
-  linesNotOfTheirEntry: z.number().nullable(),
-  linesUnseen: z.number().nullable(),
-  findingsUnsettled: z.number().nullable(),
+  linesNotOfTheirEntry: whole.nullable(),
+  linesUnseen: whole.nullable(),
+  findingsUnsettled: whole.nullable(),
   failure: z.string().nullable(),
   readAt: z.string(),
 })
 
 const candidateSchema = z.object({
-  candidateId: z.number(),
+  candidateId: whole,
   summed: sumsSchema,
-  pendingRevision: z.number(),
+  pendingRevision: whole,
   confirmedAt: z.string(),
 })
 
 const repairSchema = z.object({
-  repairId: z.number(),
+  repairId: whole,
   state: z.string(),
-  quarantinedFromCheckpointId: z.number(),
+  quarantinedFromCheckpointId: whole,
   scope: z.string().nullable(),
   scopeReason: z.string().nullable(),
-  earliestInvalidCheckpointId: z.number().nullable(),
-  cursorCheckpointId: z.number().nullable(),
+  earliestInvalidCheckpointId: whole.nullable(),
+  cursorCheckpointId: whole.nullable(),
   lastFailure: z.string().nullable(),
   startedAt: z.string(),
   changedAt: z.string(),
-  readsKept: z.number(),
+  readsKept: whole,
   reads: z.array(readSchema),
   candidate: candidateSchema.nullable(),
 })
 
 const findingSchema = z.object({
-  findingId: z.number(),
-  lineId: z.number(),
+  findingId: whole,
+  lineId: whole,
   entryKey: z.string(),
   accountType: z.string(),
   amount: whole,
@@ -65,9 +65,9 @@ const findingSchema = z.object({
 
 const workSchema = z.object({
   work: z.string(),
-  id: z.number(),
+  id: whole,
   reason: z.string(),
-  generationId: z.number(),
+  generationId: whole,
   firstDay: z.string().nullable(),
   nextDay: z.string().nullable(),
   lastDay: z.string().nullable(),
@@ -75,28 +75,28 @@ const workSchema = z.object({
 })
 
 const stateSchema = z.object({
-  revision: z.number(),
+  revision: whole,
   eligibility: z.string(),
   trusted: z.boolean(),
   blockers: z.array(z.string()),
   facts: z.object({
     historyStopped: z.string().nullable(),
-    quarantinedFromCheckpointId: z.number().nullable(),
-    linesUnseen: z.number(),
-    findingsUnsettled: z.number(),
+    quarantinedFromCheckpointId: whole.nullable(),
+    linesUnseen: whole,
+    findingsUnsettled: whole,
     readsDiffer: z.boolean(),
     candidateConfirmed: z.boolean(),
     headStanding: z.string(),
-    verificationOwedForCheckpointId: z.number().nullable(),
+    verificationOwedForCheckpointId: whole.nullable(),
   }),
   head: z
-    .object({ checkpointId: z.number(), origin: z.string(), watermark: z.string(), cutOff: z.string(), summed: sumsSchema.nullable() })
+    .object({ checkpointId: whole, origin: z.string(), watermark: z.string(), cutOff: z.string(), summed: sumsSchema.nullable() })
     .nullable(),
   repair: repairSchema.nullable(),
   works: z.array(workSchema),
-  worksOpen: z.number(),
+  worksOpen: whole,
   findings: z.array(findingSchema),
-  nextBefore: z.number().nullable(),
+  nextBefore: whole.nullable(),
 })
 
 const stepAnswerSchema = z.object({ action: z.string() }).loose()
