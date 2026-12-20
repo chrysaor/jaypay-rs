@@ -252,6 +252,63 @@ def rendered_secrets(root, rendered_dir):
     return problems
 
 
+def gitops_boundaries(root, rendered_dir):
+    problems = []
+    inputs = {entry["group"]: entry["values"] for entry in
+              network_policy.load(os.path.join(rendered_dir, "config", "gitops-inputs.json"))}
+    groups = sorted(os.listdir(os.path.join(root, "deploy", "envs"))) + ["ci"]
+    for group in groups:
+        values = inputs[group]
+        env = values["environment"] if group == "ci" else group
+        namespace = values["namespace"]
+        destination = {"server": "https://kubernetes.default.svc", "namespace": namespace}
+        external = group == "ci"
+        repos = [values["chartRepoURL"], values["environmentRepoURL"]] if external else [values["repoURL"]]
+        manifests = network_policy.load(os.path.join(rendered_dir, f"{group}.json"))
+        projects = [m for m in manifests if m.get("kind") == "AppProject"]
+        sets = [m for m in manifests if m.get("kind") == "ApplicationSet"]
+        if len(projects) != 1 or len(sets) != 1 or any(
+            m["metadata"].get("namespace") != "argocd" or m["metadata"]["name"] != env for m in projects + sets
+        ):
+            problems.append(f"{group}: expected one AppProject and ApplicationSet named {env} in argocd")
+            continue
+        project = projects[0]["spec"]
+        if sorted(project.get("sourceRepos") or []) != sorted(repos) or any("*" in repo for repo in repos):
+            problems.append(f"{group}: AppProject {env} must allow only the configured repositories")
+        if project.get("destinations") != [destination] or namespace in ("argocd", "*"):
+            problems.append(f"{group}: AppProject {env} must allow only the configured workload namespace")
+        spec = sets[0]["spec"]
+        generators = spec["generators"]
+        if external:
+            matrix = generators[0].get("matrix", {}) if len(generators) == 1 else {}
+            if set(matrix) != {"generators"} or set(generators[0]) != {"matrix"}:
+                problems.append(f"{group}: ApplicationSet {env} must use the checked template")
+                continue
+            generators = matrix["generators"]
+        git = [generator.get("git", {}) for generator in generators]
+        if "templatePatch" in spec or any(
+            set(generator) != {"git"} or "template" in generator["git"] for generator in generators
+        ):
+            problems.append(f"{group}: ApplicationSet {env} must use the checked template")
+        paths = [f"{env}/charts.yaml", f"{env}/*/*.yaml"] if external else [f"deploy/envs/{env}/*/*.yaml"]
+        revision = values["environmentRevision"] if external else values["revision"]
+        if (len(git) != len(paths) or any(
+            entry.get("repoURL") != repos[-1] or entry.get("revision") != revision
+            or entry.get("files") != [{"path": pattern}] or entry.get("directories")
+            for entry, pattern in zip(git, paths)
+        )):
+            problems.append(f"{group}: ApplicationSet {env} must discover files in the configured repository")
+        template = spec["template"]["spec"]
+        if template.get("project") != env or template.get("destination") != destination:
+            problems.append(f"{group}: ApplicationSet {env} must target only the configured namespace through its project")
+        sources = template.get("sources") or []
+        if "source" in template:
+            sources = [template["source"], *sources]
+        if [source.get("repoURL") for source in sources] != repos or external == ("source" in template):
+            problems.append(f"{group}: ApplicationSet {env} must read the configured repositories in order")
+    return problems
+
+
 def repo_server_mount(rendered_dir):
     for line in read(os.path.join(rendered_dir, "argocd.json")).splitlines():
         manifest = json.loads(line)
@@ -593,6 +650,7 @@ def main():
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
+    problems += gitops_boundaries(root, rendered_dir)
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
     problems += admission_policies(root, rendered_dir)
