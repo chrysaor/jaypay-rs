@@ -14,3 +14,20 @@ spec:
     - name: management
       port: 9080
       targetPort: management
+{{- if and (eq .Release.Namespace "dev") (eq .Release.Name "payment-service") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-metrics
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "service.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: management
+      port: 9080
+      targetPort: management
+{{- end }}
