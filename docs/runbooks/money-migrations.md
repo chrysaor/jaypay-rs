@@ -24,7 +24,7 @@ A migration of a release after this one, newer than every one this release knows
 ## A step did not end
 
 - **Compose.** `docker compose ps -a money-bootstrap money-migrate` shows the exit code, and `docker compose logs money-bootstrap money-migrate` the message. `make up` runs both again.
-- **Cluster.** `kubectl -n <namespace> get jobs -l app.kubernetes.io/component=migration` and `kubectl -n <namespace> logs job/money-migrate-<hash>`. A Job tries 3 times within 15 minutes. While it has not completed, Argo CD does not reach wave 0, so the Deployment of the release before keeps serving.
+- **Cluster.** `kubectl -n <namespace> get jobs -l app.kubernetes.io/component=migration` and `kubectl -n <namespace> logs job/money-migrate-<hash>`. A Job tries 4 times within 15 minutes. While it has not completed, Argo CD does not reach wave 0, so the Deployment of the release before keeps serving.
 
 | The log says | Action |
 | --- | --- |
