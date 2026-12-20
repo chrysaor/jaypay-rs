@@ -4,14 +4,16 @@ import { z } from 'zod'
 
 const base = '/ledger/bank-balance'
 
+const whole = z.number().refine(Number.isSafeInteger, 'A sum is outside the integers this console shows exactly.')
+
 const sumsSchema = z.object({
-  openings: z.number(),
-  remittances: z.number(),
-  payouts: z.number(),
-  other: z.number(),
-  rechargesHeld: z.number(),
-  entries: z.number(),
-  lines: z.number(),
+  openings: whole,
+  remittances: whole,
+  payouts: whole,
+  other: whole,
+  rechargesHeld: whole,
+  entries: whole,
+  lines: whole,
 })
 
 const readSchema = z.object({

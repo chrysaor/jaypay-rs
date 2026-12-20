@@ -1,4 +1,4 @@
-import { fakeServer, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
+import { fakeServer, heldReply, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
@@ -112,7 +112,7 @@ const others = {
   'GET /api/money/ledger/bank-balance/differences': { body: { differences: [], nextBefore: null } },
 }
 
-type Answer = { status?: number; body?: unknown }
+type Answer = Reply | Promise<Reply>
 
 function serve(role: 'ADMIN' | 'OPERATOR' | 'VIEWER', routes: Record<string, Answer | (() => Answer)>) {
   const all: Record<string, Answer | (() => Answer)> = { ...signedInAs(role), ...others, ...routes }
@@ -292,6 +292,35 @@ describe('the checkpoint of the bank balance', () => {
     await user.click(screen.getByRole('button', { name: 'Record the event' }))
     await screen.findByText('Record the event was taken.')
     expect(sentTo(received, eventsRoute)).toMatchObject({ findingIds: [60] })
+  })
+
+  test('findings cannot be chosen while the next page is read, and a moved state drops the choice', async () => {
+    const pending = heldReply()
+    const received = serve('ADMIN', {
+      [checkpointRoute]: answers({ body: { ...stopped, nextBefore: 61 } }, { body: { ...stopped, revision: 10, nextBefore: 61 } }),
+      [`${checkpointRoute}?before=61`]: () => pending.reply,
+      [eventsRoute]: { status: 409, body: { error: 'STATE_MOVED', message: 'The state moved.' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByLabelText('Choose finding 61'))
+    await user.type(screen.getByLabelText('Where the incident is tracked'), 'INC-42')
+    await user.type(screen.getByLabelText('Reason for the findings'), 'Under investigation')
+    await user.click(screen.getByRole('button', { name: 'Record the event' }))
+    expect(await screen.findByLabelText('Choose finding 61')).not.toBeChecked()
+    expect(sentTo(received, eventsRoute)).toMatchObject({ revision: 9, findingIds: [61] })
+
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the integrity findings' })).getByRole('button', { name: 'Older' }))
+    expect(screen.queryByLabelText('Choose finding 61')).not.toBeInTheDocument()
+    pending.release({ body: { ...stopped, revision: 10, findings: [] } })
+  })
+
+  test('a sum outside the safe integers is refused, not rounded', async () => {
+    serve('VIEWER', { [checkpointRoute]: { text: JSON.stringify(quarantined).replace('"openings":1100', '"openings":9007199254740993') } })
+    renderApp('/bank-statement')
+
+    expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
   })
 
   test('an admin disposes of reads that differ with what they found', async () => {

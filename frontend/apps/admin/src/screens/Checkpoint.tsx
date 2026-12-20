@@ -234,7 +234,6 @@ function Findings({
   onDone: (message: string) => void
 }) {
   const [chosen, setChosen] = useState<number[]>([])
-  const [chosenOn, setChosenOn] = useState<number | null>(null)
   const [event, setEvent] = useState<'REPORTED' | 'ACCEPTED_AS_POSTED'>('REPORTED')
   const [detail, setDetail] = useState('')
   const open = findings.filter((finding) => !finding.settled)
@@ -269,7 +268,6 @@ function Findings({
                       aria-label={`Choose finding ${String(finding.findingId)}`}
                       checked={chosen.includes(finding.findingId)}
                       onChange={(change) => {
-                        if (chosenOn === null) setChosenOn(revision)
                         setChosen((current) =>
                           change.target.checked ? [...current, finding.findingId] : current.filter((id) => id !== finding.findingId),
                         )
@@ -297,12 +295,11 @@ function Findings({
         <StepForm
           label="Record the event"
           subject="the findings"
-          revision={chosenOn ?? revision}
+          revision={revision}
           step={step}
           ready={step !== null}
           onDone={(message) => {
             setChosen([])
-            setChosenOn(null)
             setDetail('')
             onDone(message)
           }}
@@ -470,7 +467,13 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
           {state.findings.length === 0 ? (
             <p className="empty">No line was found changed after it was posted.</p>
           ) : (
-            <Findings key={String(trail.before)} findings={state.findings} revision={state.revision} admin={repairCheckpoint} onDone={onDone} />
+            <Findings
+              key={`${String(trail.before)}-${String(state.revision)}`}
+              findings={state.findings}
+              revision={state.revision}
+              admin={repairCheckpoint && !read.isPlaceholderData}
+              onDone={onDone}
+            />
           )}
           <CursorPager trail={trail} nextBefore={state.nextBefore} busy={read.isFetching} label="Pages of the integrity findings" />
           <h4>Owed work, {state.worksOpen} open</h4>
