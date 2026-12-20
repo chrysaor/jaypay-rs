@@ -138,11 +138,15 @@ data:
 
 {{- define "dependency.filesChecksum" -}}
 {{- $content := "" }}
+{{- if eq .Release.Name "prometheus" }}
+{{- $content = printf "%s\n%s" (include "dependency.prometheusConfig" .) (.Files.Get "files/prometheus/alerts.yml") }}
+{{- else }}
 {{- range $path, $_ := .Files.Glob (printf "files/%s**" .Release.Name) }}
 {{- $content = printf "%s%s\n%s\n" $content $path ($.Files.Get $path) }}
 {{- end }}
 {{- with .Values.authority }}
 {{- $content = printf "%s%s\n" $content (include "dependency.authority" $) }}
+{{- end }}
 {{- end }}
 {{- with $content }}{{ sha256sum . }}{{ end }}
 {{- end }}

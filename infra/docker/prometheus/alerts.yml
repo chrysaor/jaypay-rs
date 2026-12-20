@@ -878,3 +878,64 @@ groups:
           service: alertmanager
         annotations:
           summary: Alertmanager could not deliver {{ $value | printf "%.0f" }} notifications to {{ $labels.integration }} in the last 15 minutes, so the alerts sent there did not arrive, and the Alertmanager page at port 9093 still shows them
+  - name: rollout-http-shadow
+    rules:
+      - record: jaypay:rollout_http:scrapes30s
+        expr: >-
+          (
+            (sum_over_time(up{job="jaypay-rollout",namespace="dev",service="payment-service"}[30s]) == 3)
+            and on (namespace, service, instance) (count_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[30s]) == 3)
+            unless on (namespace, service, instance) (
+              min_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30s]) > 0
+              unless present_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30s] offset 30s)
+            )
+          )
+          or 0 * sum_over_time(up{job="jaypay-rollout",namespace="dev",service="payment-service"}[30s])
+      - record: jaypay:rollout_http:rate5m
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[5m])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[5m])) == 30
+      - record: jaypay:rollout_http_5xx:burn5m
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[5m]))
+            or 0 * jaypay:rollout_http:rate5m
+          ) / jaypay:rollout_http:rate5m
+      - record: jaypay:rollout_http:rate1h
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[1h])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[1h])) == 360
+      - record: jaypay:rollout_http_5xx:burn1h
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[1h]))
+            or 0 * jaypay:rollout_http:rate1h
+          ) / jaypay:rollout_http:rate1h
+      - record: jaypay:rollout_http:rate30m
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[30m])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[30m])) == 180
+      - record: jaypay:rollout_http_5xx:burn30m
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30m]))
+            or 0 * jaypay:rollout_http:rate30m
+          ) / jaypay:rollout_http:rate30m
+      - record: jaypay:rollout_http:rate6h
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[6h])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[6h])) == 2160
+      - record: jaypay:rollout_http_5xx:burn6h
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[6h]))
+            or 0 * jaypay:rollout_http:rate6h
+          ) / jaypay:rollout_http:rate6h
+      - record: jaypay:rollout_http_5xx:fast
+        expr: >-
+          (jaypay:rollout_http_5xx:burn5m > bool 13.44)
+          * (jaypay:rollout_http_5xx:burn1h > bool 13.44)
+      - record: jaypay:rollout_http_5xx:sustained
+        expr: >-
+          (jaypay:rollout_http_5xx:burn30m > bool 5.6)
+          * (jaypay:rollout_http_5xx:burn6h > bool 5.6)

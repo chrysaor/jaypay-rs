@@ -2923,3 +2923,198 @@ tests:
               service: payment-service
             exp_annotations:
               summary: 2 refunds and payments keep payment-service from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again
+
+  - name: rollout sums reset-aware rates before comparing both windows and ignores other environments
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+900x2160'
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080",status="200"}'
+        values: '0+80x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080",status="503"}'
+        values: '0+20x1079 20+20x1080'
+      - series: 'up{job="jaypay-rollout",namespace="prod",service="payment-service",instance="c:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="prod",service="payment-service",instance="c:9080",status="200"}'
+        values: '0+9900x2160'
+    promql_expr_test:
+      - expr: round(jaypay:rollout_http_5xx:burn5m, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn1h, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn30m, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn6h, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 55m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 5h
+        exp_samples: []
+
+  - name: rollout equal to each threshold does not exceed it
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2520'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+12430x2160 26861132+12332x359'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '0+70x2160 151368+168x359'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 7h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+
+  - name: rollout both windows must exceed the threshold
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2340'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+100x2130 213080+80x29 215500+100x179'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '0x2130 20+20x29 600x179'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 5h55m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h5m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+
+  - name: rollout unavailable or incomplete scrapes and no traffic produce no burn
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x30 0 1x28 _ 1x90'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0x30 100+100x119'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 4m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 5m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 9m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 10m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 14m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 15m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 15m30s
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn5m{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 35m
+        exp_samples: []
+
+  - name: rollout a first nonzero error counter makes every affected window unknown
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '_x350 100x1810'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn30m
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn1h
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 1h5m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn5m{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn1h
+        eval_time: 2h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn1h{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn6h
+        eval_time: 6h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples: []
+
+  - name: rollout a missing replica counter cannot be treated as a success
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+100x32'
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080"}'
+        values: '1x32'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 5m
+        exp_samples: []

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import glob
+import hashlib
 import json
 import os
 import re
@@ -318,6 +319,52 @@ def repo_server_mount(rendered_dir):
             if "jaypay-git" in volumes & mounts:
                 return []
     return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/local/gitops.yaml points at"]
+
+
+def rollout_scrape(rendered_dir):
+    problems = []
+    for env in ("dev", "local", "prod", "platform"):
+        manifests = network_policy.load(os.path.join(rendered_dir, env + ".json"))
+        services = {item["metadata"]["name"]: item["spec"] for item in manifests if item["kind"] == "Service"}
+        metrics = services.get("payment-service-metrics")
+        if env != "dev":
+            if metrics is not None:
+                problems.append(f"{env}: only dev may expose payment-service-metrics")
+            continue
+        if (not metrics or metrics.get("clusterIP") != "None" or metrics.get("publishNotReadyAddresses")
+                or metrics.get("selector") != services["payment-service"]["selector"]
+                or metrics.get("ports") != [{"name": "management", "port": 9080, "targetPort": "management"}]):
+            problems.append("dev: payment-service-metrics must select the ready payment pods on management alone")
+
+    platform = network_policy.load(os.path.join(rendered_dir, "platform.json"))
+    data = next(item["data"] for item in platform if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "prometheus-files")
+    pod = next(item["spec"]["template"] for item in platform if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "prometheus")
+    digest = hashlib.sha256((data["prometheus.yml"] + "\n" + data["alerts.yml"]).encode()).hexdigest()
+    if pod["metadata"].get("annotations", {}).get("checksum/files") != digest:
+        problems.append("prometheus: checksum/files must cover the rendered scrape configuration and rules")
+    files = network_policy.config_files(os.path.join(rendered_dir, "config", "platform.json"))
+    config = files["prometheus-files"]["prometheus.yml"]
+    if config["global"].get("scrape_interval") != "10s" or config["global"].get("evaluation_interval") != "30s":
+        problems.append("prometheus: the rollout rules need a 10s scrape interval and a 30s evaluation interval")
+    jobs = config["scrape_configs"]
+    if not any("payment-service.dev.svc.cluster.local:9080" in target["targets"]
+               for job in jobs if job["job_name"] == "jaypay" for target in job.get("static_configs", [])):
+        problems.append("prometheus: keep the Dev payment Service target for ServiceDown")
+    rollout = [job for job in jobs if job["job_name"] == "jaypay-rollout"]
+    if rollout != [{
+        "job_name": "jaypay-rollout",
+        "metrics_path": "/metrics",
+        "dns_sd_configs": [{"names": ["payment-service-metrics.dev.svc.cluster.local"],
+                            "type": "A", "port": 9080, "refresh_interval": "15s"}],
+        "relabel_configs": [{"target_label": "namespace", "replacement": "dev"},
+                            {"target_label": "service", "replacement": "payment-service"}],
+        "metric_relabel_configs": [
+            {"source_labels": ["__name__"], "regex": "http_server_requests_seconds_(count|sum|bucket)", "action": "keep"},
+            {"source_labels": ["__name__"], "regex": "(.+)", "target_label": "__name__", "replacement": "rollout_${1}"},
+        ],
+    }]:
+        problems.append("prometheus: discover only Dev payment pods and isolate the rollout histogram")
+    return problems
 
 
 def trace_identity(root, rendered_dir):
@@ -643,7 +690,7 @@ def main():
     services = compose_services(os.path.join(root, "infra", "docker"))
     secret_keys = {line.split("=", 1)[0] for line in read(os.path.join(root, "infra", "docker", ".env.example")).splitlines() if "=" in line}
 
-    problems = trace_identity(root, rendered_dir)
+    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir)
     expected = set()
     for name, service in workloads(root, services):
         expected.add(name)
