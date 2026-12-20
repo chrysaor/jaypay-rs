@@ -14,7 +14,7 @@ import {
   type Sums,
 } from '../api/checkpoint'
 import { useStaff } from '../session'
-import { keepUnanswered, unansweredOf, type UnansweredStep } from './unanswered'
+import { answered, sent, useUnanswered, type Kept } from './unanswered'
 import { useAccess } from '../permissions'
 
 const queryKey = ['bank-statement', 'balance', 'checkpoint']
@@ -62,7 +62,6 @@ function figure(sums: Sums | null | undefined, key: keyof Sums, money: boolean) 
   return money ? formatWon(sums[key]) : String(sums[key])
 }
 
-type Pending = UnansweredStep & { unanswered: string | null }
 
 type Steps = { take: (label: string, step: CheckpointStep, revision: number, reason: string) => void; blocked: boolean }
 
@@ -369,43 +368,35 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
   const queryClient = useQueryClient()
   const [refusal, setRefusal] = useState<string | null>(null)
   const { username } = useStaff().staff
-  const [pending, setPendingShown] = useState<Pending | null>(() => {
-    const kept = unansweredOf(username)
-    return kept === null ? null : { ...kept, unanswered: 'The answer of this step was not seen. Send it again: the same request is taken once.' }
-  })
-  const setPending = (next: Pending | null) => {
-    keepUnanswered(username, next === null ? null : { label: next.label, step: next.step, asked: next.asked })
-    setPendingShown(next)
-  }
-  const answered = (sent: Pending, next: Pending | null) => {
-    if (unansweredOf(username)?.asked.requestId !== sent.asked.requestId) return false
-    setPending(next)
-    return true
-  }
+  const pending = useUnanswered(username)
   const send = useMutation({
-    mutationFn: (sent: Pending) => takeCheckpointStep(sent.step, sent.asked),
-    onSuccess: (_, sent) => {
-      void queryClient.invalidateQueries({ queryKey })
-      if (answered(sent, null)) onDone(`${sent.label} was taken.`)
+    mutationFn: (step: Kept) => {
+      sent(username, step)
+      return takeCheckpointStep(step.step, step.asked)
     },
-    onError: (error, sent) => {
+    onSuccess: (_, step) => {
+      void queryClient.invalidateQueries({ queryKey })
+      if (answered(username, step.asked.requestId, null)) onDone(`${step.label} was taken.`)
+    },
+    onError: (error, step) => {
+      const id = step.asked.requestId
       if (error instanceof ServerError && error.code === 'CHECKPOINT_BUSY') {
-        answered(sent, { ...sent, unanswered: 'A comparison held the checkpoint. Send it again: the same request is taken once.' })
+        answered(username, id, 'A comparison held the checkpoint. Send it again: the same request is taken once.')
+      } else if (error instanceof ServerError && error.status >= 500) {
+        answered(username, id, 'The service was busy. Send it again: the same request is taken once.')
       } else if (error instanceof ServerError && error.code !== null) {
         void queryClient.invalidateQueries({ queryKey })
-        if (answered(sent, null)) setRefusal(`${sent.label} was refused: ${refusals[error.code] ?? error.message}`)
+        if (answered(username, id, null)) setRefusal(`${step.label} was refused: ${refusals[error.code] ?? error.message}`)
       } else {
-        answered(sent, { ...sent, unanswered: 'The answer was lost. Send it again: the same request is taken once.' })
+        answered(username, id, 'The answer was lost. Send it again: the same request is taken once.')
       }
     },
   })
   const steps: Steps = {
     blocked: pending !== null,
     take: (label, step, revision, reason) => {
-      const sent = { label, step, asked: { requestId: crypto.randomUUID(), revision, reason }, unanswered: null }
       setRefusal(null)
-      setPending(sent)
-      send.mutate(sent)
+      send.mutate({ label, step, asked: { requestId: crypto.randomUUID(), revision, reason }, unanswered: null })
     },
   }
   const trail = useTrail('findingTrail')
@@ -439,7 +430,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
             <button
               type="button"
               className="primary"
-              disabled={send.isPending}
+              disabled={pending.sending}
               onClick={() => {
                 send.mutate(pending)
               }}

@@ -382,12 +382,13 @@ describe('the checkpoint of the bank balance', () => {
     expect(await screen.findByText(/The response was not in the expected format/)).toBeInTheDocument()
   })
 
-  test('a late answer to a step sent before the person left does not drop a later step whose answer is unknown', async () => {
+  test('a step lost after the person came back is offered again on the screen they came back to, with the same request', async () => {
     const first = heldReply()
-    const approved = { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } }
     const received = serve('OPERATOR', {
       [checkpointRoute]: { body: quarantined },
-      [approvalRoute]: answers<Answer>(first.reply, approved, { status: 502 }),
+      [approvalRoute]: answers<Answer>(first.reply, {
+        body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 },
+      }),
     })
     renderApp('/bank-statement')
     const user = userEvent.setup()
@@ -400,21 +401,63 @@ describe('the checkpoint of the bank balance', () => {
     cleanup()
     signedInAs('OPERATOR')
     renderApp('/bank-statement')
+    expect(await screen.findByLabelText('Reason for candidate 31')).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Approve the candidate again' })).not.toBeInTheDocument()
+    first.release({ status: 502 })
     await user.click(await screen.findByRole('button', { name: 'Approve the candidate again' }))
     await screen.findByText('Approve the candidate was taken.')
-    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Checked again')
-    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('The answer was lost.')
-    first.release(approved)
-    await waitFor(() => {
-      expect(received.filter((request) => `${request.method} ${request.url}` === approvalRoute)).toHaveLength(3)
+    const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request))
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+  })
+
+  test('a step answered after the person came back frees the screen they came back to', async () => {
+    const first = heldReply()
+    const approved = { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } }
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: { body: quarantined },
+      [approvalRoute]: answers<Answer>(first.reply),
     })
-    await new Promise((settled) => setTimeout(settled, 50))
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    await waitFor(() => {
+      expect(received.filter((request) => `${request.method} ${request.url}` === approvalRoute)).toHaveLength(1)
+    })
 
     cleanup()
     signedInAs('OPERATOR')
     renderApp('/bank-statement')
-    expect(await screen.findByRole('button', { name: 'Approve the candidate again' })).toBeInTheDocument()
+    expect(await screen.findByLabelText('Reason for candidate 31')).toBeDisabled()
+    first.release(approved)
+    await waitFor(() => {
+      expect(screen.getByLabelText('Reason for candidate 31')).toBeEnabled()
+    })
+    expect(screen.queryByRole('button', { name: 'Approve the candidate again' })).not.toBeInTheDocument()
+  })
+
+  test('a step sent again and turned away by a busy service is kept with the same request', async () => {
+    const received = serve('OPERATOR', {
+      [checkpointRoute]: { body: quarantined },
+      [approvalRoute]: answers<Answer>(
+        { status: 502 },
+        { status: 503, body: { error: 'SERVICE_BUSY', message: 'The service is busy.' } },
+        { body: { action: 'APPROVE_CANDIDATE', candidateId: 31, eligibility: 'UNVERIFIED', recountWorkId: null, replacedCheckpointId: 5 } },
+      ),
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Reason for candidate 31'), 'Both reads agree')
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate' }))
+    await user.click(await screen.findByRole('button', { name: 'Approve the candidate again' }))
+    expect(await screen.findByText(/The service was busy\./)).toBeInTheDocument()
+    expect(screen.queryByText(/was refused/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Approve the candidate again' }))
+    await screen.findByText('Approve the candidate was taken.')
+    const sent = received.filter((request) => `${request.method} ${request.url}` === approvalRoute).map((request) => jsonBody(request))
+    expect(sent).toHaveLength(3)
+    expect(sent[2]).toEqual(sent[0])
   })
 
   test('a step whose answer was lost is kept when the person leaves the screen and comes back', async () => {
