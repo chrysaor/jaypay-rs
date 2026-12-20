@@ -19,7 +19,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{
         LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
@@ -66,7 +66,7 @@ use crate::{
         RefundMismatch, Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange,
         WalletMismatch, canonical_number,
         checkpoint::{Facts, LedgerVector, Standing},
-        repair::{CheckpointView, IntegrityFinding, RepairView},
+        repair::{CheckpointView, IntegrityFinding, Owed, Owing, RepairView},
         steps::{
             FINDINGS_A_REQUEST, FindingEvent, Grant, LONGEST_DISPOSITION, LONGEST_EXPLANATION,
             LONGEST_TRACKED_AT, Step, StepAsked, StepFailed, StepRefused, StepSent,
@@ -5259,6 +5259,7 @@ async fn reconciliation_run(
 pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
     Router::new()
         .route("/ledger/bank-balance/checkpoint", get(balance_checkpoint))
+        .route("/ledger/bank-balance/checkpoint/works", get(owed_works))
         .route("/ledger/bank-balance/comparisons", get(balance_comparisons))
         .route("/ledger/bank-balance/differences", get(balance_differences))
         .route(
@@ -5814,6 +5815,32 @@ fn checkpoint_reader(headers: &HeaderMap) -> Result<(), Refused> {
             STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ))),
     }
+}
+
+async fn owed_works(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        checkpoint_reader(&headers)?;
+        let page: QueuePage<OwedKey> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let after = page
+            .after
+            .map(|mark| (mark.since, mark.id.owing, mark.id.id));
+        let (found, total) = balances.owed_works(after, page.one_more()).await?;
+        let queued = page.cut(found, |owed| Mark {
+            since: owed.since,
+            id: OwedKey {
+                owing: owed.owing,
+                id: owed.id,
+            },
+        });
+        let works: Vec<OwedWorkView> = queued.items.into_iter().map(Into::into).collect();
+        Ok(json!({ "works": works, "nextAfter": queued.next_after, "total": total }))
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn balance_checkpoint(
@@ -6433,6 +6460,41 @@ struct OwedWorkView {
     since: String,
 }
 
+impl From<Owed> for OwedWorkView {
+    fn from(owed: Owed) -> Self {
+        Self {
+            work: owed.owing.name(),
+            id: owed.id,
+            reason: owed.reason,
+            generation_id: owed.generation_id,
+            first_day: owed.first_day.map(day_text),
+            next_day: owed.next_day.map(day_text),
+            last_day: owed.last_day.map(day_text),
+            since: text(owed.since),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OwedKey {
+    owing: Owing,
+    id: i64,
+}
+
+impl MarkId for OwedKey {
+    fn written(&self) -> String {
+        format!("{}-{}", self.owing.name(), self.id)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let (owing, id) = text.split_once('-')?;
+        Some(Self {
+            owing: Owing::named(owing)?,
+            id: id.parse().ok().filter(|id| *id > 0)?,
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckpointStateView {
@@ -6443,7 +6505,6 @@ struct CheckpointStateView {
     facts: CheckpointFactsView,
     head: Option<CheckpointHeadView>,
     repair: Option<CheckpointRepairView>,
-    works: Vec<OwedWorkView>,
     works_open: i64,
     findings: Vec<IntegrityFindingView>,
     next_before: Option<i64>,
@@ -6466,20 +6527,6 @@ impl CheckpointStateView {
             }),
             repair: view.repair.map(Into::into),
             works_open: view.works_open,
-            works: view
-                .owed
-                .into_iter()
-                .map(|owed| OwedWorkView {
-                    work: owed.owing.name(),
-                    id: owed.id,
-                    reason: owed.reason,
-                    generation_id: owed.generation_id,
-                    first_day: owed.first_day.map(day_text),
-                    next_day: owed.next_day.map(day_text),
-                    last_day: owed.last_day.map(day_text),
-                    since: text(owed.since),
-                })
-                .collect(),
             findings: findings.into_iter().map(Into::into).collect(),
             next_before,
         }

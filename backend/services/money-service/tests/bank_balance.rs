@@ -4238,7 +4238,7 @@ async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
 }
 
 #[tokio::test]
-async fn the_checkpoint_shows_at_most_a_hundred_open_works_and_counts_them_all() {
+async fn the_owed_works_page_oldest_first_without_a_gap_and_the_checkpoint_counts_them_all() {
     let books = Books::start().await;
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
@@ -4249,14 +4249,67 @@ async fn the_checkpoint_shows_at_most_a_hundred_open_works_and_counts_them_all()
             "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
                first_day, last_day, next_day) \
              SELECT generation_id, 1, 'ABANDONED_HISTORY', '2026-01-10', '2026-01-10', '2026-01-10' \
-             FROM bank_balance_checkpoint_state, generate_series(1, 101)",
+             FROM bank_balance_checkpoint_state, generate_series(1, 3)",
         )
         .await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
+               first_day, last_day, next_day, created_at) \
+             SELECT generation_id, 1, 'ABANDONED_HISTORY', '2026-01-10', '2026-01-10', '2026-01-10', \
+               '2026-01-01T00:00:00Z' \
+             FROM bank_balance_checkpoint_state",
+        )
+        .await;
+    let works = "/ledger/bank-balance/checkpoint/works";
+
+    let (status, first) = books.get(&format!("{works}?size=2")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 4, "{first}");
+    assert_eq!(
+        first["works"][0]["since"], "2026-01-01T00:00:00Z",
+        "{first}"
+    );
+    assert_eq!(first["works"].as_array().unwrap().len(), 2, "{first}");
+    let after = first["nextAfter"].as_str().unwrap().to_owned();
+    let (status, second) = books.get(&format!("{works}?size=2&after={after}")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["nextAfter"], Value::Null, "{second}");
+    let mut seen: Vec<i64> = first["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["works"].as_array().unwrap())
+        .map(|work| work["id"].as_i64().unwrap())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 4, "{first} {second}");
 
     let answer = books.checkpoint_answer().await;
+    assert_eq!(answer["worksOpen"], 4, "{answer}");
+    assert_eq!(answer.get("works"), None, "{answer}");
 
-    assert_eq!(answer["works"].as_array().unwrap().len(), 100);
-    assert_eq!(answer["worksOpen"], 101);
+    for refused in [
+        "?before=1",
+        "?after=1",
+        "?after=1.COVERAGE",
+        "?size=0",
+        "?size=201",
+    ] {
+        let (status, body) = books.get(&format!("{works}{refused}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused} {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused} {body}");
+    }
+    let response = books
+        .client
+        .get(format!("{}{works}", books.service))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"], "STAFF_NOT_NAMED");
 }
 
 #[tokio::test]

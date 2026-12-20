@@ -27,7 +27,7 @@ use crate::{
         VerifyWhen,
         checkpoint::LedgerVector,
         compare_balances,
-        repair::{CheckpointView, RepairRun},
+        repair::{CheckpointView, Owed, Owing, RepairRun},
     },
 };
 
@@ -1305,6 +1305,19 @@ impl BalanceBooks for PgBalances {
             .await
             .map_err(|failure| {
                 warn!(error = %failure.0, "Could not read the state of the checkpoint of the bank balance");
+                StoreFailed
+            })
+    }
+
+    async fn owed_works(
+        &self,
+        after: Option<(OffsetDateTime, Owing, i64)>,
+        at_most: i64,
+    ) -> Result<(Vec<Owed>, i64), StoreFailed> {
+        checkpoint_view::owed(&self.database, after, at_most)
+            .await
+            .map_err(|failure| {
+                warn!(error = %failure.0, "Could not read the works owed by the checkpoint of the bank balance");
                 StoreFailed
             })
     }

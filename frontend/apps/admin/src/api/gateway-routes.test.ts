@@ -92,6 +92,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'resolve' })
   },
   findCheckpoint: () => checkpoint.findCheckpoint(null),
+  findOwedWorks: () => checkpoint.findOwedWorks(null),
   takeCheckpointStep: async () => {
     const asked = { requestId: crypto.randomUUID(), revision: 1, reason: 'Checked' }
     const steps: checkpoint.CheckpointStep[] = [

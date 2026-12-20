@@ -29,7 +29,7 @@ use crate::domain::{
 };
 use crate::domain::{
     checkpoint::RevisionRun,
-    repair::{CheckpointView, RepairRun},
+    repair::{CheckpointView, Owed, Owing, RepairRun},
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -3985,6 +3985,12 @@ pub trait BalanceBooks: Send + Sync {
         findings_at_most: i64,
     ) -> impl Future<Output = Result<CheckpointView, StoreFailed>> + Send;
 
+    fn owed_works(
+        &self,
+        after: Option<(OffsetDateTime, Owing, i64)>,
+        at_most: i64,
+    ) -> impl Future<Output = Result<(Vec<Owed>, i64), StoreFailed>> + Send;
+
     fn differences(
         &self,
         unresolved_only: bool,
@@ -4109,6 +4115,14 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         self.store
             .checkpoint(findings_before, findings_at_most)
             .await
+    }
+
+    pub async fn owed_works(
+        &self,
+        after: Option<(OffsetDateTime, Owing, i64)>,
+        at_most: i64,
+    ) -> Result<(Vec<Owed>, i64), StoreFailed> {
+        self.store.owed_works(after, at_most).await
     }
 
     pub async fn differences(

@@ -93,11 +93,12 @@ const stateSchema = z.object({
     .object({ checkpointId: whole, origin: z.string(), watermark: z.string(), cutOff: z.string(), summed: sumsSchema.nullable() })
     .nullable(),
   repair: repairSchema.nullable(),
-  works: z.array(workSchema),
   worksOpen: whole,
   findings: z.array(findingSchema),
   nextBefore: whole.nullable(),
 })
+
+const owedWorksSchema = z.object({ works: z.array(workSchema), nextAfter: z.string().nullable(), total: whole })
 
 const stepAnswerSchema = z.object({ action: z.string() }).loose()
 
@@ -108,6 +109,10 @@ export type OwedWork = z.output<typeof workSchema>
 
 export function findCheckpoint(before: number | null) {
   return call('money', `${base}/checkpoint${beforeOf(before)}`, stateSchema)
+}
+
+export function findOwedWorks(after: string | null) {
+  return call('money', `${base}/checkpoint/works?size=50${after === null ? '' : `&after=${encodeURIComponent(after)}`}`, owedWorksSchema)
 }
 
 export type Asked = { requestId: string; revision: number; reason: string }
