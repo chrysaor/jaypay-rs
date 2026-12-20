@@ -87,6 +87,10 @@ async fn databases() -> (Postgres, String, String, PgPool, PgPool) {
         .unwrap();
     let money = pool(&postgres.url.replace("/payment", "/money")).await;
     migrations().run(&payment).await.unwrap();
+    sqlx::query("CREATE ROLE money_service NOLOGIN")
+        .execute(&money)
+        .await
+        .unwrap();
     Migrator::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../money-service/migrations"))
         .await
         .unwrap()

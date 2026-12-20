@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
+pub mod bank_statement;
 pub mod banking;
 pub mod kafka;
+pub mod previous_release;
 pub mod toxiproxy;
 
 use sqlx::migrate::Migrator;
@@ -25,19 +27,20 @@ use axum::{
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
-    database::Database,
+    database::{Database, Pool, START_WAIT},
     flow::{FlowEvents, FlowStepEvent, Trace},
     http_client::Url,
     metrics::Metrics,
     server::App,
 };
-use money_service::application::ReconciliationTiming;
+use money_service::application::{AskedReads, ReconciliationTiming};
 use money_service::{
     DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::{
         approvals::MoneyCarry,
         persistence::migrations,
         recharge::{Calls, Recharge, RechargeTiming},
+        schema::{bootstrap, migrate},
     },
 };
 use outlast::deadline::DeadlineWorker;
@@ -47,7 +50,7 @@ use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{IntoContainerPort, WaitFor},
+    core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
 use tokio::{
@@ -70,6 +73,11 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
     scheduled_budget: Duration::from_secs(5),
     on_demand_budget: Duration::from_secs(5),
     abandoned_after: Duration::from_secs(1),
+    asked: ASKED_AT_ONCE,
+};
+pub const ASKED_AT_ONCE: AskedReads = AskedReads {
+    spacing: Duration::ZERO,
+    ..money_service::ASKED_RECONCILIATIONS
 };
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
@@ -86,38 +94,143 @@ pub fn owner_tiers() -> Tiers {
     Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
+#[derive(Clone)]
 pub struct Postgres {
-    pub container: ContainerAsync<GenericImage>,
+    pub container: Arc<ContainerAsync<GenericImage>>,
     pub url: String,
+    pub owner_url: String,
+    port: u16,
 }
 
 impl Postgres {
     pub async fn start() -> Self {
+        Self::start_with_settings(&[]).await
+    }
+
+    pub async fn start_with_prepared_transactions() -> Self {
+        Self::start_with_settings(&["-c", "max_prepared_transactions=4"]).await
+    }
+
+    pub async fn start_unmigrated() -> Self {
+        let postgres = Self::bare(&[]).await;
+        postgres.roles_made().await;
+        postgres
+    }
+
+    pub async fn start_without_roles() -> Self {
+        Self::bare(&[]).await
+    }
+
+    async fn start_with_settings(settings: &[&str]) -> Self {
+        let postgres = Self::bare(settings).await;
+        postgres.roles_made().await;
+        bootstrap(&postgres.owner().await).await.unwrap();
+        migrate(&postgres.signed_in_as(MIGRATOR).await)
+            .await
+            .unwrap();
+        postgres
+    }
+
+    async fn bare(settings: &[&str]) -> Self {
+        let mut command = vec!["postgres"];
+        command.extend_from_slice(settings);
         let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
             .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_cmd(command)
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
-            .with_env_var("POSTGRES_USER", "jaypay")
-            .with_env_var("POSTGRES_DB", "money")
+            .with_env_var("POSTGRES_USER", ADMINISTRATOR)
+            .with_mount(
+                Mount::bind_mount(of_the_stack("initdb.d"), "/docker-entrypoint-initdb.d")
+                    .with_access_mode(AccessMode::ReadOnly),
+            )
+            .with_mount(
+                Mount::bind_mount(
+                    of_the_stack("create-databases.sh"),
+                    "/usr/local/bin/create-databases.sh",
+                )
+                .with_access_mode(AccessMode::ReadOnly),
+            )
             .with_startup_timeout(Duration::from_secs(120))
             .start()
             .await
             .unwrap();
         let port = container.get_host_port_ipv4(5432).await.unwrap();
-        let url = format!("postgres://jaypay@127.0.0.1:{port}/money");
-        answers(&url).await;
-        Self { container, url }
+        let postgres = Self {
+            container: Arc::new(container),
+            url: role_url(port, SERVICE),
+            owner_url: role_url(port, ADMINISTRATOR),
+            port,
+        };
+        answers(&postgres.owner_url).await;
+        postgres
+    }
+
+    async fn roles_made(&self) {
+        let mut run = self
+            .container
+            .exec(
+                ExecCommand::new(["sh", "/usr/local/bin/create-databases.sh"]).with_env_vars([
+                    ("SETTLEMENT_COPY_PASSWORD", generated(24)),
+                    ("WALLET_DATABASE_PASSWORD", generated(24)),
+                    ("MONEY_DATABASE_PASSWORD", generated(24)),
+                    ("MONEY_MIGRATOR_PASSWORD", generated(24)),
+                ]),
+            )
+            .await
+            .unwrap();
+        let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
+        assert_eq!(run.exit_code().await.unwrap(), Some(0), "{said}");
+    }
+
+    pub fn url_of(&self, role: &str) -> String {
+        role_url(self.port, role)
+    }
+
+    pub async fn signed_in_as(&self, role: &str) -> Database {
+        Database::connect(&self.url_of(role), None, &Metrics::default())
+            .await
+            .unwrap()
     }
 
     pub async fn database(&self) -> Database {
-        Database::connect(&self.url, None, &Metrics::default())
-            .await
-            .unwrap()
+        self.signed_in_as(SERVICE).await
+    }
+
+    pub async fn owner(&self) -> Database {
+        self.signed_in_as(ADMINISTRATOR).await
+    }
+
+    pub async fn handed_to_the_owner(&self) {
+        bootstrap(&self.owner().await).await.unwrap();
+    }
+
+    pub async fn migrator(&self) -> Database {
+        self.signed_in_as(MIGRATOR).await
     }
 
     pub fn migrations(&self) -> Migrator {
         migrations()
     }
+}
+
+pub const ADMINISTRATOR: &str = "jaypay";
+pub const SERVICE: &str = "money_service";
+pub const MIGRATOR: &str = "money_migrator";
+
+fn role_url(port: u16, role: &str) -> String {
+    format!("postgres://{role}@127.0.0.1:{port}/money")
+}
+
+pub fn of_the_stack(path: &str) -> String {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../infra/docker/postgres")
+        .join(path)
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
 
 async fn answers(url: &str) {
@@ -279,11 +392,13 @@ pub struct Money {
     pub service: String,
     pub management: String,
     pub database: Database,
+    pub owner: Database,
     pub members: Members,
     pub postgres: Postgres,
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
     pub reconciliations: Arc<Reconciliations>,
+    ledger: Arc<money_service::Money>,
     flow: FlowEvents,
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
@@ -346,6 +461,7 @@ impl Money {
             holds_open: false,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -364,6 +480,7 @@ impl Money {
             holds_open: true,
             top_ups_open: false,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -382,6 +499,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: false,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -399,6 +517,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
@@ -417,13 +536,41 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
     }
 
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
-        Self::start_woken(postgres, members, settings, None).await.0
+        Self::start_woken(postgres, members, settings, None, Pool::default())
+            .await
+            .0
+    }
+
+    pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
+            starts_top_ups: true,
+            compares_bank_balances: true,
+            failpoints: Arc::default(),
+        };
+        let pool = Pool {
+            lock_wait,
+            ..Pool::default()
+        };
+        Self::start_woken(postgres, members, settings, None, pool)
+            .await
+            .0
     }
 
     pub async fn start_recharging_with_steps_that_poll_every(
@@ -442,6 +589,7 @@ impl Money {
             holds_open: true,
             top_ups_open: true,
             starts_top_ups: true,
+            compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         let (money, steps) = Self::start_woken(
@@ -449,6 +597,7 @@ impl Money {
             members,
             settings,
             Some(poll_interval),
+            Pool::default(),
         )
         .await;
         (money, steps.unwrap())
@@ -459,13 +608,14 @@ impl Money {
         members: Members,
         settings: Settings,
         steps_poll_every: Option<Duration>,
+        pool: Pool,
     ) -> (Self, Option<Dispatcher<Calls>>) {
         let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
-        let database = Database::connect(&postgres.url, None, &metrics)
+        let database = Database::connect_sized(&postgres.url, None, &metrics, START_WAIT, pool)
             .await
             .unwrap();
-        database.migrate(postgres.migrations()).await.unwrap();
+        let owner = postgres.owner().await;
         let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
         let steps = steps_poll_every.map(|poll_interval| {
             money_service::recharge_steps(
@@ -504,7 +654,7 @@ impl Money {
         tokio::spawn(money_service::reconcile_every(reconciliations.clone()));
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
-            money_service::router(money, approvals.clone(), &settings).merge(
+            money_service::router(money.clone(), approvals.clone(), &settings).merge(
                 money_service::adapter::web::reconciliation_routes(reconciliations.clone()),
             ),
             metrics,
@@ -514,11 +664,13 @@ impl Money {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             database,
+            owner,
             members,
             postgres,
             settings,
             approvals,
             reconciliations,
+            ledger: money,
             flow,
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
@@ -746,6 +898,15 @@ impl Money {
         transaction.commit().await.unwrap();
     }
 
+    pub async fn prove_the_payouts_recorded_before(&self) -> (u64, u64) {
+        let round = self
+            .ledger
+            .prove_the_payouts_recorded_before(100)
+            .await
+            .unwrap();
+        (round.proved, round.unproven)
+    }
+
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {
         sqlx::query_scalar(sql)
             .bind(bound)
@@ -793,7 +954,7 @@ impl Money {
 
     pub async fn execute(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap();
     }
@@ -802,7 +963,7 @@ impl Money {
         sqlx::query(sql)
             .bind(id)
             .bind(seconds_ago)
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap();
     }

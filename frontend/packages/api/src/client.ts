@@ -23,6 +23,8 @@ const problemSchema = z.object({
   error: z.string(),
   message: z.string(),
   violations: z.array(z.object({ rule: z.string(), message: z.string() })).optional(),
+  answeredError: z.string().optional(),
+  answeredMessage: z.string().optional(),
 })
 
 function readProblem(text: string) {
@@ -38,6 +40,7 @@ export class ServerError extends Error {
   readonly status: number
   readonly code: string | null
   readonly violations: string[]
+  readonly answered: { error: string; message: string } | null
 
   constructor(status: number, text: string) {
     const problem = readProblem(text)
@@ -45,6 +48,10 @@ export class ServerError extends Error {
     this.status = status
     this.code = problem?.error ?? null
     this.violations = problem?.violations?.map((violation) => violation.message) ?? []
+    this.answered =
+      problem?.answeredError === undefined
+        ? null
+        : { error: problem.answeredError, message: problem.answeredMessage ?? '' }
   }
 }
 

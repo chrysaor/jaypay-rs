@@ -38,6 +38,8 @@ const answers: Record<string, string> = {
   PAID_DESPITE_REFUSAL: 'The bank refused the payout, and its money moved.',
   CLOSED_AS_PAID: 'The payout is closed as paid.',
   CLOSED_AS_NOT_PAID: 'The payout is closed as not paid, so the next run sends a new attempt.',
+  CLOSED_WITHOUT_THE_BANK:
+    'The payout is closed as not paid without the bank, so no new attempt is sent until the bank answers that it did not pay.',
   CLOSED_BUT_PAID: 'The bank paid the payout after it was closed as not paid.',
 }
 
@@ -54,6 +56,13 @@ const actionLabels: Record<PayoutAction, string> = {
   'acknowledge-closed-but-paid': 'Acknowledge the late payment',
   'close-as-paid': 'Close as paid',
   'close-as-not-paid': 'Close as not paid',
+}
+
+function answerOf(payout: Payout): string {
+  const closedWithoutTheBank =
+    payout.payoutStatus === 'CLOSED_AS_NOT_PAID' && payout.outcome === 'CLOSED_WITHOUT_THE_BANK'
+  const answer = closedWithoutTheBank ? 'CLOSED_WITHOUT_THE_BANK' : payout.payoutStatus
+  return answers[answer] ?? answer
 }
 
 function payoutStatusOf(value: string | null): PayoutStatus {
@@ -106,7 +115,7 @@ function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
         <p className="notice notice-success" role="status">
           {isApproval(act.data)
             ? waitingFor(act.data)
-            : `${answers[act.data.payoutStatus] ?? act.data.payoutStatus} The payment is ${act.data.paymentStatus}.`}
+            : `${answerOf(act.data)} The payment is ${act.data.paymentStatus}.`}
         </p>
       ) : null}
       <ErrorNotice error={act.error} />

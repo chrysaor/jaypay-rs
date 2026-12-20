@@ -21,14 +21,14 @@ flowchart LR
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
 | Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
-| `release/**` への push | `release.yml` が smoke 試験、amd64 と arm64 のビルド、gate、スキャンを経て、イメージとチャートを候補として公開 | 検査していないイメージ |
+| `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、公開専用のジョブがイメージのアーカイブを検証し、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
 | 毎日 | `images.yml` が外部のイメージと最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
 - **ブランチ**: `master` はリリース済みのコード、`develop` は統合ブランチです。すべての変更は pull request で入り、`master` へのマージとタグは所有者の確認を待ちます。
 - **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` は `dev` が動かしているものをコピーします。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
-- **環境**: `local` は作業フォルダーをそのまま動かす kind クラスターで、`dev` は AWS にあります。`staging` と `prod` には workload がありません。
+- **環境**: [ローカルの kind クラスター](../../../deploy/README.md#local-cluster)では、`platform` とともに作業ツリーの `local` または環境リポジトリの `dev` を実行します。AWS 用の構成も `dev` を使います。kind では `staging` と `prod` を実行しません。
 
 ## 評価
 
@@ -42,6 +42,7 @@ flowchart LR
 | 有効な証明のないイメージをクラスターが拒否する | Implemented | AWS の環境では Kyverno が拒否し、ローカルクラスターでは警告します。[0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)。AWS ではまだ動いていません |
 | 規則に反した pod をクラスターが拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリの digest の隣に拒否を書き、ローカルクラスターは警告します。[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |
 | デプロイを戻す | Implemented | [デプロイの案内](../../../deploy/README.md#gitops)の手順。実際に行った記録はここにありません |
+| スキーマの変更がそれを必要とする pod より先に実行される | Partial | money-service のみ: `service` チャートの Job 二つが sync wave で Deployment より先に実行され、pod は自分が作られた基準でないスキーマでは起動しない、[0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md)。まだこれを sync したクラスターはない |
 | 候補が人手なしで `dev` に上がる | Not Implemented | 人が `make deploy-dev` を実行し、pull request を開きます |
 | 反映の後でデプロイを確認する | Partial | `make k8s-smoke` があり、人が実行します |
 | 一部のトラフィックへ先に出し、自分で止まる | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -67,6 +68,8 @@ flowchart LR
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | 同じ push の検査結果を利用し、スキャン済みの amd64 イメージで smoke 試験を実行します | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
+| 0.21.0 (unreleased) | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 次のステップ
 

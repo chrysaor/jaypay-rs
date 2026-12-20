@@ -6,41 +6,195 @@ use outlast::outbox::Wake;
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, migrate::Migrator, types::Json};
+use sqlx::{
+    FromRow, PgConnection, Postgres, Row, Transaction,
+    migrate::{MigrateError, Migrator},
+    types::Json,
+};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
 };
 use time::OffsetDateTime;
-use tracing::error;
+use tokio::time::sleep;
+use tracing::{error, warn};
 use uuid::Uuid;
 
 use crate::{
     adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
+    adapter::payout_control,
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder, STEPS,
         TIMEOUT, WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
     application::{
         Books, ChangeKept, CommandKept, DRAIN_VERSION, LineKept, NewRetirement, OldTopUpsAsked,
-        RecordsAsked, RequestIdRecords, Retirement, RetirementMethod, RetirementState, Store,
-        StoreFailed, SuspenseKept, TopUpDrain, Work,
+        RecordsAsked, RefundLineBy, RequestIdRecords, Retirement, RetirementMethod,
+        RetirementState, Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER, LateDeadline,
-        LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside,
-        OldTopUp, OpenedTopUp, PaymentRefund, Posting, RegisteredAccount, Review, ReviewAction,
-        ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
+        Account, AccountType, BalanceRow, BankClaim, ChangeStatus, ChangeType, ClaimOf,
+        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, KEY_PREFIXES_OF_THE_LEDGER,
+        LateDeadline, LateMessage, LegacyNotice, LegacyNotices, Line, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+        MessageSetAside, ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp,
+        PayableCover, PaymentRefund, PayoutGate, PayoutObligation, Posting, RegisteredAccount,
+        Review, ReviewAction, ReviewActionKept, ReviewEvidence, ReviewState, SetAsideMessage,
+        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
 
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
+}
+
+const MIGRATIONS_OF_MONEY: &str =
+    "SELECT pg_try_advisory_lock(hashtext('money-service migrations'))";
+const MIGRATIONS_OF_MONEY_LOOKED_AT_AGAIN: Duration = Duration::from_millis(200);
+const MIGRATIONS_OF_MONEY_DONE: &str =
+    "SELECT pg_advisory_unlock(hashtext('money-service migrations'))";
+const NO_LIMIT_ON_LOCKS: &str = "SET lock_timeout = 0";
+const NO_LIMIT_ON_STATEMENTS: &str = "SET statement_timeout = 0";
+const NO_LIMIT_ON_TRANSACTIONS: &str = "SET transaction_timeout = 0";
+const INDEX_BUILT_CONCURRENTLY: &str = "ledger_entry_posting_xid";
+const INDEX_AS_ITS_MIGRATION_BUILDS_IT: &str =
+    "CREATE INDEX ledger_entry_posting_xid ON public.ledger_entry USING btree (posting_xid)";
+const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \
+     FROM pg_index WHERE indexrelid = to_regclass($1)";
+const INDEX_DROPPED: &str = "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid";
+const MIGRATION_OF_THE_INDEX: i64 = 57;
+const MIGRATION_RECORDED: &str =
+    "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+const DEADLOCK_DETECTED: &str = "40P01";
+pub const MIGRATION_ATTEMPTS: u32 = 60;
+pub const MIGRATION_PAUSE: Duration = Duration::from_secs(1);
+
+pub(crate) async fn held_for_migrations(alone: &mut PgConnection) -> Result<(), MigrateError> {
+    sqlx::query(NO_LIMIT_ON_LOCKS).execute(&mut *alone).await?;
+    sqlx::query(NO_LIMIT_ON_STATEMENTS)
+        .execute(&mut *alone)
+        .await?;
+    sqlx::query(NO_LIMIT_ON_TRANSACTIONS)
+        .execute(&mut *alone)
+        .await?;
+    while !sqlx::query_scalar::<_, bool>(MIGRATIONS_OF_MONEY)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sleep(MIGRATIONS_OF_MONEY_LOOKED_AT_AGAIN).await;
+    }
+    Ok(())
+}
+
+pub(crate) async fn released(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query(MIGRATIONS_OF_MONEY_DONE)
+        .execute(&mut *alone)
+        .await
+        .map(drop)
+}
+
+pub(crate) async fn applied(
+    alone: &mut PgConnection,
+    until: Option<i64>,
+) -> Result<(), MigrateError> {
+    drop_an_index_left_by_a_build_that_did_not_end(alone).await?;
+    let mut migrator = migrations();
+    migrator.set_ignore_missing(true);
+    migrator.set_locking(false);
+    let mut attempt = 1;
+    loop {
+        let run = match until {
+            Some(last) => migrator.run_to(last, &mut *alone).await,
+            None => migrator.run(&mut *alone).await,
+        };
+        match run {
+            Err(failure) if lock_was_not_available(&failure) && attempt < MIGRATION_ATTEMPTS => {
+                warn!(
+                    attempt,
+                    error = %failure,
+                    "A migration did not get the locks of the ledger in time, and is tried again"
+                );
+                attempt += 1;
+                sleep(MIGRATION_PAUSE).await;
+            }
+            Err(failure)
+                if lost_a_deadlock_in_a_transaction(&migrator, &failure)
+                    && attempt < MIGRATION_ATTEMPTS =>
+            {
+                warn!(
+                    attempt,
+                    error = %failure,
+                    "A migration in a transaction lost a deadlock, left nothing behind and is tried again"
+                );
+                attempt += 1;
+                sleep(MIGRATION_PAUSE).await;
+            }
+            migrated => return migrated,
+        }
+    }
+}
+
+async fn drop_an_index_left_by_a_build_that_did_not_end(
+    alone: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    let found: Option<(bool, String)> = sqlx::query_as(INDEX_AS_IT_IS)
+        .bind(INDEX_BUILT_CONCURRENTLY)
+        .fetch_optional(&mut *alone)
+        .await?;
+    let Some((usable, definition)) = found else {
+        return Ok(());
+    };
+    if usable && definition == INDEX_AS_ITS_MIGRATION_BUILDS_IT {
+        return Ok(());
+    }
+    let recorded: bool = sqlx::query_scalar(MIGRATION_RECORDED)
+        .bind(MIGRATION_OF_THE_INDEX)
+        .fetch_one(&mut *alone)
+        .await?;
+    if recorded {
+        error!(
+            index = INDEX_BUILT_CONCURRENTLY,
+            usable,
+            definition,
+            "An index whose migration is recorded is not the one it built, and is left for a person to look at"
+        );
+        return Ok(());
+    }
+    warn!(
+        index = INDEX_BUILT_CONCURRENTLY,
+        usable,
+        definition,
+        "An index that a migration builds concurrently is left from a build that did not end, so it is dropped and built again"
+    );
+    sqlx::query(INDEX_DROPPED).execute(&mut *alone).await?;
+    Ok(())
+}
+
+fn lost_a_deadlock_in_a_transaction(migrator: &Migrator, failure: &MigrateError) -> bool {
+    let MigrateError::ExecuteMigration(error, version) = failure else {
+        return false;
+    };
+    let in_a_transaction = migrator
+        .iter()
+        .any(|migration| migration.version == *version && !migration.no_tx);
+    in_a_transaction
+        && error
+            .as_database_error()
+            .and_then(|database| database.code())
+            .is_some_and(|code| code == DEADLOCK_DETECTED)
+}
+
+fn lock_was_not_available(failure: &MigrateError) -> bool {
+    let (MigrateError::Execute(error) | MigrateError::ExecuteMigration(error, _)) = failure else {
+        return false;
+    };
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == LOCK_NOT_AVAILABLE)
 }
 
 macro_rules! counted {
@@ -520,6 +674,21 @@ async fn record_wallet_events(
     }
 }
 
+async fn locked_balance_row(
+    connection: &mut PgConnection,
+    account: &Account,
+) -> Result<Option<(i64, i64)>, StoreFailed> {
+    sqlx::query_as(
+        "SELECT booked, reserved FROM account_balance \
+         WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
+    )
+    .bind(account.kind.name())
+    .bind(&account.owner)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(failed)
+}
+
 fn member_number(membership_id: &str) -> Result<i64, StoreFailed> {
     membership_id.parse().map_err(|_| {
         error!(membership_id, "A membership id is not a number");
@@ -755,6 +924,23 @@ impl Store for PgMoney {
             steps: self.steps.clone(),
             started_a_recharge: false,
         })
+    }
+
+    async fn payouts_without_an_obligation(
+        &self,
+        at_most: i64,
+    ) -> Result<Vec<String>, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT entry.entry_key FROM ledger_entry entry \
+             WHERE entry.entry_key LIKE 'payout:%' \
+               AND NOT EXISTS (SELECT 1 FROM payout_obligation obligation WHERE obligation.entry_key = entry.entry_key) \
+               AND NOT EXISTS (SELECT 1 FROM payout_obligation_unproven unproven WHERE unproven.entry_key = entry.entry_key) \
+             ORDER BY entry.entry_key LIMIT $1",
+        )
+        .bind(at_most)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)
     }
 
     async fn find_change(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
@@ -2413,11 +2599,136 @@ impl Books for PgConnection {
         refund_entries(self, debit_request_id, true).await
     }
 
-    async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
+    async fn payout_gate_until_the_commit(
+        &mut self,
+        merchant_id: &str,
+    ) -> Result<PayoutGate, StoreFailed> {
+        match payout_control::gate_until_the_commit(self, merchant_id).await {
+            Ok(gate) => Ok(gate),
+            Err(failure) => Err(failed(failure)),
+        }
+    }
+
+    async fn obligation_of_payment(
+        &mut self,
+        payment_id: &str,
+    ) -> Result<Option<PayoutObligation>, StoreFailed> {
+        let Ok(payment) = payment_id.parse::<i64>() else {
+            return Ok(None);
+        };
+        sqlx::query_as::<_, ObligationRow>(concat!(
+            "SELECT ",
+            obligation_columns!(),
+            " FROM payout_obligation WHERE payment_id = $1"
+        ))
+        .bind(payment)
+        .fetch_optional(&mut *self)
+        .await
+        .map(|row| row.map(PayoutObligation::from))
+        .map_err(failed)
+    }
+
+    async fn obligation_of_debit(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Option<PayoutObligation>, StoreFailed> {
+        sqlx::query_as::<_, ObligationRow>(concat!(
+            "SELECT ",
+            obligation_columns!(),
+            " FROM payout_obligation WHERE debit_request_id = $1"
+        ))
+        .bind(debit_request_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map(|row| row.map(PayoutObligation::from))
+        .map_err(failed)
+    }
+
+    async fn note_obligation(
+        &mut self,
+        obligation: &PayoutObligation,
+        provenance: ObligationProvenance,
+        fee: Option<i64>,
+    ) -> Result<bool, StoreFailed> {
+        let noted = sqlx::query(
+            "INSERT INTO payout_obligation \
+             (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
+              control_incarnation, control_revision) \
+             SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
+                    $8::bigint, $9::text, control.incarnation, control.revision \
+             FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(number(&obligation.payment_id)?)
+        .bind(&obligation.debit_request_id)
+        .bind(&obligation.entry_key)
+        .bind(member_number(&obligation.merchant_id)?)
+        .bind(obligation.owed)
+        .bind(obligation.offset)
+        .bind(obligation.sent())
+        .bind(fee)
+        .bind(provenance.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        if noted.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query("DELETE FROM payout_obligation_unproven WHERE entry_key = $1")
+            .bind(&obligation.entry_key)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn note_obligation_unproven(
+        &mut self,
+        entry_key: &str,
+        reason: ObligationUnproven,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO payout_obligation_unproven (entry_key, reason) VALUES ($1, $2) \
+             ON CONFLICT (entry_key) DO UPDATE SET reason = EXCLUDED.reason, seen_at = now()",
+        )
+        .bind(entry_key)
+        .bind(reason.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn payable_covers(
+        &mut self,
+        merchant_id: &str,
+        owed: i64,
+    ) -> Result<PayableCover, StoreFailed> {
+        let row: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT booked, reserved FROM account_balance \
+             WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1 AND currency = 'KRW' FOR UPDATE",
+        )
+        .bind(merchant_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(match row {
+            Some((booked, reserved)) if booked - reserved >= owed => PayableCover::Covered,
+            Some((booked, _)) if booked >= owed => PayableCover::Held,
+            _ => PayableCover::Short,
+        })
+    }
+
+    async fn note_refund(
+        &mut self,
+        refund: &PaymentRefund,
+        asked_after_payout: Option<bool>,
+    ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO payment_refund \
-             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout, \
+              asked_after_payout) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(refund.key())
         .bind(number(&refund.payment_id)?)
@@ -2428,24 +2739,117 @@ impl Books for PgConnection {
         .bind(refund.amount)
         .bind(refund.fee)
         .bind(refund.after_payout)
+        .bind(asked_after_payout)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
         Ok(())
     }
 
-    async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {
-        let held: Option<bool> = sqlx::query_scalar(
-            "SELECT reserved > 0 AND booked - $3 < reserved FROM account_balance \
-             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
+    async fn note_refund_line_unproven(
+        &mut self,
+        entry_key: &str,
+        payment_id: &str,
+        reason: ObligationUnproven,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO refund_line_unproven (entry_key, payment_id, reason) VALUES ($1, $2::bigint, $3) \
+             ON CONFLICT (entry_key) DO UPDATE SET reason = EXCLUDED.reason, seen_at = now()",
         )
-        .bind(account.kind.name())
-        .bind(&account.owner)
-        .bind(amount)
-        .fetch_optional(&mut *self)
+        .bind(entry_key)
+        .bind(payment_id)
+        .bind(reason.name())
+        .execute(&mut *self)
         .await
         .map_err(failed)?;
-        Ok(held == Some(true))
+        Ok(())
+    }
+
+    async fn refund_lines_by_ledger(&mut self, asked: RefundLineBy) -> Result<bool, StoreFailed> {
+        let by_ledger: bool = sqlx::query_scalar(match asked {
+            RefundLineBy::Caller => {
+                "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority FOR SHARE"
+            }
+            RefundLineBy::Ledger => "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority",
+        })
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)?;
+        if asked == RefundLineBy::Ledger && !by_ledger {
+            sqlx::query(
+                "UPDATE refund_line_authority SET by_ledger_since = now() WHERE by_ledger_since IS NULL",
+            )
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+            return Ok(true);
+        }
+        Ok(by_ledger)
+    }
+
+    async fn forget_refund_line_unproven(&mut self, entry_key: &str) -> Result<(), StoreFailed> {
+        sqlx::query("DELETE FROM refund_line_unproven WHERE entry_key = $1")
+            .bind(entry_key)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn line_of_the_refund_recorded(
+        &mut self,
+        entry_key: &str,
+    ) -> Result<Option<bool>, StoreFailed> {
+        sqlx::query_scalar("SELECT after_payout FROM payment_refund WHERE entry_key = $1")
+            .bind(entry_key)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn claim_balance_rows(&mut self, entry: &Entry) -> Result<Vec<BalanceRow>, StoreFailed> {
+        let mut rows = Vec::new();
+        for (account, _) in entry.changes_of_the_balance_rows() {
+            let row = match locked_balance_row(self, &account).await? {
+                Some(row) => row,
+                None => {
+                    sqlx::query(
+                        "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, 0) \
+                         ON CONFLICT (account_type, account_owner, currency) DO NOTHING",
+                    )
+                    .bind(account.kind.name())
+                    .bind(&account.owner)
+                    .execute(&mut *self)
+                    .await
+                    .map_err(failed)?;
+                    locked_balance_row(self, &account).await?.ok_or_else(|| {
+                        error!(
+                            account_type = account.kind.name(),
+                            account_owner = account.owner,
+                            "The balance row of the account {} of {} is neither found nor created",
+                            account.kind.name(),
+                            account.owner
+                        );
+                        StoreFailed
+                    })?
+                }
+            };
+            rows.push(BalanceRow {
+                account,
+                booked: row.0,
+                reserved: row.1,
+            });
+        }
+        Ok(rows)
+    }
+
+    async fn lock_wallet(&mut self, membership_id: &str) -> Result<(), StoreFailed> {
+        sqlx::query("SELECT 1 FROM wallet WHERE membership_id = $1 FOR UPDATE")
+            .bind(member_number(membership_id)?)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {
@@ -2492,6 +2896,38 @@ async fn refund_entries(
         })?);
     }
     Ok(refunds)
+}
+
+macro_rules! obligation_columns {
+    () => {
+        "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, control_revision"
+    };
+}
+use obligation_columns;
+
+#[derive(sqlx::FromRow)]
+struct ObligationRow {
+    payment_id: i64,
+    debit_request_id: String,
+    entry_key: String,
+    merchant_id: i64,
+    owed: i64,
+    offset_kept: i64,
+    control_revision: Option<i64>,
+}
+
+impl From<ObligationRow> for PayoutObligation {
+    fn from(row: ObligationRow) -> Self {
+        Self {
+            payment_id: row.payment_id.to_string(),
+            debit_request_id: row.debit_request_id,
+            merchant_id: row.merchant_id.to_string(),
+            owed: row.owed,
+            offset: row.offset_kept,
+            entry_key: row.entry_key,
+            control_revision: row.control_revision,
+        }
+    }
 }
 
 fn number(value: &str) -> Result<i64, StoreFailed> {

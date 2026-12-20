@@ -9,12 +9,20 @@ use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use crate::{
-    adapter::metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
-    application::{Claim, Ended, MISMATCHES_SHOWN, Read, ReconciliationBooks, StoreFailed, Unread},
+    adapter::{
+        adjustment_requests,
+        metrics::{LedgerGauges, ReconciliationMetrics, RunsState},
+        payout_control::{self, Completed},
+    },
+    application::{
+        Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
+        StoreFailed, Unread,
+    },
     domain::{
-        AccountBalanceMismatch, AccountTotal, AccountType, ControlResult, Finding, HoldsReserved,
-        Invariant, KeptRun, LedgerRead, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch,
-        RunOutcome, RunReason, UnbalancedEntry, UnknownTotal, WalletMismatch,
+        AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
+        Finding, HoldsReserved, Invariant, KeptRun, LedgerRead, MERCHANT_STOP_LIMIT,
+        MerchantDifference, Mismatches, RECONCILIATION_ALGORITHM, ReservedMismatch, RunOutcome,
+        RunReason, RunScope, Scoped, UnbalancedEntry, UnknownTotal, WalletMismatch,
     },
 };
 
@@ -22,15 +30,19 @@ const STATEMENT_ENDED: &str = "57014";
 const LONGEST_FAILURE: usize = 1000;
 const READ_GRACE: Duration = Duration::from_secs(1);
 const MISSED_SLOTS_LOOKED_AT: Duration = Duration::from_secs(60 * 60);
-pub const RECONCILIATION_POOL: u32 = 2;
+pub const RECONCILIATION_POOL: u32 = 3;
 pub const RECONCILIATION_POOL_WAIT: Duration = Duration::from_secs(1);
 const RECONCILIATION_APPLICATION: &str = "money-service-reconciliation";
+
+const TO_SWEEP: &str = "\
+SELECT EXISTS (SELECT 1 FROM ledger_reconciliation_run \
+WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp())";
 
 const SWEPT: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE', \
   ended_at = greatest(clock_timestamp(), started_at), failure = 'The run did not end by its deadline' \
 WHERE outcome = 'RUNNING' AND deadline_at + make_interval(secs => $1) < clock_timestamp() \
-RETURNING reason";
+RETURNING run_id, reason";
 
 const SLOT_CLAIMED: &str = "\
 INSERT INTO ledger_reconciliation_run (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
@@ -40,13 +52,16 @@ ON CONFLICT (slot) WHERE reason = 'SCHEDULED' DO NOTHING \
 RETURNING run_id";
 
 const STARTED: &str = "\
-INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outcome, started_at, deadline_at) \
-VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3)) \
+INSERT INTO ledger_reconciliation_run \
+  (reason, algorithm_version, instance, outcome, started_at, deadline_at, cutover_id, source_digest) \
+VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3), $4, $5) \
 RETURNING run_id";
 
 const COMPLETED: &str = "\
 UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2, read_at = $3, snapshot_xmin = $4, \
-  ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8 \
+  ended_at = greatest(clock_timestamp(), started_at), entries_counted = $5, lines_counted = $6, wallet_balances = $7, bank_claims = $8, \
+  scope = $9, merchant_overflow = $10, merchant_differences = $11, \
+  observed_incarnation = $12, observed_revision = $13 \
 WHERE run_id = $1 AND outcome = 'RUNNING' AND clock_timestamp() <= deadline_at";
 
 const WITHIN_THE_DEADLINE: &str = "\
@@ -65,18 +80,28 @@ const FOUND: &str = "\
 INSERT INTO ledger_reconciliation_finding (run_id, invariant, currency, gating, counted, amount, sample) \
 VALUES ($1, $2, $3, $4, $5, $6, $7)";
 
+const MERCHANTS_DIFFERING: &str = "\
+INSERT INTO ledger_reconciliation_merchant_difference (run_id, merchant_id, currency, booked, ledger_balance, reserved, open_holds) \
+SELECT $1, * FROM unnest($2::bigint[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])";
+
+const KEPT_MERCHANTS_DIFFERING: &str = "\
+SELECT run_id, merchant_id, currency, booked, ledger_balance, reserved, open_holds \
+FROM ledger_reconciliation_merchant_difference WHERE run_id = ANY($1) ORDER BY run_id, currency, merchant_id::text";
+
 const TOTALLED: &str = "\
 INSERT INTO ledger_reconciliation_total (run_id, account_type, currency, total, lines, open_items, oldest_item_age_seconds) \
 SELECT $1, * FROM unnest($2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])";
 
 const RUNS_KEPT: &str = "\
 SELECT run_id, reason, slot, algorithm_version, instance, outcome, result, started_at, \
-  deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, failure \
+  deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, failure, \
+  scope, merchant_overflow, merchant_differences \
 FROM ledger_reconciliation_run WHERE $1::bigint IS NULL OR run_id < $1 ORDER BY run_id DESC LIMIT $2";
 
 const RUN_KEPT: &str = "\
 SELECT run_id, reason, slot, algorithm_version, instance, outcome, result, started_at, \
-  deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, failure \
+  deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, failure, \
+  scope, merchant_overflow, merchant_differences \
 FROM ledger_reconciliation_run WHERE run_id = $1";
 
 const LATEST_COMPLETED: &str = "\
@@ -190,14 +215,16 @@ WITH ledger AS ( \
     FROM account_balance b FULL JOIN ledger l \
       ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
      AND l.currency = b.currency \
-), differing AS ( \
+), differing AS MATERIALIZED ( \
     SELECT coalesce(r.account_type, h.account_type)::text AS account_type, \
            coalesce(r.account_owner, h.account_owner)::text AS account_owner, \
            coalesce(r.currency, h.currency) AS currency, \
            coalesce(r.booked, 0)::bigint AS booked, \
            coalesce(r.ledger_balance, 0)::bigint AS ledger_balance, \
            coalesce(r.reserved, 0)::bigint AS reserved, \
-           coalesce(h.open_holds, 0)::bigint AS open_holds \
+           coalesce(h.open_holds, 0)::bigint AS open_holds, \
+           (r.account_type IS NOT NULL AND r.account_type = ANY($4) \
+            AND r.account_owner ~ '^[1-9][0-9]{0,17}$') AS of_a_merchant \
     FROM rows r FULL JOIN held h \
       ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
      AND h.currency = r.currency \
@@ -208,11 +235,22 @@ WITH ledger AS ( \
     FROM differing \
 ), counted AS ( \
     SELECT currency, count(*) AS mismatched FROM differing GROUP BY currency \
+), merchants AS ( \
+    SELECT count(*) FILTER (WHERE of_a_merchant) AS of_merchants, \
+           count(*) FILTER (WHERE NOT of_a_merchant) AS elsewhere FROM differing \
 ) \
-SELECT c.currency, c.mismatched, p.account_type, p.account_owner, p.booked, p.ledger_balance, \
-       p.reserved, p.open_holds \
+SELECT 'ACCOUNT' AS section, c.currency, c.mismatched, p.account_type, p.account_owner, \
+       p.booked, p.ledger_balance, p.reserved, p.open_holds, \
+       NULL::bigint AS of_merchants, NULL::bigint AS elsewhere, p.place \
 FROM counted c LEFT JOIN placed p ON p.currency = c.currency AND p.place <= $1 \
-ORDER BY c.currency, p.place";
+UNION ALL \
+SELECT 'MERCHANT', f.currency, NULL, NULL, f.account_owner, f.booked, f.ledger_balance, \
+       f.reserved, f.open_holds, m.of_merchants, m.elsewhere, NULL \
+FROM merchants m LEFT JOIN LATERAL ( \
+    SELECT account_owner, currency, booked, ledger_balance, reserved, open_holds FROM differing \
+    WHERE of_a_merchant ORDER BY currency, account_owner LIMIT $5 \
+) f ON true \
+ORDER BY 1, 2, 12, 5";
 
 const RESERVED_DIFFERING: &str = "\
 WITH held AS ( \
@@ -276,14 +314,17 @@ struct ReservedRow {
 
 #[derive(FromRow)]
 struct AccountBalanceRow {
-    currency: String,
-    mismatched: i64,
+    section: String,
+    currency: Option<String>,
+    mismatched: Option<i64>,
     account_type: Option<String>,
     account_owner: Option<String>,
     booked: Option<i64>,
     ledger_balance: Option<i64>,
     reserved: Option<i64>,
     open_holds: Option<i64>,
+    of_merchants: Option<i64>,
+    elsewhere: Option<i64>,
 }
 
 #[derive(FromRow)]
@@ -317,6 +358,20 @@ struct RunRow {
     entries_counted: Option<i64>,
     lines_counted: Option<i64>,
     failure: Option<String>,
+    scope: Option<String>,
+    merchant_overflow: Option<bool>,
+    merchant_differences: Option<i64>,
+}
+
+#[derive(FromRow)]
+struct KeptMerchantRow {
+    run_id: i64,
+    merchant_id: i64,
+    currency: String,
+    booked: i64,
+    ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
 }
 
 #[derive(FromRow)]
@@ -398,6 +453,15 @@ impl PgReconciliations {
         self
     }
 
+    pub fn writes(&self) -> &PgPool {
+        &self.writes
+    }
+
+    pub fn lift_answered(&self, outcome: &str) {
+        self.metrics
+            .lift_answered(payout_control::lift_outcome(outcome));
+    }
+
     #[must_use]
     pub fn showing(mut self, shown: i64) -> Self {
         self.shown = shown.clamp(0, MISMATCHES_SHOWN);
@@ -458,12 +522,49 @@ impl PgReconciliations {
         Ok(found)
     }
 
+    async fn merchants_of(
+        &self,
+        runs: &[i64],
+    ) -> Result<HashMap<i64, Vec<MerchantDifference>>, StoreFailed> {
+        let rows = sqlx::query_as::<_, KeptMerchantRow>(KEPT_MERCHANTS_DIFFERING)
+            .bind(runs)
+            .fetch_all(&self.writes)
+            .await
+            .map_err(failed)?;
+        let mut found: HashMap<i64, Vec<MerchantDifference>> = HashMap::new();
+        for row in rows {
+            found
+                .entry(row.run_id)
+                .or_default()
+                .push(MerchantDifference {
+                    merchant_id: row.merchant_id,
+                    currency: row.currency,
+                    booked: row.booked,
+                    ledger_balance: row.ledger_balance,
+                    reserved: row.reserved,
+                    open_holds: row.open_holds,
+                });
+        }
+        Ok(found)
+    }
+
     async fn kept_rows(&self, rows: Vec<RunRow>) -> Result<Vec<KeptRun>, StoreFailed> {
         let ids: Vec<i64> = rows.iter().map(|row| row.run_id).collect();
         let mut findings = self.findings_of(&ids).await?;
+        let mut merchants = self.merchants_of(&ids).await?;
         rows.into_iter()
             .map(|row| {
+                let scoped = match (row.scope, row.merchant_overflow, row.merchant_differences) {
+                    (Some(scope), Some(overflow), Some(differences)) => Some(Scoped {
+                        scope: RunScope::named(&scope).ok_or_else(|| unknown("scope", &scope))?,
+                        overflow,
+                        differences,
+                        merchants: merchants.remove(&row.run_id).unwrap_or_default(),
+                    }),
+                    _ => None,
+                };
                 Ok(KeptRun {
+                    scoped,
                     run_id: row.run_id,
                     reason: RunReason::named(&row.reason)
                         .ok_or_else(|| unknown("reason", &row.reason))?,
@@ -547,6 +648,7 @@ impl PgReconciliations {
                 counted: counted(Invariant::ReservedDiffers),
                 shown: Vec::new(),
             },
+            balance_differences: BalanceDifferences::default(),
         };
         Ok(Some((ledger, findings, latest.ended_at)))
     }
@@ -585,6 +687,7 @@ async fn read_ledger(
         .fetch_one(&mut **transaction)
         .await
         .map_err(unread)?;
+    let control = payout_control::seen(transaction).await.map_err(unread)?;
     let debits = sqlx::query_as::<_, TotalRow>(DEBITS)
         .fetch_all(&mut **transaction)
         .await
@@ -616,15 +719,20 @@ async fn read_ledger(
         .await
         .map_err(unread)?;
     within_budget(transaction, claim).await?;
-    let account_balances = sqlx::query_as::<_, AccountBalanceRow>(ACCOUNT_BALANCES_DIFFERING)
-        .bind(shown)
-        .bind(names(AccountType::keeps_a_balance_row))
-        .bind(names(|kind| {
-            kind.control().holds == HoldsReserved::InTheWallet
-        }))
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(unread)?;
+    let (merchant_differences, account_balances): (Vec<_>, Vec<_>) =
+        sqlx::query_as::<_, AccountBalanceRow>(ACCOUNT_BALANCES_DIFFERING)
+            .bind(shown)
+            .bind(names(AccountType::keeps_a_balance_row))
+            .bind(names(|kind| {
+                kind.control().holds == HoldsReserved::InTheWallet
+            }))
+            .bind(names(AccountType::differs_for_one_merchant))
+            .bind(i64::try_from(MERCHANT_STOP_LIMIT + 1).unwrap_or(i64::MAX))
+            .fetch_all(&mut **transaction)
+            .await
+            .map_err(unread)?
+            .into_iter()
+            .partition(|row| row.section == "MERCHANT");
     within_budget(transaction, claim).await?;
     let reserved = sqlx::query_as::<_, ReservedRow>(RESERVED_DIFFERING)
         .bind(shown)
@@ -663,13 +771,14 @@ async fn read_ledger(
             )
         }),
         mismatched_account_balances: mismatches(account_balances, |row| {
+            let currency = row.currency.unwrap_or_default();
             (
-                row.currency.clone(),
-                row.mismatched,
+                currency.clone(),
+                row.mismatched.unwrap_or_default(),
                 row.account_type.map(|account_type| AccountBalanceMismatch {
                     account_type,
                     account_owner: row.account_owner.unwrap_or_default(),
-                    currency: row.currency,
+                    currency,
                     booked: row.booked.unwrap_or_default(),
                     ledger_balance: row.ledger_balance.unwrap_or_default(),
                     reserved: row.reserved.unwrap_or_default(),
@@ -689,11 +798,13 @@ async fn read_ledger(
                 }),
             )
         }),
+        balance_differences: balance_differences(merchant_differences),
     };
     Ok(Read {
         ledger,
         read_at,
         snapshot_xmin,
+        control,
     })
 }
 
@@ -725,6 +836,26 @@ fn mismatches<R, T>(rows: Vec<R>, read: impl Fn(R) -> (String, i64, Option<T>)) 
         found.shown.extend(shown);
     }
     found
+}
+
+fn balance_differences(rows: Vec<AccountBalanceRow>) -> BalanceDifferences {
+    let mut differences = BalanceDifferences::default();
+    for row in rows {
+        differences.of_merchants = row.of_merchants.unwrap_or_default();
+        differences.elsewhere = row.elsewhere.unwrap_or_default();
+        let (Some(owner), Some(currency)) = (row.account_owner, row.currency) else {
+            continue;
+        };
+        differences.first.push(MerchantDifference {
+            merchant_id: owner.parse().unwrap_or_default(),
+            currency,
+            booked: row.booked.unwrap_or_default(),
+            ledger_balance: row.ledger_balance.unwrap_or_default(),
+            reserved: row.reserved.unwrap_or_default(),
+            open_holds: row.open_holds.unwrap_or_default(),
+        });
+    }
+    differences
 }
 
 fn with_open_items(debits: Vec<TotalRow>, open: Vec<OpenRow>) -> Vec<KeptTotalRow> {
@@ -802,19 +933,31 @@ fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
+enum Keeping {
+    Kept,
+    Late,
+    ControlNotHeld,
+}
+
 async fn keep_within_the_deadline(
     transaction: &mut Transaction<'static, Postgres>,
     claim: &Claim,
     read: &Read,
     result: ControlResult,
     findings: &[Finding],
-) -> Result<bool, sqlx::Error> {
+    scoped: &Scoped,
+) -> Result<Keeping, sqlx::Error> {
+    let wait = claim.left().min(payout_control::WAIT_OF_A_COMMAND);
+    let Some(control) = payout_control::changing(transaction, wait).await?.fenced() else {
+        return Ok(Keeping::ControlNotHeld);
+    };
     sqlx::query(WITHIN_THE_DEADLINE)
         .bind(claim.run_id)
         .execute(&mut **transaction)
         .await?;
     keep_findings(transaction, claim.run_id, findings).await?;
     keep_totals(transaction, claim.run_id, &read.ledger).await?;
+    keep_merchants(transaction, claim.run_id, &scoped.merchants).await?;
     sqlx::query(WITHIN_THE_DEADLINE)
         .bind(claim.run_id)
         .execute(&mut **transaction)
@@ -828,10 +971,32 @@ async fn keep_within_the_deadline(
         .bind(read.ledger.lines())
         .bind(read.ledger.wallet_balances)
         .bind(read.ledger.bank_claims)
+        .bind(scoped.scope.name())
+        .bind(scoped.overflow)
+        .bind(scoped.differences)
+        .bind(read.control.map(|seen| seen.incarnation))
+        .bind(read.control.map(|seen| seen.revision))
         .execute(&mut **transaction)
         .await?
         .rows_affected();
-    Ok(completed == 1)
+    if completed != 1 {
+        return Ok(Keeping::Late);
+    }
+    let completed = Completed {
+        run_id: claim.run_id,
+        result,
+        clean: scoped.scope == RunScope::Clean,
+        seen: read.control,
+        lift: claim.lift.as_ref(),
+    };
+    match control {
+        Some(control) => payout_control::run_completed(transaction, control, completed).await?,
+        None => error!(
+            run_id = claim.run_id,
+            "The row of the control of the payouts is missing, so the result of a run is kept without a block"
+        ),
+    }
+    Ok(Keeping::Kept)
 }
 
 fn late() -> Unread {
@@ -855,6 +1020,47 @@ async fn keep_findings(
             .execute(&mut *connection)
             .await?;
     }
+    Ok(())
+}
+
+async fn keep_merchants(
+    connection: &mut PgConnection,
+    run_id: i64,
+    merchants: &[MerchantDifference],
+) -> Result<(), sqlx::Error> {
+    if merchants.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(MERCHANTS_DIFFERING)
+        .bind(run_id)
+        .bind(
+            merchants
+                .iter()
+                .map(|row| row.merchant_id)
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            merchants
+                .iter()
+                .map(|row| row.currency.clone())
+                .collect::<Vec<_>>(),
+        )
+        .bind(merchants.iter().map(|row| row.booked).collect::<Vec<_>>())
+        .bind(
+            merchants
+                .iter()
+                .map(|row| row.ledger_balance)
+                .collect::<Vec<_>>(),
+        )
+        .bind(merchants.iter().map(|row| row.reserved).collect::<Vec<_>>())
+        .bind(
+            merchants
+                .iter()
+                .map(|row| row.open_holds)
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut *connection)
+        .await?;
     Ok(())
 }
 
@@ -905,17 +1111,113 @@ async fn keep_totals(
     Ok(())
 }
 
+impl PgReconciliations {
+    async fn finish_once(&self, claim: &Claim, read: &Read) -> Result<Option<Ended>, StoreFailed> {
+        let findings = read.ledger.findings();
+        let result = ControlResult::of(&findings, read.ledger.lines());
+        let scoped = read.ledger.scoped(&findings);
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let kept =
+            keep_within_the_deadline(&mut transaction, claim, read, result, &findings, &scoped)
+                .await;
+        let failure = match kept {
+            Ok(Keeping::Kept) => {
+                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
+                match transaction.commit().await {
+                    Ok(()) => return Ok(Some(self.ended(claim, RunOutcome::Completed, result))),
+                    Err(failure) => failure,
+                }
+            }
+            Ok(Keeping::Late) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                return self.not_read(claim, &late()).await.map(Some);
+            }
+            Ok(Keeping::ControlNotHeld) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                self.metrics.not_kept("finish");
+                if claim.left().is_zero() {
+                    error!(
+                        run_id = claim.run_id,
+                        "The control of the payouts was not held to keep the result of a run before its deadline"
+                    );
+                    return self.not_read(claim, &late()).await.map(Some);
+                }
+                warn!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to keep the result of a run, so it is tried again"
+                );
+                return Ok(None);
+            }
+            Err(failure) => {
+                if let Err(not_rolled_back) = transaction.rollback().await {
+                    jaypay_common::database::noted(&not_rolled_back);
+                }
+                failure
+            }
+        };
+        if !self.past_its_deadline(claim).await? {
+            self.metrics.not_kept("finish");
+            return Err(failed(failure));
+        }
+        jaypay_common::database::noted(&failure);
+        warn!(
+            run_id = claim.run_id,
+            error = %failure,
+            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
+        );
+        self.not_read(claim, &late()).await.map(Some)
+    }
+}
+
 impl ReconciliationBooks for PgReconciliations {
     async fn sweep(&self, abandoned_after: Duration) -> Result<u64, StoreFailed> {
-        let swept: Vec<String> = sqlx::query_scalar(SWEPT)
+        let any: bool = sqlx::query_scalar(TO_SWEEP)
             .bind(seconds(abandoned_after))
-            .fetch_all(&self.writes)
+            .fetch_one(&self.writes)
             .await
             .map_err(failed)?;
-        for reason in &swept {
-            if let Some(reason) = RunReason::named(reason) {
-                self.metrics.abandoned(reason);
+        if !any {
+            return Ok(0);
+        }
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let Some(control) =
+            payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+                .await
+                .map_err(failed)?
+                .fenced()
+        else {
+            warn!("The control of the payouts was not held to mark the runs past their deadline");
+            self.metrics.not_kept("sweep");
+            return Ok(0);
+        };
+        let swept: Vec<(i64, String)> = sqlx::query_as(SWEPT)
+            .bind(seconds(abandoned_after))
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let reasons: Vec<RunReason> = swept
+            .iter()
+            .filter_map(|(_, reason)| RunReason::named(reason))
+            .collect();
+        if control.is_none() && !swept.is_empty() {
+            error!(
+                "The row of the control of the payouts is missing, so the runs past their deadline are marked without a block"
+            );
+        }
+        for ((run_id, _), reason) in swept.iter().zip(&reasons) {
+            if control.is_some() {
+                payout_control::run_not_read(&mut transaction, *run_id, *reason)
+                    .await
+                    .map_err(failed)?;
             }
+        }
+        transaction.commit().await.map_err(failed)?;
+        for reason in reasons {
+            self.metrics.abandoned(reason);
         }
         Ok(swept.len() as u64)
     }
@@ -939,15 +1241,22 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::Scheduled,
             started,
             budget,
+            lift: None,
         }))
     }
 
-    async fn start(&self, budget: Duration) -> Result<Claim, StoreFailed> {
+    async fn start(
+        &self,
+        budget: Duration,
+        handover: Option<&crate::domain::HandoverOf>,
+    ) -> Result<Claim, StoreFailed> {
         let started = Instant::now();
         let run_id: i64 = sqlx::query_scalar(STARTED)
             .bind(RECONCILIATION_ALGORITHM)
             .bind(&self.instance)
             .bind(seconds(budget))
+            .bind(handover.map(|handover| handover.cutover_id))
+            .bind(handover.map(|handover| &handover.source_digest))
             .fetch_one(&self.writes)
             .await
             .map_err(failed)?;
@@ -956,6 +1265,7 @@ impl ReconciliationBooks for PgReconciliations {
             reason: RunReason::OnDemand,
             started,
             budget,
+            lift: None,
         })
     }
 
@@ -970,41 +1280,11 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn finish(&self, claim: &Claim, read: &Read) -> Result<Ended, StoreFailed> {
-        let findings = read.ledger.findings();
-        let result = ControlResult::of(&findings, read.ledger.lines());
-        let mut transaction = self.writes.begin().await.map_err(failed)?;
-        let kept = keep_within_the_deadline(&mut transaction, claim, read, result, &findings).await;
-        let failure = match kept {
-            Ok(true) => {
-                failpoint_in!(self.failpoints, RECONCILE_BEFORE_COMMIT);
-                match transaction.commit().await {
-                    Ok(()) => return Ok(self.ended(claim, RunOutcome::Completed, result)),
-                    Err(failure) => failure,
-                }
+        loop {
+            if let Some(ended) = self.finish_once(claim, read).await? {
+                return Ok(ended);
             }
-            Ok(false) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                return self.not_read(claim, &late()).await;
-            }
-            Err(failure) => {
-                if let Err(not_rolled_back) = transaction.rollback().await {
-                    jaypay_common::database::noted(&not_rolled_back);
-                }
-                failure
-            }
-        };
-        if !self.past_its_deadline(claim).await? {
-            return Err(failed(failure));
         }
-        jaypay_common::database::noted(&failure);
-        warn!(
-            run_id = claim.run_id,
-            error = %failure,
-            "The result of a reconciliation of the ledger was not kept before the deadline of its run"
-        );
-        self.not_read(claim, &late()).await
     }
 
     async fn not_read(&self, claim: &Claim, unread: &Unread) -> Result<Ended, StoreFailed> {
@@ -1012,14 +1292,39 @@ impl ReconciliationBooks for PgReconciliations {
             Unread::TimedOut(reason) => (RunOutcome::TimedOut, reason),
             Unread::Busy(reason) | Unread::Failed(reason) => (RunOutcome::Failed, reason),
         };
+        let mut transaction = self.writes.begin().await.map_err(failed)?;
+        let control = if claim.reason == RunReason::Scheduled {
+            let Some(control) =
+                payout_control::changing(&mut transaction, payout_control::WAIT_OF_A_COMMAND)
+                    .await
+                    .map_err(failed)?
+                    .fenced()
+            else {
+                error!(
+                    run_id = claim.run_id,
+                    "The control of the payouts was not held to end a run that was not read"
+                );
+                self.metrics.not_kept("not_read");
+                return Err(StoreFailed);
+            };
+            control
+        } else {
+            None
+        };
         let ended = sqlx::query(ENDED_UNREAD)
             .bind(claim.run_id)
             .bind(outcome.name())
             .bind(reason.chars().take(LONGEST_FAILURE).collect::<String>())
-            .execute(&self.writes)
+            .execute(&mut *transaction)
             .await
             .map_err(failed)?
             .rows_affected();
+        if ended == 1 && control.is_some() {
+            payout_control::run_not_read(&mut transaction, claim.run_id, claim.reason)
+                .await
+                .map_err(failed)?;
+        }
+        transaction.commit().await.map_err(failed)?;
         if ended == 1 {
             Ok(self.ended(claim, outcome, ControlResult::Incomplete))
         } else {
@@ -1047,7 +1352,21 @@ impl ReconciliationBooks for PgReconciliations {
             slots_missed: state.slots_missed,
             running: state.running,
         });
+        self.metrics.control_counted(
+            payout_control::counted(&self.writes)
+                .await
+                .map_err(failed)?,
+        );
+        self.metrics.adjustment_requests_counted(
+            adjustment_requests::inconsistent(&self.writes)
+                .await
+                .map_err(failed)?,
+        );
         Ok(())
+    }
+
+    fn answered(&self, freshness: Freshness, refused: Option<ReadRefused>) {
+        self.metrics.asked(freshness, refused);
     }
 
     async fn kept(&self, before: Option<i64>, limit: i64) -> Result<Vec<KeptRun>, StoreFailed> {

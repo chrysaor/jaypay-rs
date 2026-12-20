@@ -71,11 +71,26 @@ impl SummedAgain {
     }
 }
 
+pub(super) fn waited_too_long(failure: &sqlx::Error) -> bool {
+    failure
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fence {
+    Ours,
+    Superseded,
+}
+
+const ACTIVATED: &str = "SELECT EXISTS (SELECT 1 FROM bank_balance_checkpoint_activation)";
+
 pub(super) async fn lock_of_the_comparison(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     waits_for_at_most: Duration,
     statements_then_take_at_most: Duration,
-) -> Result<(), sqlx::Error> {
+) -> Result<Fence, sqlx::Error> {
     sqlx::query(
         "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
     )
@@ -92,7 +107,47 @@ pub(super) async fn lock_of_the_comparison(
         .bind(statements_then_take_at_most.as_millis().to_string())
         .execute(&mut **transaction)
         .await?;
-    Ok(())
+    let activated: bool = sqlx::query_scalar(ACTIVATED)
+        .fetch_one(&mut **transaction)
+        .await?;
+    if activated {
+        error!(
+            "The checkpoint of the bank balance was activated by a newer release, so this one writes nothing to the comparison of the bank balance; replace this instance with the newer release"
+        );
+        return Ok(Fence::Superseded);
+    }
+    Ok(Fence::Ours)
+}
+
+pub(super) async fn fenced(
+    database: &Database,
+    waits_for_at_most: Duration,
+    statements_then_take_at_most: Duration,
+    what: &str,
+) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, StoreFailed> {
+    let mut transaction = database.begin().await.map_err(failed)?;
+    match lock_of_the_comparison(
+        &mut transaction,
+        waits_for_at_most,
+        statements_then_take_at_most,
+    )
+    .await
+    {
+        Ok(Fence::Ours) => Ok(Some(transaction)),
+        Ok(Fence::Superseded) => {
+            transaction.rollback().await.map_err(failed)?;
+            Ok(None)
+        }
+        Err(not_locked) if waited_too_long(&not_locked) => {
+            warn!(
+                what,
+                "The lock of the comparison of the bank balance was held for too long, so nothing is written and it is tried again at the next look"
+            );
+            transaction.rollback().await.map_err(failed)?;
+            Ok(None)
+        }
+        Err(not_locked) => Err(failed(not_locked)),
+    }
 }
 
 const LOCK_OF_THE_COMPARISON: &str =
@@ -110,14 +165,17 @@ SELECT state, comparison_id = $1 AS of_the_same_sums, \
   greatest(extract(epoch FROM clock_timestamp() - started_at), 0)::float8 AS seconds_ago \
 FROM bank_balance_sum_verification ORDER BY verification_id DESC LIMIT 1";
 
-pub(super) const LEDGER_SUMMED_FROM_ITS_START: &str = "\
+macro_rules! ledger_summed_where {
+    ($closed:literal) => {
+        concat!(
+            "\
 WITH entry_of_the_bank AS ( \
   SELECT entry.entry_key, \
     sum(line.amount) FILTER (WHERE line.account_type = 'BANK') AS moved, \
     count(*) FILTER (WHERE line.account_type = 'BANK') AS lines, \
     bool_or(line.account_type = 'RECHARGE_SUSPENSE') AS moves_the_suspense \
   FROM ledger_entry entry JOIN ledger_line line USING (entry_key) \
-  WHERE entry.recorded_at < $1 AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
+  WHERE ", $closed, " AND line.account_type IN ('BANK', 'RECHARGE_SUSPENSE') \
   GROUP BY entry.entry_key \
   HAVING count(*) FILTER (WHERE line.account_type = 'BANK') > 0 \
 ), named AS ( \
@@ -136,14 +194,24 @@ SELECT \
   coalesce(sum(moved) FILTER (WHERE held), 0)::bigint AS recharges_held, \
   count(*) AS entries, \
   coalesce(sum(lines), 0)::bigint AS lines \
-FROM named";
+FROM named"
+        )
+    };
+}
+
+pub(super) const LEDGER_SUMMED_FROM_ITS_START: &str =
+    ledger_summed_where!("entry.recorded_at < $1");
+
+pub(super) const LEDGER_CLOSED_AT_A_CHECKPOINT: &str = ledger_summed_where!(
+    "entry.recorded_at < $1 AND (entry.posting_xid IS NULL OR entry.posting_xid < $2::text::xid8)"
+);
 
 const RECORDED: &str = "\
 INSERT INTO bank_balance_sum_verification (comparison_id, summed_until, held_summed_by_suspense, state, \
   openings_kept, remittances_kept, payouts_kept, other_kept, recharges_held_kept, openings_counted, \
   remittances_counted, payouts_counted, other_counted, recharges_held_counted, entries_counted, \
   lines_counted, failure, started_at, ended_at) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, clock_timestamp())";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, greatest(clock_timestamp(), $18))";
 
 const STATE_OF_THE_KEPT_SUMS: &str = "\
 WITH kept AS ( \
@@ -315,27 +383,28 @@ pub(super) async fn verify(
         .await;
     match summed_again {
         Ok(summed_again) => {
-            if let Err(not_locked) = lock_of_the_comparison(
+            match lock_of_the_comparison(
                 &mut transaction,
                 waits_for_a_comparison_for_at_most,
                 at_most,
             )
             .await
             {
-                let waited_too_long = not_locked
-                    .as_database_error()
-                    .and_then(|database| database.code())
-                    .is_some_and(|code| code == STATEMENT_ENDED || code == LOCK_NOT_GIVEN);
-                if !waited_too_long {
-                    return Err(failed(not_locked));
+                Ok(Fence::Ours) => {}
+                Ok(Fence::Superseded) => {
+                    transaction.rollback().await.map_err(failed)?;
+                    return Ok(SumsRun::Superseded);
                 }
-                warn!(
-                    comparison_id = kept.comparison_id,
-                    summed_until = %kept.summed_until,
-                    "The whole ledger was summed again, and the result was not written because a comparison of the bank balance held its lock for too long; the sums are verified again at the next look"
-                );
-                transaction.rollback().await.map_err(failed)?;
-                return Ok(SumsRun::ComparisonRuns);
+                Err(not_locked) if waited_too_long(&not_locked) => {
+                    warn!(
+                        comparison_id = kept.comparison_id,
+                        summed_until = %kept.summed_until,
+                        "The whole ledger was summed again, and the result was not written because a comparison of the bank balance held its lock for too long; the sums are verified again at the next look"
+                    );
+                    transaction.rollback().await.map_err(failed)?;
+                    return Ok(SumsRun::ComparisonRuns);
+                }
+                Err(not_locked) => return Err(failed(not_locked)),
             }
             let state = SumsState::counted_again(&kept.sums(), &summed_again.sums());
             if state == SumsState::SumMismatch {
@@ -372,15 +441,39 @@ pub(super) async fn verify(
             if let Err(not_rolled_back) = transaction.rollback().await {
                 failed(not_rolled_back);
             }
+            let mut transaction = database.begin().await.map_err(failed)?;
             let reason: String = failure.to_string().chars().take(LONGEST_FAILURE).collect();
+            let fence = lock_of_the_comparison(
+                &mut transaction,
+                waits_for_a_comparison_for_at_most,
+                at_most,
+            )
+            .await;
+            match fence {
+                Ok(Fence::Ours) => {}
+                Ok(Fence::Superseded) => {
+                    transaction.rollback().await.map_err(failed)?;
+                    return Ok(SumsRun::Superseded);
+                }
+                Err(not_locked) if waited_too_long(&not_locked) => {
+                    warn!(
+                        comparison_id = kept.comparison_id,
+                        "The failure of a verification of the sums was not written because a comparison of the bank balance held its lock for too long; the sums are verified again at the next look"
+                    );
+                    transaction.rollback().await.map_err(failed)?;
+                    return Ok(SumsRun::ComparisonRuns);
+                }
+                Err(not_locked) => return Err(failed(not_locked)),
+            }
             record(
-                database.pool(),
+                &mut *transaction,
                 &kept,
                 SumsState::VerificationFailed,
                 None,
                 Some(&reason),
             )
             .await?;
+            transaction.commit().await.map_err(failed)?;
             Ok(SumsRun::Ended(SumsState::VerificationFailed))
         }
     }

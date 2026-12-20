@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import * as approval from './approval'
 import * as bankBalance from './bankBalance'
 import * as bankStatement from './bankStatement'
+import * as checkpoint from './checkpoint'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
 import * as ledger from './ledger'
@@ -90,6 +91,19 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'investigate' }).catch(() => undefined)
     await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'resolve' })
   },
+  findCheckpoint: () => checkpoint.findCheckpoint(null),
+  findOwedWorks: () => checkpoint.findOwedWorks(null),
+  takeCheckpointStep: async () => {
+    const asked = { requestId: crypto.randomUUID(), revision: 1, reason: 'Checked' }
+    const steps: checkpoint.CheckpointStep[] = [
+      { step: 'approve', candidateId: 3 },
+      { step: 'record', findingIds: [1], event: 'REPORTED', trackedAt: 'INC-1' },
+      { step: 'dispose', repairId: 2, disposition: 'Read again' },
+      { step: 'restart' },
+      { step: 'end', obligationId: 4 },
+    ]
+    for (const step of steps) await checkpoint.takeCheckpointStep(step, asked).catch(() => undefined)
+  },
   findDifferenceChanges: () => bankStatement.findDifferenceChanges(7),
   actOnDifference: async () => {
     const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'BANK-1' }
@@ -164,6 +178,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     }),
   recordAdjustment: () =>
     ledger.recordAdjustment({
+      requestId: '0194f5a0-0000-7000-8000-000000000001',
       incident: 'INC-1',
       lines: [
         { accountType: 'BANK', accountOwner: '', amount: 1 },
@@ -180,6 +195,7 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'GET /money/reviews/[^/]+',
+  'POST /ledger/adjustments',
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',
@@ -212,15 +228,16 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/statement',
 ]
 
-type Route = { key: string; role: string; pattern: RegExp }
+type Route = { key: string; role: string; roles: boolean; pattern: RegExp }
 
 function routes(): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const admin = /^adminConsole:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
-  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
-    ([, role = '', service = '', method = '', path = '']) => ({
+  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), (?:moved: [a-z-]+, )?method: ([A-Z]+), path: "?([^",}]+)"?(, roles: true)? \}/gm)].map(
+    ([, role = '', service = '', method = '', path = '', roles]) => ({
       key: `${method} ${path}`,
       role,
+      roles: roles !== undefined,
       pattern: new RegExp(`^${method} /api/${service}${path}$`),
     }),
   )
@@ -238,7 +255,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, ledger, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, eventFlow, lateWork, ledger, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -258,7 +275,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -270,6 +287,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',
+      'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/entries-not-posted/[0-9]+/close',
       'operator POST /ledger/open-holds/[^/]+/release',
@@ -286,6 +304,11 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /money/top-up-retirement',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
+      'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',
+      'admin POST /ledger/bank-balance/integrity-findings/events',
+      'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
+      'admin POST /ledger/bank-balance/checkpoints/restart',
+      'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
       'operator POST /wallet/reviews/[^/]+/ask-again',
       'operator POST /wallet/reviews/[^/]+/resolve',
       'operator POST /wallet/handover-comparisons',
@@ -316,6 +339,16 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
       'operator POST /flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again',
       'operator POST /flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close',
+    ])
+  })
+
+  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again', () => {
+    expect(routes().filter((route) => route.roles).map((route) => `${route.role} ${route.key}`)).toEqual([
+      'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',
+      'admin POST /ledger/bank-balance/integrity-findings/events',
+      'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
+      'admin POST /ledger/bank-balance/checkpoints/restart',
+      'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
     ])
   })
 })

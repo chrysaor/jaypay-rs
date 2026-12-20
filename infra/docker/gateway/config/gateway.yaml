@@ -251,6 +251,9 @@ spec:
       name: admin-admin-money
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-money-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-admin-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -270,6 +273,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-money-query
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money-with-roles
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-payment
@@ -514,6 +520,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: settlement-merchant-reconciliation-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-admin
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: settlement-payout-stop-manager
@@ -820,6 +829,48 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-admin-money-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/integrity-findings/events
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoints/restart
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/coverage-obligations/[0-9]+/end
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-admin-remittance
   labels:
     app.kubernetes.io/name: gateway
@@ -1008,6 +1059,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/money/ledger/adjustment-requests
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/money/ledger/clearing/direct-top-ups/[^/]+/settle
         - method: POST
           path:
@@ -1109,6 +1164,36 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: money-query-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-operator-money-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoints/candidates/[0-9]+/approval
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -1481,6 +1566,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/ledger/bank-balance/differences/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoint
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/checkpoint/works
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2560,6 +2653,56 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: settlement-payout-stop-admin
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/pause
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/activation
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/hold
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/hold/release
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/permits/[0-9]+/retirement
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: settlement-payout-stop-manager
   labels:
     app.kubernetes.io/name: gateway
@@ -3473,6 +3616,46 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
+  name: admin-admin-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-money-with-roles
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-admin-console
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: admin-or-above
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - admin
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
   name: admin-operator
   labels:
     app.kubernetes.io/name: gateway
@@ -3514,6 +3697,47 @@ spec:
         claimToHeaders:
           - claim: preferred_username
             header: X-JayPay-Staff
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: operator-or-above
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - operator
+                  - admin
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: admin-operator-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money-with-roles
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-admin-console
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
   authorization:
     defaultAction: Deny
     rules:
@@ -3692,6 +3916,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3741,6 +3966,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3789,6 +4015,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3837,6 +4064,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3886,11 +4114,59 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
                   - finance
                   - merchant-operations
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-payout-stop-admin
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-admin
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-admin-or-above-in-payout-stop
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - settlement-admin
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
                   - risk
 
 ---
@@ -3934,6 +4210,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -3983,6 +4260,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4030,6 +4308,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4078,6 +4357,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4125,6 +4405,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4173,6 +4454,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4219,6 +4501,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4268,6 +4551,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4318,6 +4602,7 @@ spec:
                   - settlement-viewer
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4366,6 +4651,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4414,6 +4700,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4461,6 +4748,7 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:
@@ -4508,6 +4796,7 @@ spec:
                 values:
                   - settlement-operator
                   - settlement-manager
+                  - settlement-admin
               - name: groups
                 valueType: StringArray
                 values:

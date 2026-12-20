@@ -71,6 +71,7 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustments }
+    - { role: operator, service: money, method: POST, path: /ledger/adjustment-requests }
     - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
     - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
     - { role: viewer, service: money, method: GET, path: /ledger/open-items }
@@ -98,6 +99,13 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint/works }
+    - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/checkpoints/candidates/[0-9]+/approval", roles: true }
+    - { role: admin, service: money, method: POST, path: /ledger/bank-balance/integrity-findings/events, roles: true }
+    - { role: admin, service: money, method: POST, path: "/ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition", roles: true }
+    - { role: admin, service: money, method: POST, path: /ledger/bank-balance/checkpoints/restart, roles: true }
+    - { role: admin, service: money, method: POST, path: "/ledger/bank-balance/coverage-obligations/[0-9]+/end", roles: true }
     - { role: viewer, service: wallet, method: GET, path: /wallet/reviews }
     - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }
@@ -245,9 +253,10 @@ settlementSite:
   audience: jaypay-settlement-site
   groupsClaim: groups
   roles:
-    settlement-viewer: [settlement-viewer, settlement-operator, settlement-manager]
-    settlement-operator: [settlement-operator, settlement-manager]
-    settlement-manager: [settlement-manager]
+    settlement-viewer: [settlement-viewer, settlement-operator, settlement-manager, settlement-admin]
+    settlement-operator: [settlement-operator, settlement-manager, settlement-admin]
+    settlement-manager: [settlement-manager, settlement-admin]
+    settlement-admin: [settlement-admin]
   identity:
     backend: keycloak
     paths: [/realms/staff/, /resources/]
@@ -283,6 +292,12 @@ settlementSite:
     - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: GET, path: /settlement/payout-authority }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/pause }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/activation }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold/release }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: "/settlement/payout-authority/permits/[0-9]+/retirement" }
     - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }

@@ -100,3 +100,16 @@ for env_dir in "$out"/*/; do
   grep -v '^{"configMap":' "$converter.json" >"$out/$env.json"
   grep '^{"configMap":' "$converter.json" >"$out/config/$env.json" || true
 done
+
+mkdir "$converter/gitops"
+for values in deploy/envs/*/gitops.yaml; do
+  cp "$values" "$converter/gitops/$(basename "$(dirname "$values")").yaml"
+done
+cp deploy/charts/gitops/ci/environment-repository.yaml "$converter/gitops/ci.yaml"
+cat >"$converter/templates/gitops.yaml" <<'EOF'
+{{- range $path, $_ := .Files.Glob "gitops/*.yaml" }}
+---
+{{ toJson (dict "group" (trimSuffix ".yaml" (base $path)) "values" ($.Files.Get $path | fromYaml)) }}
+{{- end }}
+EOF
+helm template to-json "$converter" --show-only templates/gitops.yaml | grep '^{' >"$out/config/gitops-inputs.json"

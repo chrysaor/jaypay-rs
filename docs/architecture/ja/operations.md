@@ -19,9 +19,9 @@ flowchart LR
 
 現在の姿です。
 
-- **シグナル**: JSON のログと trace は ClickHouse に 72 時間、メトリクスは Prometheus に 3 日保持します。ログの一行には、そのリクエストの trace id が入っています。
+- **シグナル**: JSON のログと trace は ClickHouse に 72 時間、メトリクスは Prometheus に 3 日保持します。ログの一行には、そのリクエストの trace id が入っています。 Kubernetes のアプリケーション trace に Pod UID と Deployment のリビジョンを記録します。[Dev ロールアウトのリハーサル](../../runbooks/rollout-dev.md)では入力した集計値で判定を試せます。Dev の決済ジョブは Ready な Pod を IP ごとにスクレイプし、リハーサル用の HTTP 5xx のエラーバジェット消費率を記録します。リビジョン別の SLO の検証には、信頼できるリビジョンの対応付け、欠落のないメトリクス、保持期間の延長が必要です。
 - **アラート**: すべてのルールに重大度があります。`critical` はお金が誤って動いたか、全員に対して止まったという意味で、人がすぐ動きます。`warning` は人の対応を待つ仕事があるという意味です。Alertmanager はアラートをまとめ、別のアラートで説明できるものは抑え、Slack と Discord へ送ります。
-- **人を待つ仕事**: 自分では終わらないフローはすべて、状態、画面の一覧、そして誰がなぜどの証拠で処理したかを残す操作を持ちます。[運用手順](../../runbooks/README.md)は、精算、支払いの停止、元帳の照合、加盟店の照合、返金の統制、金額別の承認を扱います。
+- **人を待つ仕事**: 自分では終わらないフローはすべて、状態、画面の一覧、そして誰がなぜどの証拠で処理したかを残す操作を持ちます。[運用手順](../../runbooks/README.md)は、精算、支払いの停止、元帳の照合、加盟店の照合、返金の統制、金額別の承認、支払い権限の引き継ぎ、復旧後の支払い制御を扱います。
 - **ヘルスチェック**: readiness は PostgreSQL に従い、liveness は従いません。そのためデータベースが止まると、pod は再起動せずにトラフィックから外れるだけです。
 - **保護**: サービスは同時に 64 を超えるリクエストを断り、接続やロックを得られなかったリクエストには、もう一度来るよう答えます。
 - **トラフィック**: 本番を除くすべての環境で、生成器がチャージ、送金、決済を作り続けるので、ダッシュボードとアラートに見せるものがあります。
@@ -34,6 +34,7 @@ flowchart LR
 | すべてのアラートルールが、鳴るべきときに鳴る | Verified | `charts` ステップで `promtool` がルールごとにテストを実行します |
 | アラートが重大度に応じて届けられる | Verified | `scripts/verify/check-alert-delivery.sh` が、メッセージを記録するローカルのサーバーを相手に確認します。実際の workspace へ送ってみる検査はありません |
 | フローが止まりうるすべての状態に一覧と操作がある | Partial | [フローごとの状態](../../flow-states.md#gaps)の Gaps の表: 一つ開いています。[#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| money-service を復旧した後に支払い制御を戻す | Partial | 新しい incarnation を採用する SQL は payment-service の `tests/payout_handover.rs` で実行します。復旧したデータベースでの予行はしていません。[#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | スタックが毎秒 300 件のチャージに追いつく | Verified | [負荷](../../load.md)の 2026-12-11 の測定: サービスごとにインスタンス一つ、Compose、マシン一台 |
 | データベースが 5 秒止まっても失敗するリクエストがない | Verified | 同じ文書。毎秒 160 件のチャージ、再試行する呼び出し側が前提 |
 | 一つの加盟店に毎秒 500 件の決済 | Partial | 追いつきません。[#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
@@ -41,7 +42,7 @@ flowchart LR
 | データを失った後に復元する | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)。今はデータボリュームを複製するものがありません |
 | フローの id からそのログと trace へたどる | Planned | [#211](https://github.com/chrysaor/jaypay-rs/issues/211) |
 | 72 時間を超えるログの保持方針がある | Planned | [#145](https://github.com/chrysaor/jaypay-rs/issues/145) |
-| 可用性や遅延の目標を定めて測る | Not Implemented | [負荷](../../load.md)は目標のない基準線です。まだ issue がありません |
+| 可用性や遅延の目標を定めて測る | Planned | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | オンコールがある | Not Implemented | メンテナーは一人です |
 
 ## 目標アーキテクチャ
@@ -50,7 +51,7 @@ flowchart LR
 - フローの id からそのログと trace へたどり([#211](https://github.com/chrysaor/jaypay-rs/issues/211))、すべてのログ呼び出しのレベルを見直します([#144](https://github.com/chrysaor/jaypay-rs/issues/144))。
 - サービス間の呼び出しに circuit breaker を置きます。[#220](https://github.com/chrysaor/jaypay-rs/issues/220)
 - リリース前に、スタックを遅くし、再起動と飛ぶ時計を混ぜて動かす検査を置きます。[#344](https://github.com/chrysaor/jaypay-rs/issues/344)
-- 提案の段階で、決まっていないもの: 可用性と遅延の目標を定め、アラートをそこから導くこと。
+- 初期目標に対して実測してからアラートに適用します。
 
 ## 変遷
 

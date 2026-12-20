@@ -2393,6 +2393,7 @@ dependencies = [
  "hyper-util",
  "jaypay-common",
  "jaypay-id",
+ "money-service",
  "outlast",
  "payment-service",
  "prometheus-client",

@@ -248,6 +248,11 @@ impl Default for Metrics {
             "Statements that PostgreSQL ended because they ran longer than the time limit of a statement",
             database::statement_timeouts(),
         );
+        registry.register(
+            "db_transaction_timeouts",
+            "Transactions that PostgreSQL ended because they ran longer than the time limit of a transaction",
+            database::transaction_timeouts(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,

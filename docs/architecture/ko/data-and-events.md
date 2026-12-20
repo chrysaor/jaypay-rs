@@ -25,6 +25,9 @@ flowchart LR
 - **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
 - **스키마**: 변경은 앞으로만 가고, 이전 릴리스가 새 릴리스가 남긴 스키마에서 돌아야 합니다. 규칙은 모두 서비스 코드에 있고 트리거는 없습니다.
 - **누가 바꿨는가**: 사람이 한 변경은 그 변경의 트랜잭션 안에서 사람, 사유, 증거와 함께 저장됩니다.
+- **지급 중지**: 새 지급을 시작할지 어느 서비스가 정하는지는 payment-service의 한 행이 말하고, 그 상태는 payment-service에서 멈춤을 거쳐 money-service로 앞으로만 갑니다. 이관 뒤에는 money-service가 제어 행 하나와 원인마다 차단 하나를 갖고, 새 지급 전표는 모두 자기 트랜잭션에서 그 제어 행을 읽습니다. [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md)와 [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)를 보세요. 환경은 따로 결정해 이관하기 전까지 payment-service에 남습니다.
+- **지급의 견적**: payment-service는 지급의 견적마다 세대와 수수료를 보관하고, 원장의 답은 요청한 세대에 대해서만 받아들입니다. 그래서 앞선 견적에 대한 답은 아무것도 바꾸지 않고, 원장이 기록됐다고 답하지 않은 견적으로는 송금을 요청하지 않습니다. [0176](../../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md)을 보세요.
+- **환불의 쪽**: 환불이 그 결제의 지급 전인지 후인지는, 환경을 한 번 전환한 뒤에는 money-service가 debit의 잠금 아래에서 판정하고 payment-service는 그 답을 따릅니다. 환불마다 처음 보낸 방식과 쪽을 행에 남기며, 환경은 payment-service가 고르던 방식에서 원장 판정으로 한 번만 바뀌고 되돌아가지 않습니다. [0177](../../decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md)을 봅니다.
 - **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
 
 ## 평가
@@ -37,10 +40,13 @@ flowchart LR
 | inbox는 브로커가 레코드를 보관하는 기간보다 오래 메시지를 기억한다 | Verified | 브로커에 보관 기간이 없거나 그 기간이 더 짧지 않으면 gate가 실패합니다 |
 | 이벤트 스키마가 발행자가 쓰는 내용과 맞는다 | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, 그리고 `docs` 단계의 `scripts/verify/events.py` |
 | 매분 모든 인스턴스를 통틀어 한 번의 실행이 원장을 대사하고, 끝나지 않은 실행은 통과하지 않는다 | Verified | money-service의 `tests/reconciliation_runs.rs`, [0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 지급 중지와 새 지급 전표는 한 행으로 순서가 정해지고, 차단은 그 원인이 허용하는 방법으로만 풀린다 | Verified | money-service의 `tests/payout_control.rs`와 `tests/reconciliation_runs.rs`, [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) |
+| 중지는 그 사이에 새 지급이 시작되지 않은 채 money-service로 넘어가고, 두 번째 시도는 첫 시도가 남긴 것을 찾는다 | Verified | payment-service의 `tests/payout_authority.rs`와 `tests/payout_handover.rs`, money-service는 자기 데이터베이스에서 실행, [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). 아직 이관한 환경은 없습니다 |
 | 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
 | 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
+| money-service는 자신이 만들어진 마이그레이션 위에서만 서비스한다 | Verified | money-service의 `tests/start_checks.rs`, [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 이전 릴리스가 새 스키마에서 돈다 | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes)의 규칙입니다. 이전 이미지를 새 스키마에서 띄워 보는 검사는 없습니다 |
 | 원장의 답과 분개의 사실 중 무엇이 먼저 오든 충전은 한 번만 진행되고, 같은 사실이 다시 와도 아무것도 바꾸지 않는다 | Verified | PostgreSQL에서 도는 wallet-service의 `tests/top_up_saga.rs`, 레코드는 money-service가 쓰는 타입으로 만든다 |
 | 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |

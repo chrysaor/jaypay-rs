@@ -41,7 +41,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ .Release.Name }}
-          image: {{ printf "%s/jaypay-rs-%s:%s" .Values.image.registry .Release.Name .Values.image.tag }}{{ if ne .Values.image.pullPolicy "Never" }}@{{ required (printf "image.digests pins no digest of %s, which pulls from %s" .Release.Name .Values.image.registry) (get (.Values.image.digests | default dict) .Release.Name) }}{{ end }}
+          image: {{ include "service.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -49,9 +49,25 @@ spec:
             - name: management
               containerPort: 9080
           env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_DEPLOYMENT
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['app.kubernetes.io/name']
+            - name: POD_REVISION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['pod-template-hash']
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
+              {{- if eq $name "OTEL_RESOURCE_ATTRIBUTES" }}
+              value: {{ printf "%s,k8s.namespace.name=%s,k8s.deployment.name=$(POD_DEPLOYMENT),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID),k8s.pod.label.pod-template-hash=$(POD_REVISION)" $value $.Release.Namespace | quote }}
+              {{- else }}
               value: {{ $value | quote }}
+              {{- end }}
             {{- end }}
             {{- range $name, $key := .Values.secretEnv }}
             - name: {{ $name }}

@@ -26,7 +26,7 @@ Every endpoint of every service can answer 503 with `{"error": "SERVICE_BUSY", "
 
 A request body is a JSON object, and each field is read only in its own JSON type: a `string` is a JSON string, an amount and any other number is a JSON integer, and a `boolean` is `true` or `false`. A number sent as a string, a string sent as a number, an amount with a fraction or an exponent such as `1000.0` or `1e3`, and `"true"` or `1` for a boolean are refused with 400, like a body that is not JSON. A field the endpoint does not name is ignored, and a field name sent twice makes the body unreadable. See decision 0099.
 
-The two endpoints under `/banking/firmbanking/recharge` are the charge and the rollback of the top-up saga at banking-service: wallet-service calls them from the saga behind `POST /money/increase-eda`, as money-service does for the top-ups it started before the handover, and the gateway does not route them. `GET /money/old-top-ups` of money-service, which only wallet-service calls and the gateway does not route, and `POST /money/increase-eda` and `GET /money/top-ups/{membershipId}` of wallet-service, which the gateway sends there under the paths of money-service, came with the handover of the top-ups, see decision 0168. `POST /money/increase/void` and `POST /banking/firmbanking/void` are calls between services: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` is one too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. The seven endpoints under `/banking/statement-reconciliation` came with the reconciliation of each day with the statement of the bank, see decision 0079. `GET /banking/statement-reconciliation/statements/{day}` lists the revisions the bank issued for a day, newest first, and what each changed from the one before it, and answers 404 `STATEMENT_NOT_FOUND` for a day without a statement and 400 `INVALID_DAY` for a day not written as `YYYY-MM-DD`. `GET /banking/statement-reconciliation/balance` answers the first day after `after` with its `state`, `NOTHING_YET`, `NOT_DUE_YET`, `NOT_RECONCILED` or `RECONCILED`, and the figures of the revision in force only when it is reconciled; money-service calls it, and the gateway does not route it. The five endpoints under `/ledger/bank-balance` of money-service came with the comparison of the `BANK` account of the ledger with the balance of the bank, see decision 0080, and the same rules as those of the statement apply to their actions. Only staff reach them through the admin console gateway, a viewer reads and an operator acts, and they were added by hand. An action reads `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, and is refused with 403 `STAFF_NOT_NAMED` without one, with 400 `EVIDENCE_REQUIRED` when a resolution sends no `reference`, with 404 `DIFFERENCE_NOT_FOUND` and with 409 `DIFFERENCE_STATE_CONFLICT` when the difference is resolved, or already under investigation for an investigation. `POST /banking/firmbanking/inquire` is a call between services too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` say what the bank decided. The seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout` came with the checkout sessions. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. `POST /checkout/sessions` with an `orderId` the merchant already used answers that session as it is, `EXPIRED` included, when `amount`, `orderName` and `returnUrl` are the same, and 409 `ORDER_ID_REUSED` when any of them differs. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /memberships/pending-accounts` and `POST /memberships/pending-accounts/{membershipId}/check-again` came with the sign-ups that stop before the account is confirmed, which only staff reach, and were added by hand. `POST /settlement/payout-stop/lift` takes `reasonCode` and `reference` besides `reason`, like the stop it lifts, and refuses a lift without a known `reasonCode` with 400 `REVIEW_REASON_CODE_UNKNOWN`. The answers of the payout stop carry the `liftReasonCode` and `liftReference` of the lift. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and a settlement manager changes, see decision 0068. Every endpoint under `/settlement/` of payment-service is reached through the settlement site only, where the gateway checks the role and the groups of the view of each route, see decision 0075. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships` or `POST /banking/account/register` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the registration of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074. The merchant console added `GET /merchants/{merchantId}/statistics` by hand, the fields `grossFees`, `payments`, `failed`, `waitingForPayout`, `timedPayouts` and `secondsToPayout` of the summary of a merchant, and the member that the customer site signed in as the merchant as a caller of `POST /payments/{paymentId}/refunds`, whose refund names `MEMBER` in `requesterKind`, see decision 0078. The approval by amount added eighteen endpoints by hand, see decision 0077: `GET {prefix}/approvals` and `POST {prefix}/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` of money-service under `/money`, remittance-service under `/remittance` and payment-service under `/settlement`, which only staff reach, `POST /ledger/adjustments` of money-service, which only staff reach, and `POST /ledger/staff-alone-actions` and `POST /ledger/bank-claims/answer` of money-service, which only remittance-service and payment-service call and the gateway does not route. It added `aheadOfBank` to `POST /money/refund` and `adjustments`, `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference` to `GET /ledger/reconciliation`. Each action it gates, the closings and the refund of a remittance, the closings of a payout, the resolution of a top-up and an adjustment, answers 202 with the approval request instead of its own body when it waits for approval. `POST /payment/finish-settlement` settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, or with 409 `REFUND_IN_PROGRESS` when no payout started and a refund of it is open or it is refunded in full. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from the field `staff` of the body when a person closes the transfer, because only the gateway may send `X-JayPay-Staff`, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `staff`, or with a `staff` that is blank or longer than 200 characters, is refused with 403 `STAFF_NOT_NAMED`. The reports of the settlement site added five endpoints of payment-service by hand, which only staff reach: `GET /settlement/reports/copies` and `GET /settlement/reports/sales`, `/settlement-times`, `/payables` and `/failed-payments`. They answer from copies that a ClickHouse makes from PostgreSQL every minute, each with `copiedAt`, `ageSeconds` and `state`, and answer 503 `COPY_NOT_READY` or `READ_MODEL_NOT_ANSWERING` without them, see decision 0088. The eleven `GET` endpoints of the exports, the ten paths that end in `/export` and `GET /settlement/exports`, came with the exports of the settlement site. An export answers 400 `EXPORT_TOO_LARGE` with `rows` and `limit` when its filter selects more than 50,000 rows, and 403 `STAFF_NOT_NAMED` to a call that names no staff member. `POST /remittance/reviews/{remittanceId}/close-refused-refund`, the fields `refundRefusal` and `refundRefusedAt` and the reason `REFUND_REFUSED` of `GET /remittance/reviews`, the value `LEDGER` of `decidedBy` and the remittance status `REFUND_CLOSED` came with the closing of a refund the ledger refuses. The gateway routes them: the three of the keys on the customer site for the signed-in merchant, the list and the revocation on the admin console too, the two under `/payment/checkout` on the customer site behind the customer token, and the two under `/checkout/sessions` on the origin of the customer site without a token check. `size` and `before` of `GET /settlement/payouts` and `GET /settlement/refunds` came with the paging of the settlement site. Both answer the newest rows of the status first, 50 unless `size` asks for 1 to 200, with `nextBefore` for the next page, and `GET /settlement/payouts` answers an object with `payouts` and `nextBefore` to a request that sends `size` or `before`. A request that sends neither still gets what it got before, the list of the newest 200 payouts or the oldest 200 refunds with a null `nextBefore`, so a settlement site and a payment-service of two releases work together while a release rolls out, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628). `GET /settlement/payout-stop/merchants` pages the same way, the newest stop first, with `stops` and `nextBefore`, and answers a request that sends neither `size` nor `before` with the list of every stop in force ordered by merchant. Every payout stop carries its `stopId`.
+The two endpoints under `/banking/firmbanking/recharge` are the charge and the rollback of the top-up saga at banking-service: wallet-service calls them from the saga behind `POST /money/increase-eda`, as money-service does for the top-ups it started before the handover, and the gateway does not route them. `GET /money/old-top-ups` of money-service, which only wallet-service calls and the gateway does not route, and `POST /money/increase-eda` and `GET /money/top-ups/{membershipId}` of wallet-service, which the gateway sends there under the paths of money-service, came with the handover of the top-ups, see decision 0168. `POST /money/increase/void` and `POST /banking/firmbanking/void` are calls between services: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` is one too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. The seven endpoints under `/banking/statement-reconciliation` came with the reconciliation of each day with the statement of the bank, see decision 0079. `GET /banking/statement-reconciliation/statements/{day}` lists the revisions the bank issued for a day, newest first, and what each changed from the one before it, and answers 404 `STATEMENT_NOT_FOUND` for a day without a statement and 400 `INVALID_DAY` for a day not written as `YYYY-MM-DD`. `GET /banking/statement-reconciliation/balance` answers the first day after `after` with its `state`, `NOTHING_YET`, `NOT_DUE_YET`, `NOT_RECONCILED` or `RECONCILED`, and the figures of the revision in force only when it is reconciled; money-service calls it, and the gateway does not route it. The five endpoints under `/ledger/bank-balance` of money-service other than `GET /ledger/bank-balance/checkpoint`, `GET /ledger/bank-balance/checkpoint/works` and the five steps on that checkpoint came with the comparison of the `BANK` account of the ledger with the balance of the bank, see decision 0080, and the same rules as those of the statement apply to their actions. `GET /ledger/bank-balance/checkpoint` came with the repair of the checkpoint of that comparison, see decision [0186](decisions/0186-a-quarantined-checkpoint-of-the-bank-balance-is-repaired-from-its-earliest-wrong-step-and-its-state-keeps-facts.md), and the admin console reads it, for every staff role. `GET /ledger/bank-balance/checkpoint/works`, the works that checkpoint owes a page at a time, came with the console of the checkpoint, and the admin console reads it for every staff role too. The five steps of a person on that checkpoint, `POST /ledger/bank-balance/checkpoints/candidates/{candidateId}/approval`, `/checkpoints/repairs/{repairId}/disposition` and `/checkpoints/restart`, `POST /ledger/bank-balance/integrity-findings/events` and `POST /ledger/bank-balance/coverage-obligations/{obligationId}/end`, came with decision [0187](decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md), and the admin console takes them, an approval for `operator` and the others for `admin`, decision [0189](decisions/0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md). Only staff reach the others through the admin console gateway, a viewer reads and an operator acts, and they were added by hand. An action reads `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, and is refused with 403 `STAFF_NOT_NAMED` without one, with 400 `EVIDENCE_REQUIRED` when a resolution sends no `reference`, with 404 `DIFFERENCE_NOT_FOUND` and with 409 `DIFFERENCE_STATE_CONFLICT` when the difference is resolved, or already under investigation for an investigation. `POST /banking/firmbanking/inquire` is a call between services too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` say what the bank decided. The seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout` came with the checkout sessions. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. `POST /checkout/sessions` with an `orderId` the merchant already used answers that session as it is, `EXPIRED` included, when `amount`, `orderName` and `returnUrl` are the same, and 409 `ORDER_ID_REUSED` when any of them differs. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /memberships/pending-accounts` and `POST /memberships/pending-accounts/{membershipId}/check-again` came with the sign-ups that stop before the account is confirmed, which only staff reach, and were added by hand. `POST /settlement/payout-stop/lift` takes `reasonCode` and `reference` besides `reason`, like the stop it lifts, and refuses a lift without a known `reasonCode` with 400 `REVIEW_REASON_CODE_UNKNOWN`. The answers of the payout stop carry the `liftReasonCode` and `liftReference` of the lift. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and a settlement manager changes, see decision 0068. Every endpoint under `/settlement/` of payment-service is reached through the settlement site only, where the gateway checks the role and the groups of the view of each route, see decision 0075. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships` or `POST /banking/account/register` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the registration of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074. The merchant console added `GET /merchants/{merchantId}/statistics` by hand, the fields `grossFees`, `payments`, `failed`, `waitingForPayout`, `timedPayouts` and `secondsToPayout` of the summary of a merchant, and the member that the customer site signed in as the merchant as a caller of `POST /payments/{paymentId}/refunds`, whose refund names `MEMBER` in `requesterKind`, see decision 0078. The approval by amount added eighteen endpoints by hand, see decision 0077: `GET {prefix}/approvals` and `POST {prefix}/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` of money-service under `/money`, remittance-service under `/remittance` and payment-service under `/settlement`, which only staff reach, `POST /ledger/adjustments` of money-service, which only staff reach, and `POST /ledger/staff-alone-actions` and `POST /ledger/bank-claims/answer` of money-service, which only remittance-service and payment-service call and the gateway does not route. It added `aheadOfBank` to `POST /money/refund` and `adjustments`, `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference` to `GET /ledger/reconciliation`. Each action it gates, the closings and the refund of a remittance, the closings of a payout, the resolution of a top-up and an adjustment, answers 202 with the approval request instead of its own body when it waits for approval. `POST /payment/finish-settlement` settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, or with 409 `REFUND_IN_PROGRESS` when no payout started and a refund of it is open or it is refunded in full. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from the field `staff` of the body when a person closes the transfer, because only the gateway may send `X-JayPay-Staff`, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `staff`, or with a `staff` that is blank or longer than 200 characters, is refused with 403 `STAFF_NOT_NAMED`. The reports of the settlement site added five endpoints of payment-service by hand, which only staff reach: `GET /settlement/reports/copies` and `GET /settlement/reports/sales`, `/settlement-times`, `/payables` and `/failed-payments`. They answer from copies that a ClickHouse makes from PostgreSQL every minute, each with `copiedAt`, `ageSeconds` and `state`, and answer 503 `COPY_NOT_READY` or `READ_MODEL_NOT_ANSWERING` without them, see decision 0088. The eleven `GET` endpoints of the exports, the ten paths that end in `/export` and `GET /settlement/exports`, came with the exports of the settlement site. An export answers 400 `EXPORT_TOO_LARGE` with `rows` and `limit` when its filter selects more than 50,000 rows, and 403 `STAFF_NOT_NAMED` to a call that names no staff member. `POST /remittance/reviews/{remittanceId}/close-refused-refund`, the fields `refundRefusal` and `refundRefusedAt` and the reason `REFUND_REFUSED` of `GET /remittance/reviews`, the value `LEDGER` of `decidedBy` and the remittance status `REFUND_CLOSED` came with the closing of a refund the ledger refuses. The gateway routes them: the three of the keys on the customer site for the signed-in merchant, the list and the revocation on the admin console too, the two under `/payment/checkout` on the customer site behind the customer token, and the two under `/checkout/sessions` on the origin of the customer site without a token check. `size` and `before` of `GET /settlement/payouts` and `GET /settlement/refunds` came with the paging of the settlement site. Both answer the newest rows of the status first, 50 unless `size` asks for 1 to 200, with `nextBefore` for the next page, and `GET /settlement/payouts` answers an object with `payouts` and `nextBefore` to a request that sends `size` or `before`. A request that sends neither still gets what it got before, the list of the newest 200 payouts or the oldest 200 refunds with a null `nextBefore`, so a settlement site and a payment-service of two releases work together while a release rolls out, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628). `GET /settlement/payout-stop/merchants` pages the same way, the newest stop first, with `stops` and `nextBefore`, and answers a request that sends neither `size` nor `before` with the list of every stop in force ordered by merchant. Every payout stop carries its `stopId`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -78,6 +78,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
+| money-service | GET | `/ledger/payout-control` |
+| money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/legacy-top-ups` |
@@ -98,6 +100,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/money/top-up-retirement` |
 | money-service | GET | `/money/top-up-retirement/notices` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
+| money-service | POST | `/ledger/adjustment-requests` |
 | money-service | POST | `/ledger/adjustments` |
 | money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
@@ -108,11 +111,18 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/holds` |
 | money-service | POST | `/ledger/holds/{holdKey}/capture` |
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
+| money-service | POST | `/ledger/payout-blocks` |
+| money-service | POST | `/ledger/payout-blocks/{blockId}/lift` |
+| money-service | POST | `/ledger/payout-blocks/{blockId}/lift-by-reconciliation` |
+| money-service | POST | `/ledger/payout-blocks/imported` |
+| money-service | POST | `/ledger/payout-control/activation` |
+| money-service | POST | `/ledger/payout-control/handover-reconciliations` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
@@ -163,6 +173,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/payments/{paymentId}/refunds` |
+| payment-service | GET | `/settlement/payout-authority` |
 | payment-service | GET | `/settlement/approvals` |
 | payment-service | GET | `/settlement/approvals/export` |
 | payment-service | GET | `/settlement/exports` |
@@ -203,6 +214,11 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/payments/{paymentId}/refunds` |
+| payment-service | POST | `/settlement/payout-authority/activation` |
+| payment-service | POST | `/settlement/payout-authority/hold` |
+| payment-service | POST | `/settlement/payout-authority/hold/release` |
+| payment-service | POST | `/settlement/payout-authority/pause` |
+| payment-service | POST | `/settlement/payout-authority/permits/{permitId}/retirement` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/approve` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/approve-as-admin` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/cancel` |
@@ -1266,6 +1282,107 @@ Every change of a balance takes a JSON body with `requestId`, `targetMembershipI
 - `wallet` holds one row per member, a unique `membership_id`, and a `bigint` balance that a check constraint keeps at or above 0. An increase is one `INSERT ... ON CONFLICT DO UPDATE` that adds the amount, so concurrent top-ups all count and a first top-up creates the only row. A decrease is one `UPDATE ... WHERE balance >= amount`, so it fails instead of going below 0.
 - The answer carries `moneyChangingRequestId`, the request id, `moneyChangingType` `1` for an increase or `2` for a decrease, `moneyChangingResultStatus` `1` for success, `2` for failure, `0` while a saga top-up is still running, or `3` for a saga top-up whose rollback banking-service never confirmed, and `amount`.
 
+### GET `/ledger/bank-balance/checkpoint`
+
+`GET /ledger/bank-balance/checkpoint` answers the state of the checkpoint of the comparison of the bank balance: the facts it keeps, the eligibility that follows from them, what keeps it from being trusted, its head, whose `summed` is null when its sums cannot be read, the open repair with its reads and its candidate, whose failures name only their kind while the log of the worker keeps what the database said, `worksOpen`, the open works of coverage, revision and recount that `GET /ledger/bank-balance/checkpoint/works` lists, and a page of the lines found added to an entry after it was posted, newest first. It answers only a staff member that a console names in `X-JayPay-Staff`, and refuses any other call, one that names a service or comes from the customer site included, with 403 `STAFF_NOT_NAMED`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `blockers[]` | `one of HISTORY_STOPPED, FINDINGS_UNSETTLED, LINES_UNSEEN, READS_DIFFER, QUARANTINED, CANDIDATE_WAITS_FOR_APPROVAL, VERIFICATION_OWED, HEAD_NOT_VERIFIED, VERIFICATION_FAILED` |
+| `eligibility` | `one of VERIFIED, UNVERIFIED, VERIFICATION_FAILED, SUM_MISMATCH, REBUILD_PENDING, INTEGRITY_FINDING, WATERMARK_REGRESSED, GENERATION_UNKNOWN` |
+| `facts.candidateConfirmed` | `boolean` |
+| `facts.findingsUnsettled` | `int64` |
+| `facts.headStanding` | `one of VERIFIED, UNVERIFIED, VERIFICATION_FAILED` |
+| `facts.historyStopped` | `one of WATERMARK_REGRESSED, GENERATION_UNKNOWN` |
+| `facts.linesUnseen` | `int64` |
+| `facts.quarantinedFromCheckpointId` | `int64` |
+| `facts.readsDiffer` | `boolean` |
+| `facts.verificationOwedForCheckpointId` | `int64` |
+| `findings[].accountType` | `string` |
+| `findings[].amount` | `int64` |
+| `findings[].entryKey` | `string` |
+| `findings[].events[].event` | `string` |
+| `findings[].events[].recordedAt` | `instant` |
+| `findings[].findingId` | `int64` |
+| `findings[].foundAt` | `instant` |
+| `findings[].foundBy` | `string` |
+| `findings[].lineId` | `int64` |
+| `findings[].settled` | `boolean` |
+| `head.checkpointId` | `int64` |
+| `head.cutOff` | `instant` |
+| `head.origin` | `string` |
+| `head.summed` | `sums` |
+| `head.watermark` | `string` |
+| `nextBefore` | `int64` |
+| `repair.candidate.candidateId` | `int64` |
+| `repair.candidate.confirmedAt` | `instant` |
+| `repair.candidate.pendingRevision` | `int64` |
+| `repair.candidate.summed` | `sums` |
+| `repair.changedAt` | `instant` |
+| `repair.cursorCheckpointId` | `int64` |
+| `repair.earliestInvalidCheckpointId` | `int64` |
+| `repair.lastFailure` | `one of TIMED_OUT, LOCK_NOT_AVAILABLE, SERIALIZATION_FAILED, UNREADABLE, DATABASE_FAILED` |
+| `repair.quarantinedFromCheckpointId` | `int64` |
+| `repair.reads[].complete` | `boolean` |
+| `repair.reads[].failure` | `one of TIMED_OUT, LOCK_NOT_AVAILABLE, SERIALIZATION_FAILED, UNREADABLE, DATABASE_FAILED` |
+| `repair.reads[].findingsUnsettled` | `int64` |
+| `repair.reads[].linesNotOfTheirEntry` | `int64` |
+| `repair.reads[].linesUnseen` | `int64` |
+| `repair.reads[].ordinal` | `int32` |
+| `repair.reads[].readAt` | `instant` |
+| `repair.reads[].scanFinished` | `boolean` |
+| `repair.reads[].summed` | `sums` |
+| `repair.readsKept` | `int64` |
+| `repair.repairId` | `int64` |
+| `repair.scope` | `one of FROM_STEP, ROOT` |
+| `repair.scopeReason` | `one of LINEAGE_BROKEN, SUMS_OVERFLOW, STEP_UNREADABLE, NOTHING_FOUND, READS_DISPOSED` |
+| `repair.startedAt` | `instant` |
+| `repair.state` | `one of LOCATING, READING, CONFIRMED, READS_DIFFER` |
+| `revision` | `int64` |
+| `trusted` | `boolean` |
+| `worksOpen` | `int64` |
+
+The answer is read in one snapshot, and is a 500 when the unsettled findings cannot be counted in it, as while another transaction locks them. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and its `candidateId` names it in the approval, and `head` is null before the first checkpoint. `repair.reads` holds the latest 20 reads and every complete one, and `readsKept` counts all the reads of the repair. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate, records an event on findings, disposes of reads that differ, restarts a stopped history and ends an obligation with the five steps of decision [0187](decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md).
+
+### GET `/ledger/bank-balance/checkpoint/works`
+
+`GET /ledger/bank-balance/checkpoint/works` answers `{"works":[…],"nextAfter":…,"total":…}`: the open works of coverage, revision and recount that the checkpoint of the bank balance owes, each with its kind in `work`, its `id` within that kind, its `reason`, its generation, its days and `since`, the time it was opened. It pages as every queue of work does, by `since`, then by `work` and then by `id`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time, the kind and the id of the last row, so works opened at the same time page without a gap. It answers `nextAfter`, null on the last page, and `total`, every open work. A work ended while staff page leaves the list without moving the works after the mark. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. It answers only a staff member that a console names in `X-JayPay-Staff`, as `GET /ledger/bank-balance/checkpoint` does, and the admin console routes it for every staff role.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string` |
+| `total` | `int64` |
+| `works[].firstDay` | `date` |
+| `works[].generationId` | `int64` |
+| `works[].id` | `int64` |
+| `works[].lastDay` | `date` |
+| `works[].nextDay` | `date` |
+| `works[].reason` | `string` |
+| `works[].since` | `instant` |
+| `works[].work` | `one of COVERAGE, REVISION, RECOUNT` |
+
 ### GET `/ledger/bank-balance/comparisons`
 
 `GET /ledger/bank-balance/comparisons` lists the days compared with the balance of the bank, newest first, with the figures that explain the gap.
@@ -1291,8 +1408,10 @@ Response body: `object`
 | `comparisons[].builtOnVerificationId` | `int64` |
 | `comparisons[].comparedAt` | `instant` |
 | `comparisons[].comparisonId` | `int64` |
+| `comparisons[].completionMode` | `one of BEFORE_THE_FENCE, LEGACY_WITH_SHADOW, CHECKPOINT, FULL_REFERENCE` |
 | `comparisons[].cutOff` | `instant` |
 | `comparisons[].day` | `date` |
+| `comparisons[].evidence` | `one of BOTH_MATCH, OLD_DIFFERS, NEW_DIFFERS, NOT_COMPARABLE` |
 | `comparisons[].firstTriedAt` | `instant` |
 | `comparisons[].lastTriedAt` | `instant` |
 | `comparisons[].ledgerBalance` | `int64` |
@@ -1300,11 +1419,14 @@ Response body: `object`
 | `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, LEDGER_NOT_READ, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
 | `comparisons[].payoutsInFlight` | `int64` |
 | `comparisons[].remittancesInFlight` | `int64` |
+| `comparisons[].revisable` | `boolean` |
 | `comparisons[].statementDifferences` | `int64` |
 | `comparisons[].statementRevision` | `int32` |
 | `comparisons[].topUpsInFlight` | `int64` |
 | `comparisons[].unexplained` | `int64` |
 | `nextBefore` | `int64` |
+
+`completionMode` is how a completed day was compared, `BEFORE_THE_FENCE` for a day completed before money migration `0060`, and null for a day not compared yet. `evidence` is the evidence of the observation the day was completed with, its original, and null for a day without one. `revisable` is true when that original has a watermark and a generation it trusts, see decision [0184](decisions/0184-a-completed-day-of-the-bank-balance-is-bound-to-its-observation-and-a-fence-stops-the-releases-before.md).
 
 ### GET `/ledger/bank-balance/differences`
 
@@ -1556,6 +1678,66 @@ Response body: `object`
 | `holds[].pastItsTime` | boolean | yes |
 | `more` | boolean | yes |
 
+### GET `/ledger/payout-control`
+
+`GET /ledger/payout-control` answers the control row of the payouts, its `incarnation` and `revision`, and the blocks that are open, the oldest first, read in one snapshot. Only payment-service calls it, the gateway does not route it, a call that names no service answers 403 `SERVICE_NOT_NAMED` and another service 403 `PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE`. A block has the `scope` `GLOBAL`, every payout, or `MERCHANT` with its `merchantId`, and one `cause`: `STAFF`, a stop by a staff member, `LEDGER`, a reconciliation of the ledger that found a mismatch, or `EVIDENCE_GAP`, a reconciliation that did not complete. `staff`, `reasonCode`, `reason` and `reference` are those of the command that opened a block of staff, and null for the other causes. `lastObservedRevision` is the revision of the last command or finding kept on the block. `enforcedSince` is null until the control is activated: before it, blocks are kept and no new entry of `POST /ledger/payouts` is refused for them. Once it is set, a new entry is refused while a block of every payout or of its merchant is open, while a scheduled reconciliation runs past its deadline, counted in `runsPastTheirDeadline`, and while `evidenceReadAt` is older than `evidenceMaxAgeSeconds`. `evidenceReadAt` is the read of the latest completed reconciliation that saw this incarnation with the algorithm of `algorithmVersion`, null while there is none. `imported` lists the stops of payment-service that were imported onto a block, each with the `commandKey` of its import and the `source` it sent, see [`POST /ledger/payout-blocks/imported`](#post-ledgerpayout-blocksimported), also on a block that a run or a staff member opened before, and is left out of a block without one. `activation` is the one record of the activation, null until [`POST /ledger/payout-control/activation`](#post-ledgerpayout-controlactivation) wrote it. 503 `PAYOUT_CONTROL_NOT_READ` says that the control row is missing, see decision 0174.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `algorithmVersion` | integer | yes |
+| `enforcedSince` | instant | no |
+| `evidenceMaxAgeSeconds` | integer | no |
+| `evidenceReadAt` | instant | no |
+| `runsPastTheirDeadline` | integer | yes |
+| `blocks` | list of object | yes |
+| `blocks[].blockId` | integer | yes |
+| `blocks[].scope` | GLOBAL, MERCHANT | yes |
+| `blocks[].merchantId` | string | no |
+| `blocks[].cause` | STAFF, LEDGER, EVIDENCE_GAP | yes |
+| `blocks[].openedAt` | instant | yes |
+| `blocks[].openedRevision` | integer | yes |
+| `blocks[].lastObservedRevision` | integer | yes |
+| `blocks[].staff` | string | no |
+| `blocks[].reasonCode` | string | no |
+| `blocks[].reason` | string | no |
+| `blocks[].reference` | string | no |
+| `blocks[].imported` | list of object | no |
+| `blocks[].imported[].commandKey` | string | yes |
+| `blocks[].imported[].source` | object | yes |
+| `activation` | object | no |
+| `activation.activationKey` | string | no |
+| `activation.cutoverId` | string | no |
+| `activation.sourceDigest` | string | no |
+| `activation.environment` | string | no |
+| `activation.incarnation` | string | no |
+| `activation.activationRevision` | integer | no |
+| `activation.runId` | integer | no |
+| `activation.evidenceMaxAgeSeconds` | integer | no |
+| `activation.activatedAt` | instant | no |
+
+### GET `/ledger/payout-control/commands/{commandKey}`
+
+`GET /ledger/payout-control/commands/{commandKey}` answers the receipt that money-service kept for one command of the payout control: a stop, a lift, a lift by a reconciliation or an import. Only payment-service calls it, with the refusals of the caller of [`GET /ledger/payout-control`](#get-ledgerpayout-control). payment-service reads it when the answer to a command was lost, before it sends anything else. A key that is not 1 to 64 letters, digits, `-` or `_` answers 400 `INVALID_COMMAND_KEY`, and a key under which nothing was kept 404 `PAYOUT_COMMAND_NOT_FOUND`: a command that answered 503 `PAYOUT_COMMAND_NOT_COMMITTED` kept nothing.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `commandKey` | string | yes |
+| `operation` | STOP, LIFT, LEDGER_LIFT, IMPORT | yes |
+| `blockId` | integer | no |
+| `outcome` | string | yes |
+| `scope` | GLOBAL, MERCHANT | no |
+| `merchantId` | string | no |
+| `cause` | STAFF, LEDGER, EVIDENCE_GAP | no |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
+
 ### GET `/ledger/open-items`
 
 `GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by `openedAt`, then by `currency` and then by `accountOwner`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the key of the last item. It answers `{"openItems":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the account that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of at most 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it.
@@ -1588,6 +1770,16 @@ Response body: `object`
 
 `GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. Every comparison but `difference` and the bank claims is made for each currency by itself, while `bank`, `wallets`, `walletBalances` and the other balances above add every currency together, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md), and a count never depends on how many rows are listed. `unbalancedEntries` counts the entries whose lines of one currency do not add up to 0, once for each such currency, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger in the currency of the wallet, or that have lines in another currency, and `mismatchedWallets` lists the first 50 of each currency by member id with `membershipId`, `currency`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, in the same currency, and `mismatchedReserved` lists the first 50 of each currency by member id with `membershipId`, `currency`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines or whose `reserved` differs from what their open holds still set aside, each by account type, owner and currency, and the accounts of any other type but the wallet that have an open hold, which reserve nothing, and `mismatchedAccountBalances` lists the first 50 of each currency by account type and owner with `accountType`, `accountOwner`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. Each answer is a reconciliation run that money-service keeps, see [flow-states.md](flow-states.md#reconciliation-of-the-ledger): `runId` names it, `readAt` is when the statement that took the snapshot of its read began, never later than that snapshot, and `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE`. `MISMATCH` means the read has a finding that gates: `difference`, `unbalancedEntries` or `mismatchedWalletCount` is not 0, the lines of a currency do not add up to 0, an entry has no line, or a line names an account type money-service does not know. A caller that moves money checks `result` and, for an answer from an earlier release without it, the three numbers. `NOT_APPLICABLE` means that the ledger holds no line and nothing that gates was found. `findings` lists what the read found as its run keeps it, with the fields of a finding of [`GET /ledger/reconciliation/runs`](#get-ledgerreconciliationruns), and is empty when nothing was found. Requests that arrive while one instance reads share its read and its run, and a request never gets the answer of a read that ended before it arrived, though it may get one that began up to 8 seconds before, so a caller that needs a read after a moment compares `readAt` with it. A read that does not end within 8 seconds answers 503 `LEDGER_RECONCILIATION_TIMED_OUT`, a read that finds every connection of the reconciliation in use 503 `LEDGER_RECONCILIATION_BUSY`, and a read that fails otherwise 500. An answer that is not 200 carries no numbers, so a caller never takes the zeros of a read that did not end for a ledger that reconciles. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
+`contract` is 2 from 0.21.0, [#686](https://github.com/chrysaor/jaypay-rs/issues/686), and says that the answer carries `freshness` and the scope of its run. `scope` says what a difference of the run stops, decision [0171](decisions/0171-a-reconciliation-of-the-ledger-names-the-scope-of-what-differs.md): `CLEAN` for `PASS` and `NOT_APPLICABLE`; `MERCHANT_ONLY` when every finding that gates is an `ACCOUNT_BALANCE_DIFFERS` of the payables of merchants and the run named each of them; and `GLOBAL` for every other `MISMATCH`, which includes any other finding that gates, a balance row of another account type or an owner that is not a merchant number, evidence whose counts do not add up, and more than 100 rows of merchants, where `merchantOverflow` is true. `merchantDifferenceCount` counts the rows of merchants that differ, by merchant and currency, and `merchantDifferences` lists them, at most 100, by currency and then merchant, with `merchantId`, `currency`, `booked`, `ledgerBalance`, `reserved` and `openHolds`, the same numbers as `mismatchedAccountBalances`. `merchantsDiffering` names each merchant of those rows once. A run of `algorithmVersion` 2, read by an earlier release, has none of these fields. The run keeps its scope and its rows of merchants in the transaction that completes it, and a check of the database refuses a completed run of algorithm 3 without a scope, and a scope that disagrees with its `result`.
+
+`freshness` is `SHARED` for a request without the query parameter, which shares a read that is running as before, and `STRICT` for `?freshness=strict`, which waits for a read that starts after it arrived and shares only one that has not yet started, so its answer never comes from a snapshot taken before the request. A caller can send the header `x-jaypay-deadline-ms`, the milliseconds it waits for the answer, and money-service waits at most 15 seconds and that, less a second for the answer to travel. Reads asked for start at least 5 seconds apart, except for a request of a service named in `X-JayPay-Service` that sends neither `freshness` nor the header, as payment-service of 0.20.0 does, which shares the read that is running or starts one at once, as before. Any request while 64 callers wait, a request that names no service in `X-JayPay-Service`, as a viewer's through the admin console does, while 32 such callers wait, so the services keep the other places, a request that would share a read that cannot end before its deadline, and a strict read whose spacing leaves no time for a read before its deadline answer 429 `RECONCILIATION_BUSY` with `Retry-After`, the whole seconds until it can be asked again, at least 1, at once instead of after waiting. A strict read that waits for a running read to end, and whose own read then does not start in time to end before its deadline, answers the same 429 when its deadline passes, and 503 `LEDGER_RECONCILIATION_TIMED_OUT` stays for a read that started in time and did not end. A query other than nothing or exactly `freshness=strict`, or a deadline that is not one whole number of at least 10000, the 8 seconds of a read, a second to start it and the second for the answer, answers 400 `INVALID_RECONCILIATION_REQUEST`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `freshness` | `one of strict` | no |
+
 Request body: none
 
 Response body: `object`
@@ -1602,6 +1794,7 @@ Response body: `object`
 | `bankTransferClearing.balance` | `int64` |
 | `bankTransferClearing.items` | `int64` |
 | `bankTransferClearing.oldestItemAgeSeconds` | `int64` |
+| `contract` | `int32` |
 | `difference` | `int64` |
 | `directTopUpClearing` | `object` |
 | `directTopUpClearing.balance` | `int64` |
@@ -1615,8 +1808,19 @@ Response body: `object`
 | `findings[].gating` | `boolean` |
 | `findings[].invariant` | `one of DIFFERENCE_NOT_ZERO, UNBALANCED_ENTRY, WALLET_DIFFERS, ACCOUNT_BALANCE_DIFFERS, RESERVED_DIFFERS, BANK_CLAIMS_DIFFER, JOURNAL_NOT_ZERO, EMPTY_ENTRY, UNKNOWN_ACCOUNT_TYPE` |
 | `findings[].sample` | `list of string` |
+| `freshness` | `one of SHARED, STRICT` |
+| `merchantDifferenceCount` | `int64` |
+| `merchantDifferences` | `list of object` |
+| `merchantDifferences[].booked` | `int64` |
+| `merchantDifferences[].currency` | `string` |
+| `merchantDifferences[].ledgerBalance` | `int64` |
+| `merchantDifferences[].merchantId` | `string` |
+| `merchantDifferences[].openHolds` | `int64` |
+| `merchantDifferences[].reserved` | `int64` |
+| `merchantOverflow` | `boolean` |
 | `merchantPayables` | `int64` |
 | `merchantReceivables` | `int64` |
+| `merchantsDiffering` | `list of string` |
 | `mismatchedAccountBalanceCount` | `int64` |
 | `mismatchedAccountBalances` | `list of object` |
 | `mismatchedAccountBalances[].accountOwner` | `string` |
@@ -1647,13 +1851,14 @@ Response body: `object`
 | `readAt` | `instant` |
 | `result` | `one of PASS, MISMATCH, NOT_APPLICABLE` |
 | `runId` | `int64` |
+| `scope` | `one of CLEAN, MERCHANT_ONLY, GLOBAL` |
 | `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
 ### GET `/ledger/reconciliation/runs`
 
-`GET /ledger/reconciliation/runs` lists the reconciliation runs of the ledger, newest first, scheduled and asked for, with the findings of each, and `GET /ledger/reconciliation/runs/{runId}` one of them, or 404 `RECONCILIATION_RUN_NOT_FOUND`. A run is `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and its `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE` when it completed, `INCOMPLETE` when it ended otherwise, and null while it runs. `slot` is the minute a scheduled run was claimed for, null for a run that was asked for. `snapshotXmin` is the oldest transaction id the read could not see, `failure` why a run did not complete. A finding names an invariant the read found broken in one currency, with `gating` true when it decides `MISMATCH`, `counted`, `amount` for a sum of money, and `sample`, up to 50 entry keys, member ids, accounts or account types, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). `JOURNAL_NOT_ZERO` is a currency whose lines do not add up to 0, with their sum in `amount`. `UNBALANCED_ENTRY` counts the entries whose lines of the currency do not add up to 0, `EMPTY_ENTRY` the entries without a line, and `UNKNOWN_ACCOUNT_TYPE` the lines of the currency on an account type money-service does not know, with the types in `sample`. `WALLET_DIFFERS`, `RESERVED_DIFFERS` and `ACCOUNT_BALANCE_DIFFERS` count for the currency what `mismatchedWalletCount`, `mismatchedReservedCount` and `mismatchedAccountBalanceCount` of `GET /ledger/reconciliation` count. `DIFFERENCE_NOT_ZERO`, the cross-check `difference` of the journal with the `wallet` table, and `BANK_CLAIMS_DIFFER` are sums over every currency, and `currency` is null for them and for `EMPTY_ENTRY`. Every invariant gates but `RESERVED_DIFFERS` and `BANK_CLAIMS_DIFFER`. `algorithmVersion` is 2 for a run that checks each currency, and a run with 1 was read before and has no currency in its findings.
+`GET /ledger/reconciliation/runs` lists the reconciliation runs of the ledger, newest first, scheduled and asked for, with the findings of each, and `GET /ledger/reconciliation/runs/{runId}` one of them, or 404 `RECONCILIATION_RUN_NOT_FOUND`. A run is `RUNNING`, `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and its `result` is `PASS`, `MISMATCH` or `NOT_APPLICABLE` when it completed, `INCOMPLETE` when it ended otherwise, and null while it runs. `slot` is the minute a scheduled run was claimed for, null for a run that was asked for. `snapshotXmin` is the oldest transaction id the read could not see, `failure` why a run did not complete. A finding names an invariant the read found broken in one currency, with `gating` true when it decides `MISMATCH`, `counted`, `amount` for a sum of money, and `sample`, up to 50 entry keys, member ids, accounts or account types, decision [0164](decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). `JOURNAL_NOT_ZERO` is a currency whose lines do not add up to 0, with their sum in `amount`. `UNBALANCED_ENTRY` counts the entries whose lines of the currency do not add up to 0, `EMPTY_ENTRY` the entries without a line, and `UNKNOWN_ACCOUNT_TYPE` the lines of the currency on an account type money-service does not know, with the types in `sample`. `WALLET_DIFFERS`, `RESERVED_DIFFERS` and `ACCOUNT_BALANCE_DIFFERS` count for the currency what `mismatchedWalletCount`, `mismatchedReservedCount` and `mismatchedAccountBalanceCount` of `GET /ledger/reconciliation` count. `DIFFERENCE_NOT_ZERO`, the cross-check `difference` of the journal with the `wallet` table, and `BANK_CLAIMS_DIFFER` are sums over every currency, and `currency` is null for them and for `EMPTY_ENTRY`. Every invariant gates but `RESERVED_DIFFERS` and `BANK_CLAIMS_DIFFER`. `algorithmVersion` is 3 for a run that names its scope, as [`GET /ledger/reconciliation`](#get-ledgerreconciliation) says, 2 for a run that checks each currency without a scope, and a run with 1 was read before and has no currency in its findings.
 
 Query parameters:
 
@@ -1682,11 +1887,22 @@ Response body: `object`
 | `runs[].findings[].sample` | `list of string` |
 | `runs[].instance` | `string` |
 | `runs[].linesCounted` | `int64` |
+| `runs[].merchantDifferenceCount` | `int64` |
+| `runs[].merchantDifferences` | `list of object` |
+| `runs[].merchantDifferences[].booked` | `int64` |
+| `runs[].merchantDifferences[].currency` | `string` |
+| `runs[].merchantDifferences[].ledgerBalance` | `int64` |
+| `runs[].merchantDifferences[].merchantId` | `string` |
+| `runs[].merchantDifferences[].openHolds` | `int64` |
+| `runs[].merchantDifferences[].reserved` | `int64` |
+| `runs[].merchantOverflow` | `boolean` |
+| `runs[].merchantsDiffering` | `list of string` |
 | `runs[].outcome` | `one of RUNNING, COMPLETED, FAILED, TIMED_OUT, ABANDONED` |
 | `runs[].readAt` | `instant` |
 | `runs[].reason` | `one of SCHEDULED, ON_DEMAND` |
 | `runs[].result` | `one of PASS, MISMATCH, INCOMPLETE, NOT_APPLICABLE` |
 | `runs[].runId` | `int64` |
+| `runs[].scope` | `one of CLEAN, MERCHANT_ONLY, GLOBAL` |
 | `runs[].slot` | `instant` |
 | `runs[].snapshotXmin` | `int64` |
 | `runs[].startedAt` | `instant` |
@@ -2122,9 +2338,58 @@ Response body: `object`
 | `topUps[].requestedAt` | `instant` |
 | `topUps[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |
 
+### POST `/ledger/adjustment-requests`
+
+`POST /ledger/adjustment-requests` asks for an adjustment entry of a staff member under a `requestId`, with the body of `POST /ledger/adjustments` below. The `requestId` is a UUID that the caller makes once for the adjustment and sends again with every copy of it. A missing, `null` or malformed `requestId` answers 400 `INVALID_ADJUSTMENT` and writes nothing. A request is decided once, in one transaction: recorded alone, 201 with the adjustment, or waiting for approval, 202 with the approval, whose `detail.requestId` names the request. A refusal, such as 409 `MERCHANT_MONEY_HELD`, writes nothing, and the same `requestId` may be sent again.
+
+The admin console makes the `requestId` when the form of an adjustment opens and keeps it until the operator starts a new one. Once a body is sent, the form is locked to it until an answer says what happened. When an answer was lost, every later answer that does not say what the ledger keeps, such as a 404 of an instance of the release before, leaves the outcome unknown, and the console offers only Send again, which sends the same body under the same `requestId`. It shows the refusal of a copy, and the operator may start a new adjustment after looking under Approvals and in the ledger. A 404, or a refusal with an error code, to a first send records nothing and unlocks the form. After `ADJUSTMENT_REQUEST_ENDED`, `REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT` or `ADJUSTMENT_REQUEST_INCONSISTENT` it does not send that `requestId` again.
+
+A copy of a request that was decided writes nothing and answers what the ledger keeps of it:
+
+| What the ledger keeps | Answer |
+| --- | --- |
+| An adjustment recorded alone | 201 with that adjustment |
+| An approval that waits or is approved and not carried out | 202 with the approval as it is now |
+| An approval carried out, by this release or the one before | 201 with that adjustment |
+| An approval refused, cancelled, expired or overtaken | 409 `ADJUSTMENT_REQUEST_ENDED` |
+| Another body or another staff member under the same `requestId` | 409 `REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT` |
+| A request, approval and adjustment that do not agree | 503 `ADJUSTMENT_REQUEST_INCONSISTENT`, nothing posted |
+
+The body is compared by the staff member, the reason code, the reason, the reference, the incident and the lines in their order, with the spaces around an `accountOwner` left out. An instance of the release before answers this path 404 and writes nothing. Decision [0179](decisions/0179-an-adjustment-request-is-one-row-decided-once-and-its-state-is-read-from-the-ledger.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adjustmentId` | `int64` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `entryKey` | `string` |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `proposedBy` | `string` |
+| `requestId` | `string` |
+
 ### POST `/ledger/adjustments`
 
-`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below. An adjustment that would leave a merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and an approved one stays approved and is carried out once the hold ended.
+`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below. An adjustment that would leave a merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and an approved one stays approved and is carried out once the hold ended. Every request is a new adjustment: the service makes its `requestId` and decides it as `POST /ledger/adjustment-requests` does, and a `requestId` in the body is not read. This path is removed in 0.22.0.
 
 Request body: `object`
 
@@ -2153,6 +2418,7 @@ Response body: `object`
 | `lines[].accountType` | `string` |
 | `lines[].amount` | `int64` |
 | `proposedBy` | `string` |
+| `requestId` | `string` |
 
 ### POST `/ledger/account-balances/recount`
 
@@ -2241,6 +2507,107 @@ Response body: `object`
 | `requestId` | `string` |
 | `status` | `RECOVERED` |
 
+### POST `/ledger/bank-balance/checkpoints/candidates/{candidateId}/approval`
+
+`POST /ledger/bank-balance/checkpoints/candidates/{candidateId}/approval` makes a confirmed candidate of the quarantined checkpoint of the bank balance the head, as a new root, and leaves the quarantine. The head then owes a verification, which the next look of `verify-bank-balance-sums` runs whatever the age of the last one, and the days completed since the boundary of the candidate are recounted. It is one of the five steps of a person on the checkpoint, decision [0187](decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md). Each step is taken only through the admin console, by the staff member in `X-JayPay-Staff`, whose role of the admin console in `X-JayPay-Staff-Roles` grants it: an approval needs `operator` or `admin`, and the other four need `admin`, decision [0189](decisions/0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md). A step answers 403 `STAFF_NOT_NAMED` to a call without a staff member and 403 `CHECKPOINT_STEP_NOT_GRANTED` to a role that does not grant it, or to a call from a service or the customer site. Each step sends a `requestId`, a UUID, the `revision` of the state that `GET /ledger/bank-balance/checkpoint` answered and a `reason` of 1 to 1000 characters, and is written under the lock of the comparison in one transaction with its answer. The same `requestId` sent again by the same person with the same body answers the answer kept, and with another person, step, target or body answers 409 `REQUEST_ID_REUSED`. A step answers 409 `STATE_MOVED` when the state moved past the `revision`, 503 `CHECKPOINT_BUSY` when a comparison held the lock longer than the step waits or the integrity findings could not be read, and 409 `CHECKPOINT_SUPERSEDED` once the payout control was activated, and writes nothing then. An approval answers 404 `CANDIDATE_NOT_FOUND`, 409 `CANDIDATE_NOT_CONFIRMED` for a candidate that two equal reads did not confirm or whose repair ended, 409 `CANDIDATE_NOT_OF_THE_HEAD` for one read for another head, generation or quarantine, 409 `CHECKPOINT_NOT_REPAIRABLE` while the history is stopped or an incident is open, and 409 `GENERATION_CHANGED` when the writer of the ledger is not the generation of the candidate. `recountWorkId` is null when no completed day follows the boundary.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `one of APPROVE_CANDIDATE, RECORD_FINDING_EVENTS, DISPOSE_READS, RESTART_HISTORY, END_OBLIGATION` |
+| `candidateId` | `int64` |
+| `eligibility` | `string` |
+| `recountWorkId` | `int64, null` |
+| `replacedCheckpointId` | `int64` |
+| `replacementId` | `int64` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+| `rootCheckpointId` | `int64` |
+| `target` | `string` |
+
+### POST `/ledger/bank-balance/checkpoints/repairs/{repairId}/disposition`
+
+`POST /ledger/bank-balance/checkpoints/repairs/{repairId}/disposition` records what a person found when two complete reads of the candidate differ, in `disposition`, 1 to 1000 characters, and ends the incident. Neither read is used: the next look of `repair-bank-balance-checkpoint` starts a repair from the root, with `scopeReason` `READS_DISPOSED`, and reads twice again. It needs `admin` and follows the rules of the approval above. It answers 400 `DISPOSITION_REQUIRED` without a disposition, 404 `REPAIR_NOT_FOUND`, and 409 `READS_DO_NOT_DIFFER` for a repair that is not open with two reads that differ.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `disposition` | `string` |
+| `reason` | `string` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `one of APPROVE_CANDIDATE, RECORD_FINDING_EVENTS, DISPOSE_READS, RESTART_HISTORY, END_OBLIGATION` |
+| `eligibility` | `string` |
+| `repairId` | `int64` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+| `target` | `string` |
+
+### POST `/ledger/bank-balance/checkpoints/restart`
+
+`POST /ledger/bank-balance/checkpoints/restart` restarts a stopped history of the checkpoint: it retires the generation of the database the history was built on, writes an obligation `ABANDONED_HISTORY` for its chain, and empties the head, so the next comparison builds a new root. It needs `admin` and follows the rules of the approval above. It answers 409 `HISTORY_NOT_STOPPED` while the history is not stopped. `retiredGenerationId` and `obligationId` are null when the stopped history had no generation.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `one of APPROVE_CANDIDATE, RECORD_FINDING_EVENTS, DISPOSE_READS, RESTART_HISTORY, END_OBLIGATION` |
+| `eligibility` | `string` |
+| `obligationId` | `int64, null` |
+| `requestId` | `string` |
+| `restartId` | `int64` |
+| `retiredGenerationId` | `int64, null` |
+| `revision` | `int64` |
+| `target` | `string` |
+
+### POST `/ledger/bank-balance/coverage-obligations/{obligationId}/end`
+
+`POST /ledger/bank-balance/coverage-obligations/{obligationId}/end` ends an open obligation `ABANDONED_HISTORY` of a generation that is not the one of the state, retires that generation when a release before left it unretired, and abandons the open late works and recount works of that generation, none of the current one. It needs `admin` and follows the rules of the approval above. It answers 404 `OBLIGATION_NOT_FOUND`, and 409 `OBLIGATION_NOT_ENDABLE` for an obligation that is not open, not of an abandoned history, or whose generation is the one of the state.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `one of APPROVE_CANDIDATE, RECORD_FINDING_EVENTS, DISPOSE_READS, RESTART_HISTORY, END_OBLIGATION` |
+| `eligibility` | `string` |
+| `lateWorksAbandoned` | `int64` |
+| `obligationId` | `int64` |
+| `recountWorksAbandoned` | `int64` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+| `target` | `string` |
+
 ### POST `/ledger/bank-balance/differences/{differenceId}/investigate`
 
 `POST /ledger/bank-balance/differences/{differenceId}/investigate` and `/resolve` move a balance difference on with `reasonCode`, `reason` and, to resolve, the evidence in `reference`, and the staff member from `X-JayPay-Staff`.
@@ -2288,6 +2655,36 @@ Response body: `object`
 | `resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
 | `resolvedAt` | `instant` |
 | `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
+### POST `/ledger/bank-balance/integrity-findings/events`
+
+`POST /ledger/bank-balance/integrity-findings/events` records one event of a person on 1 to 100 integrity findings at once, in `findingIds`, each once. `REPORTED` says where the incident is tracked, in `trackedAt`, 1 to 200 characters, and leaves each finding open. `ACCEPTED_AS_POSTED` accepts the lines as they were posted, with an `explanation` of 1 to 1000 characters, and closes each finding; the days the lines can change are then recounted from their closed ledger. It needs `admin` and follows the rules of `POST /ledger/bank-balance/checkpoints/candidates/{candidateId}/approval`. The request is taken or refused whole. It answers 400 `INVALID_FINDING_EVENT`, `INVALID_FINDING_IDS`, `INVALID_TRACKED_AT` or `INVALID_EXPLANATION` for a field that is not as above, 400 `TRACKED_AT_REQUIRED` for a report without `trackedAt`, 400 `EXPLANATION_REQUIRED` for an acceptance without `explanation`, 404 `FINDING_NOT_FOUND` when an id names no finding, and 409 `FINDING_CLOSED` when an event already closed one of them. `recountWorkId` is null for a report, and for an acceptance without a completed day to recount.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `event` | `one of REPORTED, ACCEPTED_AS_POSTED` |
+| `explanation` | `string` |
+| `findingIds` | `array` |
+| `reason` | `string` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+| `trackedAt` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `one of APPROVE_CANDIDATE, RECORD_FINDING_EVENTS, DISPOSE_READS, RESTART_HISTORY, END_OBLIGATION` |
+| `batchId` | `int64` |
+| `eligibility` | `string` |
+| `event` | `one of REPORTED, ACCEPTED_AS_POSTED` |
+| `findingIds` | `array` |
+| `recountWorkId` | `int64, null` |
+| `requestId` | `string` |
+| `revision` | `int64` |
+| `target` | `string` |
 
 ### POST `/ledger/clearing/direct-top-ups/{requestId}/settle`
 
@@ -2471,11 +2868,187 @@ Response body: `object`
 | `endedReason` | string | no |
 | `entryKey` | string | no |
 
+### POST `/ledger/payout-blocks`
+
+`POST /ledger/payout-blocks` stops the payouts for a staff member: every payout, or the payouts of the merchant in `merchantId`. Only payment-service calls it, the gateway does not route it, and the refusals of the caller are those of [`GET /ledger/payout-control`](#get-ledgerpayout-control). It takes `{"commandKey":"<key>","merchantId":"<member number>","staff":"<staff member>","reasonCode":"<code>","reason":"<reason>","reference":"<reference>"}`. `staff` is read from the body, because only a gateway may send `X-JayPay-Staff`, and a body without one answers 403 `STAFF_NOT_NAMED`. The cause of the block is always `STAFF`, whatever the body sends. `commandKey`, 1 to 64 letters, digits, `-` or `_`, is the identity of the command: the same key with the same content answers what the first answered and changes nothing, and another content under the key answers 409 `COMMAND_KEY_REUSED`. A key that is not well formed answers 400 `INVALID_COMMAND_KEY`. The stop locks the control row, raises its revision and answers `outcome` `OPENED` with the new block, or `OBSERVED` with the block that was open for that scope, on which the command is kept as one more event. The stop is in force once this answers 200: a new entry of `POST /ledger/payouts` in flight ends first, and one that waited reads the stop. 503 `PAYOUT_COMMAND_NOT_COMMITTED` says that the control row was not given within 5 seconds and nothing changed, so the same command is sent again, and 503 `PAYOUT_CONTROL_NOT_READ` that the row is missing.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED, LIFTED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
+
+### POST `/ledger/payout-blocks/{blockId}/lift`
+
+`POST /ledger/payout-blocks/{blockId}/lift` lifts one block that staff opened. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, and with the `revision` and `incarnation` of the control as the staff member read them. It closes the block of the path and no other, raises the revision and answers `outcome` `LIFTED`. It answers 409 `STALE_EVIDENCE` when the control is at another revision or incarnation than the one sent, 409 `PAYOUT_BLOCK_NOT_OPEN` for a block lifted before, 409 `PAYOUT_BLOCK_NOT_OF_STAFF` for a block of the cause `LEDGER` or `EVIDENCE_GAP`, which no staff member lifts by this route, 404 `PAYOUT_BLOCK_NOT_FOUND`, 400 `INVALID_BLOCK_ID` and 400 `INVALID_CONTROL_SEEN` when `revision` or `incarnation` is missing or unreadable. A refusal is kept under the `commandKey` like a lift: the same command sent again answers the same refusal and never lifts a block opened since, so a lift that was refused is sent again under a new key after the control was read again. 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `revision` | `int64` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED, LIFTED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
+
+### POST `/ledger/payout-blocks/{blockId}/lift-by-reconciliation`
+
+`POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation` lifts one block of the cause `LEDGER` by a reconciliation of the ledger that it starts. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the same `commandKey`, `staff`, `reasonCode`, `reason` and `reference`. The command is kept before the ledger is read, and the read starts after it and joins no read asked for before. The block of the path closes, with `outcome` `LIFTED` and the `runId` of the read, only when the read is complete, passes and finds nothing, saw the incarnation and the revision that the control still has when the result is kept, and ran the algorithm the control accepts. It closes no other block: an evidence gap waits for a run of its own. Every other end keeps the block and is kept under the `commandKey`: 409 `LEDGER_MISMATCH_FOUND`, 409 `RECONCILIATION_NOT_A_PROOF` for a read of an empty ledger, 409 `STALE_EVIDENCE` when a stop, a lift, a finding or a correction of the ledger raised the revision during the read, 409 `RECONCILIATION_ALGORITHM_NOT_SUPPORTED`, 503 `LEDGER_NOT_READ_FOR_THE_LIFT` when the read did not complete, 409 `PAYOUT_BLOCK_NOT_OF_THE_LEDGER` for a block of the cause `STAFF` or `EVIDENCE_GAP`, 409 `PAYOUT_BLOCK_NOT_OPEN` and 404 `PAYOUT_BLOCK_NOT_FOUND`. The same command sent again answers what was kept and starts no read, so a lift that was refused is asked again under a new key. While the read of a command has not ended, the same command answers 409 `PAYOUT_LIFT_NOT_ENDED`, and one whose read never ended is given up a minute after it was asked and then answers 503 `LEDGER_NOT_READ_FOR_THE_LIFT`. One instance reads for one lift at a time: a second command answers 429 `PAYOUT_LIFT_IN_PROGRESS` with `Retry-After`, is not kept and is sent again under the same key. The answer comes within the budget of a read asked for and the 5 seconds a command waits for the control row. 400 `INVALID_BLOCK_ID`, 400 `INVALID_COMMAND_KEY`, 409 `COMMAND_KEY_REUSED`, 503 `PAYOUT_COMMAND_NOT_COMMITTED` and `PAYOUT_CONTROL_NOT_READ` are those of the stop.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | LIFTED | yes |
+| `scope` | GLOBAL | yes |
+| `merchantId` | string | no |
+| `cause` | LEDGER | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | yes |
+
+
+### POST `/ledger/payout-blocks/imported`
+
+`POST /ledger/payout-blocks/imported` takes over one open stop of payment-service as a block of the payouts, for the handover of the stops to money-service. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with the staff member who hands over in `staff`, `reasonCode`, `reason` and `reference`. `commandKey` is `payment-stop-<stopId>`, the id of the stop in payment-service, so one stop is imported once, and another key answers 400 `INVALID_COMMAND_KEY`. `cause` is `STAFF` for a stop of staff and `LEDGER` for a stop that payment-service made when the ledger did not reconcile. `merchantId` names the merchant of a stop of one merchant, and a `LEDGER` stop names none. `source` is an object with what the stop held in payment-service, such as its id, its time, its staff member, its reason code and its reference: it is kept with the command and is answered with the block, in `imported`, by [`GET /ledger/payout-control`](#get-ledgerpayout-control). A cause that is not one of the two, a `LEDGER` stop with a merchant, or a `source` that is not an object answers 400 `INVALID_HANDOVER`. When a block of the same scope and cause is open already, no second block opens: the command is kept with `outcome` `OBSERVED` and the `blockId` of the open one. An imported block is lifted as every block of its cause is: one of `LEDGER` only by [`POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation`](#post-ledgerpayout-blocksblockidlift-by-reconciliation). A key stands for the `cause`, the `merchantId` and the `source` of its stop and not for who hands over, so the same stop sent again answers what was kept, also by another staff member who resumes the handover and also after the activation, and the same key with another cause, merchant or source answers 409 `COMMAND_KEY_REUSED`. Until the control is enforced, a block that an import opened or observed is lifted by nobody: a lift of it is kept and answers 409 `PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER`, so every stop that was handed over still stops when the control starts to be enforced. A lift by a reconciliation that was asked for before the import ends the same way when its read is kept. Should the block of an import be closed all the same before the control is enforced, the same import sent again opens or observes a block again and its receipt names that one. A new import after the control is enforced answers 409 `PAYOUT_CONTROL_ALREADY_ENFORCED` and keeps nothing.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cause` | `string` |
+| `commandKey` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `source` | `object` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `blockId` | integer | yes |
+| `outcome` | OPENED, OBSERVED | yes |
+| `scope` | GLOBAL, MERCHANT | yes |
+| `merchantId` | string | no |
+| `cause` | STAFF, LEDGER | yes |
+| `incarnation` | string | yes |
+| `revision` | integer | yes |
+| `runId` | integer | no |
+
+### POST `/ledger/payout-control/handover-reconciliations`
+
+`POST /ledger/payout-control/handover-reconciliations` reads the ledger for one handover and answers when the read ended. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks). `cutoverId` is the UUID of the handover and `sourceDigest` the digest, 1 to 128 hexadecimal digits, of the list of stops that payment-service froze, and anything else answers 400 `INVALID_HANDOVER`. Each call starts a run of its own, `ON_DEMAND`, that joins no read asked for before and keeps `cutover_id` and `source_digest` from its start, so a run that started before the list was frozen is never one of the handover. It closes an evidence gap and opens or observes the block `LEDGER` as every completed run does, and lifts no block. `outcome` is `COMPLETED`, `FAILED`, `TIMED_OUT` or `ABANDONED`, and `result` is `PASS`, `MISMATCH`, `NOT_APPLICABLE` for an empty ledger or `INCOMPLETE`. A run that did not complete is not asked again under the same `runId`: ask for a new one. One instance reads for one lift or handover at a time, and a second call answers 429 `PAYOUT_LIFT_IN_PROGRESS` with `Retry-After`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cutoverId` | `string` |
+| `sourceDigest` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `runId` | integer | yes |
+| `outcome` | COMPLETED, FAILED, TIMED_OUT, ABANDONED | yes |
+| `result` | PASS, MISMATCH, INCOMPLETE, NOT_APPLICABLE | yes |
+
+### POST `/ledger/payout-control/activation`
+
+`POST /ledger/payout-control/activation` enforces the payout control: it sets `enforcedSince` and `evidenceMaxAgeSeconds`, raises the revision and keeps one record of the activation, in one transaction under the exclusive lock of the control row. Nothing turns it off again. Only payment-service calls it, as [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks), with `commandKey`, `staff`, `reasonCode`, `reason` and `reference`, the `cutoverId` and `sourceDigest` of the handover, the `environment`, 1 to 64 letters, digits, `-` or `_`, the `runId` of a reconciliation of the handover, `evidenceMaxAgeSeconds` from 60 to 86400, else 400 `INVALID_EVIDENCE_MAX_AGE`, `covered`, the list of the imported stops, and `preflight`, an object with what the operator checked before, kept as it was sent. A field that is missing or malformed answers 400 `INVALID_HANDOVER`.
+
+The run is the proof, and money-service reads it from its own rows: it was asked for by this handover, with the same `cutoverId` and `sourceDigest`, it completed, it saw this incarnation with the algorithm the control accepts, the revision it read is the revision the control had when the result was kept, the revision it left is the revision the control has now, and its read is not older than `evidenceMaxAgeSeconds` by the clock of the database. A run with the result `MISMATCH` enforces the control only while the block `LEDGER` of every payout that it opened or observed is open, so the payouts stay stopped. A run of an empty ledger, `NOT_APPLICABLE`, enforces it only with `emptyLedgerAccepted` true. Every other run answers 409 `ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION`, with the reason in the message, and changes nothing: ask for a new reconciliation of the handover and send its `runId`.
+
+Each item of `covered` names an imported stop by its `commandKey` with the `blockId`, `scope`, `merchantId` and `cause` its receipt answered. An item whose block is not open, or is not of that scope and cause, and an import that the list does not name answer 409 `HANDOVER_NOT_COVERED` with the key in the message.
+
+The control is enforced once. A call for the same `cutoverId`, `sourceDigest` and `environment` after that answers the record that was kept, whatever its key, its run and its `evidenceMaxAgeSeconds`, so a caller that lost the answer reads it again. It answers 409 `ACTIVATION_NOT_IN_FORCE` instead when the control is not enforced any more or has another incarnation than the record, as after a restore: the record is then no proof of what the control does now. A call of another handover, and any call when the control was enforced without a record, answers 409 `PAYOUT_CONTROL_ALREADY_ENFORCED`. 503 `PAYOUT_COMMAND_NOT_COMMITTED` says that the control row was not given in 5 seconds and nothing changed.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `covered` | `array` |
+| `cutoverId` | `string` |
+| `emptyLedgerAccepted` | `boolean` |
+| `environment` | `string` |
+| `evidenceMaxAgeSeconds` | `int32` |
+| `preflight` | `object` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `runId` | `int64` |
+| `sourceDigest` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `activationKey` | string | yes |
+| `cutoverId` | string | yes |
+| `sourceDigest` | string | yes |
+| `environment` | string | yes |
+| `incarnation` | string | yes |
+| `activationRevision` | integer | yes |
+| `runId` | integer | yes |
+| `evidenceMaxAgeSeconds` | integer | yes |
+| `activatedAt` | instant | yes |
+
 ### POST `/ledger/payouts`
 
 `POST /ledger/payouts` records a payout in the ledger. Only payment-service calls it.
 
-`POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>,"fee":<fee>}` and records the payout once. `fee` may be left out or null, and is then not compared. The fee is not part of what makes the same payout, because a refund before the payout lowers what payment-service keeps of it: a repeat with another fee answers as the first payout did, and the fee the payout was checked against is kept as `checked`, see [`GET /ledger/commands/{scope}/{businessId}`](#get-ledgercommandsscopebusinessid). A fee that is not a whole number from 0 to 10000000 answers 400 `INVALID_FEE`. The payout is recorded only when the entry under `debitRequestId` is the debit of a payment, which debits a wallet and credits the payables of a merchant or the fee revenue, that credits the payables of this merchant by `amount` and the fee revenue by `fee`, so a payout never takes the payables below zero and never pays a payment the ledger does not hold. Otherwise it answers 409 and writes nothing: `PAYMENT_DEBIT_NOT_IN_LEDGER` when the ledger holds no such debit, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` when the debit credited only the payables of another merchant, `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` when it credited the payables of this merchant by another amount, and `PAYMENT_DEBIT_OF_ANOTHER_FEE` when it credited the fee revenue by another fee. Each refusal is logged at `INFO` with the payment, the debit and the merchant. A payout that is already recorded is answered before the debit is read, so one recorded with an opening entry before 0.15.0 is still repeated and confirmed. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`. An optional `offset`, a whole number from 0 to `amount`, keeps that much of the payout back for what the merchant owes for refunds after its payouts: the payables go down by `amount`, `MERCHANT_RECEIVABLES:<merchantId>` by `offset` and the bank transfer clearing takes only `amount - offset`, the amount sent, a line of 0 left out. Another offset answers 400 `INVALID_OFFSET`, and an offset over what the merchant owes answers 409 `OFFSET_OVER_THE_RECEIVABLE`, checked under a lock of the receivable of the merchant. A payout that would leave the merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and the same payout is recorded once the hold is released or expires. A payout that sends 0 is confirmed without a line, see decision [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
+`POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>,"fee":<fee>}` and records the payout once. `fee` may be left out or null, and is then not compared. The fee is not part of what makes the same payout, because a refund before the payout lowers what payment-service keeps of it: a repeat with another fee answers as the first payout did, and the fee the payout was checked against is kept as `checked`, see [`GET /ledger/commands/{scope}/{businessId}`](#get-ledgercommandsscopebusinessid). A fee that is not a whole number from 0 to 10000000 answers 400 `INVALID_FEE`. The payout is recorded only when the entry under `debitRequestId` is the debit of a payment, which debits a wallet and credits the payables of a merchant or the fee revenue, that credits the payables of this merchant by `amount` and the fee revenue by `fee`, so a payout never takes the payables below zero and never pays a payment the ledger does not hold. Otherwise it answers 409 and writes nothing: `PAYMENT_DEBIT_NOT_IN_LEDGER` when the ledger holds no such debit, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` when the debit credited only the payables of another merchant, `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` when it credited the payables of this merchant by another amount, and `PAYMENT_DEBIT_OF_ANOTHER_FEE` when it credited the fee revenue by another fee. Each refusal is logged at `INFO` with the payment, the debit and the merchant. A payout that is already recorded is answered before the debit is read, so one recorded with an opening entry before 0.15.0 is still repeated and confirmed. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`. A `paymentId` or a `merchantId` written with a leading zero, or past the largest number of 63 bits, is a bad one, 400 `INVALID_PAYMENT_ID` and 400 `INVALID_MEMBERSHIP_ID`, so one payment has one entry key. An optional `offset`, a whole number from 0 to `amount`, keeps that much of the payout back for what the merchant owes for refunds after its payouts: the payables go down by `amount`, `MERCHANT_RECEIVABLES:<merchantId>` by `offset` and the bank transfer clearing takes only `amount - offset`, the amount sent, a line of 0 left out. Another offset answers 400 `INVALID_OFFSET`, and an offset over what the merchant owes answers 409 `OFFSET_OVER_THE_RECEIVABLE`, checked under a lock of the receivable of the merchant. A payout that would leave the merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and the same payout is recorded once the hold is released or expires. A payout that sends 0 is confirmed without a line, see decision [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md). A payout that is not recorded yet reads the control row of the payouts before it locks the debit: it answers 409 `PAYOUTS_BLOCKED` and records nothing while a block of every payout or of its merchant is open, see [`GET /ledger/payout-control`](#get-ledgerpayout-control), and 503 `PAYOUT_CONTROL_NOT_READ` when the row is missing or is not given within 2 seconds, after which the same request is sent again. A payout that is recorded is answered as before under a block, because the answer is a fact of the ledger and permits no transfer, see decision 0174. The payout is recorded together with one row of `payout_obligation`, money migration `0053`, unique by the payment and by the debit, so one payment and one debit back one payout: a payout under a debit that already backs the payout of another payment answers 409 `PAYOUT_RECORDED_OTHERWISE`. The order of a new payout is the shared lock of the control row, the lock of the debit, a second read of what is recorded in a statement after that lock, the blocks, the debit less its refunds before the payout, the offset, and what the merchant is owed. A debit the ledger holds no wallet change under is not locked and answers 409 `PAYMENT_DEBIT_NOT_IN_LEDGER`. An `amount` that the debit backed before a refund that is recorded now, more than what is owed now and at most what the debit credited, answers 409 `PAYOUT_QUOTE_STALE`, also when the refunds took all of it, and every other amount answers `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` as before. The balance row of the payables of the merchant in KRW is locked and must hold `booked - reserved` of at least `amount`, whether or not a hold is open: a row that is missing or whose `booked` is less than `amount` answers 409 `PAYABLE_SHORT`, and one whose `booked` covers `amount` and whose `reserved` takes it below answers `MERCHANT_MONEY_HELD`. The answer says what the ledger holds: `recorded` is `NOW` when this request recorded the payout and `BEFORE` when it was recorded already, with `debitRequestId`, `entryKey`, `currency`, `owed`, `offset`, `sent`, which is `owed - offset`, and `controlRevision`, the revision of the control row the payout was recorded under while the control enforces and null otherwise. `amount` repeats `owed` for a caller of the release before. Neither `NOW` nor `BEFORE` permits a transfer. A payout recorded before the obligations, by the release before or with an opening entry, is answered `BEFORE` by its entry. It gets its obligation when it is asked again only where the ledger names the debit, which is when the command kept for the payout was recorded with this `debitRequestId` or the debit is `payment-<paymentId>-decrease`, and that debit backs the payout. Until then the answer has `debitRequestId` null, because the ledger does not prove the debit, and the other fields are those of the entry. A new payout under the debit `payment-<n>-decrease` of another payment `n` whose payout is recorded answers 409 `PAYOUT_RECORDED_OTHERWISE`, also while that payout has no obligation yet. money-service also looks at such payouts by itself every minute, under the debit `payment-<paymentId>-decrease`: one the ledger proves gets an obligation with the provenance `VERIFIED_LEGACY`, and one it does not is kept in `payout_obligation_unproven` with the reason and logged at `WARN`, and changes nothing else. A request and the worker prove a payout by the same rule. A payout of an earlier release that is asked again under a debit the ledger names, where that debit backs the obligation of another payment or is the debit `payment-<n>-decrease` of another payment whose payout is recorded, answers 409 `PAYOUT_RECORDED_OTHERWISE` and is kept there with `DEBIT_OF_ANOTHER_OBLIGATION`, so payment-service sends nothing new for it and a person looks. One that is not proved for another reason is kept there with that reason and answered `BEFORE` with `debitRequestId` null. An entry key `payout:<n>` whose `n` is written with a leading zero or a sign is no payment and is kept with `KEY_NOT_OF_A_PAYMENT`. One the worker could not read is logged at `WARN` with its `entry_key`, and the round goes on with the next.
 
 Request body: `object`
 
@@ -2493,8 +3066,16 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `amount` | `int64` |
+| `controlRevision` | `int64` |
+| `currency` | `string` |
+| `debitRequestId` | `string` |
+| `entryKey` | `string` |
 | `merchantId` | `string` |
+| `offset` | `int64` |
+| `owed` | `int64` |
 | `paymentId` | `string` |
+| `recorded` | `string` |
+| `sent` | `int64` |
 
 ### POST `/ledger/payouts/confirm`
 
@@ -2514,11 +3095,41 @@ Response body: `object`
 | --- | --- |
 | `paymentId` | `string` |
 
+### POST `/ledger/refund-decisions`
+
+`POST /ledger/refund-decisions` records the refund of a payment on the side of its payout that the ledger decides. Only payment-service calls it, for a refund whose row keeps `refund.line_mode = LEDGER`.
+
+`POST /ledger/refund-decisions` takes the body of `POST /ledger/refunds`, makes its checks with its answers and records the same entry under the same key `refund:<paymentId>:<refundId>`. It differs in who decides whether the refund comes before or after the payout of its payment: money-service decides, under the lock of the debit that every payout and refund of the payment takes, and the answer carries the decision as `afterPayout`. A refund is after the payout when the payout of the payment is recorded with an obligation for that debit and merchant, and before it when no payout of the payment is recorded. A refund after the payout debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables. `afterPayout` of the request is what payment-service expected and decides nothing: `payment_refund.after_payout` keeps the decision, `payment_refund.asked_after_payout` what was asked, and `jaypay_refund_lines_asked_otherwise` counts the refunds where the two differ. A repeat is answered with the decision that was kept, whatever it asks, and it never answers 409 `PAYOUT_RECORDED`. A payout recorded before `payout_obligation` existed is proved by the rule of `POST /ledger/payouts` first, and when it is not proved, or the debit backs the payout of another payment or another obligation, the refund is not recorded on either side: the request answers 500, a row of `refund_line_unproven` keeps the refund, its payment and the reason until the refund is recorded or refused for good, `jaypay_refund_lines_unproven` counts the rows, and payment-service keeps the refund `REQUESTED`. The checks of the refund against its debit come before the decision, so a refund that names another merchant or payer is a 409 and writes no row. The first request on this route sets `refund_line_authority.by_ledger_since`, also when the refund it asks for is refused, and from then on `POST /ledger/refunds` records nothing. A money-service before 0.21.0 does not have this route and answers 404, which payment-service takes as no answer and never as a reason to ask with the side it chose, see decision [0177](decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `entryKey` | `string` |
+| `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
 ### POST `/ledger/refunds`
 
 `POST /ledger/refunds` records the refund of a payment, from the merchant and the fee revenue to the wallet of the payer. Only payment-service calls it.
 
-`POST /ledger/refunds` takes `{"paymentId":"<payment number>","refundId":"<refund number>","debitRequestId":"<request id of the debit>","payerId":"<member number>","merchantId":"<member number>","amount":<amount>,"fee":<fee given back>}` and records one entry under the key `refund:<paymentId>:<refundId>`: the payables of the merchant down by `amount - fee`, the fee revenue down by `fee`, and the wallet of the payer up by `amount`, a line of 0 left out. A row of `payment_refund` keeps the fields. It checks the refund against the debit under `debitRequestId` less the refunds of the payment before it, and otherwise answers 409 and writes nothing: `PAYOUT_RECORDED` once a payout of the payment is recorded and `afterPayout` is not true, `MERCHANT_MONEY_HELD` when the refund would leave the merchant owed less than its open holds set aside, which is not kept as a final refusal, `PAYMENT_REFUNDED_OTHERWISE` when `/money/refund` gave the debit back whole, `PAYMENT_DEBIT_NOT_IN_LEDGER`, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT`, `PAYMENT_DEBIT_OF_ANOTHER_PAYER`, `REFUND_OVER_THE_PAYMENT` and `REFUND_OVER_THE_FEE`, and `NO_WALLET_TO_RECEIVE` when the payer can no longer receive money. A payer that membership-service cannot confirm answers 503 `MEMBERSHIP_NOT_CONFIRMED`. The same refund sent again answers the same, `paymentId`, `refundId`, `entryKey`, `amount` and `fee`, and writes nothing, and with other fields 409 `REFUND_RECORDED_OTHERWISE`. A bad `refundId` answers 400 `INVALID_REFUND_ID`, and a fee that is not a whole number from 0 to the amount 400 `INVALID_FEE`. A payout recorded after refunds carries only what is left of the payables of the payment. A refund with `"afterPayout":true` comes after the payout started, so it debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables and is taken whether or not the payout is recorded yet, and `payment_refund.after_payout` keeps the flag. Only payment-service calls it, see decisions [0070](decisions/archive/0051-0100/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
+`POST /ledger/refunds` takes `{"paymentId":"<payment number>","refundId":"<refund number>","debitRequestId":"<request id of the debit>","payerId":"<member number>","merchantId":"<member number>","amount":<amount>,"fee":<fee given back>}` and records one entry under the key `refund:<paymentId>:<refundId>`: the payables of the merchant down by `amount - fee`, the fee revenue down by `fee`, and the wallet of the payer up by `amount`, a line of 0 left out. A row of `payment_refund` keeps the fields. It checks the refund against the debit under `debitRequestId` less the refunds of the payment before it, and otherwise answers 409 and writes nothing: `PAYOUT_RECORDED` once a payout of the payment is recorded and `afterPayout` is not true, `MERCHANT_MONEY_HELD` when the refund would leave the merchant owed less than its open holds set aside, which is not kept as a final refusal, `PAYMENT_REFUNDED_OTHERWISE` when `/money/refund` gave the debit back whole, `PAYMENT_DEBIT_NOT_IN_LEDGER`, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT`, `PAYMENT_DEBIT_OF_ANOTHER_PAYER`, `REFUND_OVER_THE_PAYMENT` and `REFUND_OVER_THE_FEE`, and `NO_WALLET_TO_RECEIVE` when the payer can no longer receive money. A payer that membership-service cannot confirm answers 503 `MEMBERSHIP_NOT_CONFIRMED`. The same refund sent again answers the same, `paymentId`, `refundId`, `entryKey`, `amount` and `fee`, and writes nothing, and with other fields 409 `REFUND_RECORDED_OTHERWISE`. A bad `refundId` answers 400 `INVALID_REFUND_ID`, and a fee that is not a whole number from 0 to the amount 400 `INVALID_FEE`. A payout recorded after refunds carries only what is left of the payables of the payment. A refund with `"afterPayout":true` comes after the payout started, so it debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables and is taken whether or not the payout is recorded yet, and `payment_refund.after_payout` keeps the flag. Once money-service took a request of payment-service on `POST /ledger/refund-decisions`, whether it recorded that refund or refused it, this route records nothing and answers 503 `REFUNDS_DECIDED_BY_THE_LEDGER`, for a new refund and for a repeat alike, so a caller of an earlier release cannot add a refund on the side it chose, see decision [0177](decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md). Only payment-service calls it, see decisions [0070](decisions/archive/0051-0100/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/archive/0051-0100/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
 
 Request body: `object`
 
@@ -3199,7 +3810,7 @@ A merchant checks its own sales and payouts: the payments it received, the sum o
 - `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `publicId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `confirmation` and `sweepAttempts`, as in every answer with a payment, `unpaidReason`, `requestedAt`, `approvedAt`, `refundedAmount`, what its refunds took, refused ones left out, and `refundableAmount`, what is left of a `PAID` payment whose payout has not started and 0 otherwise. `orderId` is `payment.order_id`, the order of the checkout session the payment took, and null for a payment of `POST /payment/request`, see The order of a payment above. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, which the index `payment_of_order` answers, by `publicId`, the public id of one payment as `pay_` and 32 lowercase hex digits sent once, or 400 `INVALID_PUBLIC_ID`, and by `from` and `to`. A public id of a payment of another merchant finds nothing, as every filter of the list only reads the payments of `{merchantId}`.
 - `GET /merchants/{merchantId}/payments/summary` sums the `PAID` and `SETTLED` payments of a period: `count`, `sales`, the sum of the amounts, `fees`, `paidOut`, the payouts of the `SETTLED` ones, and `notPaidOut`, the payouts of the `PAID` ones, and `refunds`, the amounts refunded, with `merchantId`, `from` and `to`. `fees`, `paidOut` and `notPaidOut` are what is left after the refunds. Each payment stores its fee and its payout and the two add up to its amount, so `sales - refunds` is `paidOut + fees + notPaidOut`, and the sums are those of the same period of the list. A merchant without payments answers zeros. It also answers `grossFees`, the fees before the refunds, `payments`, every payment of the period whatever its status, `failed`, the `FAILED` ones, `waitingForPayout`, the `PAID` ones, `timedPayouts`, the `SETTLED` ones that hold both `approvedAt` and `settledAt`, and `secondsToPayout`, the sum of their whole seconds from approval to payout, so the average time to a payout is `secondsToPayout / timedPayouts`.
 - `GET /merchants/{merchantId}/statistics?from=...&to=...&unit=...&timeZone=...` answers the figures of the summary for each `DAY`, `WEEK` or `MONTH` of a period, as `buckets`, each with `start` and the figures, and `total`, the summary of the whole period. Both come from one SQL fragment of payment-service, the one the summary runs, so the buckets add up to `total` and `total` is the summary of the same `from` and `to`. A bucket starts at midnight in `timeZone`, an IANA name that PostgreSQL knows, `UTC` when it is not sent, a week on Monday, and a month on its first day, and `start` is that instant in UTC. The first and the last bucket can hold part of a day, a week or a month, as the period cuts them, and a bucket without payments is left out. `from` and `to` are required and at most 366 days apart, or 400 `STATISTICS_PERIOD_REQUIRED` or `STATISTICS_PERIOD_TOO_LONG`. Another `unit`, or one sent twice, answers 400 `STATISTICS_UNIT_UNKNOWN`, and a zone PostgreSQL does not know 400 `TIME_ZONE_UNKNOWN`. It answers the callers of the summary.
-- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `publicId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED`, `PAYOUT_PROCESSING`, `PAYOUT_NEEDS_REVIEW`, `PAYOUT_NOT_SENT` or `PAYOUT_REFUSED` and null once its money moved, `refusalCode`, the code the bank gave for a refusal and null otherwise, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
+- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `publicId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED`, `PAYOUT_PROCESSING`, `PAYOUT_NEEDS_REVIEW`, `PAYOUT_NOT_SENT`, `PAYOUT_CLOSED_WITHOUT_THE_BANK` for a payout a staff member closed as not paid before the bank answered for it, or `PAYOUT_REFUSED` and null once its money moved, `refusalCode`, the code the bank gave for a refusal and null otherwise, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
 - A list takes `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and answers `nextBefore`, null on the last page, so a row that arrives while the merchant pages does not move the rows of the pages after it. Another `size` or `before`, or one sent twice, answers 400 `INVALID_PAGE`. `from` and `to` are RFC 3339 instants compared with `requestedAt`, `from` included and `to` not, and either may be left out. A period that ends before it starts or a time that does not parse answers 400 `INVALID_PERIOD`.
 - `GET /merchants/{merchantId}` answers `merchantStatus`, `SUSPENDED` while the merchant is switched off, and since when and why in `suspendedAt`, `suspensionReasonCode` and `suspensionReason`.
 - `GET /merchants/{merchantId}/changes` lists the changes of the fee rate and the status of the merchant newest first by `changeId`, each with `changeId`, `term`, `FEE_RATE` or `STATUS`, `valueBefore`, null for the first value, `valueAfter`, `reasonCode`, `reason`, `reference`, `changedBy`, `STAFF` or `SYSTEM`, `staff` and `changedAt`. `staff` names the staff member only to a request of the admin console, with `X-JayPay-Staff` and without `X-JayPay-Customer-Site`, and is null for the merchant. It reads the request as the other reads do, pages with `size` and `before`, and answers 404 `MERCHANT_NOT_FOUND` for a member without a record. The admin console shows it under the terms of the merchant. Decision [0066](decisions/archive/0051-0100/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md).
@@ -3406,7 +4017,7 @@ Response body: `object`
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -3467,7 +4078,7 @@ Response body: `object`
 | `payouts[].answeredAt` | `instant` |
 | `payouts[].bankAccountNumber` | `string` |
 | `payouts[].bankName` | `string` |
-| `payouts[].notPaidReason` | `one of PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED` |
+| `payouts[].notPaidReason` | `one of PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED` |
 | `payouts[].payments` | `list of object` |
 | `payouts[].payments[].attempt` | `int32` |
 | `payouts[].payments[].paymentId` | `int64` |
@@ -3928,6 +4539,50 @@ Response body: `object`
 | `refunds[].requester` | `string` |
 | `refunds[].requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
 
+### GET `/settlement/payout-authority`
+
+`GET /settlement/payout-authority` answers who holds the authority over the stops of the payouts and how far its handover to money-service went. The gateway routes it and the five requests under it on the settlement site, in the view `payout-stop`, to the role `settlement-admin` alone: a staff member below it or outside the groups of the view answers 403 `VIEW_NOT_OPEN`, and a service inside the network, which every other route of the settlement site answers, answers 403 `HANDOVER_NEEDS_AN_ADMIN`. The realm of the staff defines the role and gives it to no account: an admin of the realm gives it to the person who runs a handover and takes it back afterwards, see [the handover of the payout authority](runbooks/payout-authority-cutover.md). `authority` is `LEGACY` while payment-service stops and lifts in `payout_stop`, `CUTOVER` from the pause until money-service enforces its payout control, and `MONEY` after that, and it never goes back. `newEffectsAdmitted` is false in `CUTOVER`: no ledger entry of a payout is asked for and no payout is sent to the bank. `openPermits` lists the ledger entries and the bank sends that were permitted before the pause and have not reported back, and `drained` is true when there is none. `cutover` is the pause with the stops that were open at it, `null` in `LEGACY`, and `activation` is what money-service kept when it enforced the control, `null` before `MONEY`.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `activation.activatedAt` | `instant` |
+| `activation.activationKey` | `string` |
+| `activation.activationRevision` | `int64` |
+| `activation.cutoverId` | `string` |
+| `activation.environment` | `string` |
+| `activation.evidenceMaxAgeSeconds` | `int32` |
+| `activation.incarnation` | `string` |
+| `activation.runId` | `int64` |
+| `activation.sourceDigest` | `string` |
+| `authority` | `one of LEGACY, CUTOVER, MONEY` |
+| `cutover.cutoverId` | `string` |
+| `cutover.environment` | `string` |
+| `cutover.heldBy` | `string` |
+| `cutover.pausedAt` | `instant` |
+| `cutover.pausedBy` | `string` |
+| `cutover.sourceDigest` | `string` |
+| `cutover.stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `cutover.stops[].commandKey` | `string` |
+| `cutover.stops[].merchantId` | `string` |
+| `cutover.stops[].reason` | `string` |
+| `cutover.stops[].reasonCode` | `string` |
+| `cutover.stops[].reference` | `string` |
+| `cutover.stops[].stopId` | `int64` |
+| `cutover.stops[].stoppedAt` | `instant` |
+| `cutover.stops[].stoppedBy` | `string` |
+| `drained` | `boolean` |
+| `newEffectsAdmitted` | `boolean` |
+| `openPermits[].effect` | `one of LEDGER_ENTRY, BANK_SEND` |
+| `openPermits[].executor` | `string` |
+| `openPermits[].openedAt` | `instant` |
+| `openPermits[].paymentId` | `int64` |
+| `openPermits[].permitId` | `int64` |
+| `openPermits[].requestId` | `string` |
+
 ### GET `/settlement/approvals`
 
 It pages newest first: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, the `approvalId` of the last row. It answers `approvals` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`. A request that sends none of `size`, `before` and `after` gets the newest 200 as a list, the answer before paging, until the next release removes it ([#630](https://github.com/chrysaor/jaypay-rs/issues/630)).
@@ -4127,7 +4782,7 @@ Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one
 
 ### GET `/settlement/payout-stop`
 
-`GET /settlement/payout-stop` returns the newest payout stop and whether it is in force.
+`GET /settlement/payout-stop` returns the newest payout stop and whether it is in force. `authority` says who holds the stops. In `LEGACY` the answer is the newest row of `payout_stop`. In `CUTOVER` it is that row with `newPayoutsStart` false. In `MONEY` it is read from [`GET /ledger/payout-control`](#get-ledgerpayout-control): `stopped` is true when a block of every payout is open, and the other fields are those of that block, the one of staff first, with `blockId` and no `stopId`. `control` holds what was read, `incarnation`, `revision`, when the evidence of the ledger was read and the age it may have, and every open block, also those of one merchant. When money-service did not answer, answered in a form that is not read, does not enforce the control or holds another incarnation than the one activated, `control.read` is false, `stopped` is true and `newPayoutsStart` is false, and no payout starts. `newPayoutsStart` is true only when money-service would take a new payout entry by what was read: the control was read, no block of every payout is open, no scheduled reconciliation is past its deadline, `control.runsPastTheirDeadline`, and the evidence is not older than it may be. Otherwise `newPayoutsHeldBy` names the first of them that holds, `CONTROL_NOT_READ`, `BLOCK`, `RUN_PAST_ITS_DEADLINE` or `EVIDENCE_TOO_OLD`. It is a reading for the page: money-service decides on each payout entry.
 
 Request body: none
 
@@ -4152,7 +4807,7 @@ Response body: `object`
 
 ### GET `/settlement/payout-stop/merchants`
 
-`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time.
+`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time. In `MONEY` the rows are the open blocks of one merchant that money-service answers, with `authority` and `blockId`, and 503 `PAYOUT_CONTROL_NOT_READ` answers when its control was not read. [`GET /settlement/payout-stop/merchants/export`](#get-settlementpayout-stopmerchantsexport) exports the same rows and answers the same 503. `merchantId` of a stop goes to money-service as the member number without leading zeros.
 
 Query parameters:
 
@@ -4167,7 +4822,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `stops[].cause` | `one of EVIDENCE_GAP, LEDGER_DOES_NOT_RECONCILE, STAFF, UNKNOWN` |
 | `stops[].liftReason` | `string` |
 | `stops[].liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `stops[].liftReference` | `string` |
@@ -4189,6 +4844,8 @@ Request body: none
 Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
 
 `stopId`, `merchantId`, `stopped`, `cause`, `stoppedAt`, `stoppedBy`, `reasonCode`, `reason`, `reference`, `liftedAt`, `liftedBy`, `liftReasonCode`, `liftReason`, `liftReference`
+
+and, once the authority is `MONEY`, `authority` and `blockId` after them, as in the list.
 
 ### GET `/settlement/payouts`
 
@@ -4307,7 +4964,7 @@ Query parameters:
 | Name | Type | Required |
 | --- | --- | --- |
 | `after` | `string` | no |
-| `reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` | no |
+| `reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` | no |
 | `size` | `int32` | no |
 
 Request body: none
@@ -4318,7 +4975,7 @@ Response body: `object`
 | --- | --- |
 | `byReason` | `list of object` |
 | `byReason[].payments` | `int64` |
-| `byReason[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `byReason[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `nextAfter` | `string` |
 | `payments` | `list of object` |
 | `payments[].amount` | `int64` |
@@ -4328,7 +4985,7 @@ Response body: `object`
 | `payments[].payoutId` | `int64` |
 | `payments[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
 | `payments[].publicId` | `string` |
-| `payments[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `payments[].requestId` | `string` |
 | `payments[].waitingSeconds` | `int64` |
 | `total` | `int64` |
@@ -4745,6 +5402,152 @@ Response body: `object`
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
 
+### POST `/settlement/payout-authority/activation`
+
+`POST /settlement/payout-authority/activation` ends the handover that [`POST /settlement/payout-authority/pause`](#post-settlementpayout-authoritypause) began: money-service takes the stops over and enforces its payout control, and `authority` becomes `MONEY`. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `evidenceMaxAgeSeconds`, 60 to 86400, the age over which money-service calls a reconciliation of the ledger too old to lift a block by, `preflight`, an object that says what was checked before the activation, the reason fields of a staff action, and `emptyLedgerAccepted`, which must be true for a ledger without entries. A body without them answers 400 `INVALID_HANDOVER`. The steps run in one order and each starts again from what money-service kept, so the same request is sent again after any answer but a 200: it reads the activation money-service keeps under `payment-handover-<cutoverId>`, closes the permits whose request the bank holds, imports each frozen stop with [`POST /ledger/payout-blocks/imported`](#post-ledgerpayout-blocksimported), asks for a reconciliation with [`POST /ledger/payout-control/handover-reconciliations`](#post-ledgerpayout-controlhandover-reconciliations), activates with [`POST /ledger/payout-control/activation`](#post-ledgerpayout-controlactivation) and records the answer here. It answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` in `LEGACY`, 409 `HANDOVER_HELD` under a hold, 409 `PAYOUT_EFFECTS_NOT_DRAINED` with `openPermits` while a permit is open whose request the bank does not hold, 503 `HANDOVER_NOT_ANSWERED` with `step` when money-service did not answer or answered 429 or 5xx, 409 `HANDOVER_REFUSED` with `step`, `answeredStatus`, `answeredError` and `answeredMessage` when it refused, and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` with `activation` when the activation it keeps is not of this handover or not of the control it enforces now. `step` is one of `RECOVERY`, the read of the activation money-service keeps, `IMPORT`, `RECONCILIATION` and `ACTIVATION`. In `MONEY` it answers the activation that was recorded. Nothing here turns the authority back.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `emptyLedgerAccepted` | `boolean` |
+| `evidenceMaxAgeSeconds` | `int32` |
+| `preflight` | `object` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `activatedAt` | `instant` |
+| `activationKey` | `string` |
+| `activationRevision` | `int64` |
+| `cutoverId` | `string` |
+| `environment` | `string` |
+| `evidenceMaxAgeSeconds` | `int32` |
+| `incarnation` | `string` |
+| `runId` | `int64` |
+| `sourceDigest` | `string` |
+
+### POST `/settlement/payout-authority/hold`
+
+`POST /settlement/payout-authority/hold` holds a handover that is paused, so that [`POST /settlement/payout-authority/activation`](#post-settlementpayout-authorityactivation) answers 409 `HANDOVER_HELD` until the hold is released. The activation reads the hold when it starts and again before each time it asks money-service to activate, so a hold that arrives while that one request is on its way does not stop it: the next request finds the activation money-service kept and ends the handover once the hold is released. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, answers the pause with `heldBy`, and answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` outside `CUTOVER`. A hold does not let a payout start: the authority stays paused.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cutoverId` | `string` |
+| `environment` | `string` |
+| `heldBy` | `string` |
+| `pausedAt` | `instant` |
+| `pausedBy` | `string` |
+| `sourceDigest` | `string` |
+| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `stops[].commandKey` | `string` |
+| `stops[].merchantId` | `string` |
+| `stops[].reason` | `string` |
+| `stops[].reasonCode` | `string` |
+| `stops[].reference` | `string` |
+| `stops[].stopId` | `int64` |
+| `stops[].stoppedAt` | `instant` |
+| `stops[].stoppedBy` | `string` |
+
+### POST `/settlement/payout-authority/hold/release`
+
+`POST /settlement/payout-authority/hold/release` releases the hold of [`POST /settlement/payout-authority/hold`](#post-settlementpayout-authorityhold), with the same caller, body and answers. `heldBy` is `null` in its answer.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cutoverId` | `string` |
+| `environment` | `string` |
+| `heldBy` | `string` |
+| `pausedAt` | `instant` |
+| `pausedBy` | `string` |
+| `sourceDigest` | `string` |
+| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `stops[].commandKey` | `string` |
+| `stops[].merchantId` | `string` |
+| `stops[].reason` | `string` |
+| `stops[].reasonCode` | `string` |
+| `stops[].reference` | `string` |
+| `stops[].stopId` | `int64` |
+| `stops[].stoppedAt` | `instant` |
+| `stops[].stoppedBy` | `string` |
+
+### POST `/settlement/payout-authority/pause`
+
+`POST /settlement/payout-authority/pause` begins the handover of the stops of the payouts to money-service: `authority` becomes `CUTOVER`, and the stops that are open are frozen with the pause, each under the key `payment-stop-<stopId>`. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `environment`, 1 to 64 letters, digits, hyphens and underscores of ASCII, which is the form money-service takes at the activation, `evidence`, an object that says which processes and jobs of payment-service run the release that knows the pause, and the reason fields of a staff action, and a body without them answers 400 `INVALID_HANDOVER`. From the pause on, no ledger entry of a payout is asked for and no payout is sent to the bank, [`POST /settlement/payout-stop`](#post-settlementpayout-stop), its lift and the manual actions on a payout answer 409 `PAYOUT_AUTHORITY_IN_CUTOVER`, and a settlement run starts nothing. A second pause answers the first one, and in `MONEY` it answers 409 `PAYOUT_AUTHORITY_HANDED_OVER`. No request ends a pause but [`POST /settlement/payout-authority/activation`](#post-settlementpayout-authorityactivation).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `environment` | `string` |
+| `evidence` | `object` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cutoverId` | `string` |
+| `environment` | `string` |
+| `heldBy` | `string` |
+| `pausedAt` | `instant` |
+| `pausedBy` | `string` |
+| `sourceDigest` | `string` |
+| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `stops[].commandKey` | `string` |
+| `stops[].merchantId` | `string` |
+| `stops[].reason` | `string` |
+| `stops[].reasonCode` | `string` |
+| `stops[].reference` | `string` |
+| `stops[].stopId` | `int64` |
+| `stops[].stoppedAt` | `instant` |
+| `stops[].stoppedBy` | `string` |
+
+### POST `/settlement/payout-authority/permits/{permitId}/retirement`
+
+`POST /settlement/payout-authority/permits/{permitId}/retirement` closes the permit of a ledger entry or a bank send that was permitted before the pause and that no answer closed, because the call ran into a timeout or its process died, so that the handover can go on. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, and `reference` is required: it names the evidence of what became of the effect, that the receiver holds it or that it did not happen and will not, such as the ticket of the check with the bank or the entry in the ledger, and a body without it answers 400 `INVALID_HANDOVER`. A permit whose request the bank holds needs no retirement, because the activation closes it. It answers 409 `PERMIT_NOT_OPEN` when no open permit has the id while the authority is paused.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `permitId` | `int64` |
+| `retired` | `boolean` |
+
 ### POST `/settlement/approvals/{approvalId}/approve`
 
 Request body: `object`
@@ -4923,7 +5726,7 @@ Response body: `object`
 
 ### POST `/settlement/payout-stop`
 
-`POST /settlement/payout-stop` stops every payout or those of one merchant with a reason code and a reason.
+`POST /settlement/payout-stop` stops every payout or those of one merchant with a reason code and a reason. `authority` in the answer says who holds the stops, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) does. In `LEGACY` the stop is a row of `payout_stop` and the answer is that row. In `CUTOVER` it answers 409 `PAYOUT_AUTHORITY_IN_CUTOVER`. In `MONEY` the stop is a block of money-service: `commandKey` is required, one for each stop a staff member means, and a body without it answers 400 `PAYOUT_COMMAND_NOT_NAMED`. payment-service sends it to [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks) and answers the receipt: `outcome` `OPENED` with `blockId`, `scope`, `cause`, `incarnation` and `revision`, and the same key answers the same receipt again. A stop under another key while a block of staff of the same scope is open answers 409 `PAYOUTS_ALREADY_STOPPED`, another refusal of money-service answers 409 `PAYOUT_CONTROL_REFUSED` with `answeredStatus`, `answeredError` and `answeredMessage`, and no answer of money-service, a 429 or a 5xx is 503 `PAYOUT_CONTROL_NOT_READ`, after which the same request is sent again.
 
 Request body: `object`
 
@@ -4955,7 +5758,7 @@ Response body: `object`
 
 ### POST `/settlement/payout-stop/lift`
 
-`POST /settlement/payout-stop/lift` lifts a payout stop in force with a reason code, a reason and a reference.
+`POST /settlement/payout-stop/lift` lifts a payout stop in force with a reason code, a reason and a reference. In `LEGACY` it lifts the row of `payout_stop`, and in `CUTOVER` it answers 409 `PAYOUT_AUTHORITY_IN_CUTOVER`. In `MONEY` it lifts one block of money-service: `commandKey` and `blockId` are required, and for a block of staff `revision` and `incarnation` too, as [`GET /settlement/payout-stop`](#get-settlementpayout-stop) answered them in `control` when the staff member read the block, so 400 `PAYOUT_COMMAND_NOT_NAMED` answers a body without them. A block of staff goes to [`POST /ledger/payout-blocks/{blockId}/lift`](#post-ledgerpayout-blocksblockidlift), and a block that staff did not open goes to [`POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation`](#post-ledgerpayout-blocksblockidlift-by-reconciliation), which lifts a block of the ledger after a reconciliation that is young enough. The answer is the receipt with `outcome` `LIFTED`, and the same key answers the same receipt again after the block is lifted. A block that is not open under another key, or one of another merchant than `merchantId` names, answers 409 `PAYOUTS_NOT_STOPPED`, and every other refusal answers 409 `PAYOUT_CONTROL_REFUSED` with `answeredError`, such as `STALE_EVIDENCE` when the control changed since it was read or `LEDGER_MISMATCH_FOUND` when the ledger still differs. A row of `payout_stop` that is open in `MONEY` is history: it stops nothing and is not lifted.
 
 Request body: `object`
 

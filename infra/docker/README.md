@@ -30,7 +30,7 @@ Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v`
 | 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
 | 6 CPUs, 16 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
 
-The 31 containers of the stack have memory limits that add up to 7,360 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
+The 33 containers of the stack have memory limits that add up to 7,488 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
 
 ## Container privileges
 
@@ -108,6 +108,7 @@ Sign in to http://localhost:8091 with the `STAFF_*` values. Manage accounts, rol
 | settlement-viewer | Open the views of the settlement site that the groups of the account see, from the reconciliation schedule and the payout stop |
 | settlement-operator | Also read the payouts, the unpaid payments and the mismatches, with member ids masked |
 | settlement-manager | Also see member ids and act on payouts, payments, the reconciliation and the payout stop |
+| settlement-admin | Also pause, hold and end the handover of the payout authority. No account holds it: an admin of the realm gives it for a handover |
 
 The roles of the admin console open nothing on the settlement site, and the settlement roles open nothing on the admin console. Sign in to http://localhost:8097 with the `STAFF_SETTLEMENT_*` values: the default settlement viewer and manager are in the group `finance` and the default settlement operator in `merchant-operations`. A view opens to a group as [docs/services.md](../../docs/services.md#gateway) lists.
 
@@ -170,7 +171,7 @@ Grafana provisions the Prometheus, Alertmanager and ClickHouse data sources and 
 
 | Key | Purpose | Required | Example |
 | --- | --- | --- | --- |
-| `POSTGRES_PASSWORD` | Password of the PostgreSQL user `jaypay`, used by every service that has a database except wallet-service | yes | 48 hex characters |
+| `POSTGRES_PASSWORD` | Password of the PostgreSQL user `jaypay`, used by every service that has a database except wallet-service and money-service, and by `money-bootstrap` | yes | 48 hex characters |
 | `VAULT_TOKEN` | Root token of the Vault dev server, used only by `vault/encryption-key.sh` inside the Vault container | yes | 48 hex characters |
 | `VAULT_MEMBERSHIP_TOKEN` | Vault token of membership-service, which may only read `kv-v1/data/encrypt/dbkey`. `vault/encryption-key.sh` creates it when Vault starts | yes | 48 hex characters |
 | `ENCRYPTION_KEY` | AES key written to Vault at `kv-v1/data/encrypt/dbkey` when Vault starts; membership-service encrypts member data with it and refuses to start without it | yes | 32 hex characters |
@@ -180,6 +181,8 @@ Grafana provisions the Prometheus, Alertmanager and ClickHouse data sources and 
 | `CLICKHOUSE_GRAFANA_PASSWORD` | Password of the ClickHouse user `grafana`, which may only read the `otel` database, used by the Grafana datasource | yes | 48 hex characters |
 | `SETTLEMENT_COPY_PASSWORD` | Password of the PostgreSQL roles `clickhouse_payment` and `clickhouse_money`, which may only `SELECT` what the reports of the settlement site need. `postgres/create-databases.sh` sets it when PostgreSQL starts, and `settlement-clickhouse` copies the tables with it | yes | 48 hex characters |
 | `WALLET_DATABASE_PASSWORD` | Password of the PostgreSQL user `wallet`, which owns the database `wallet` and may sign in to no database of another service, used by wallet-service. `postgres/create-databases.sh` sets it when PostgreSQL starts | yes | 48 hex characters |
+| `MONEY_DATABASE_PASSWORD` | Password of the PostgreSQL user `money_service`, which owns nothing and holds only what the migrations of money-service grant it. `postgres/create-databases.sh` sets it when PostgreSQL starts. money-service signs in with it, and no other workload may | yes | 48 hex characters |
+| `MONEY_MIGRATOR_PASSWORD` | Password of the PostgreSQL user `money_migrator`, which may become `money_owner`, the owner of the database `money`, to migrate it. `postgres/create-databases.sh` sets it when PostgreSQL starts. `money-migrate` signs in with it | yes | 48 hex characters |
 | `SETTLEMENT_READ_MODEL_PASSWORD` | Password of the user `settlement_site` of `settlement-clickhouse`, which may only read the copies, used by payment-service | yes | 48 hex characters |
 | `GRAFANA_ADMIN_PASSWORD` | Password of the Grafana `admin` account, the only one that may change dashboards or datasources; anonymous visitors are viewers | yes | 48 hex characters |
 | `KEYCLOAK_ADMIN_PASSWORD` | Password of the Keycloak `admin` account in the master realm, which Keycloak creates on its first start | yes | 24 random characters |

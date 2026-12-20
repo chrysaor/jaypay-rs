@@ -17,8 +17,12 @@ async fn refused(pool: &PgPool, statement: &'static str) {
 
 #[tokio::test]
 async fn the_account_of_clickhouse_reads_the_ledger_and_nothing_else_and_writes_nothing() {
-    let postgres = Postgres::start().await;
-    let owner = PgPool::connect(&postgres.url).await.unwrap();
+    let postgres = Postgres::start_without_roles().await;
+    let owner = PgPool::connect(&postgres.owner_url).await.unwrap();
+    sqlx::query("CREATE ROLE money_service NOLOGIN")
+        .execute(&owner)
+        .await
+        .unwrap();
     postgres.migrations().run(&owner).await.unwrap();
     sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('one', now())")
         .execute(&owner)
@@ -31,7 +35,7 @@ async fn the_account_of_clickhouse_reads_the_ledger_and_nothing_else_and_writes_
     .execute(&owner)
     .await
     .unwrap();
-    let as_clickhouse = postgres.url.replace("jaypay@", "clickhouse_money@");
+    let as_clickhouse = postgres.url_of("clickhouse_money");
     assert!(
         PgPoolOptions::new().connect(&as_clickhouse).await.is_err(),
         "the migration leaves an account that cannot log in until the stack sets its password"

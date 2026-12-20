@@ -91,9 +91,175 @@ tests:
               job: jaypay
               service: payment-service
             exp_annotations:
-              summary: Settlement on payment-service:9080 pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
+              summary: Settlement on payment-service:9080 starts no new payout for any merchant, because a stop of every merchant is open or the payout control of money-service was not read, and the Payout stop page of the settlement site names which
       - eval_time: 16m
         alertname: SettlementPayoutsStopped
+        exp_alerts: []
+
+  - name: a block of the ledger raises the alert until a reconciliation lifts it, and a gap only after five minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x3 2x5 0x5'
+      - series: 'jaypay_payout_blocks_open{cause="LEDGER", instance="money-service-1:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x3 2x5 0x5'
+      - series: 'jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP", instance="money-service-0:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '60+60x9'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: 2 blocks of the ledger keep new payout entries from being recorded, and each is lifted only by a reconciliation that balances, which a settlement manager asks for on the Payout stop page of the settlement site
+      - eval_time: 10m
+        alertname: PayoutsBlockedByTheLedger
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PayoutEvidenceGapOpen
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: PayoutEvidenceGapOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for 7m 0s, until the next reconciliation completes
+
+  - name: a ledger read that gets old raises the alert only while the control is enforced
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_evidence_age_seconds{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '30 90 180 30 200 200'
+      - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '1 1 1 1 0 0'
+      - series: 'jaypay_payout_runs_past_their_deadline{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0 0 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: The last completed reconciliation of the ledger read it 3m 0s ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
+      - eval_time: 4m
+        alertname: PayoutEvidenceGettingOld
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PayoutReconciliationPastItsDeadline
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: 1 scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends
+      - eval_time: 3m
+        alertname: PayoutReconciliationPastItsDeadline
+        exp_alerts: []
+
+  - name: a control row that money-service could not read raises the alert for the entries it refused
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_gate_answers_total{answer="not_read", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x5 3x20'
+      - series: 'jaypay_payout_gate_answers_total{answer="open", instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0+10x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayoutControlNotRead
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayoutControlNotRead
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: prod
+            exp_annotations:
+              summary: money-service could not read the control row of the payouts for 3 new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
+      - eval_time: 20m
+        alertname: PayoutControlNotRead
+        exp_alerts: []
+
+  - name: a handover that stays paused raises the alert after 30 minutes, and an authority money does not enforce at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payout_authority{state="CUTOVER", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x5 1x40 0x20'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x46 1x20'
+      - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
+        values: '0x50 1x16'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
+      - eval_time: 48m
+        alertname: PayoutAuthorityInHandoverTooLong
+        exp_alerts: []
+      - eval_time: 48m
+        alertname: PayoutAuthorityWithoutEnforcement
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: payment-service handed the stops of the payouts over to money-service, and money-service does not enforce its payout control, so payment-service starts no new payout until the two agree again
+      - eval_time: 55m
+        alertname: PayoutAuthorityWithoutEnforcement
+        exp_alerts: []
+
+  - name: instances of payment-service that keep reading different states of the payout authority raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '1x2 0x30'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x2 1x30'
+      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '1x12 0x20'
+      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x12 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PayoutAuthorityReadDifferently
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PayoutAuthorityReadDifferently
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              namespace: prod
+            exp_annotations:
+              summary: The instances of payment-service have read 2 different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
+      - eval_time: 15m
+        alertname: PayoutAuthorityReadDifferently
         exp_alerts: []
 
   - name: a wallet changed past the ledger raises the alert until the ledger reconciles again
@@ -944,6 +1110,63 @@ tests:
             exp_annotations:
               summary: 2 entries of money-service could not be posted because the code built them wrongly, and what they stand for is not in the ledger
 
+  - name: a payout without a proof of its obligation raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payout_obligations_unproven{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PayoutObligationUnproven
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PayoutObligationUnproven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 payouts of money-service are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it
+
+  - name: a refund the ledger cannot place before or after the payout raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_lines_unproven{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineUnproven
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RefundLineUnproven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 3 refunds of money-service are not recorded, because the ledger does not prove on which side of the payout of their payment they are, and each waits for a person
+
+  - name: a refund recorded on the other side of the payout than it was asked raises the alert for an hour
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_lines_asked_otherwise{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x120'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 refunds of money-service were recorded on the other side of the payout than payment-service asked in the last hour
+      - eval_time: 90m
+        alertname: RefundLineAskedOtherwise
+        exp_alerts: []
+
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
     input_series:
@@ -1329,6 +1552,174 @@ tests:
             exp_annotations:
               summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time
 
+  - name: a fresh installation that compared no day raises no alert of a comparison behind
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x60'
+      - series: 'jaypay_bank_balance_comparison_enabled{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: BankBalanceComparisonBehind
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: BankBalanceComparisonNotReported
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: BankBalanceComparisonOff
+        exp_alerts: []
+
+  - name: a first day overdue for more than 54 hours raises the alert of a comparison behind
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '194000+60x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BankBalanceComparisonBehind
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: BankBalanceComparisonBehind
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: The last day whose bank balance was compared ended 2d 6h 18m 20s ago, more than two bank days and the usual delay of the statement
+
+  - name: a stale replica does not raise the alert of a comparison behind while another reports a fresh age
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service-a:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '194000+60x30'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service-b:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '3600+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: BankBalanceComparisonBehind
+        exp_alerts: []
+
+  - name: an environment whose money-service runs and reports no age of the last comparison raises the alert after 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{instance="money-service:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '1x50'
+      - series: 'up{instance="money-service:9080", job="jaypay", service="money-service", namespace="prod"}'
+        values: '1x50'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service", namespace="dev"}'
+        values: '0x5 stale'
+      - series: 'jaypay_bank_balance_last_compared_seconds{instance="money-service:9080", job="jaypay", service="money-service", namespace="prod"}'
+        values: '0x50'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BankBalanceComparisonNotReported
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: BankBalanceComparisonNotReported
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+              namespace: dev
+            exp_annotations:
+              summary: No money-service reports how long ago the bank balance was last compared, so no running instance compares it or every instance runs a release that does not report it
+
+  - name: an instance that runs a day with the comparison of the bank balance off raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_comparison_enabled{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x1600'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: BankBalanceComparisonOff
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceComparisonOff
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              instance: money-service:9080
+              job: jaypay
+            exp_annotations:
+              summary: money-service:9080 has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums, revises its days nor repairs its checkpoint
+
+  - name: a day of the bank balance completed without what a revision needs raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_days_not_revisable{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceDayNotRevisable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceDayNotRevisable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 of the days of the bank balance observed in the last 35 days were completed without a watermark or a trusted generation, so an entry that becomes visible after them cannot revise them
+
+  - name: days whose late entries nobody looked for raise the alert after an hour
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_originals_not_checked{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x30 0x10 2x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: BankBalanceLateEntriesNotChecked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 completed days of the bank balance have waited an hour for the check of the entries that became visible after an earlier day
+
+  - name: a revision of the bank balance open for more than a day raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_revision_work_oldest_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: BankBalanceRevisionWorkOld
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceRevisionWorkOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A revision of the bank balance found 1d 1h 0m 0s ago has not reached the end of its days, because a line added later to an entry holds it or its batches fail
+
+  - name: a revision of a day a person resolved raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_revisions_of_resolved_days{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceRevisedAfterResolution
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceRevisedAfterResolution
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 revisions changed days of the bank balance whose difference a person resolved, and the revision or the resolution happened in the last 24 hours, so the resolution may need another look
+
   - name: kept sums of the bank balance that differ from the ledger raise the alert at once
     interval: 1m
     input_series:
@@ -1348,6 +1739,289 @@ tests:
               service: money-service
             exp_annotations:
               summary: The sums the comparison of the bank balance keeps are not what the whole ledger sums to, so a difference of the days since may come from the sums and not from the bank
+
+  - name: a checkpoint of the bank balance that differs from the whole ledger raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_shadow_days{instance="money-service:9080", job="jaypay", service="money-service", evidence="NEW_DIFFERS"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointDiffers
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceCheckpointDiffers
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: On 1 of the days observed in the last 35 days the checkpoint of the bank balance and its tail did not add up to the whole ledger of the same snapshot, so the checkpoint must not decide a comparison, and the comparison of those days used the kept sums
+
+  - name: a checkpoint of the bank balance that stopped raises the alert at once, and one that is only unverified does not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="UNVERIFIED"}'
+        values: '1x15'
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="WATERMARK_REGRESSED"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointStopped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceCheckpointStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              eligibility: WATERMARK_REGRESSED
+            exp_annotations:
+              summary: The checkpoint of the bank balance stopped as WATERMARK_REGRESSED and does not move until a person looks at why, and the comparison goes on with the kept sums
+
+  - name: a checkpoint of the bank balance quarantined by its verification raises the alert at once, and a candidate confirmed before a scrape does not hide it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_fact{instance="money-service:9080", job="jaypay", service="money-service", fact="QUARANTINED"}'
+        values: '0x5 1x10'
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="REBUILD_PENDING"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointMismatch
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceCheckpointMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums
+
+  - name: a line added to an entry after it was posted raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 2 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines that no scan wrote a finding for raise the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 3 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines a revision wrote as findings while the last scan still counts them unseen are counted once in the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 2 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines one instance counts unseen and another already counts as findings are counted once in the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '0x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '100x10'
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '100x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 100 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: findings and lines that no scan wrote a finding for give the alert of an integrity finding the larger of the two as a count of at least so many lines
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '1000x20'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '500x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 1000 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: a candidate of the checkpoint that waits a day for its approval raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_candidate_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceCheckpointRebuildWaits
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceCheckpointRebuildWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: Two equal reads confirmed a candidate for the quarantined checkpoint of the bank balance 1d 1h 0m 0s ago, and it still waits for the approval of a person
+
+  - name: a repair that has not moved for an hour while it reads raises the alert, and a confirmed one does not
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+600x20'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service:9080", job="jaypay", service="money-service", state="READING"}'
+        values: '1x10 0x10'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service:9080", job="jaypay", service="money-service", state="CONFIRMED"}'
+        values: '0x10 1x10'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: The repair of the checkpoint of the bank balance has not moved for 1h 10m 0s while it locates the wrong step or reads the candidate
+      - eval_time: 120m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+
+  - name: an old age on one instance and a new repair on another do not raise the repair alert together
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '7200x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-a:9080", job="jaypay", service="money-service", state="CONFIRMED"}'
+        values: '1x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '60x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-b:9080", job="jaypay", service="money-service", state="LOCATING"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+
+  - name: two reads of the candidate that differ raise the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_fact{instance="money-service:9080", job="jaypay", service="money-service", fact="READS_DIFFER"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointReadsDiffer
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BankBalanceCheckpointReadsDiffer
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Two complete reads of the candidate of the checkpoint of the bank balance differ although the ledger they read was closed, so the repair stops until a person disposes of both reads
+
+  - name: a recount open for a day raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_recount_work_oldest_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceRecountStuck
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceRecountStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A recount of the days of the bank balance started 1d 1h 0m 0s ago and has not reached the end of its days
+
+  - name: a verification owed for an hour raises the alert
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_verification_owed_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+600x10'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: BankBalanceCheckpointVerificationOwed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BankBalanceCheckpointVerificationOwed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: The checkpoint of the bank balance has owed a verification of its head for 1h 10m 0s, so it is not trusted until one runs
+
+  - name: a comparison of the bank balance that could not read its checkpoint for a day raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_shadow_failed_days{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 1x1600'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceShadowFailed
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceShadowFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: On 1 of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it
 
   - name: kept sums of the bank balance that nothing verified for 2 days raise the alert
     interval: 1h
@@ -1659,6 +2333,91 @@ tests:
               job: jaypay
             exp_annotations:
               summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+
+  - name: a new adjustment request whose facts do not agree raises the alert, and a count that stays does not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_inconsistent{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 2x40 3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service counts 2 adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+      - eval_time: 40m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts: []
+      - eval_time: 43m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service counts 3 adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+
+  - name: a count that moves to another instance raises the alert only when it grew
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_inconsistent{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '0x60'
+      - series: 'jaypay_adjustment_requests_inconsistent{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '_x65 0 0 1x30'
+    alert_rule_test:
+      - eval_time: 66m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts: []
+      - eval_time: 68m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service counts 1 adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+
+  - name: a count above 0 with no count before raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_inconsistent{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdjustmentRequestInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service counts 1 adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+
+  - name: an adjustment request refused because its facts do not agree raises the alert, also on an instance that just started
+    interval: 1m
+    input_series:
+      - series: 'jaypay_adjustment_requests_refused_as_inconsistent_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 1x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: money-service refused a copy of an adjustment request or the carry of its approval in the last 30 minutes, because what the ledger keeps of the request does not agree
+      - eval_time: 40m
+        alertname: AdjustmentRequestRefusedAsInconsistent
+        exp_alerts: []
 
   - name: a read model that has not answered for five minutes raises the alert
     interval: 15s
@@ -2030,6 +2789,29 @@ tests:
         alertname: DatabaseStatementTimedOut
         exp_alerts: []
 
+  - name: a transaction that ran longer than its time limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_transaction_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x2 2x30'
+      - series: 'db_transaction_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: PostgreSQL ended about 2 transactions of money-service in the last 10 minutes because they ran longer than the time limit of a transaction, so what they wrote was not kept
+      - eval_time: 30m
+        alertname: DatabaseTransactionTimedOut
+        exp_alerts: []
+
   - name: a transaction that stays open for five minutes raises the alert
     interval: 1m
     input_series:
@@ -2123,3 +2905,216 @@ tests:
       - eval_time: 40m
         alertname: AlertDeliveryFailing
         exp_alerts: []
+
+  - name: refunds sent the earlier way that keep the ledger from deciding the side of a refund raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refund_line_activation_waits{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundLineActivationWaits
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RefundLineActivationWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: 2 refunds and payments keep payment-service from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again
+
+  - name: rollout sums reset-aware rates before comparing both windows and ignores other environments
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+900x2160'
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080",status="200"}'
+        values: '0+80x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080",status="503"}'
+        values: '0+20x1079 20+20x1080'
+      - series: 'up{job="jaypay-rollout",namespace="prod",service="payment-service",instance="c:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="prod",service="payment-service",instance="c:9080",status="200"}'
+        values: '0+9900x2160'
+    promql_expr_test:
+      - expr: round(jaypay:rollout_http_5xx:burn5m, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn1h, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn30m, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: round(jaypay:rollout_http_5xx:burn6h, 0.000001)
+        eval_time: 6h
+        exp_samples:
+          - labels: '{namespace="dev",service="payment-service"}'
+            value: 20
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 55m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 5h
+        exp_samples: []
+
+  - name: rollout equal to each threshold does not exceed it
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2520'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+12430x2160 26861132+12332x359'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '0+70x2160 151368+168x359'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 7h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+
+  - name: rollout both windows must exceed the threshold
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2340'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+100x2130 213080+80x29 215500+100x179'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '0x2130 20+20x29 600x179'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 5h55m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 1
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:sustained{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 6h5m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:fast{namespace="dev",service="payment-service"}'
+            value: 0
+
+  - name: rollout unavailable or incomplete scrapes and no traffic produce no burn
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x30 0 1x28 _ 1x90'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0x30 100+100x119'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 4m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 5m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 9m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 10m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 14m30s
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 15m
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 15m30s
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn5m{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 35m
+        exp_samples: []
+
+  - name: rollout a first nonzero error counter makes every affected window unknown
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="503"}'
+        values: '_x350 100x1810'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn30m
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn1h
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:fast
+        eval_time: 1h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 1h5m
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn5m{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn1h
+        eval_time: 2h
+        exp_samples:
+          - labels: 'jaypay:rollout_http_5xx:burn1h{namespace="dev",service="payment-service"}'
+            value: 0
+      - expr: jaypay:rollout_http_5xx:burn6h
+        eval_time: 6h
+        exp_samples: []
+      - expr: jaypay:rollout_http_5xx:sustained
+        eval_time: 6h
+        exp_samples: []
+
+  - name: rollout a missing replica counter cannot be treated as a success
+    interval: 10s
+    input_series:
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080"}'
+        values: '1x2160'
+      - series: 'rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",instance="a:9080",status="200"}'
+        values: '0+100x32'
+      - series: 'up{job="jaypay-rollout",namespace="dev",service="payment-service",instance="b:9080"}'
+        values: '1x32'
+    promql_expr_test:
+      - expr: jaypay:rollout_http_5xx:burn5m
+        eval_time: 5m
+        exp_samples: []

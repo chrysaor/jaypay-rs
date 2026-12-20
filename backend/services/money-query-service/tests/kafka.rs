@@ -29,6 +29,16 @@ fn credited(member: &str, amount: i64) -> Message {
     }
 }
 
+fn sent_again(first: &Message) -> Message {
+    let mut recharged: WalletRecharged = first.payload().unwrap();
+    recharged.message_id = Some(first.id.to_string());
+    Message {
+        id: Uuid::new_v4(),
+        payload: serde_json::to_value(recharged).unwrap(),
+        ..first.clone()
+    }
+}
+
 async fn send(money: &WalletRecharges, message: &Message) {
     timeout(KAFKA_ANSWERS_WITHIN, money.send(message))
         .await
@@ -89,4 +99,37 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
             .await,
         0
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_sent_again_as_a_new_message_is_counted_once_whether_or_not_its_first_copy_was_counted()
+ {
+    let (kafka, postgres) = tokio::join!(Kafka::start(), Postgres::start());
+    let query = MoneyQuery::start_on(postgres).await;
+    kafka.topic(TOPIC, 3).await;
+    let money = WalletRecharges::new(&kafka.broker, &Metrics::default());
+    let (counted, never_sent) = (member(), member());
+    let first = credited(&counted, 3000);
+    let lost = credited(&never_sent, 700);
+    for message in [
+        &first,
+        &credited(&counted, 500),
+        &sent_again(&first),
+        &sent_again(&lost),
+    ] {
+        send(&money, message).await;
+    }
+
+    let consumer = money_query_service::consume_wallet_recharges(
+        &kafka.broker,
+        query.database.clone(),
+        &Metrics::default(),
+        query.totals.clone(),
+    );
+    read_through(&kafka, 4).await;
+    consumer.stop();
+
+    assert_ne!(sent_again(&first).id, first.id);
+    assert_eq!(query.total_of(&counted).await, 3500);
+    assert_eq!(query.total_of(&never_sent).await, 700);
 }

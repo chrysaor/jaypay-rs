@@ -13,6 +13,7 @@ KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1
 KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
 KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/cluster/k8s.sh)
 ARGOCD_VERSION=v3.6.6
+ARGOCD_IMAGE=quay.io/argoproj/argocd:$ARGOCD_VERSION@sha256:f9e5538c04b2939ba54b4b880af4eeefd5cd8a87b4c64c8eb7bafb2e7fa057dc
 ARGOCD_INSTALL_SHA256=148cc5d3c84c8b6c3b12148f282bbf7e2e80798b6cc2f9d916268ecc01e5be6b
 ENVOY_GATEWAY_VERSION=v1.10.1
 ENVOY_GATEWAY_INSTALL_SHA256=fee298f4b50aecf1e61a356ca89df7efa12b07e897ed1e1a86f57e9fbe0ffb70
@@ -24,7 +25,10 @@ RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
-ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend)
+JAVA_IMAGE=eclipse-temurin:21.0.9_10-jre@sha256:d45e4719da1774b3abde398867f78a6d9b9afe4265f574f3d54062f6daeb00b3
+TLA_TOOLS_VERSION=v1.8.0
+TLA_TOOLS_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+ALL_STEPS=(changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
   python3 scripts/verify/changelog.py check CHANGELOG.md &&
@@ -54,6 +58,27 @@ step_scripts() {
     (cd "scripts/$folder" && python3 -m unittest discover --pattern 'test_*.py') || return 1
   done &&
     python3 scripts/verify/image_scan.py check image-exceptions.json
+}
+
+step_models() {
+  local cache jar work
+  cache=${INSTALL_CACHE:-$root/build/install}
+  jar=$cache/tla2tools-$TLA_TOOLS_VERSION.jar
+  work=$root/build/models
+  mkdir -p "$cache" || return
+  if [ ! -f "$jar" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o "$jar.part.$$" \
+      "https://github.com/tlaplus/tlaplus/releases/download/$TLA_TOOLS_VERSION/tla2tools.jar" && mv "$jar.part.$$" "$jar" || return
+  fi
+  echo "$TLA_TOOLS_SHA256  $jar" | shasum -a 256 -c --quiet - ||
+    { echo "models: the TLA+ tools of $TLA_TOOLS_VERSION do not match their pinned SHA-256" >&2; return 1; }
+  scripts/verify/pull-image.sh "$JAVA_IMAGE" || return
+  rm -rf "$work" && python3 scripts/verify/models.py prepare docs/models "$work" || return
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$jar:/tla2tools.jar:ro" -v "$work:/work" -w /work "$JAVA_IMAGE" \
+    sh -c 'for run in */*/; do (cd "$run" && java -XX:+UseParallelGC -Xmx960m -cp /tla2tools.jar tlc2.TLC -workers 1 -deadlock -metadir "/tmp/tlc/$run" "$(cat module)" >log.txt 2>&1); done; true' || return
+  python3 scripts/verify/models.py judge docs/models "$work" &&
+    python3 docs/models/settlement-gate/dispatch_policy.py
 }
 
 terraform_run() {
@@ -103,7 +128,7 @@ step_actionlint() {
   docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color -config-file .github/actionlint.yaml "${workflows[@]}" || return
   python3 scripts/verify/security_workflow.py "$root" || return
   scripts/verify/pull-image.sh "$ZIZMOR_IMAGE" || return
-  docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows
+  docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows .github/actions
 }
 
 pinned_download() {
@@ -189,6 +214,10 @@ step_charts() {
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
     python3 scripts/verify/check-deploy.py . "$out" &&
     python3 scripts/verify/check-collector-logs.py . "$out" &&
+    scripts/verify/pull-image.sh "$ARGOCD_IMAGE" &&
+    docker run --rm --network none --read-only --tmpfs /tmp --entrypoint sh \
+      -v "$root/deploy/examples/argocd:/example:ro" -v "$root/scripts/verify/check-argocd-rbac.sh:/check.sh:ro" \
+      -v "$root/deploy/envs/dev:/workloads:ro" "$ARGOCD_IMAGE" /check.sh "$ARGOCD_VERSION" &&
     prometheus_rules &&
     python3 scripts/verify/alert_rules.py . &&
     bash scripts/verify/check-alert-delivery.sh
@@ -265,13 +294,23 @@ step_backend() {
   fi
   linted=("${scope[@]}")
   for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
+  local crates=("${scope[@]}") half=() targets
+  if [ -n "${VERIFY_BACKEND_HALF:-}" ]; then
+    targets=$(python3 scripts/verify/backend_halves.py . "$VERIFY_BACKEND_HALF" $packages) || return
+    read -ra half <<<"$targets"
+    echo "backend tests: the $VERIFY_BACKEND_HALF half of $packages"
+    scope+=("${half[@]}")
+  fi
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
   if [ -z "${VERIFY_BACKEND_PACKAGES:-}" ]; then
     (cd backend && cargo fmt --all --check && cargo clippy --locked "${linted[@]}" --all-targets -- -D warnings) || return
   fi
-  (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}")
+  (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}") || return
+  if [ "${VERIFY_BACKEND_HALF:-}" = first ]; then
+    (cd backend && cargo test --locked "${crates[@]}" --doc)
+  fi
 }
 
 steps=("$@")

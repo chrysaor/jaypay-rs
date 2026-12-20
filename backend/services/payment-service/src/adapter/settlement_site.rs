@@ -8,15 +8,16 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use base64::Engine;
+pub use jaypay_common::settlement_staff::{
+    GROUPS, GROUPS_HEADER, ROLES_HEADER, SettlementRole, groups_held, highest_role, roles_named,
+};
 use jaypay_common::{
     error::{Refusal, default_error},
+    settlement_staff::listed,
     staff::{self, Requester, SERVICE_NOT_NAMED},
 };
 use serde_json::Value;
 
-pub const ROLES_HEADER: &str = "x-jaypay-staff-roles";
-pub const GROUPS_HEADER: &str = "x-jaypay-staff-groups";
 pub const MEMBER_ID_FIELDS: [&str; 5] = [
     "merchantId",
     "franchiseId",
@@ -25,31 +26,6 @@ pub const MEMBER_ID_FIELDS: [&str; 5] = [
     "payerId",
 ];
 const LONGEST_ANSWER: usize = 16 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SettlementRole {
-    Viewer,
-    Operator,
-    Manager,
-}
-
-impl SettlementRole {
-    pub const ALL: [Self; 3] = [Self::Viewer, Self::Operator, Self::Manager];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Viewer => "settlement-viewer",
-            Self::Operator => "settlement-operator",
-            Self::Manager => "settlement-manager",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.as_str() == value)
-    }
-}
-
-pub const GROUPS: [&str; 3] = ["finance", "merchant-operations", "risk"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct View {
@@ -122,9 +98,9 @@ const fn route(
     }
 }
 
-use SettlementRole::{Manager, Operator, Viewer};
+use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 48] = [
+pub const ROUTES: [SiteRoute; 54] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -338,6 +314,37 @@ pub const ROUTES: [SiteRoute; 48] = [
     ),
     route("GET", "/settlement/exports", "exports", Manager),
     route("GET", "/settlement/exports/export", "exports", Manager),
+    route("GET", "/settlement/payout-authority", "payout-stop", Admin),
+    route(
+        "POST",
+        "/settlement/payout-authority/pause",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/activation",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/hold",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/hold/release",
+        "payout-stop",
+        Admin,
+    ),
+    route(
+        "POST",
+        "/settlement/payout-authority/permits/{permitId}/retirement",
+        "payout-stop",
+        Admin,
+    ),
 ];
 
 pub const VIEW_NOT_REGISTERED: Refusal = Refusal {
@@ -358,7 +365,10 @@ pub enum Reader {
 
 impl Reader {
     pub fn sees_member_ids(self) -> bool {
-        matches!(self, Self::Service | Self::Staff(SettlementRole::Manager))
+        match self {
+            Self::Service => true,
+            Self::Staff(role) => role >= SettlementRole::Manager,
+        }
     }
 }
 
@@ -370,41 +380,6 @@ pub fn route_of(method: &str, path: &str) -> Option<&'static SiteRoute> {
 
 pub fn view_of(name: &str) -> Option<&'static View> {
     VIEWS.iter().find(|view| view.name == name)
-}
-
-fn encoded_list(value: &str) -> Option<Vec<String>> {
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(value.trim())
-        .ok()?;
-    serde_json::from_str::<Vec<String>>(&String::from_utf8(decoded).ok()?).ok()
-}
-
-fn listed(headers: &HeaderMap, name: &str) -> Vec<String> {
-    headers
-        .get_all(name)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| {
-            encoded_list(value).unwrap_or_else(|| value.split(',').map(str::to_owned).collect())
-        })
-        .map(|item| item.trim().trim_start_matches('/').to_owned())
-        .filter(|item| !item.is_empty())
-        .collect()
-}
-
-pub fn groups_held(headers: &HeaderMap) -> Vec<&'static str> {
-    let held = listed(headers, GROUPS_HEADER);
-    GROUPS
-        .into_iter()
-        .filter(|group| held.iter().any(|held| held == group))
-        .collect()
-}
-
-pub fn highest_role(headers: &HeaderMap) -> Option<SettlementRole> {
-    listed(headers, ROLES_HEADER)
-        .iter()
-        .filter_map(|role| SettlementRole::parse(role))
-        .max()
 }
 
 pub fn reader(headers: &HeaderMap, route: &SiteRoute) -> Result<Reader, Refusal> {

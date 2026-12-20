@@ -145,6 +145,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/stack/init-env.py}
       WALLET_DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+      MONEY_DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+      MONEY_MIGRATOR_PASSWORD: ${MONEY_MIGRATOR_PASSWORD:?run scripts/stack/init-env.py}
+      MARK_PROVISIONED: "true"
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -152,7 +155,7 @@ services:
     post_start:
       - command: ["sh", "/usr/local/bin/create-databases.sh"]
     healthcheck:
-      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1 / (not has_database_privilege('public', 'wallet', 'CONNECT'))::int"]
+      test: ["CMD", "sh", "-c", "[ \"$$(sha256sum /usr/local/bin/create-databases.sh | cut -c1-64)\" = \"$$(psql -h 127.0.0.1 -U jaypay -d postgres -tAc 'SELECT description FROM pg_shdescription JOIN pg_database ON pg_database.oid = objoid WHERE datname = current_database()')\" ]"]
       interval: 5s
       timeout: 5s
       start_period: 30s
@@ -260,7 +263,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
+    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -291,7 +294,7 @@ services:
   settlement-clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.14.9-alpine@sha256:753052e9a8b6cc862bdac351b1a76bc0471fa0241a16c98146c69fdb23eb0102
+    image: clickhouse/clickhouse-server:26.11.25.11@sha256:4f474ff215a7c996cc6d780ec13d371fac5ebbd72a3109c20a355256cb685699
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -473,6 +476,45 @@ services:
       BANKING_STATEMENT_RECHECK_DAYS: "5"
     depends_on: *database-depends-on
 
+  money-bootstrap:
+    labels:
+      jaypay.logs: component
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-service
+    command: ["bootstrap"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+      DATABASE_URL: postgres://jaypay@postgres:5432/money
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+    depends_on: *database-depends-on
+
+  money-migrate:
+    labels:
+      jaypay.logs: component
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-service
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+      DATABASE_URL: postgres://money_migrator@postgres:5432/money
+      DATABASE_PASSWORD: ${MONEY_MIGRATOR_PASSWORD:?run scripts/stack/init-env.py}
+    depends_on:
+      <<: *database-depends-on
+      money-bootstrap:
+        condition: service_completed_successfully
+
   money-service:
     <<: *service
     extends:
@@ -483,15 +525,18 @@ services:
       APPROVAL_ADMIN_ABOVE: "1000000"
       APPROVAL_ALONE_DAILY_LIMIT: "1000000"
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
-      DATABASE_URL: postgres://jaypay@postgres:5432/money
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
-      DATABASE_RECONCILIATION_POOL_SIZE: "2"
+      DATABASE_URL: postgres://money_service@postgres:5432/money
+      DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+      DATABASE_RECONCILIATION_POOL_SIZE: "3"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       LEDGER_TOP_UPS_OPEN: "true"
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       RECHARGE_DEADLINE_ATTEMPTS: "10"
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: *kafka-depends-on
+      money-migrate:
+        condition: service_completed_successfully
 
   remittance-service:
     <<: *service
@@ -530,6 +575,7 @@ services:
       PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS: "3600"
       PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS: "604800"
       PAYMENT_REFUND_LIMIT_PER_PAYMENT: "20"
+      PAYMENT_REFUND_LINE_BY_LEDGER: ${PAYMENT_REFUND_LINE_BY_LEDGER:-false}
       PAYMENT_REFUND_WINDOW_DAYS: "180"
       PAYMENT_WEBHOOK_ENCRYPTION_KEY: ${PAYMENT_WEBHOOK_ENCRYPTION_KEY:?run scripts/stack/init-env.py}
       SERVICE_BANKING_URL: http://banking-service:8080

@@ -61,7 +61,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts dependencies"
+      - run: make verify STEPS="changelog migrations docs english env scripts models terraform actionlint charts dependencies"
 
   selftest-shares:
     needs: changes
@@ -106,11 +106,16 @@ jobs:
             packages: remittance-service banking-service event-flow-service
           - part: money
             packages: money-service
+            half: first
+          - part: money
+            packages: money-service
+            half: second
           - part: rest
             exclude: payment-service remittance-service banking-service event-flow-service money-service
     env:
       VERIFY_BACKEND_PACKAGES: ${{ matrix.packages }}
       VERIFY_BACKEND_EXCLUDE: ${{ matrix.exclude }}
+      VERIFY_BACKEND_HALF: ${{ matrix.half }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,7 +126,7 @@ jobs:
         with:
           workspaces: backend
           key: ${{ matrix.part }}
-          save-if: ${{ github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/develop' && matrix.half != 'second' }}
       - run: make verify STEPS=backend
 
   backend:

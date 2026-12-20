@@ -2,6 +2,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::Connection as _;
 
 use support::Money;
 
@@ -87,7 +88,9 @@ async fn a_direct_top_up_is_an_open_item_with_its_member_and_its_age_until_it_is
     let (_, none_that_old) = money.get(&format!("{LIST}?olderThanSeconds=86400")).await;
     let before = figures(&money).await;
     let (first, settled) = settle(&money, KIM, &listed[0], "RECEIVED_BY_THE_BANK").await;
+    let raised = control_revision(&money).await;
     let (again, refused) = settle(&money, KIM, &listed[0], "RECEIVED_BY_THE_BANK").await;
+    assert_eq!(control_revision(&money).await, raised);
 
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0]["membershipId"], member, "{listed:?}");
@@ -179,4 +182,16 @@ async fn a_settlement_above_the_limit_waits_for_a_second_person_and_is_carried_o
     assert_eq!(figures(&money).await, (200_000, 0, 0, 0));
     assert_eq!(open_items(&money).await, Vec::<Value>::new());
     assert_eq!(settlements(&money).await, 1);
+}
+
+async fn control_revision(money: &Money) -> i64 {
+    let mut connection = sqlx::PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
+    let revision = sqlx::query_scalar("SELECT revision FROM payout_control")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+    revision
 }

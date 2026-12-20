@@ -256,7 +256,7 @@ async fn a_request_id_recorded_before_the_command_record_answers_what_it_answere
         answered.push((command, first));
     }
     sqlx::query("DELETE FROM ledger_command")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 
@@ -290,7 +290,7 @@ async fn a_request_id_recorded_before_the_command_record_is_refused_with_another
         assert_eq!(status, StatusCode::OK, "{path}");
         sqlx::query("DELETE FROM ledger_command WHERE business_id = $1")
             .bind(&request_id)
-            .execute(money.database.pool())
+            .execute(money.owner.pool())
             .await
             .unwrap();
 

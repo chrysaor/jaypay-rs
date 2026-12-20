@@ -1,4 +1,27 @@
-{{- if eq .Release.Name "prometheus" }}
+{{- define "dependency.rolloutJob" -}}
+job_name: jaypay-rollout
+metrics_path: /metrics
+dns_sd_configs:
+  - names: [payment-service-metrics.dev.svc.cluster.local]
+    type: A
+    port: 9080
+    refresh_interval: 15s
+relabel_configs:
+  - target_label: namespace
+    replacement: dev
+  - target_label: service
+    replacement: payment-service
+metric_relabel_configs:
+  - source_labels: [__name__]
+    regex: http_server_requests_seconds_(count|sum|bucket)
+    action: keep
+  - source_labels: [__name__]
+    regex: (.+)
+    target_label: __name__
+    replacement: 'rollout_${1}'
+{{- end }}
+
+{{- define "dependency.prometheusConfig" -}}
 {{- $config := .Files.Get "files/prometheus/prometheus.yml" | fromYaml }}
 {{- $jobs := list }}
 {{- range $job := $config.scrape_configs }}
@@ -16,7 +39,14 @@
 {{- end }}
 {{- $jobs = append $jobs $job }}
 {{- end }}
+{{- if has "dev" .Values.scrapeNamespaces }}
+{{- $jobs = append $jobs (include "dependency.rolloutJob" . | fromYaml) }}
+{{- end }}
 {{- $_ := set $config "scrape_configs" $jobs }}
+{{- toYaml $config -}}
+{{- end }}
+
+{{- if eq .Release.Name "prometheus" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -24,7 +54,7 @@ metadata:
   labels:
     {{- include "dependency.labels" . | nindent 4 }}
 data:
-  prometheus.yml: {{ toYaml $config | quote }}
+  prometheus.yml: {{ include "dependency.prometheusConfig" . | quote }}
   alerts.yml: {{ .Files.Get "files/prometheus/alerts.yml" | required "files/prometheus/alerts.yml is empty or missing" | quote }}
 ---
 {{ include "dependency.service" . }}

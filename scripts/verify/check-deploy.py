@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import glob
+import hashlib
 import json
 import os
 import re
@@ -95,6 +96,26 @@ def rendered_jobs(manifests_path):
             template = manifest["spec"]["template"]
             jobs[template["metadata"]["labels"]["app.kubernetes.io/name"]] = template["spec"]
     return jobs
+
+
+def credentials_of_migrations_in_deployments(manifests_path):
+    manifests = [json.loads(line) for line in read(manifests_path).splitlines()]
+    keys_of_jobs = {}
+    for manifest in manifests:
+        if manifest.get("kind") == "Job" and manifest["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "migration":
+            service = manifest["metadata"]["labels"]["app.kubernetes.io/name"]
+            keys_of_jobs.setdefault(service, set()).update(secret_keys_of(manifest["spec"]["template"]["spec"]))
+    problems = []
+    for manifest in manifests:
+        name = manifest["metadata"].get("name") if manifest.get("kind") == "Deployment" else None
+        for key in sorted(secret_keys_of(manifest["spec"]["template"]["spec"]) & keys_of_jobs.get(name, set()) if name else []):
+            problems.append(f"{name}: the Deployment reads the Secret key {key}, which only its migration Jobs may read")
+    return problems
+
+
+def secret_keys_of(pod):
+    return {entry["valueFrom"]["secretKeyRef"]["key"] for container in pod.get("containers") or [] for entry in container.get("env") or []
+            if "secretKeyRef" in (entry.get("valueFrom") or {})}
 
 
 def pods_blind_to_their_files(manifests_path):
@@ -252,6 +273,63 @@ def rendered_secrets(root, rendered_dir):
     return problems
 
 
+def gitops_boundaries(root, rendered_dir):
+    problems = []
+    inputs = {entry["group"]: entry["values"] for entry in
+              network_policy.load(os.path.join(rendered_dir, "config", "gitops-inputs.json"))}
+    groups = sorted(os.listdir(os.path.join(root, "deploy", "envs"))) + ["ci"]
+    for group in groups:
+        values = inputs[group]
+        env = values["environment"] if group == "ci" else group
+        namespace = values["namespace"]
+        destination = {"server": "https://kubernetes.default.svc", "namespace": namespace}
+        external = group == "ci"
+        repos = [values["chartRepoURL"], values["environmentRepoURL"]] if external else [values["repoURL"]]
+        manifests = network_policy.load(os.path.join(rendered_dir, f"{group}.json"))
+        projects = [m for m in manifests if m.get("kind") == "AppProject"]
+        sets = [m for m in manifests if m.get("kind") == "ApplicationSet"]
+        if len(projects) != 1 or len(sets) != 1 or any(
+            m["metadata"].get("namespace") != "argocd" or m["metadata"]["name"] != env for m in projects + sets
+        ):
+            problems.append(f"{group}: expected one AppProject and ApplicationSet named {env} in argocd")
+            continue
+        project = projects[0]["spec"]
+        if sorted(project.get("sourceRepos") or []) != sorted(repos) or any("*" in repo for repo in repos):
+            problems.append(f"{group}: AppProject {env} must allow only the configured repositories")
+        if project.get("destinations") != [destination] or namespace in ("argocd", "*"):
+            problems.append(f"{group}: AppProject {env} must allow only the configured workload namespace")
+        spec = sets[0]["spec"]
+        generators = spec["generators"]
+        if external:
+            matrix = generators[0].get("matrix", {}) if len(generators) == 1 else {}
+            if set(matrix) != {"generators"} or set(generators[0]) != {"matrix"}:
+                problems.append(f"{group}: ApplicationSet {env} must use the checked template")
+                continue
+            generators = matrix["generators"]
+        git = [generator.get("git", {}) for generator in generators]
+        if "templatePatch" in spec or any(
+            set(generator) != {"git"} or "template" in generator["git"] for generator in generators
+        ):
+            problems.append(f"{group}: ApplicationSet {env} must use the checked template")
+        paths = [f"{env}/charts.yaml", f"{env}/*/*.yaml"] if external else [f"deploy/envs/{env}/*/*.yaml"]
+        revision = values["environmentRevision"] if external else values["revision"]
+        if (len(git) != len(paths) or any(
+            entry.get("repoURL") != repos[-1] or entry.get("revision") != revision
+            or entry.get("files") != [{"path": pattern}] or entry.get("directories")
+            for entry, pattern in zip(git, paths)
+        )):
+            problems.append(f"{group}: ApplicationSet {env} must discover files in the configured repository")
+        template = spec["template"]["spec"]
+        if template.get("project") != env or template.get("destination") != destination:
+            problems.append(f"{group}: ApplicationSet {env} must target only the configured namespace through its project")
+        sources = template.get("sources") or []
+        if "source" in template:
+            sources = [template["source"], *sources]
+        if [source.get("repoURL") for source in sources] != repos or external == ("source" in template):
+            problems.append(f"{group}: ApplicationSet {env} must read the configured repositories in order")
+    return problems
+
+
 def repo_server_mount(rendered_dir):
     for line in read(os.path.join(rendered_dir, "argocd.json")).splitlines():
         manifest = json.loads(line)
@@ -263,7 +341,75 @@ def repo_server_mount(rendered_dir):
     return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/local/gitops.yaml points at"]
 
 
-def compare(name, service, container, secret_keys):
+def rollout_scrape(rendered_dir):
+    problems = []
+    for env in ("dev", "local", "prod", "platform"):
+        manifests = network_policy.load(os.path.join(rendered_dir, env + ".json"))
+        services = {item["metadata"]["name"]: item["spec"] for item in manifests if item["kind"] == "Service"}
+        metrics = services.get("payment-service-metrics")
+        if env != "dev":
+            if metrics is not None:
+                problems.append(f"{env}: only dev may expose payment-service-metrics")
+            continue
+        if (not metrics or metrics.get("clusterIP") != "None" or metrics.get("publishNotReadyAddresses")
+                or metrics.get("selector") != services["payment-service"]["selector"]
+                or metrics.get("ports") != [{"name": "management", "port": 9080, "targetPort": "management"}]):
+            problems.append("dev: payment-service-metrics must select the ready payment pods on management alone")
+
+    platform = network_policy.load(os.path.join(rendered_dir, "platform.json"))
+    data = next(item["data"] for item in platform if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "prometheus-files")
+    pod = next(item["spec"]["template"] for item in platform if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "prometheus")
+    digest = hashlib.sha256((data["prometheus.yml"] + "\n" + data["alerts.yml"]).encode()).hexdigest()
+    if pod["metadata"].get("annotations", {}).get("checksum/files") != digest:
+        problems.append("prometheus: checksum/files must cover the rendered scrape configuration and rules")
+    files = network_policy.config_files(os.path.join(rendered_dir, "config", "platform.json"))
+    config = files["prometheus-files"]["prometheus.yml"]
+    if config["global"].get("scrape_interval") != "10s" or config["global"].get("evaluation_interval") != "30s":
+        problems.append("prometheus: the rollout rules need a 10s scrape interval and a 30s evaluation interval")
+    jobs = config["scrape_configs"]
+    if not any("payment-service.dev.svc.cluster.local:9080" in target["targets"]
+               for job in jobs if job["job_name"] == "jaypay" for target in job.get("static_configs", [])):
+        problems.append("prometheus: keep the Dev payment Service target for ServiceDown")
+    rollout = [job for job in jobs if job["job_name"] == "jaypay-rollout"]
+    if rollout != [{
+        "job_name": "jaypay-rollout",
+        "metrics_path": "/metrics",
+        "dns_sd_configs": [{"names": ["payment-service-metrics.dev.svc.cluster.local"],
+                            "type": "A", "port": 9080, "refresh_interval": "15s"}],
+        "relabel_configs": [{"target_label": "namespace", "replacement": "dev"},
+                            {"target_label": "service", "replacement": "payment-service"}],
+        "metric_relabel_configs": [
+            {"source_labels": ["__name__"], "regex": "http_server_requests_seconds_(count|sum|bucket)", "action": "keep"},
+            {"source_labels": ["__name__"], "regex": "(.+)", "target_label": "__name__", "replacement": "rollout_${1}"},
+        ],
+    }]:
+        problems.append("prometheus: discover only Dev payment pods and isolate the rollout histogram")
+    return problems
+
+
+def trace_identity(root, rendered_dir):
+    problems = []
+    for environment in ("local", "dev", "prod"):
+        containers = rendered_containers(os.path.join(rendered_dir, environment + ".json"), "Deployment")
+        for path in glob.glob(os.path.join(root, "deploy", "envs", environment, "service", "*.yaml")):
+            name = os.path.basename(path)[:-5]
+            entries = containers.get(name, {}).get("env", [])
+            actual = [item for item in entries if item["name"] in ("POD_UID", "POD_DEPLOYMENT", "POD_REVISION", "OTEL_RESOURCE_ATTRIBUTES")]
+            expected = [
+                {"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+                {"name": "POD_DEPLOYMENT", "valueFrom": {"fieldRef": {"fieldPath": "metadata.labels['app.kubernetes.io/name']"}}},
+                {"name": "POD_REVISION", "valueFrom": {"fieldRef": {"fieldPath": "metadata.labels['pod-template-hash']"}}},
+                {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": (
+                    f"deployment.environment.name={environment},k8s.namespace.name={environment},k8s.deployment.name=$(POD_DEPLOYMENT),"
+                    "k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID),k8s.pod.label.pod-template-hash=$(POD_REVISION)"
+                )},
+            ]
+            if actual != expected:
+                problems.append(f"{environment}/{name}: trace identity must use the pod UID and revision before resource attributes")
+    return problems
+
+
+def compare(name, service, container, secret_keys, trace_fields=False):
     problems = []
     compose_env = service.get("environment") or {}
     deployed_env = {}
@@ -273,6 +419,8 @@ def compare(name, service, container, secret_keys):
         deployed_env[entry["name"]] = entry
 
     expected = set(compose_env)
+    if trace_fields:
+        expected.update(("POD_UID", "POD_DEPLOYMENT", "POD_REVISION"))
     for key in sorted(expected - set(deployed_env)):
         problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/local does not")
     for key in sorted(set(deployed_env) - expected):
@@ -562,14 +710,14 @@ def main():
     services = compose_services(os.path.join(root, "infra", "docker"))
     secret_keys = {line.split("=", 1)[0] for line in read(os.path.join(root, "infra", "docker", ".env.example")).splitlines() if "=" in line}
 
-    problems = []
+    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir)
     expected = set()
     for name, service in workloads(root, services):
         expected.add(name)
         if name not in deployed:
             problems.append(f"{name}: compose.yaml runs it but deploy/envs/local has no workload {name}")
             continue
-        problems += compare(name, service, deployed[name], secret_keys)
+        problems += compare(name, service, deployed[name], secret_keys, trace_fields=os.path.isfile(os.path.join(root, "deploy", "envs", "local", "service", name + ".yaml")))
         problems += compare_security(name, service, deployed_pods[name])
     for name in sorted(set(deployed) - expected):
         problems.append(f"{name}: deploy/envs/local has it but compose.yaml does not run it")
@@ -577,13 +725,23 @@ def main():
         problems += compare_dependency(name, services.get(name), container)
         if name in services:
             problems += compare_security(name, services[name], dependency_pods[name])
+    backend_images = {image: service for service, image in service_images.load(root).items()}
     for name, pod in sorted(job_pods.items()):
         container = pod["containers"][0]
         if name not in services:
             problems.append(f"{name}: deploy/envs/local runs the Job {name} but compose.yaml does not")
             continue
-        problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
+        of_a_service = backend_images.get(services[name].get("image"))
+        if of_a_service:
+            problems += compare(name, services[name], container, secret_keys)
+            if container.get("image") != (deployed.get(of_a_service) or {}).get("image"):
+                problems.append(f"{name}: the Job runs {container.get('image')}, not the image of {of_a_service}")
+        else:
+            problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
         problems += compare_security(name, services[name], pod)
+    every_env = [os.path.join(rendered_dir, f"{env}.json") for env in sorted(os.listdir(os.path.join(root, "deploy", "envs")))]
+    every_env += sorted(glob.glob(os.path.join(rendered_dir, "environment-repository-*.json")))
+    problems += [problem for path in every_env for problem in credentials_of_migrations_in_deployments(path)]
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
@@ -593,6 +751,7 @@ def main():
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
+    problems += gitops_boundaries(root, rendered_dir)
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
     problems += admission_policies(root, rendered_dir)

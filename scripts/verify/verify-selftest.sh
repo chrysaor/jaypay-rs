@@ -181,8 +181,8 @@ perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/docs/system-reference
 expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo stack-memory)
-perl -pi -e 's/add up to 7,360 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
-expect docs fail "$dir" "infra/docker/README.md: says 31 containers and 7,000 MiB, compose.yaml has 31 containers and 7,360 MiB"
+perl -pi -e 's/add up to 7,488 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
+expect docs fail "$dir" "infra/docker/README.md: says 33 containers and 7,000 MiB, compose.yaml has 33 containers and 7,488 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -505,6 +505,18 @@ dir=$(copy_repo charts-job-policy)
 perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "keycloak-config calls keycloak on port http, but no NetworkPolicy allows it"
 
+dir=$(copy_repo charts-migration-credential)
+perl -pi -e 's/^  DATABASE_PASSWORD: MONEY_DATABASE_PASSWORD$/  DATABASE_PASSWORD: MONEY_MIGRATOR_PASSWORD/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect_later charts fail "$dir" "money-service: the Deployment reads the Secret key MONEY_MIGRATOR_PASSWORD, which only its migration Jobs may read"
+
+dir=$(copy_repo charts-migration-job)
+perl -0pi -e 's/\n  money-migrate:\n.*?\n\n/\n/s; s/      money-migrate:\n        condition: service_completed_successfully\n//' "$dir/infra/docker/compose.yaml"
+expect_later charts fail "$dir" "money-migrate: deploy/envs/local runs the Job money-migrate but compose.yaml does not"
+
+dir=$(copy_repo charts-migration-connections)
+perl -0pi -e 's/(\n  money-migrate:\n(?:.*\n)*?)    restart: "no"\n/$1/' "$dir/infra/docker/compose.yaml"
+expect_later charts fail "$dir" "workloads can hold"
+
 expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts/stack" -p test_realm_check.py
 
 dir=$(copy_repo charts-policy-extra)
@@ -651,6 +663,38 @@ dir=$(copy_repo charts-applicationset-environment-repository)
 perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
+dir=$(copy_repo charts-argocd-sources)
+perl -pi -e 's/- \{\{ \.Values\.environmentRepoURL \}\}/- "*"/' "$dir/deploy/charts/gitops/templates/appproject.yaml"
+expect_later charts fail "$dir" "AppProject dev must allow only the configured repositories"
+
+dir=$(copy_repo charts-argocd-destination)
+perl -pi -e 's/namespace: \{\{ \.Values\.namespace \}\}/namespace: argocd/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet local must target only the configured namespace"
+
+dir=$(copy_repo charts-argocd-generator)
+perl -pi -e 's/repoURL: \{\{ \.Values\.environmentRepoURL \}\}/repoURL: {{ .Values.chartRepoURL }}/ if /repoURL/ && ++$n == 2' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet dev must discover files in the configured repository"
+
+dir=$(copy_repo charts-argocd-template)
+perl -pi -e 's/^  goTemplate: true/  templatePatch: |\n    spec:\n      destination:\n        namespace: argocd\n  goTemplate: true/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet local must use the checked template"
+
+dir=$(copy_repo charts-argocd-identity)
+perl -pi -e 's/^environment: local$/environment: platform/' "$dir/deploy/envs/local/gitops.yaml"
+expect_later charts fail "$dir" "expected one AppProject and ApplicationSet named local in argocd"
+
+dir=$(copy_repo charts-argocd-matrix)
+perl -pi -e 's/^    - matrix:$/    - matrix:\n        template:\n          metadata: {}\n          spec:\n            project: dev\n            destination:\n              namespace: argocd\n              server: https:\/\/kubernetes.default.svc/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet dev must use the checked template"
+
+dir=$(copy_repo charts-argocd-reader)
+perl -pi -e 's/applications, get,/applications, *,/' "$dir/deploy/examples/argocd/argocd-rbac-cm.yaml"
+expect_later charts fail "$dir" "expected No for example:money-readers sync applications dev/dev-money-service"
+
+dir=$(copy_repo charts-argocd-sibling)
+perl -pi -e 's#dev/dev-money-service,#dev/dev-money-*,#' "$dir/deploy/examples/argocd/argocd-rbac-cm.yaml"
+expect_later charts fail "$dir" "expected No for example:money-readers get applications dev/dev-money-"
+
 dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect_later charts fail "$dir" "argocd: core-install.yaml of"
@@ -772,6 +816,19 @@ expect npm fail "$dir" "does not turn install scripts off"
 dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
 expect dependencies fail "$dir" "does not match its pinned SHA-256"
+
+dir=$(copy_repo models)
+expect models pass "$dir"
+perl -pi -e 's/CASE Rule = "Id" -> i > high/CASE Rule = "Id" -> genAt[i] = epoch/' "$dir/docs/models/settlement-gate/ReviewGate.tla"
+expect models fail "$dir" "id_order: was to violate one of Covers and passed"
+
+dir=$(copy_repo models-chosen-rule)
+perl -pi -e 's/\(Rule = "Optimistic" \/\\ status = "closed"\)/(status = "closed")/' "$dir/docs/models/settlement-gate/Retry.tla"
+expect models fail "$dir" "fenced: was to pass and did not: Invariant OnePossibleEffect is violated"
+
+dir=$(copy_repo models-tools)
+perl -pi -e 's/^(TLA_TOOLS_SHA256=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
+expect models fail "$dir" "do not match their pinned SHA-256"
 
 settle
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }

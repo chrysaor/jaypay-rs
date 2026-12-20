@@ -22,7 +22,7 @@ const WRITES: &str = "INSERT INTO durably_inbox (consumer, message_id) \
 #[tokio::test(flavor = "multi_thread")]
 async fn the_release_before_reads_and_writes_the_tables_of_the_crate_under_their_old_names() {
     let postgres = Postgres::start().await;
-    let database = postgres.database().await;
+    let database = postgres.owner().await;
     postgres.migrations().run(database.pool()).await.unwrap();
     let old: Vec<String> = OLD.iter().map(|name| (*name).to_owned()).collect();
 

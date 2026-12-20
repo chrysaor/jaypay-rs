@@ -88,7 +88,34 @@ const reconcileScheduleChangeSchema = z.object({
   changedAt: z.string(),
 })
 
+const controlBlockSchema = z.object({
+  blockId: z.number(),
+  scope: z.string(),
+  merchantId: z.string().nullable(),
+  cause: z.string(),
+  openedAt: z.string(),
+  staff: z.string().nullable(),
+  reasonCode: z.string().nullable(),
+  reason: z.string().nullable(),
+  reference: z.string().nullable(),
+})
+
+const controlSchema = z.object({
+  read: z.boolean(),
+  incarnation: z.string().nullable(),
+  revision: z.number().nullable(),
+  evidenceReadAt: z.string().nullable(),
+  evidenceMaxAgeSeconds: z.number().nullable(),
+  runsPastTheirDeadline: z.number().nullish(),
+  blocks: z.array(controlBlockSchema),
+})
+
 const payoutStopSchema = z.object({
+  authority: z.string().optional(),
+  blockId: z.number().nullish(),
+  newPayoutsStart: z.boolean().optional(),
+  newPayoutsHeldBy: z.string().optional(),
+  control: controlSchema.optional(),
   stopId: z.number().nullable(),
   stopped: z.boolean(),
   stoppedAt: z.string().nullable(),
@@ -144,6 +171,8 @@ export type ReconcileSchedule = z.output<typeof reconcileScheduleSchema>
 export type ReconcileScheduleChange = z.output<typeof reconcileScheduleChangeSchema>
 export type ReconcileScheduleRequest = Evidence & { everySeconds: number }
 export type PayoutStop = z.output<typeof payoutStopSchema>
+export type ControlBlock = z.output<typeof controlBlockSchema>
+export type ControlSeen = { incarnation: string; revision: number }
 
 function bodyOf({ reasonCode, reason, reference }: Evidence) {
   return reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
@@ -234,14 +263,27 @@ export function findMerchantPayoutStops(before: number | null) {
   return call('payment', `/settlement/payout-stop/merchants?size=50${page}`, merchantPayoutStopsSchema)
 }
 
-export type StopPayouts = Evidence & { merchantId?: string }
+const commandedSchema = z.object({
+  stopped: z.boolean(),
+  merchantId: z.string().nullish(),
+  outcome: z.string().optional(),
+})
 
-export function stopPayouts({ merchantId, ...evidence }: StopPayouts) {
-  const body = merchantId === undefined ? bodyOf(evidence) : { ...bodyOf(evidence), merchantId }
-  return call('payment', '/settlement/payout-stop', payoutStopSchema, postJson(body))
+export type StopPayouts = Evidence & { commandKey: string; merchantId?: string }
+export type LiftPayoutStop = StopPayouts & { blockId?: number; seen?: ControlSeen }
+
+export function stopPayouts({ commandKey, merchantId, ...evidence }: StopPayouts) {
+  const body = { ...bodyOf(evidence), commandKey, ...(merchantId === undefined ? {} : { merchantId }) }
+  return call('payment', '/settlement/payout-stop', commandedSchema, postJson(body))
 }
 
-export function liftPayoutStop({ merchantId, ...evidence }: StopPayouts) {
-  const body = merchantId === undefined ? bodyOf(evidence) : { ...bodyOf(evidence), merchantId }
-  return call('payment', '/settlement/payout-stop/lift', payoutStopSchema, postJson(body))
+export function liftPayoutStop({ commandKey, merchantId, blockId, seen, ...evidence }: LiftPayoutStop) {
+  const body = {
+    ...bodyOf(evidence),
+    commandKey,
+    ...(merchantId === undefined ? {} : { merchantId }),
+    ...(blockId === undefined ? {} : { blockId }),
+    ...(seen === undefined ? {} : seen),
+  }
+  return call('payment', '/settlement/payout-stop/lift', commandedSchema, postJson(body))
 }

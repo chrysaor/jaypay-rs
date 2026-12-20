@@ -144,6 +144,25 @@ describe('payouts', () => {
     const sent = received.find((request) => `${request.method} ${request.url}` === closeRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The statement shows no transfer', reference: 'STATEMENT-12' })
   })
+  test('a payout closed as not paid without the bank says that no new attempt is sent until the bank answers', async () => {
+    const review = { ...payout, payoutStatus: 'NEEDS_REVIEW' }
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [reviewRoute]: { body: { payouts: [review], nextBefore: null } },
+      [closeRoute]: { body: { ...review, payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'CLOSED_WITHOUT_THE_BANK' } },
+    })
+    renderApp('/payouts?status=NEEDS_REVIEW')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for settlement-42'), 'The statement shows no transfer')
+    await user.type(screen.getByLabelText('Reference for settlement-42'), 'STATEMENT-12')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The payout is closed as not paid without the bank, so no new attempt is sent until the bank answers that it did not pay.',
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('the next run sends a new attempt')
+  })
   test('a close whose amount needs more people says which approval it waits for', async () => {
     const review = { ...payout, payoutStatus: 'NEEDS_REVIEW' }
     fakeRoutes({

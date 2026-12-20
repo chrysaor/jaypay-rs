@@ -19,9 +19,12 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage, sends_no_page},
     service_identity::may_call,
-    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
+    staff::{
+        LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
+        StaffReason, reason_of, requester, service_named, staff_named, staff_reason,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -30,6 +33,7 @@ use uuid::Uuid;
 use crate::{
     AMOUNT_MAX,
     adapter::{
+        adjustment_requests::{self, AdjustmentAsked, Answer},
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
         balance_rows,
         bank_balance::{PgBalances, day_text},
@@ -37,26 +41,37 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
+        payout_control::{
+            self, Activate, Activated, Activation, Commanded, Control, Covered, Import,
+            ImportedCause, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop, WholeControl,
+        },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
     },
     application::{
-        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        DRAIN_VERSION, Held, LateWorkFailed, LedgerReconciliations, MESSAGE_CANCELLED,
-        MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked, OnDemand,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, Retirement, RetirementAsked, RetirementFailed, RetirementState,
-        ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
-        WalletStep,
+        Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed,
+        DEADLINE_SCHEDULED, DRAIN_VERSION, Freshness, Held, LateWorkFailed, LedgerReconciliations,
+        MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked,
+        OnDemand, Pace, PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed,
+        RefundLineBy, RequestIdUse, RequestIdUsed, Retirement, RetirementAsked, RetirementFailed,
+        RetirementState, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
+        TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
         KeptRun, LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, LegacyNotices,
-        MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee,
-        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
-        SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_digest,
-        well_formed_number, well_formed_request_id,
+        MerchantDifference, MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold,
+        PaidTwice, Payee, PaymentRefund, PayoutObligation, Reason, ReasonCode, Reconciliation,
+        RefundMismatch, Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange,
+        WalletMismatch, canonical_number,
+        checkpoint::{Facts, LedgerVector, Standing},
+        repair::{CheckpointView, IntegrityFinding, Owed, Owing, RepairView},
+        steps::{
+            FINDINGS_A_REQUEST, FindingEvent, Grant, LONGEST_DISPOSITION, LONGEST_EXPLANATION,
+            LONGEST_TRACKED_AT, Step, StepAsked, StepFailed, StepRefused, StepSent,
+        },
+        well_formed_digest, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -120,6 +135,10 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
+        .route(
+            "/ledger/refund-decisions",
+            post(record_refund_the_ledger_decides),
+        )
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
         .route(REQUEST_IDS_ROUTE, get(request_id_used))
@@ -172,6 +191,7 @@ enum Refused {
     Conflict(Rejection),
     NotFound(Rejection),
     Unavailable(Rejection),
+    Overloaded(Rejection, std::time::Duration),
     NotYours(NotYourMembership),
     Body(BodyRefused),
     Answered(Box<Response>),
@@ -188,6 +208,15 @@ impl Refused {
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
+            Self::Overloaded(rejection, retry_after) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    retry_after.as_secs().to_string(),
+                )],
+                Json(rejection),
+            )
+                .into_response(),
             Self::NotYours(refused) => refused.into_response(),
             Self::Body(BodyRefused::NotJson) => BodyRefused::NotJson.answer(path),
             Self::Body(BodyRefused::Unreadable) => (
@@ -466,10 +495,23 @@ impl From<PayoutFailed> for Refused {
                 MERCHANT_MONEY_HELD,
                 "The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             )),
+            PayoutFailed::PayableShort => Self::Conflict(Rejection::new(
+                "PAYABLE_SHORT",
+                "What the merchant is owed does not cover this payout, so the payout was not recorded.",
+            )),
+            PayoutFailed::QuoteStale => Self::Conflict(Rejection::new(
+                "PAYOUT_QUOTE_STALE",
+                "A refund recorded before this payout changed what the merchant is owed, so the payout was not recorded. Ask again with what is owed now.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
+            PayoutFailed::PayoutsBlocked => Self::Conflict(Rejection::new(
+                PAYOUTS_BLOCKED,
+                "A block of the payouts of this merchant or of every payout is open, so the payout was not recorded. Send the same request again after the block is lifted.",
+            )),
+            PayoutFailed::ControlNotRead => Self::Unavailable(payout_control_not_read()),
             PayoutFailed::NotPosted(defect) => Self::Defect(defect),
             PayoutFailed::StoreFailed => Self::Failed,
         }
@@ -484,6 +526,11 @@ impl From<RefundFailed> for Refused {
                 "REFUND_RECORDED_OTHERWISE",
                 "The refund of this paymentId and refundId was already recorded with other fields.",
             ),
+            RefundFailed::LineUnproven => Self::Failed,
+            RefundFailed::DecidedByLedger => Self::Unavailable(Rejection::new(
+                "REFUNDS_DECIDED_BY_THE_LEDGER",
+                "The ledger decides whether a refund is before or after the payout here, so the refund was not recorded on this route. Ask on /ledger/refund-decisions.",
+            )),
             RefundFailed::PayoutRecorded => conflict(
                 "PAYOUT_RECORDED",
                 "The payout of this payment is recorded, so the refund was not recorded.",
@@ -1589,6 +1636,8 @@ struct ActingSent {
     reason: ReasonSent,
     #[serde(default)]
     incident: Sent<String>,
+    #[serde(default, rename = "requestId")]
+    request_id: Sent<String>,
     #[serde(default)]
     lines: Sent<Vec<AdjustmentLine>>,
     #[serde(default)]
@@ -2074,10 +2123,858 @@ pub fn hold_routes(holds: Arc<Holds>) -> Router {
         .with_state(holds)
 }
 
+pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
+const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
+const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
+const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
+const PAYOUT_IMPORT_ROUTE: &str = "POST /ledger/payout-blocks/imported";
+const PAYOUT_COMMAND_ROUTE: &str = "GET /ledger/payout-control/commands/{commandKey}";
+const PAYOUT_ACTIVATION_ROUTE: &str = "POST /ledger/payout-control/activation";
+const PAYOUT_HANDOVER_RECONCILIATION_ROUTE: &str =
+    "POST /ledger/payout-control/handover-reconciliations";
+const PAYOUT_LEDGER_LIFT_ROUTE: &str =
+    "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation";
+
+const PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that pays merchants out reads the payout control and stops or lifts payouts.",
+};
+
+fn payout_control_not_read() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_NOT_READ",
+        "The control row of the payouts was not read, so no payout was recorded. Send the same request again.",
+    )
+}
+
+pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/ledger/payout-control", get(payout_control_read))
+        .route("/ledger/payout-blocks", post(stop_payouts))
+        .route(
+            "/ledger/payout-blocks/{blockId}/lift",
+            post(lift_payout_block),
+        )
+        .route("/ledger/payout-blocks/imported", post(import_payout_block))
+        .route(
+            "/ledger/payout-control/commands/{commandKey}",
+            get(payout_command_read),
+        )
+        .route(
+            "/ledger/payout-control/activation",
+            post(activate_payout_control),
+        )
+        .with_state(pool)
+}
+
+pub fn payout_ledger_lift_routes(reconciliations: Arc<Reconciliations>) -> Router {
+    Router::new()
+        .route(
+            "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
+            post(lift_ledger_block),
+        )
+        .route(
+            "/ledger/payout-control/handover-reconciliations",
+            post(reconcile_for_a_handover),
+        )
+        .with_state(reconciliations)
+}
+
+fn payout_control_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(())
+    } else {
+        Err(Refused::Answered(Box::new(
+            PAYOUT_CONTROL_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutCommandSent {
+    #[serde(default)]
+    command_key: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    revision: Sent<i64>,
+    #[serde(default)]
+    incarnation: Sent<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+struct PayoutCommand {
+    key: String,
+    by: StaffReason,
+    sent: PayoutCommandSent,
+}
+
+fn payout_command(headers: &HeaderMap, body: &Bytes) -> Result<PayoutCommand, Refused> {
+    let mut sent: PayoutCommandSent = body::read(headers, body)?;
+    let key = std::mem::take(&mut sent.command_key)
+        .read()
+        .ok()
+        .flatten()
+        .filter(|key| well_formed_request_id(key))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send a commandKey of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+    let staff = std::mem::take(&mut sent.staff)
+        .read()
+        .ok()
+        .flatten()
+        .map(|staff| staff.trim().to_owned())
+        .filter(|staff| {
+            !staff.is_empty() && staff.chars().count() <= jaypay_common::staff::LONGEST_STAFF
+        });
+    let by =
+        reason_of(std::mem::take(&mut sent.reason), staff.as_deref()).map_err(Refused::Answered)?;
+    Ok(PayoutCommand { key, by, sent })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutCommandDetail {
+    block_id: i64,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+    run_id: Option<i64>,
+}
+
+fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Refused> {
+    let receipt = match commanded {
+        Commanded::Answered(receipt) => receipt,
+        Commanded::OtherContent => {
+            return Err(Refused::Conflict(Rejection::new(
+                "COMMAND_KEY_REUSED",
+                "This commandKey was used for a command with another content. Nothing changed.",
+            )));
+        }
+        Commanded::NotCommitted => {
+            return Err(Refused::Unavailable(Rejection::new(
+                "PAYOUT_COMMAND_NOT_COMMITTED",
+                "The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey.",
+            )));
+        }
+        Commanded::NoControl => return Err(Refused::Unavailable(payout_control_not_read())),
+        Commanded::Enforced => return Err(Refused::Conflict(already_enforced())),
+    };
+    let Receipt {
+        block_id,
+        outcome,
+        incarnation,
+        revision,
+        scope,
+        merchant_id,
+        cause,
+        run_id,
+        ..
+    } = receipt;
+    match (outcome.as_str(), block_id) {
+        (
+            payout_control::OPENED | payout_control::OBSERVED | payout_control::LIFTED,
+            Some(block_id),
+        ) => Ok(PayoutCommandDetail {
+            block_id,
+            outcome,
+            scope,
+            merchant_id,
+            cause,
+            incarnation: incarnation.to_string(),
+            revision,
+            run_id,
+        }),
+        (payout_control::REQUESTED, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_LIFT_NOT_ENDED",
+            "The reconciliation of the ledger for this lift has not ended, so nothing is lifted yet. Send the same commandKey again shortly to read its answer.",
+        ))),
+        (payout_control::MISMATCH_FOUND, _) => Err(Refused::Conflict(Rejection::new(
+            "LEDGER_MISMATCH_FOUND",
+            "The reconciliation of the ledger for this lift found a mismatch, so the block stays. Read the run, correct the ledger and send a new command.",
+        ))),
+        (payout_control::NOT_PROOF, _) => Err(Refused::Conflict(Rejection::new(
+            "RECONCILIATION_NOT_A_PROOF",
+            "The reconciliation of the ledger for this lift did not both pass and find nothing, so it lifts nothing. The block stays.",
+        ))),
+        (payout_control::ALGORITHM_NOT_SUPPORTED, _) => Err(Refused::Conflict(Rejection::new(
+            "RECONCILIATION_ALGORITHM_NOT_SUPPORTED",
+            "This instance reconciles the ledger with an algorithm that the payout control does not accept, so nothing was lifted. Send a new command once every instance runs the same release.",
+        ))),
+        (payout_control::NOT_READ, _) => Err(Refused::Unavailable(Rejection::new(
+            "LEDGER_NOT_READ_FOR_THE_LIFT",
+            "The ledger was not read for this lift, so nothing was lifted. Send a new command under a new commandKey.",
+        ))),
+        (payout_control::BLOCK_NOT_OF_LEDGER, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OF_THE_LEDGER",
+            "A reconciliation of the ledger lifts only a block that a mismatch of the ledger opened. Nothing changed.",
+        ))),
+        (payout_control::STALE_EVIDENCE, _) => Err(Refused::Conflict(Rejection::new(
+            "STALE_EVIDENCE",
+            "The payout control changed since it was read for this lift, so nothing was lifted. Read it again and send a new command.",
+        ))),
+        (payout_control::BLOCK_NOT_OPEN, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OPEN",
+            "The block was lifted before. Nothing changed.",
+        ))),
+        (payout_control::BLOCK_NOT_OF_STAFF, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_NOT_OF_STAFF",
+            "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed.",
+        ))),
+        (payout_control::HELD_FOR_THE_HANDOVER, _) => Err(Refused::Conflict(Rejection::new(
+            "PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER",
+            "The block came from a stop that is handed over, and the payout control is not enforced yet, so it is not lifted before the handover ends. Nothing changed.",
+        ))),
+        (payout_control::BLOCK_NOT_FOUND, _) => Err(Refused::NotFound(Rejection::new(
+            "PAYOUT_BLOCK_NOT_FOUND",
+            "No block of the payouts has this blockId.",
+        ))),
+        _ => Err(Refused::Failed),
+    }
+}
+
+async fn stop_payouts(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_STOP_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        let merchant_id = match sent.merchant_id.read()? {
+            Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
+            None => None,
+        };
+        let stopped = async {
+            let mut transaction = pool.begin().await?;
+            let stopped = payout_control::stop(
+                &mut transaction,
+                &Stop {
+                    key: &key,
+                    merchant_id: merchant_id.as_deref(),
+                    by: &by,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(stopped)
+        };
+        payout_command_answer(stopped.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn block_id_of(sent: &str) -> Result<i64, Rejection> {
+    sent.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0 && well_formed_number(sent))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_BLOCK_ID",
+                "Send the blockId as the number of the block.",
+            )
+        })
+}
+
+async fn ledger_lift_read(
+    reconciliations: Arc<Reconciliations>,
+    seat: tokio::sync::OwnedSemaphorePermit,
+    lift: crate::domain::LiftOf,
+) -> Result<Commanded, sqlx::Error> {
+    let key = lift.key.clone();
+    if reconciliations.read_for_a_lift(lift).await.is_err() {
+        tracing::warn!(
+            "The reconciliation of the ledger for a lift of a block of the payouts was not kept"
+        );
+    }
+    drop(seat);
+    let mut transaction = reconciliations.store().writes().begin().await?;
+    let ended = payout_control::ledger_lift_ended(&mut transaction, &key).await?;
+    transaction.commit().await?;
+    if let Commanded::Answered(receipt) = &ended {
+        reconciliations.store().lift_answered(&receipt.outcome);
+    }
+    Ok(ended)
+}
+
+async fn lift_ledger_block(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(block_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_LEDGER_LIFT_ROUTE)?;
+        let PayoutCommand { key, by, .. } = payout_command(&headers, &body)?;
+        let block_id = block_id_of(&block_id)?;
+        let seat = reconciliations.lift_seat();
+        let asked = async {
+            let mut transaction = reconciliations.store().writes().begin().await?;
+            let lift = LedgerLift {
+                key: &key,
+                block_id,
+                by: &by,
+            };
+            let asked = payout_control::ledger_lift_asked(&mut transaction, &lift).await?;
+            if asked == LiftAsked::ToRead && seat.is_none() {
+                transaction.rollback().await?;
+            } else {
+                transaction.commit().await?;
+            }
+            Ok::<_, sqlx::Error>(asked)
+        };
+        let lifted = match (asked.await.map_err(store_failed)?, seat) {
+            (LiftAsked::Answered(answer), _) => answer,
+            (LiftAsked::ToRead, None) => {
+                return Err(Refused::Overloaded(
+                    Rejection::new(
+                        "PAYOUT_LIFT_IN_PROGRESS",
+                        "Another lift of a block of the ledger reads the ledger on this instance, so this command was not recorded and nothing changed. Send it again after the seconds of Retry-After.",
+                    ),
+                    reconciliations.timing().on_demand_budget,
+                ));
+            }
+            (LiftAsked::ToRead, Some(seat)) => {
+                let lift = crate::domain::LiftOf { key, block_id };
+                tokio::spawn(ledger_lift_read(reconciliations.clone(), seat, lift))
+                    .await
+                    .map_err(|_| Refused::Failed)?
+                    .map_err(store_failed)?
+            }
+        };
+        payout_command_answer(lifted)
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn already_enforced() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_ALREADY_ENFORCED",
+        "The payout control is enforced already, so nothing is imported and no other handover activates it. Nothing changed.",
+    )
+}
+
+fn handover_field(name: &str) -> Rejection {
+    Rejection::new(
+        "INVALID_HANDOVER",
+        format!("Send a well-formed {name} of the handover."),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImportSent {
+    cause: Option<String>,
+    source: Option<serde_json::Value>,
+}
+
+fn key_of_a_legacy_stop(key: &str) -> bool {
+    key.strip_prefix("payment-stop-").is_some_and(|stop| {
+        !stop.is_empty() && !stop.starts_with('0') && stop.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+async fn import_payout_block(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_IMPORT_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        if !key_of_a_legacy_stop(&key) {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send the commandKey of an imported stop as payment-stop-<stopId>.",
+            )));
+        }
+        let ImportSent { cause, source } = body::read(&headers, &body)?;
+        let cause = cause
+            .as_deref()
+            .and_then(ImportedCause::named)
+            .ok_or_else(|| handover_field("cause, STAFF or LEDGER,"))?;
+        let source = source
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| handover_field("source"))?;
+        let merchant_id = match sent.merchant_id.read()? {
+            Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
+            None => None,
+        };
+        if cause == ImportedCause::Ledger && merchant_id.is_some() {
+            return Err(Refused::Rejected(handover_field(
+                "cause: a stop of the ledger covers every merchant, so it names none,",
+            )));
+        }
+        let imported = async {
+            let mut transaction = pool.begin().await?;
+            let imported = payout_control::import(
+                &mut transaction,
+                &Import {
+                    key: &key,
+                    cause,
+                    merchant_id: merchant_id.as_deref(),
+                    by: &by,
+                    source: &source,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(imported)
+        };
+        payout_command_answer(imported.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutReceiptDetail {
+    command_key: String,
+    operation: String,
+    block_id: Option<i64>,
+    outcome: String,
+    scope: Option<String>,
+    merchant_id: Option<String>,
+    cause: Option<String>,
+    incarnation: String,
+    revision: i64,
+    run_id: Option<i64>,
+}
+
+async fn payout_command_read(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_COMMAND_ROUTE)?;
+        if !well_formed_request_id(&key) {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_COMMAND_KEY",
+                "Send a commandKey of 1 to 64 letters, digits, '-' or '_'.",
+            )));
+        }
+        let read = async {
+            let mut connection = pool.acquire().await?;
+            payout_control::receipt(&mut connection, &key).await
+        };
+        let receipt = read.await.map_err(store_failed)?.ok_or_else(|| {
+            Refused::NotFound(Rejection::new(
+                "PAYOUT_COMMAND_NOT_FOUND",
+                "No command of the payout control was kept under this commandKey.",
+            ))
+        })?;
+        Ok(PayoutReceiptDetail {
+            command_key: key,
+            operation: receipt.operation,
+            block_id: receipt.block_id,
+            outcome: receipt.outcome,
+            scope: receipt.scope,
+            merchant_id: receipt.merchant_id,
+            cause: receipt.cause,
+            incarnation: receipt.incarnation.to_string(),
+            revision: receipt.revision,
+            run_id: receipt.run_id,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+const SHORTEST_EVIDENCE_AGE: i32 = 60;
+const LONGEST_EVIDENCE_AGE: i32 = 86_400;
+const LONGEST_HANDOVER_TEXT: usize = 128;
+const MOST_COVERED: usize = 10_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoverSent {
+    cutover_id: Option<String>,
+    source_digest: Option<String>,
+}
+
+fn handover_of(sent: HandoverSent) -> Result<crate::domain::HandoverOf, Rejection> {
+    let cutover_id = sent
+        .cutover_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| handover_field("cutoverId"))?;
+    let source_digest = sent
+        .source_digest
+        .filter(|digest| {
+            (1..=LONGEST_HANDOVER_TEXT).contains(&digest.len())
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| handover_field("sourceDigest"))?;
+    Ok(crate::domain::HandoverOf {
+        cutover_id,
+        source_digest,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HandoverRunDetail {
+    run_id: i64,
+    outcome: &'static str,
+    result: &'static str,
+}
+
+async fn reconcile_for_a_handover(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_HANDOVER_RECONCILIATION_ROUTE)?;
+        let handover = handover_of(body::read(&headers, &body)?)?;
+        let Some(seat) = reconciliations.lift_seat() else {
+            return Err(Refused::Overloaded(
+                Rejection::new(
+                    "PAYOUT_LIFT_IN_PROGRESS",
+                    "A lift of a block of the ledger reads the ledger on this instance, so the ledger was not read for the handover. Send it again after the seconds of Retry-After.",
+                ),
+                reconciliations.timing().on_demand_budget,
+            ));
+        };
+        let read = tokio::spawn(async move {
+            let read = reconciliations.read_for_a_handover(&handover).await;
+            drop(seat);
+            read
+        });
+        let (run_id, ended) = read
+            .await
+            .map_err(|_| Refused::Failed)?
+            .map_err(|_| Refused::Failed)?;
+        Ok(match ended {
+            crate::application::Ended::Kept(outcome, result) => HandoverRunDetail {
+                run_id,
+                outcome: outcome.name(),
+                result: result.name(),
+            },
+            crate::application::Ended::Fenced => HandoverRunDetail {
+                run_id,
+                outcome: crate::domain::RunOutcome::Abandoned.name(),
+                result: crate::domain::ControlResult::Incomplete.name(),
+            },
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoveredSent {
+    command_key: String,
+    block_id: i64,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationSent {
+    #[serde(flatten)]
+    handover: HandoverSent,
+    environment: Option<String>,
+    run_id: Option<i64>,
+    evidence_max_age_seconds: Option<i32>,
+    #[serde(default)]
+    empty_ledger_accepted: bool,
+    covered: Option<Vec<CoveredSent>>,
+    preflight: Option<serde_json::Value>,
+}
+
+async fn activate_payout_control(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_ACTIVATION_ROUTE)?;
+        let PayoutCommand { key, by, .. } = payout_command(&headers, &body)?;
+        let ActivationSent {
+            handover,
+            environment,
+            run_id,
+            evidence_max_age_seconds,
+            empty_ledger_accepted,
+            covered,
+            preflight,
+        } = body::read(&headers, &body)?;
+        let handover = handover_of(handover)?;
+        let environment = environment
+            .filter(|environment| {
+                (1..=64).contains(&environment.len())
+                    && environment
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            })
+            .ok_or_else(|| handover_field("environment"))?;
+        let run_id = run_id
+            .filter(|run| *run > 0)
+            .ok_or_else(|| handover_field("runId"))?;
+        let evidence_max_age_seconds = evidence_max_age_seconds
+            .filter(|age| (SHORTEST_EVIDENCE_AGE..=LONGEST_EVIDENCE_AGE).contains(age))
+            .ok_or_else(|| {
+                Rejection::new(
+                    "INVALID_EVIDENCE_MAX_AGE",
+                    format!(
+                        "Send evidenceMaxAgeSeconds from {SHORTEST_EVIDENCE_AGE} to {LONGEST_EVIDENCE_AGE}."
+                    ),
+                )
+            })?;
+        let covered: Vec<Covered> = covered
+            .filter(|covered| covered.len() <= MOST_COVERED)
+            .ok_or_else(|| handover_field("covered"))?
+            .into_iter()
+            .map(|item| Covered {
+                key: item.command_key,
+                block_id: item.block_id,
+                scope: item.scope,
+                merchant_id: item.merchant_id,
+                cause: item.cause,
+            })
+            .collect();
+        let preflight = preflight
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| handover_field("preflight"))?;
+        let activated = async {
+            let mut transaction = pool.begin().await?;
+            let activated = payout_control::activate(
+                &mut transaction,
+                &Activate {
+                    key: &key,
+                    cutover_id: handover.cutover_id,
+                    source_digest: &handover.source_digest,
+                    environment: &environment,
+                    run_id,
+                    evidence_max_age_seconds,
+                    empty_ledger_accepted,
+                    by: &by,
+                    covered: &covered,
+                    preflight: &preflight,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(activated)
+        };
+        match activated.await.map_err(store_failed)? {
+            Activated::Enforced(kept) => Ok(ActivationDetail::from(kept)),
+            Activated::OtherActivation => Err(Refused::Conflict(already_enforced())),
+            Activated::NotCurrent(why) => Err(Refused::Conflict(Rejection::new(
+                "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION",
+                format!(
+                    "The run named is not a reconciliation of the ledger that this handover asked for, that saw the payout control as it is now and that is young enough ({}). Nothing changed. Ask for a new reconciliation of the handover and send its runId.",
+                    why.name()
+                ),
+            ))),
+            Activated::NotCovered(command) => Err(Refused::Conflict(Rejection::new(
+                "HANDOVER_NOT_COVERED",
+                format!(
+                    "The imported stop {command} is not covered by an open block of the same scope and cause that the list names. Nothing changed."
+                ),
+            ))),
+            Activated::NotInForce => Err(Refused::Conflict(Rejection::new(
+                "ACTIVATION_NOT_IN_FORCE",
+                "This handover enforced the payout control, and the control is not enforced now or has another incarnation, so the activation that was kept is not answered as done. Nothing changed. Follow the recovery of the payout control.",
+            ))),
+            Activated::NotCommitted => Err(Refused::Unavailable(Rejection::new(
+                "PAYOUT_COMMAND_NOT_COMMITTED",
+                "The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey.",
+            ))),
+            Activated::NoControl => Err(Refused::Unavailable(payout_control_not_read())),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn lift_payout_block(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(block_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_LIFT_ROUTE)?;
+        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
+        let block_id = block_id_of(&block_id)?;
+        let incarnation = sent
+            .incarnation
+            .read()?
+            .and_then(|incarnation| Uuid::parse_str(&incarnation).ok());
+        let seen = match (sent.revision.read()?, incarnation) {
+            (Some(revision), Some(incarnation)) => Control {
+                incarnation,
+                revision,
+            },
+            _ => {
+                return Err(Refused::from(Rejection::new(
+                    "INVALID_CONTROL_SEEN",
+                    "Send the revision and the incarnation of the payout control as they were read for this lift.",
+                )));
+            }
+        };
+        let lifted = async {
+            let mut transaction = pool.begin().await?;
+            let lifted = payout_control::lift(
+                &mut transaction,
+                &Lift {
+                    key: &key,
+                    block_id,
+                    seen,
+                    by: &by,
+                },
+            )
+            .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(lifted)
+        };
+        payout_command_answer(lifted.await.map_err(store_failed)?)
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutBlockDetail {
+    block_id: i64,
+    scope: String,
+    merchant_id: Option<String>,
+    cause: String,
+    opened_at: String,
+    opened_revision: i64,
+    last_observed_revision: i64,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    imported: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivationDetail {
+    activation_key: String,
+    cutover_id: String,
+    source_digest: String,
+    environment: String,
+    incarnation: String,
+    activation_revision: i64,
+    run_id: i64,
+    evidence_max_age_seconds: i32,
+    activated_at: String,
+}
+
+impl From<Activation> for ActivationDetail {
+    fn from(kept: Activation) -> Self {
+        Self {
+            activation_key: kept.activation_key,
+            cutover_id: kept.cutover_id.to_string(),
+            source_digest: kept.source_digest,
+            environment: kept.environment,
+            incarnation: kept.incarnation.to_string(),
+            activation_revision: kept.activation_revision,
+            run_id: kept.run_id,
+            evidence_max_age_seconds: kept.evidence_max_age_seconds,
+            activated_at: text(kept.activated_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutControlDetail {
+    incarnation: String,
+    revision: i64,
+    algorithm_version: i32,
+    enforced_since: Option<String>,
+    evidence_max_age_seconds: Option<i32>,
+    evidence_read_at: Option<String>,
+    runs_past_their_deadline: i64,
+    blocks: Vec<PayoutBlockDetail>,
+    activation: Option<ActivationDetail>,
+}
+
+async fn payout_control_read(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        payout_control_caller(&headers, PAYOUT_CONTROL_ROUTE)?;
+        let read = async {
+            let mut transaction = pool.begin().await?;
+            payout_control::read(&mut transaction).await
+        };
+        let WholeControl {
+            control,
+            blocks,
+            activation,
+        } = read
+            .await
+            .map_err(store_failed)?
+            .ok_or_else(|| Refused::Unavailable(payout_control_not_read()))?;
+        Ok(PayoutControlDetail {
+            incarnation: control.incarnation.to_string(),
+            revision: control.revision,
+            algorithm_version: control.algorithm_version,
+            enforced_since: control.enforced_since.map(text),
+            evidence_max_age_seconds: control.evidence_max_age_seconds,
+            evidence_read_at: control.evidence_read_at.map(text),
+            runs_past_their_deadline: control.runs_past_their_deadline,
+            blocks: blocks
+                .into_iter()
+                .map(|block: OpenBlock| PayoutBlockDetail {
+                    block_id: block.block_id,
+                    scope: block.scope,
+                    merchant_id: block.merchant_id,
+                    cause: block.cause,
+                    opened_at: text(block.opened_at),
+                    opened_revision: block.opened_revision,
+                    last_observed_revision: block.last_observed_revision,
+                    staff: block.staff,
+                    reason_code: block.reason_code,
+                    reason: block.reason,
+                    reference: block.reference,
+                    imported: block.imported,
+                })
+                .collect(),
+            activation: activation.map(ActivationDetail::from),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
+        .route("/ledger/adjustment-requests", post(ask_adjustment))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
         .route("/ledger/open-holds", get(open_holds))
@@ -2167,7 +3064,7 @@ async fn gated_on(
 }
 
 fn asked_by(headers: &HeaderMap) -> Option<String> {
-    jaypay_common::staff::staff_named(headers)
+    staff_named(headers)
         .map(crate::ledger::staff_named)
         .or_else(|| service_named(headers).map(str::to_owned))
 }
@@ -2191,6 +3088,31 @@ fn clearing_item_not_open() -> Refused {
 fn store_failed(failure: sqlx::Error) -> Refused {
     jaypay_common::database::noted(&failure);
     Refused::Failed
+}
+
+fn correction_failed(failure: sqlx::Error) -> Refused {
+    if payout_control::not_held(&failure) {
+        return Refused::Unavailable(control_not_held_for_a_correction());
+    }
+    store_failed(failure)
+}
+
+fn adjustment_failed(failure: sqlx::Error, path: &str) -> Response {
+    if payout_control::not_held(&failure) {
+        return answered::<()>(
+            path,
+            Err(Refused::Unavailable(control_not_held_for_a_correction())),
+        );
+    }
+    jaypay_common::database::noted(&failure);
+    default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}
+
+fn control_not_held_for_a_correction() -> Rejection {
+    Rejection::new(
+        "PAYOUT_CONTROL_NOT_READ",
+        "The control row of the payouts was not held, so nothing was changed. Send the same request again.",
+    )
 }
 
 fn older_than(pairs: &[(String, String)]) -> Result<i64, Refused> {
@@ -2514,6 +3436,7 @@ async fn recount_balance_row(
         let by = staff_reason_of(&acting.reason);
         let written = async {
             let mut transaction = pool.begin().await?;
+            payout_control::corrected(&mut transaction).await?;
             let recounted =
                 balance_rows::recount(&mut transaction, &account, &currency, &by).await?;
             if recounted.is_some() {
@@ -2521,7 +3444,7 @@ async fn recount_balance_row(
             }
             Ok::<_, sqlx::Error>(recounted)
         };
-        written.await.map_err(store_failed)?.ok_or_else(|| {
+        written.await.map_err(correction_failed)?.ok_or_else(|| {
             Refused::Conflict(Rejection::new(
                 "ACCOUNT_BALANCE_NOT_DIFFERENT",
                 "The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed.",
@@ -2590,10 +3513,12 @@ async fn settle_direct_top_up(
             let settled =
                 approvals::settle_direct_top_up(&mut transaction, &request_id, outcome, &by, None)
                     .await?;
-            transaction.commit().await?;
+            if settled.is_some() {
+                transaction.commit().await?;
+            }
             Ok::<_, sqlx::Error>(settled)
         };
-        match written.await.map_err(store_failed)? {
+        match written.await.map_err(correction_failed)? {
             Some(settled) => Ok(Ok(settled)),
             None => Err(clearing_item_not_open()),
         }
@@ -2606,13 +3531,63 @@ async fn settle_direct_top_up(
 }
 
 async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
-    let acting = match acting(&headers, &body) {
+    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Made).await
+}
+
+async fn ask_adjustment(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    adjustment_asked(&staff, uri.path(), &headers, &body, RequestIdOf::Sent).await
+}
+
+#[derive(Clone, Copy)]
+enum RequestIdOf {
+    Made,
+    Sent,
+}
+
+fn adjustment_request_id(sent: &Sent<String>) -> Option<Uuid> {
+    let Sent::As(text) = sent else {
+        return None;
+    };
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|id| id.hyphenated().to_string() == text.to_ascii_lowercase())
+}
+
+fn invalid_adjustment(message: &'static str) -> Refused {
+    Refused::Rejected(Rejection::new("INVALID_ADJUSTMENT", message))
+}
+
+async fn adjustment_asked(
+    staff: &StaffActions,
+    path: &str,
+    headers: &HeaderMap,
+    body: &Bytes,
+    of: RequestIdOf,
+) -> Response {
+    let acting = match acting(headers, body) {
         Ok(acting) => acting,
-        Err(refused) => return refused.answer(uri.path()),
+        Err(refused) => return refused.answer(path),
     };
     if acting.reason.reference.is_none() {
         return evidence_required();
     }
+    let request_id = match of {
+        RequestIdOf::Made => Uuid::now_v7(),
+        RequestIdOf::Sent => match adjustment_request_id(&acting.sent.request_id) {
+            Some(request_id) => request_id,
+            None => {
+                return invalid_adjustment(
+                    "Send the requestId of the adjustment, a UUID made once for it and sent again with every copy.",
+                )
+                .answer(path);
+            }
+        },
+    };
     let incident = acting.sent.incident.read().ok().flatten();
     let Some(adjustment) = acting
         .sent
@@ -2620,59 +3595,61 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
         .read()
         .ok()
         .flatten()
+        .map(trimmed_owners)
         .and_then(|lines| Adjustment::read(lines, incident))
     else {
-        return Refused::Rejected(Rejection::new(
-            "INVALID_ADJUSTMENT",
+        return invalid_adjustment(
             "Send the incident, 1 to 200 characters, and 2 to 20 lines of accountType, accountOwner and a whole amount other than 0 that add up to 0. A debit is positive.",
+        )
+        .answer(path);
+    };
+    let asked = AdjustmentAsked {
+        request_id,
+        adjustment,
+        by: staff_reason_of(&acting.reason),
+    };
+    let pool = staff.money.store().pool();
+    match adjustment_requests::ask(pool, staff.tiers, &asked).await {
+        Ok(Answer::Recorded(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Answer::Opened(request)) => waiting_answer(&request),
+        Ok(Answer::StillWaiting(approval_id)) => {
+            match staff.approvals.book.find(approval_id).await {
+                Ok(Some(request)) => waiting_answer(&request),
+                Ok(None) | Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
+            }
+        }
+        Ok(Answer::Ended) => Refused::Conflict(Rejection::new(
+            "ADJUSTMENT_REQUEST_ENDED",
+            "The approval of this request ended without an adjustment. Send a new requestId to ask again.",
         ))
-        .answer(uri.path());
-    };
-    let by = staff_reason_of(&acting.reason);
-    let subject = format!("money:adjustment:{}", Uuid::new_v4());
-    let action = AloneAction {
-        staff: &by.staff,
-        amount: adjustment.amount,
-        service: approvals::SERVICE,
-        action: approvals::LEDGER_ADJUSTMENT,
-        subject: &subject,
-    };
-    if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
-        action: approvals::LEDGER_ADJUSTMENT,
-        subject: subject.clone(),
-        amount: adjustment.amount,
-        needed,
-        why,
-        reason: by.clone(),
-        detail: adjustment.detail(),
-    })
-    .await
-    {
-        return waiting;
+        .answer(path),
+        Ok(Answer::UsedForAnother) => Refused::Conflict(Rejection::new(
+            "REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT",
+            "This requestId was sent with another adjustment or by another staff member. Send the first one again, or a new requestId for a new adjustment.",
+        ))
+        .answer(path),
+        Ok(Answer::Held) => Refused::Conflict(Rejection::new(
+            MERCHANT_MONEY_HELD,
+            "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+        ))
+        .answer(path),
+        Ok(Answer::Inconsistent(_)) => Refused::Unavailable(Rejection::new(
+            "ADJUSTMENT_REQUEST_INCONSISTENT",
+            "What the ledger keeps of this request does not agree, so nothing was posted. Do not send it again; an operator checks the request first.",
+        ))
+        .answer(path),
+        Err(failure) => adjustment_failed(failure, path),
     }
-    let written = async {
-        let mut transaction = staff.money.store().pool().begin().await?;
-        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
-            return Ok(None);
-        }
-        let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
-        transaction.commit().await?;
-        Ok::<_, sqlx::Error>(Some(adjusted))
-    };
-    match written.await {
-        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
-        Ok(None) => answered::<()>(
-            uri.path(),
-            Err(Refused::Conflict(Rejection::new(
-                MERCHANT_MONEY_HELD,
-                "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
-            ))),
-        ),
-        Err(failure) => {
-            jaypay_common::database::noted(&failure);
-            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
-        }
-    }
+}
+
+fn trimmed_owners(lines: Vec<AdjustmentLine>) -> Vec<AdjustmentLine> {
+    lines
+        .into_iter()
+        .map(|line| AdjustmentLine {
+            account_owner: line.account_owner.trim().to_owned(),
+            ..line
+        })
+        .collect()
 }
 
 async fn record_alone(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
@@ -3071,6 +4048,14 @@ struct PayoutDetail {
     payment_id: String,
     merchant_id: String,
     amount: i64,
+    recorded: &'static str,
+    debit_request_id: Option<String>,
+    entry_key: String,
+    currency: &'static str,
+    owed: i64,
+    offset: i64,
+    sent: i64,
+    control_revision: Option<i64>,
 }
 
 async fn record_payout(
@@ -3091,24 +4076,36 @@ async fn record_payout(
         let offset = asked.offset;
         let sent = amount(sent)?;
         let asked = PayoutRequest {
-            payment_id: payment_id(payment)?,
+            payment_id: payment_id(payment.filter(|id| canonical_number(id)))?,
             debit_request_id: request_id(debit)?,
-            merchant_id: member_number(merchant, "merchantId")?,
+            merchant_id: member_number(merchant.filter(|id| canonical_number(id)), "merchantId")?,
             amount: sent,
             fee: payout_fee(fee)?,
             offset: payout_offset(offset.read()?, sent)?,
         };
-        money.record_payout(service_named(&headers), &asked).await?;
-        let PayoutRequest {
+        let fact = money.record_payout(service_named(&headers), &asked).await?;
+        let sent = fact.obligation.sent();
+        let PayoutObligation {
             payment_id,
+            debit_request_id,
             merchant_id,
-            amount,
-            ..
-        } = asked;
+            owed,
+            offset,
+            entry_key,
+            control_revision,
+        } = fact.obligation;
         Ok(PayoutDetail {
             payment_id,
             merchant_id,
-            amount,
+            amount: owed,
+            recorded: fact.recorded.name(),
+            debit_request_id: fact.debit_proved.then_some(debit_request_id),
+            entry_key,
+            currency: "KRW",
+            owed,
+            offset,
+            sent,
+            control_revision,
         })
     };
     answered(uri.path(), answer.await)
@@ -3122,6 +4119,8 @@ struct RefundDetail {
     entry_key: String,
     amount: i64,
     fee: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_payout: Option<bool>,
 }
 
 fn refund_id(value: Option<String>) -> Result<String, Rejection> {
@@ -3168,6 +4167,25 @@ async fn record_refund(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    refund_recorded(money, uri, headers, body, RefundLineBy::Caller).await
+}
+
+async fn record_refund_the_ledger_decides(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    refund_recorded(money, uri, headers, body, RefundLineBy::Ledger).await
+}
+
+async fn refund_recorded(
+    money: Arc<Money>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+    line: RefundLineBy,
+) -> Response {
     let answer = async {
         let fields: PaymentRefundSent = body::read(&headers, &body)?;
         let sent = amount(fields.amount.read()?)?;
@@ -3181,8 +4199,11 @@ async fn record_refund(
             fee: refund_fee(fields.fee.read()?, sent)?,
             after_payout: fields.after_payout.read()?.unwrap_or(false),
         };
-        money.record_refund(service_named(&headers), &asked).await?;
+        let after_payout = money
+            .record_refund(service_named(&headers), &asked, line)
+            .await?;
         Ok(RefundDetail {
+            after_payout: (line == RefundLineBy::Ledger).then_some(after_payout),
             entry_key: asked.key(),
             payment_id: asked.payment_id,
             refund_id: asked.refund_id,
@@ -3650,6 +4671,62 @@ struct ReconciliationDetail {
     result: &'static str,
     read_at: String,
     findings: Vec<FindingView>,
+    contract: u8,
+    freshness: &'static str,
+    #[serde(flatten)]
+    scoped: ScopedView,
+}
+
+const RECONCILIATION_CONTRACT: u8 = 2;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedView {
+    scope: &'static str,
+    merchant_overflow: bool,
+    merchant_difference_count: i64,
+    merchants_differing: Vec<String>,
+    merchant_differences: Vec<MerchantDifferenceView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantDifferenceView {
+    merchant_id: String,
+    currency: String,
+    booked: i64,
+    ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
+}
+
+impl From<MerchantDifference> for MerchantDifferenceView {
+    fn from(row: MerchantDifference) -> Self {
+        Self {
+            merchant_id: row.merchant_id.to_string(),
+            currency: row.currency,
+            booked: row.booked,
+            ledger_balance: row.ledger_balance,
+            reserved: row.reserved,
+            open_holds: row.open_holds,
+        }
+    }
+}
+
+impl From<Scoped> for ScopedView {
+    fn from(scoped: Scoped) -> Self {
+        Self {
+            scope: scoped.scope.name(),
+            merchant_overflow: scoped.overflow,
+            merchant_difference_count: scoped.differences,
+            merchants_differing: scoped
+                .merchants_differing()
+                .into_iter()
+                .map(|merchant| merchant.to_string())
+                .collect(),
+            merchant_differences: scoped.merchants.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3669,6 +4746,9 @@ impl From<OnDemand> for ReconciliationDetail {
             result: read.result.name(),
             read_at: text(read.read_at),
             findings: read.findings.into_iter().map(Into::into).collect(),
+            contract: RECONCILIATION_CONTRACT,
+            freshness: read.freshness.name(),
+            scoped: read.scoped.into(),
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
@@ -3972,13 +5052,83 @@ impl From<ReadRefused> for Refused {
                 "The reconciliation of the ledger did not end within its budget, so it gives no result. Ask again shortly.",
             )),
             ReadRefused::Failed => Self::Failed,
+            ReadRefused::Overloaded(retry_after) => Self::Overloaded(
+                Rejection::new(
+                    "RECONCILIATION_BUSY",
+                    "Too many reconciliations of the ledger are asked for, or none can start before the deadline of this request. Ask again after the seconds of Retry-After.",
+                ),
+                retry_after,
+            ),
         }
     }
 }
 
-async fn reconcile(State(reconciliations): ReconciliationService, uri: Uri) -> Response {
+const DEADLINE_HEADER: &str = "x-jaypay-deadline-ms";
+
+fn invalid_reconciliation_request() -> Refused {
+    Refused::Rejected(Rejection::new(
+        "INVALID_RECONCILIATION_REQUEST",
+        format!(
+            "Send freshness as strict or leave it out, at most once, and {DEADLINE_HEADER} as a whole number of milliseconds that leaves the time of a read of the ledger and two seconds more, or leave it out."
+        ),
+    ))
+}
+
+fn freshness(pairs: &[(String, String)]) -> Result<Freshness, Refused> {
+    match pairs {
+        [] => Ok(Freshness::Shared),
+        [(name, value)] if name == "freshness" && value == "strict" => Ok(Freshness::Strict),
+        _ => Err(invalid_reconciliation_request()),
+    }
+}
+
+fn asked_deadline(
+    headers: &HeaderMap,
+    shortest: std::time::Duration,
+) -> Result<Option<std::time::Duration>, Refused> {
+    let mut sent = headers.get_all(DEADLINE_HEADER).iter();
+    match (sent.next(), sent.next()) {
+        (None, _) => Ok(None),
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|text| text.parse::<u64>().ok())
+            .map(std::time::Duration::from_millis)
+            .filter(|asked| *asked >= shortest)
+            .map(Some)
+            .ok_or_else(invalid_reconciliation_request),
+        (Some(_), Some(_)) => Err(invalid_reconciliation_request()),
+    }
+}
+
+async fn reconcile(
+    State(reconciliations): ReconciliationService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let arrived = std::time::Instant::now();
     let answer = async {
-        let read = reconciliations.read_now().await?;
+        let freshness = freshness(&pairs)?;
+        let timing = reconciliations.timing();
+        let asked = asked_deadline(&headers, timing.shortest_asked_wait())?;
+        let caller = match (requester(&headers), service_named(&headers)) {
+            (Requester::Network, Some(_)) => Caller::Service,
+            _ => Caller::NotAService,
+        };
+        let pace = match (freshness, asked, caller) {
+            (Freshness::Shared, None, Caller::Service) => Pace::AtOnce,
+            _ => Pace::Spaced,
+        };
+        let read = reconciliations
+            .read(Asked {
+                freshness,
+                deadline: timing.asked.deadline(arrived, asked),
+                pace,
+                caller,
+            })
+            .await?;
         Ok::<_, Refused>(ReconciliationDetail::from(read))
     };
     answered(uri.path(), answer.await)
@@ -4027,6 +5177,8 @@ struct RunView {
     lines_counted: Option<i64>,
     failure: Option<String>,
     findings: Vec<FindingView>,
+    #[serde(flatten)]
+    scoped: Option<ScopedView>,
 }
 
 impl From<KeptRun> for RunView {
@@ -4048,6 +5200,7 @@ impl From<KeptRun> for RunView {
             lines_counted: run.lines_counted,
             failure: run.failure,
             findings: run.findings.into_iter().map(Into::into).collect(),
+            scoped: run.scoped.map(Into::into),
         }
     }
 }
@@ -4105,6 +5258,8 @@ async fn reconciliation_run(
 
 pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
     Router::new()
+        .route("/ledger/bank-balance/checkpoint", get(balance_checkpoint))
+        .route("/ledger/bank-balance/checkpoint/works", get(owed_works))
         .route("/ledger/bank-balance/comparisons", get(balance_comparisons))
         .route("/ledger/bank-balance/differences", get(balance_differences))
         .route(
@@ -4119,7 +5274,357 @@ pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
             "/ledger/bank-balance/differences/{differenceId}/resolve",
             post(resolve_balance_difference),
         )
+        .route(
+            "/ledger/bank-balance/checkpoints/candidates/{candidateId}/approval",
+            post(approve_checkpoint_candidate),
+        )
+        .route(
+            "/ledger/bank-balance/integrity-findings/events",
+            post(record_integrity_finding_events),
+        )
+        .route(
+            "/ledger/bank-balance/checkpoints/repairs/{repairId}/disposition",
+            post(dispose_checkpoint_reads),
+        )
+        .route(
+            "/ledger/bank-balance/checkpoints/restart",
+            post(restart_checkpoint_history),
+        )
+        .route(
+            "/ledger/bank-balance/coverage-obligations/{obligationId}/end",
+            post(end_coverage_obligation),
+        )
         .with_state(balances)
+}
+
+const CHECKPOINT_STEP_NOT_GRANTED: Refusal = Refusal {
+    error: "CHECKPOINT_STEP_NOT_GRANTED",
+    message: "Your role in the admin console does not grant this step on the checkpoint of the bank balance.",
+};
+
+fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refused> {
+    use jaypay_common::settlement_staff::{ROLES_HEADER, listed};
+    let refused = |refusal: Refusal| {
+        Err(Refused::Answered(Box::new(
+            refusal.answer(StatusCode::FORBIDDEN),
+        )))
+    };
+    use jaypay_common::staff::{
+        LONGEST_STAFF, Requester, SERVICE_HEADER, STAFF_NOT_NAMED, requester, staff_named,
+    };
+    match requester(headers) {
+        Requester::AdminConsole if !headers.contains_key(SERVICE_HEADER) => {}
+        Requester::Network => return refused(STAFF_NOT_NAMED),
+        _ => return refused(CHECKPOINT_STEP_NOT_GRANTED),
+    }
+    let Some(staff) = staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF)
+    else {
+        return refused(STAFF_NOT_NAMED);
+    };
+    let granting: &[&str] = match step.needs() {
+        Grant::Operator => &["operator", "admin"],
+        Grant::Admin => &["admin"],
+    };
+    if listed(headers, ROLES_HEADER)
+        .iter()
+        .any(|role| granting.contains(&role.as_str()))
+    {
+        Ok(staff.to_owned())
+    } else {
+        refused(CHECKPOINT_STEP_NOT_GRANTED)
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointStepSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    revision: Sent<i64>,
+    #[serde(default)]
+    reason: Sent<String>,
+    #[serde(default)]
+    event: Sent<String>,
+    #[serde(default)]
+    finding_ids: Sent<Vec<i64>>,
+    #[serde(default)]
+    tracked_at: Sent<String>,
+    #[serde(default)]
+    explanation: Sent<String>,
+    #[serde(default)]
+    disposition: Sent<String>,
+}
+
+fn invalid_step(error: &'static str, message: &str) -> Refused {
+    Refused::Rejected(Rejection::new(error, message))
+}
+
+fn written_text(sent: Sent<String>, longest: usize) -> Result<Option<String>, ()> {
+    match sent.read() {
+        Ok(None) => Ok(None),
+        Ok(Some(text)) => {
+            let text = text.trim().to_owned();
+            if text.is_empty() || text.contains('\0') || text.chars().count() > longest {
+                Err(())
+            } else {
+                Ok(Some(text))
+            }
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn checkpoint_step_asked(
+    sent: &mut CheckpointStepSent,
+    staff: String,
+) -> Result<StepAsked, Refused> {
+    let request_id = std::mem::take(&mut sent.request_id)
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .ok_or_else(|| invalid_step("INVALID_REQUEST_ID", "Send a requestId that is a UUID."))?;
+    let revision = std::mem::take(&mut sent.revision)
+        .read()
+        .ok()
+        .flatten()
+        .filter(|revision| *revision >= 0)
+        .ok_or_else(|| {
+            invalid_step(
+                "INVALID_STATE_REVISION",
+                "Send the revision of the state of the checkpoint you read, a number from 0.",
+            )
+        })?;
+    let reason = written_text(std::mem::take(&mut sent.reason), LONGEST_STEP_REASON)
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            invalid_step(
+                "REASON_REQUIRED",
+                "Send a reason of 1 to 1000 characters for the step.",
+            )
+        })?;
+    Ok(StepAsked {
+        request_id,
+        staff,
+        reason,
+        revision,
+    })
+}
+
+const LONGEST_STEP_REASON: usize = 1000;
+
+async fn checkpoint_step(
+    balances: &Balances,
+    headers: &HeaderMap,
+    body: &Bytes,
+    step: Step,
+    sent_of: impl FnOnce(&mut CheckpointStepSent) -> Result<StepSent, Refused>,
+) -> Result<serde_json::Value, Refused> {
+    let staff = checkpoint_step_staff(headers, step)?;
+    let mut sent: CheckpointStepSent = body::read(headers, body)?;
+    let asked = checkpoint_step_asked(&mut sent, staff)?;
+    let step_sent = sent_of(&mut sent)?;
+    let answer = balances.step(&asked, &step_sent).await?;
+    serde_json::from_str(&answer.json).map_err(|_| Refused::Failed)
+}
+
+fn path_id(sent: &str, error: &'static str, what: &str) -> Result<i64, Refused> {
+    sent.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid_step(error, &format!("Send the id of {what}, a number from 1.")))
+}
+
+async fn approve_checkpoint_candidate(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let candidate_id = path_id(&sent, "INVALID_CANDIDATE_ID", "the candidate")?;
+        checkpoint_step(&balances, &headers, &body, Step::ApproveCandidate, |_| {
+            Ok(StepSent::ApproveCandidate { candidate_id })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn record_integrity_finding_events(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = checkpoint_step(
+        &balances,
+        &headers,
+        &body,
+        Step::RecordFindingEvents,
+        |sent| {
+            let event = std::mem::take(&mut sent.event)
+                .read()
+                .ok()
+                .flatten()
+                .and_then(|event| FindingEvent::named(&event))
+                .ok_or_else(|| {
+                    invalid_step(
+                        "INVALID_FINDING_EVENT",
+                        "Send an event, REPORTED or ACCEPTED_AS_POSTED.",
+                    )
+                })?;
+            let mut finding_ids = std::mem::take(&mut sent.finding_ids)
+                .read()
+                .ok()
+                .flatten()
+                .filter(|ids| {
+                    !ids.is_empty()
+                        && ids.len() <= FINDINGS_A_REQUEST
+                        && ids.iter().all(|id| *id > 0)
+                })
+                .ok_or_else(|| {
+                    invalid_step(
+                        "INVALID_FINDING_IDS",
+                        "Send findingIds, 1 to 100 ids of findings, each a number from 1.",
+                    )
+                })?;
+            finding_ids.sort_unstable();
+            if finding_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(invalid_step(
+                    "INVALID_FINDING_IDS",
+                    "Send each id of a finding once.",
+                ));
+            }
+            let tracked_at = written_text(std::mem::take(&mut sent.tracked_at), LONGEST_TRACKED_AT)
+                .map_err(|()| {
+                    invalid_step(
+                        "INVALID_TRACKED_AT",
+                        "Send trackedAt, 1 to 200 characters that say where the incident is tracked.",
+                    )
+                })?;
+            let explanation =
+                written_text(std::mem::take(&mut sent.explanation), LONGEST_EXPLANATION).map_err(
+                    |()| {
+                        invalid_step(
+                            "INVALID_EXPLANATION",
+                            "Send an explanation of 1 to 1000 characters.",
+                        )
+                    },
+                )?;
+            match event {
+                FindingEvent::Reported if tracked_at.is_none() => Err(invalid_step(
+                    "TRACKED_AT_REQUIRED",
+                    "A report sends trackedAt, where the incident is tracked.",
+                )),
+                FindingEvent::AcceptedAsPosted if explanation.is_none() => Err(invalid_step(
+                    "EXPLANATION_REQUIRED",
+                    "An acceptance of the lines as posted sends an explanation.",
+                )),
+                _ => Ok(StepSent::RecordFindingEvents {
+                    event,
+                    finding_ids,
+                    tracked_at,
+                    explanation,
+                }),
+            }
+        },
+    );
+    answered(uri.path(), answer.await)
+}
+
+async fn dispose_checkpoint_reads(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let repair_id = path_id(&sent, "INVALID_REPAIR_ID", "the repair")?;
+        checkpoint_step(&balances, &headers, &body, Step::DisposeReads, |sent| {
+            let disposition =
+                written_text(std::mem::take(&mut sent.disposition), LONGEST_DISPOSITION)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        invalid_step(
+                            "DISPOSITION_REQUIRED",
+                            "Send a disposition of 1 to 1000 characters that says what was found.",
+                        )
+                    })?;
+            Ok(StepSent::DisposeReads {
+                repair_id,
+                disposition,
+            })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn restart_checkpoint_history(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = checkpoint_step(&balances, &headers, &body, Step::RestartHistory, |_| {
+        Ok(StepSent::RestartHistory)
+    });
+    answered(uri.path(), answer.await)
+}
+
+async fn end_coverage_obligation(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let obligation_id = path_id(&sent, "INVALID_OBLIGATION_ID", "the obligation")?;
+        checkpoint_step(&balances, &headers, &body, Step::EndObligation, |_| {
+            Ok(StepSent::EndObligation { obligation_id })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+impl From<StepFailed> for Refused {
+    fn from(failed: StepFailed) -> Self {
+        match failed {
+            StepFailed::StoreFailed => Self::Failed,
+            StepFailed::Refused(StepRefused::Activated) => Self::Conflict(Rejection::new(
+                "CHECKPOINT_SUPERSEDED",
+                "The payout control was activated, so the checkpoint of the bank balance takes no step of a person here.",
+            )),
+            StepFailed::Refused(StepRefused::Busy) => Self::Unavailable(Rejection::new(
+                "CHECKPOINT_BUSY",
+                "A comparison of the bank balance holds the checkpoint; send the same request again.",
+            )),
+            StepFailed::Refused(StepRefused::RequestReused) => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was used for another step; send a new one.",
+            )),
+            StepFailed::Refused(StepRefused::StateMoved) => Self::Conflict(Rejection::new(
+                "STATE_MOVED",
+                "The state of the checkpoint moved since you read it; read it again and send its revision.",
+            )),
+            StepFailed::Refused(StepRefused::NotFound(error)) => Self::NotFound(Rejection::new(
+                error,
+                "Nothing of the checkpoint of the bank balance has this id.",
+            )),
+            StepFailed::Refused(StepRefused::Conflict(error)) => Self::Conflict(Rejection::new(
+                error,
+                "The checkpoint of the bank balance is not in a state that takes this step; read it again.",
+            )),
+        }
+    }
 }
 
 impl From<BalanceActFailed> for Refused {
@@ -4200,6 +5705,9 @@ struct ComparisonView {
     built_on_comparison_id: Option<i64>,
     built_on_sums_state: Option<&'static str>,
     built_on_verification_id: Option<i64>,
+    completion_mode: Option<&'static str>,
+    evidence: Option<&'static str>,
+    revisable: bool,
 }
 
 impl From<ComparedDay> for ComparisonView {
@@ -4227,6 +5735,9 @@ impl From<ComparedDay> for ComparisonView {
             built_on_comparison_id: compared.built_on.map(|on| on.comparison_id),
             built_on_sums_state: compared.built_on.map(|on| on.sums.name()),
             built_on_verification_id: compared.built_on.and_then(|on| on.verification_id),
+            completion_mode: compared.completion_mode.map(|mode| mode.name()),
+            evidence: compared.original.map(|original| original.evidence.name()),
+            revisable: compared.original.is_some_and(|original| original.revisable),
         }
     }
 }
@@ -4291,6 +5802,65 @@ impl From<BalanceDifferenceChange> for BalanceChangeView {
             changed_at: text(change.changed_at),
         }
     }
+}
+
+fn checkpoint_reader(headers: &HeaderMap) -> Result<(), Refused> {
+    match (
+        requester(headers),
+        headers.contains_key(SERVICE_HEADER),
+        staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF),
+    ) {
+        (Requester::AdminConsole, false, Some(_)) => Ok(()),
+        _ => Err(Refused::Answered(Box::new(
+            STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        ))),
+    }
+}
+
+async fn owed_works(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        checkpoint_reader(&headers)?;
+        let page: QueuePage<OwedKey> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
+        let after = page
+            .after
+            .map(|mark| (mark.since, mark.id.owing, mark.id.id));
+        let (found, total) = balances.owed_works(after, page.one_more()).await?;
+        let queued = page.cut(found, |owed| Mark {
+            since: owed.since,
+            id: OwedKey {
+                owing: owed.owing,
+                id: owed.id,
+            },
+        });
+        let works: Vec<OwedWorkView> = queued.items.into_iter().map(Into::into).collect();
+        Ok(json!({ "works": works, "nextAfter": queued.next_after, "total": total }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn balance_checkpoint(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        checkpoint_reader(&headers)?;
+        let page = page(&pairs)?;
+        let mut view = balances.checkpoint(page.before, page.one_more()).await?;
+        let listed = page.cut(std::mem::take(&mut view.findings), |found| found.finding_id);
+        Ok(CheckpointStateView::of(
+            view,
+            listed.items,
+            listed.next_before,
+        ))
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn balance_comparisons(
@@ -4683,4 +6253,282 @@ async fn retire_top_ups(
         ))
     };
     answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SumsView {
+    openings: i64,
+    remittances: i64,
+    payouts: i64,
+    other: i64,
+    recharges_held: i64,
+    entries: i64,
+    lines: i64,
+}
+
+impl From<LedgerVector> for SumsView {
+    fn from(vector: LedgerVector) -> Self {
+        Self {
+            openings: vector.sums.openings,
+            remittances: vector.sums.remittances,
+            payouts: vector.sums.payouts,
+            other: vector.sums.other,
+            recharges_held: vector.sums.recharges_held,
+            entries: vector.entries,
+            lines: vector.lines,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointFactsView {
+    history_stopped: Option<&'static str>,
+    quarantined_from_checkpoint_id: Option<i64>,
+    lines_unseen: i64,
+    findings_unsettled: i64,
+    reads_differ: bool,
+    candidate_confirmed: bool,
+    head_standing: &'static str,
+    verification_owed_for_checkpoint_id: Option<i64>,
+}
+
+impl From<Facts> for CheckpointFactsView {
+    fn from(facts: Facts) -> Self {
+        Self {
+            history_stopped: facts.stopped.map(|stop| stop.eligibility().name()),
+            quarantined_from_checkpoint_id: facts.quarantined_from,
+            lines_unseen: facts.incident.lines_unseen,
+            findings_unsettled: facts.incident.findings_unsettled,
+            reads_differ: facts.incident.reads_differ,
+            candidate_confirmed: facts.candidate_confirmed,
+            head_standing: match facts.standing {
+                Standing::Verified => "VERIFIED",
+                Standing::Unverified => "UNVERIFIED",
+                Standing::VerificationFailed => "VERIFICATION_FAILED",
+            },
+            verification_owed_for_checkpoint_id: facts.verification_owed_for,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointHeadView {
+    checkpoint_id: i64,
+    origin: String,
+    watermark: String,
+    cut_off: String,
+    summed: Option<SumsView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepairReadView {
+    ordinal: i32,
+    summed: Option<SumsView>,
+    complete: bool,
+    scan_finished: bool,
+    lines_not_of_their_entry: Option<i64>,
+    lines_unseen: Option<i64>,
+    findings_unsettled: Option<i64>,
+    failure: Option<String>,
+    read_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepairCandidateView {
+    candidate_id: i64,
+    summed: SumsView,
+    pending_revision: i64,
+    confirmed_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointRepairView {
+    repair_id: i64,
+    state: &'static str,
+    quarantined_from_checkpoint_id: i64,
+    scope: Option<String>,
+    scope_reason: Option<String>,
+    earliest_invalid_checkpoint_id: Option<i64>,
+    cursor_checkpoint_id: Option<i64>,
+    last_failure: Option<String>,
+    started_at: String,
+    changed_at: String,
+    reads_kept: i64,
+    reads: Vec<RepairReadView>,
+    candidate: Option<RepairCandidateView>,
+}
+
+impl From<RepairView> for CheckpointRepairView {
+    fn from(run: RepairView) -> Self {
+        Self {
+            repair_id: run.repair_id,
+            state: run.state.name(),
+            quarantined_from_checkpoint_id: run.quarantined_from,
+            scope: run.scope,
+            scope_reason: run.scope_reason,
+            earliest_invalid_checkpoint_id: run.earliest_invalid_checkpoint_id,
+            cursor_checkpoint_id: run.cursor_checkpoint_id,
+            last_failure: run.last_failure,
+            started_at: text(run.started_at),
+            changed_at: text(run.changed_at),
+            reads_kept: run.reads_kept,
+            reads: run
+                .reads
+                .into_iter()
+                .map(|read| RepairReadView {
+                    ordinal: read.ordinal,
+                    summed: read.vector.map(Into::into),
+                    complete: read.complete,
+                    scan_finished: read.scan_finished,
+                    lines_not_of_their_entry: read.lines_not_of_their_entry,
+                    lines_unseen: read.lines_unseen,
+                    findings_unsettled: read.findings_unsettled,
+                    failure: read.failure,
+                    read_at: text(read.read_at),
+                })
+                .collect(),
+            candidate: run.candidate.map(|candidate| RepairCandidateView {
+                candidate_id: candidate.candidate_id,
+                summed: candidate.vector.into(),
+                pending_revision: candidate.pending_revision,
+                confirmed_at: text(candidate.confirmed_at),
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrityEventView {
+    event: String,
+    recorded_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrityFindingView {
+    finding_id: i64,
+    line_id: i64,
+    entry_key: String,
+    account_type: String,
+    amount: i64,
+    found_by: String,
+    found_at: String,
+    settled: bool,
+    events: Vec<IntegrityEventView>,
+}
+
+impl From<IntegrityFinding> for IntegrityFindingView {
+    fn from(found: IntegrityFinding) -> Self {
+        Self {
+            finding_id: found.finding_id,
+            line_id: found.line_id,
+            entry_key: found.entry_key,
+            account_type: found.account_type,
+            amount: found.amount,
+            found_by: found.found_by,
+            found_at: text(found.found_at),
+            settled: found.settled,
+            events: found
+                .events
+                .into_iter()
+                .map(|event| IntegrityEventView {
+                    event: event.event,
+                    recorded_at: text(event.recorded_at),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OwedWorkView {
+    work: &'static str,
+    id: i64,
+    reason: String,
+    generation_id: i64,
+    first_day: Option<String>,
+    next_day: Option<String>,
+    last_day: Option<String>,
+    since: String,
+}
+
+impl From<Owed> for OwedWorkView {
+    fn from(owed: Owed) -> Self {
+        Self {
+            work: owed.owing.name(),
+            id: owed.id,
+            reason: owed.reason,
+            generation_id: owed.generation_id,
+            first_day: owed.first_day.map(day_text),
+            next_day: owed.next_day.map(day_text),
+            last_day: owed.last_day.map(day_text),
+            since: text(owed.since),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OwedKey {
+    owing: Owing,
+    id: i64,
+}
+
+impl MarkId for OwedKey {
+    fn written(&self) -> String {
+        format!("{}-{}", self.owing.name(), self.id)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let (owing, id) = text.split_once('-')?;
+        Some(Self {
+            owing: Owing::named(owing)?,
+            id: id.parse().ok().filter(|id| *id > 0)?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointStateView {
+    revision: i64,
+    eligibility: &'static str,
+    trusted: bool,
+    blockers: Vec<&'static str>,
+    facts: CheckpointFactsView,
+    head: Option<CheckpointHeadView>,
+    repair: Option<CheckpointRepairView>,
+    works_open: i64,
+    findings: Vec<IntegrityFindingView>,
+    next_before: Option<i64>,
+}
+
+impl CheckpointStateView {
+    fn of(view: CheckpointView, findings: Vec<IntegrityFinding>, next_before: Option<i64>) -> Self {
+        Self {
+            revision: view.revision,
+            eligibility: view.eligibility.name(),
+            trusted: view.facts.trusted(),
+            blockers: view.facts.blockers(),
+            facts: view.facts.into(),
+            head: view.head.map(|head| CheckpointHeadView {
+                checkpoint_id: head.checkpoint_id,
+                origin: head.origin,
+                watermark: head.watermark,
+                cut_off: text(head.cut_off),
+                summed: head.summed.map(Into::into),
+            }),
+            repair: view.repair.map(Into::into),
+            works_open: view.works_open,
+            findings: findings.into_iter().map(Into::into).collect(),
+            next_before,
+        }
+    }
 }

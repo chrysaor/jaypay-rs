@@ -492,18 +492,21 @@ async fn pages_the_recharges_waiting_for_an_address_oldest_first_after_a_mark_th
             .send(&with_id(id, &unknown, 1000, OffsetDateTime::now_utc()))
             .await;
     }
-    for (id, seconds_ago) in ids.iter().zip([300.0, 100.0, 100.0]) {
-        sqlx::query(
-            "UPDATE recharge_waiting_for_address \
-             SET waiting_since = date_trunc('second', now()) - make_interval(secs => $2) \
-             WHERE message_id = $1::uuid",
-        )
-        .bind(id)
-        .bind(seconds_ago)
-        .execute(query.database.pool())
-        .await
-        .unwrap();
-    }
+    sqlx::query(
+        "UPDATE recharge_waiting_for_address \
+         SET waiting_since = date_trunc('second', now()) - make_interval(secs => ago.seconds) \
+         FROM unnest($1::uuid[], $2::float8[]) AS ago(message_id, seconds) \
+         WHERE recharge_waiting_for_address.message_id = ago.message_id",
+    )
+    .bind(
+        ids.iter()
+            .map(|id| Uuid::parse_str(id).unwrap())
+            .collect::<Vec<_>>(),
+    )
+    .bind(vec![300.0_f64, 100.0, 100.0])
+    .execute(query.database.pool())
+    .await
+    .unwrap();
     let mut same_time = [ids[1].clone(), ids[2].clone()];
     same_time.sort();
     let listed = |body: &serde_json::Value| {

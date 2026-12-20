@@ -9,11 +9,15 @@ use money_service::{
         metrics::{LedgerGauges, ReconciliationMetrics},
         reconciliation::{PgReconciliations, reconciliation_pool},
     },
-    application::{MISMATCHES_SHOWN, OnDemand, ReconciliationTiming},
+    application::{Freshness, MISMATCHES_SHOWN, OnDemand, ReconciliationTiming},
     domain::{ControlResult, Finding, Invariant},
 };
 use reqwest::StatusCode;
-use support::{Money, Postgres, WarningsOnFailure, new_request_id};
+use support::{ASKED_AT_ONCE, Money, Postgres, WarningsOnFailure, new_request_id};
+
+fn in_a_while() -> std::time::Instant {
+    std::time::Instant::now() + Duration::from_secs(15)
+}
 
 const BALANCED_IN_WON: &str = "\
 INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('opening', now()); \
@@ -32,8 +36,10 @@ impl Books {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
-        sqlx::raw_sql(sql).execute(database.pool()).await.unwrap();
+        sqlx::raw_sql(sql)
+            .execute(postgres.owner().await.pool())
+            .await
+            .unwrap();
         Self {
             _warnings: warnings,
             _postgres: postgres,
@@ -44,7 +50,7 @@ impl Books {
 
     async fn also(&self, sql: &'static str) {
         sqlx::raw_sql(sql)
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
     }
@@ -64,12 +70,16 @@ impl Books {
                 scheduled_budget: Duration::from_secs(5),
                 on_demand_budget: Duration::from_secs(5),
                 abandoned_after: Duration::from_millis(200),
+                asked: ASKED_AT_ONCE,
             },
         ))
     }
 
     async fn read(&self) -> OnDemand {
-        self.showing(MISMATCHES_SHOWN).read_now().await.unwrap()
+        self.showing(MISMATCHES_SHOWN)
+            .read_now(Freshness::Strict, in_a_while())
+            .await
+            .unwrap()
     }
 }
 
@@ -257,7 +267,11 @@ async fn every_count_is_right_when_nothing_is_shown() {
     let books = Books::holding(BALANCED_IN_WON).await;
     books.also(SIX_KINDS_OF_MISMATCH).await;
 
-    let read = books.showing(0).read_now().await.unwrap();
+    let read = books
+        .showing(0)
+        .read_now(Freshness::Strict, in_a_while())
+        .await
+        .unwrap();
 
     assert_eq!(counted(&read, Invariant::UnbalancedEntry, "KRW"), 3);
     assert_eq!(counted(&read, Invariant::UnbalancedEntry, "USD"), 2);
@@ -280,7 +294,11 @@ async fn every_count_is_right_when_nothing_is_shown() {
     assert_eq!(read.reconciliation.mismatched_account_balance_count, 2);
     assert_eq!(read.reconciliation.mismatched_account_balances, Vec::new());
 
-    let shown = books.showing(1).read_now().await.unwrap();
+    let shown = books
+        .showing(1)
+        .read_now(Freshness::Strict, in_a_while())
+        .await
+        .unwrap();
 
     assert_eq!(counted(&shown, Invariant::WalletDiffers, "KRW"), 4);
     assert_eq!(shown.reconciliation.mismatched_wallets.len(), 1);
@@ -426,6 +444,12 @@ async fn the_read_answers_its_findings_and_the_currency_of_each_mismatch() {
     let (_, shown) = service
         .get(&format!("/ledger/reconciliation/runs/{run_id}"))
         .await;
-    assert_eq!(shown["algorithmVersion"], 2);
+    assert_eq!(shown["algorithmVersion"], 3);
     assert_eq!(shown["findings"], read["findings"]);
+    assert_eq!(read["contract"], 2);
+    assert_eq!(read["freshness"], "SHARED");
+    assert_eq!(read["scope"], "GLOBAL");
+    assert_eq!(read["merchantOverflow"], false);
+    assert_eq!(read["merchantsDiffering"], serde_json::json!([]));
+    assert_eq!(shown["scope"], "GLOBAL");
 }

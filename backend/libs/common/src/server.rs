@@ -119,6 +119,44 @@ pub fn run(
     code
 }
 
+pub fn once(
+    service: &'static str,
+    command: &'static str,
+    task: impl AsyncFnOnce(Metrics) -> Result<(), Box<dyn Error>>,
+) -> ExitCode {
+    let telemetry = match observability::init(service) {
+        Ok(telemetry) => telemetry,
+        Err(failure) => {
+            eprintln!("{service} {command} did not start its telemetry: {failure}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(failure) => {
+            error!(error = %failure, "{service} {command} did not start its runtime");
+            return ExitCode::FAILURE;
+        }
+    };
+    let done = runtime.block_on(task(Metrics::default()));
+    drop(runtime);
+    let code = match done {
+        Ok(()) => {
+            info!("{service} {command} ended");
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            error!(error = %failure, "{service} {command} failed");
+            ExitCode::FAILURE
+        }
+    };
+    drop(telemetry);
+    code
+}
+
 async fn serve(service: &'static str, app: App) -> Result<(), Box<dyn Error>> {
     let requests = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], SERVICE_PORT))).await?;
     let management = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], MANAGEMENT_PORT))).await?;

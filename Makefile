@@ -27,13 +27,14 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up seed smoke zap e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: rollout-dev help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
@@ -53,13 +54,16 @@ help:
 	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
+	@echo "make payout-handover           hand the stops of the payouts of the running local stack over to money-service, which is never turned back"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make zap [ZAP_SITES=...]       OWASP ZAP baseline scan of the sites of the running stack, fails on a finding zap-baseline.json does not accept, reports in $(ZAP_REPORTS)"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/stack/traffic.json, then check the money"
 	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
+	@echo "make check-revgate             compare synthetic traces with revgate 0.6.0 in local Docker"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
+	@echo "make k8s-oidc-check            check two test identities against local Argo CD and Keycloak"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
 	@echo "make k8s-admission-check       prove that the API server warns about or refuses a pod that breaks a pod rule, as k8s-smoke does at its end"
@@ -91,6 +95,9 @@ coverage: $(FRONTEND_DEPS)
 
 verify:
 	scripts/verify/verify.sh $(STEPS)
+
+rollout-dev:
+	@python3 scripts/cluster/rollout.py
 
 verify-selftest:
 	scripts/verify/verify-selftest.sh
@@ -127,11 +134,17 @@ scan-release-images:
 	@test -n "$(RELEASE)" || { echo "usage: make scan-release-images RELEASE=<vX.Y.Z>, no tag v* found"; exit 2; }
 	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) --ours $(REGISTRY) $(foreach image,$(filter-out gateway,$(IMAGES)),$(REGISTRY)/jaypay-rs-$(image):$(RELEASE))
 
+image-fingerprint save-images load-images:
+	@python3 scripts/release/image_handoff.py $@ $(filter-out gateway,$(IMAGES))
+
+scan-notice:
+	@python3 scripts/release/image_handoff.py $@ $(IMAGES)
+
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
 	  docker tag jaypay/$$name $(REGISTRY)/jaypay-rs-$$name:$(TAG) && \
-	  docker push $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
+	  docker push $(if $(ARCH),--platform linux/$(ARCH)) $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
 	done
 
 ARCHITECTURES ?= amd64 arm64
@@ -184,6 +197,10 @@ infra/docker/.env: infra/docker/.env.example
 STACK_top-up := gateway membership-service banking-service money-service wallet-service prometheus
 STACK_NAMES := top-up
 
+up-prebuilt: infra/docker/.env
+	cd infra/docker && docker compose build otel-collector && docker compose up -d --no-build --wait --remove-orphans
+	scripts/stack/wait-for-gateway.sh
+
 up: infra/docker/.env
 ifeq ($(STACK),)
 	cd infra/docker && docker compose up -d --build --wait --remove-orphans
@@ -205,6 +222,9 @@ shop-key: infra/docker/.env
 	python3 scripts/stack/shop_key.py issue
 	cd infra/docker && docker compose up -d --wait shop-server
 	python3 scripts/stack/shop_key.py retire
+
+payout-handover: infra/docker/.env
+	python3 scripts/stack/payout_handover.py
 
 smoke:
 	scripts/stack/smoke.sh
@@ -228,8 +248,15 @@ down:
 k8s-up: infra/docker/.env images
 	scripts/cluster/k8s.sh up
 
+.PHONY: check-revgate
+check-revgate:
+	@env -i PATH="$$PATH" HOME="$$HOME" DOCKER_HOST="$$DOCKER_HOST" DOCKER_CONTEXT="$$DOCKER_CONTEXT" DOCKER_CONFIG="$$DOCKER_CONFIG" bash scripts/verify/check-revgate.sh
+
 k8s-smoke:
 	scripts/cluster/k8s.sh smoke
+
+k8s-oidc-check: $(FRONTEND_DEPS)
+	@env -i PATH="$$PATH" HOME="$$HOME" node frontend/e2e/argocd-oidc.ts < build/argocd-oidc.env
 
 k8s-gitops-check:
 	scripts/cluster/k8s.sh gitops-check

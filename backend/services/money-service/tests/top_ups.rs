@@ -23,7 +23,7 @@ async fn change(
     .bind(status)
     .bind(seconds_ago as f64)
     .bind(refunded_request_id)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     request_id.to_owned()
@@ -134,7 +134,7 @@ async fn writes_the_time_of_a_top_up_with_the_shortest_fraction_that_loses_nothi
         .bind(request_id)
         .bind(&member)
         .bind(at)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     }

@@ -23,7 +23,7 @@ flowchart TB
 | 층 | 내용 | 정의된 곳 |
 | --- | --- | --- |
 | Compose | 컴퓨터 한 대에 모든 workload, 각각 메모리 한도 | `infra/docker/compose.yaml` |
-| 로컬 클러스터 | kind. Argo CD가 작업 폴더를 읽음 | `make k8s-up`, `deploy/envs/local` |
+| 로컬 클러스터 | kind. Argo CD가 작업 폴더 또는 환경 저장소를 읽음 | `make k8s-up`, `deploy/envs` |
 | 네트워크 | 영역 둘에 걸친 VPC, 공개·비공개 서브넷, 영역마다 NAT 게이트웨이 | `modules/network` |
 | 클러스터 | 관리형 노드 그룹 하나가 있는 EKS | `modules/cluster` |
 | 데이터베이스 | Aurora PostgreSQL Serverless v2. 연결이 없으면 멈추고, PostgreSQL 18 | `modules/database` |

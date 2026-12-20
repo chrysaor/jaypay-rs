@@ -25,6 +25,9 @@ flowchart LR
 - **イベント**: バージョン付きの封筒を一つ使います。スキーマはこのリポジトリのファイルで、レジストリのサーバーはありません。
 - **スキーマ**: 変更は前にだけ進み、前のリリースが新しいリリースの残したスキーマで動かなければなりません。規則はすべてサービスのコードにあり、トリガーはありません。
 - **誰が変えたか**: 人による変更は、その変更のトランザクションの中で、人、理由、証拠とともに保存されます。
+- **支払いの停止**: 新しい支払いを始めるかをどのサービスが決めるかは payment-service の一行が示し、その状態は payment-service から一時停止を経て money-service へ、前にだけ進みます。引き継ぎの後は money-service が制御行を一つ、原因ごとにブロックを一つ持ち、新しい支払い仕訳はすべて自分のトランザクションでその制御行を読みます。[0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) と [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) を参照してください。環境は、個別に決めて引き継ぐまで payment-service に残ります。
+- **支払いの見積もり**: payment-service は支払いの見積もりごとに世代と手数料を保存し、台帳の回答は依頼した世代についてのみ受け入れます。そのため前の見積もりへの回答は何も変えず、台帳が記録済みと回答していない見積もりでは送金を依頼しません。[0176](../../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md) を参照してください。
+- **返金の側**: 返金がその決済の支払いの前か後かは、環境を一度切り替えた後は money-service が debit のロックの下で判定し、payment-service はその答えに従います。返金ごとに最初に送った方式と側を行に残し、環境は payment-service が選ぶ方式から台帳の判定へ一度だけ切り替わり、戻りません。[0177](../../decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md) を参照してください。
 - **保持期間**: 終わった saga と処理済みのメッセージは 30 日、ブローカーは 7 日、金融コマンドの識別子はその記録が残っている間。
 
 ## 評価
@@ -37,10 +40,13 @@ flowchart LR
 | inbox は、ブローカーがレコードを保持する期間より長くメッセージを覚えている | Verified | ブローカーに保持期間がないか、その期間が短くなければ gate が失敗します |
 | イベントのスキーマが、発行側の書く内容と合っている | Verified | `tests/event_schemas.rs`、`tests/shapes.rs`、そして `docs` ステップの `scripts/verify/events.py` |
 | 毎分すべてのインスタンスを通じて一つの実行が元帳を照合し、終わらなかった実行は合格にならない | Verified | money-service の `tests/reconciliation_runs.rs`、[0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 支払いの停止と新しい支払い仕訳は一行で順序が決まり、ブロックはその原因が許す方法でだけ解除される | Verified | money-service の `tests/payout_control.rs` と `tests/reconciliation_runs.rs`、[0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) |
+| 停止は、その間に新しい支払いが始まらないまま money-service へ移り、二度目の試行は一度目が残したものを見つける | Verified | payment-service の `tests/payout_authority.rs` と `tests/payout_handover.rs`、money-service は自分のデータベースで実行、[0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)。引き継いだ環境はまだありません |
 | 通貨ごとにその通貨の行だけで合計が 0 になり、行のない entry と未知の account type の行を検出し、すべての account type が自分の統制を明示する | Verified | money-service の `tests/reconciliation_invariants.rs`、[0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
 | 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | すべてのイベントが封筒に入って書かれる | Partial | 読み手は二つの形を両方読みます。発行側がどこまで進んだかは[イベント](../../events.md)にあります。[#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | リリース済みのマイグレーションは変わらない | Verified | gate の `migrations` ステップ |
+| money-service は自分が作られたマイグレーションの上でのみサービスする | Verified | money-service の `tests/start_checks.rs`、[0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 前のリリースが新しいスキーマで動く | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes) の規則です。前のイメージを新しいスキーマで起動してみる検査はありません |
 | 元帳の応答と仕訳の事実のどちらが先に来ても、チャージは一度だけ進み、同じ事実が再び来ても何も変えない | Verified | PostgreSQL で動く wallet-service の `tests/top_up_saga.rs`。レコードは money-service が書く型で作る |
 | 元帳が発行したイベントを読み手が漏れなく反映した | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) で決定。[#453](https://github.com/chrysaor/jaypay-rs/issues/453) |

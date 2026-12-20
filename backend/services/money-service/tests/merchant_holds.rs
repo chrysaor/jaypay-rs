@@ -137,7 +137,7 @@ async fn past_its_time(money: &Money, key: &str) {
         "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
     )
     .bind(key)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -153,6 +153,56 @@ async fn nothing_differs(money: &Money) {
     ] {
         assert_eq!(found[count], 0, "{count} of {found}");
     }
+}
+
+#[tokio::test]
+async fn an_adjustment_refused_for_held_money_counts_nothing_toward_the_day_and_leaves_its_request_id_free()
+ {
+    let money = Money::start().await;
+    let paid = paid(&money, 10000, 300).await;
+    let (status, hold) = held(&money, &hold_of(&new_request_id(), &paid.merchant, 5000)).await;
+    assert_eq!(status, StatusCode::OK, "{hold}");
+    let request_id = uuid::Uuid::now_v7().to_string();
+    let body = |amount: i64| {
+        json!({
+            "requestId": request_id,
+            "lines": [
+                {"accountType": "MERCHANT_PAYABLES", "accountOwner": paid.merchant, "amount": amount},
+                {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -amount},
+            ],
+            "incident": "INC-718",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "A line was written twice",
+            "reference": "ticket 718",
+        })
+    };
+
+    let (refused, answer) = by_staff(&money, "/ledger/adjustment-requests", body(4701)).await;
+    let (old_route, old_answer) = by_staff(&money, "/ledger/adjustments", body(4701)).await;
+
+    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "MERCHANT_MONEY_HELD");
+    assert_eq!(old_route, StatusCode::CONFLICT, "{old_answer}");
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM staff_alone_action WHERE staff = $1",
+                KIM
+            )
+            .await,
+        0
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_adjustment_request WHERE $1 = $1",
+                ""
+            )
+            .await,
+        0
+    );
+    let (status, recorded) = by_staff(&money, "/ledger/adjustment-requests", body(4700)).await;
+    assert_eq!(status, StatusCode::CREATED, "{recorded}");
 }
 
 #[tokio::test]
@@ -319,7 +369,7 @@ async fn what_a_merchant_account_reserves_other_than_its_open_holds_is_reported_
          WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
     )
     .bind(&paid.merchant)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     let recount = || {

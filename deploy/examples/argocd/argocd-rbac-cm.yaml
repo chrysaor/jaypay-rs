@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+data:
+  policy.default: role:authenticated
+  scopes: '[groups]'
+  policy.csv: |
+    p, role:money-reader, applications, get, dev/dev-money-service, allow
+    g, example:money-readers, role:money-reader

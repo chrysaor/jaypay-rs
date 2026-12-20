@@ -13,6 +13,12 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
+impl ConfigError {
+    pub(crate) fn because(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
 pub fn required(name: &str) -> Result<String, ConfigError> {
     env::var(name).map_err(|_| ConfigError(format!("{name} is not set")))
 }
@@ -25,13 +31,46 @@ pub fn count_or(name: &str, default: u32) -> Result<u32, ConfigError> {
     parse_count(name, env::var(name).ok(), default)
 }
 
+pub fn count_at_least_or(name: &str, least: u32, default: u32) -> Result<u32, ConfigError> {
+    parse_count_at_least(name, env::var(name).ok(), least, default)
+}
+
+fn parse_count_at_least(
+    name: &str,
+    value: Option<String>,
+    least: u32,
+    default: u32,
+) -> Result<u32, ConfigError> {
+    parse_count(name, value, default)
+        .ok()
+        .filter(|count| *count >= least)
+        .ok_or_else(|| ConfigError(format!("{name} must be a whole number of at least {least}")))
+}
+
 pub fn switch(name: &str) -> Result<bool, ConfigError> {
     parse_switch(name, env::var(name).ok())
 }
 
+pub fn switch_on_unless_false(name: &str) -> Result<bool, ConfigError> {
+    parse_switch_or(name, set(name, env::var(name))?, true)
+}
+
+fn set(name: &str, read: Result<String, env::VarError>) -> Result<Option<String>, ConfigError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError(format!("{name} is not unicode"))),
+    }
+}
+
 fn parse_switch(name: &str, value: Option<String>) -> Result<bool, ConfigError> {
+    parse_switch_or(name, value, false)
+}
+
+fn parse_switch_or(name: &str, value: Option<String>, absent: bool) -> Result<bool, ConfigError> {
     match value.as_deref().map(str::trim) {
-        None | Some("false") => Ok(false),
+        None => Ok(absent),
+        Some("false") => Ok(false),
         Some("true") => Ok(true),
         Some(_) => Err(ConfigError(format!("{name} must be true or false"))),
     }
@@ -100,6 +139,21 @@ mod tests {
     }
 
     #[test]
+    fn a_value_that_is_not_unicode_is_refused_and_not_taken_as_not_set() {
+        assert_eq!(set("A", Err(env::VarError::NotPresent)), Ok(None));
+        assert_eq!(set("A", Ok("false".into())), Ok(Some("false".into())));
+        assert!(set("A", Err(env::VarError::NotUnicode("\u{fffd}".into()))).is_err());
+    }
+
+    #[test]
+    fn a_switch_on_unless_false_is_on_when_it_is_not_set() {
+        assert_eq!(parse_switch_or("A", None, true), Ok(true));
+        assert_eq!(parse_switch_or("A", Some("true".into()), true), Ok(true));
+        assert_eq!(parse_switch_or("A", Some(" false".into()), true), Ok(false));
+        assert!(parse_switch_or("A", Some("off".into()), true).is_err());
+    }
+
+    #[test]
     fn an_amount_is_a_whole_number_from_zero_and_has_no_default() {
         assert_eq!(parse_amount("A", Some(" 100000 ".into())), Ok(100_000));
         assert_eq!(parse_amount("A", Some("0".into())), Ok(0));
@@ -152,6 +206,27 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 "RECHARGE_DEADLINE_ATTEMPTS must be a whole number above 0",
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_count_below_its_least() {
+        assert_eq!(
+            parse_count_at_least("DATABASE_POOL_SIZE", Some("2".into()), 2, 10),
+            Ok(2)
+        );
+        assert_eq!(
+            parse_count_at_least("DATABASE_POOL_SIZE", None, 2, 10),
+            Ok(10)
+        );
+        for value in ["1", "0", "two"] {
+            assert_eq!(
+                parse_count_at_least("DATABASE_POOL_SIZE", Some(value.into()), 2, 10)
+                    .unwrap_err()
+                    .to_string(),
+                "DATABASE_POOL_SIZE must be a whole number of at least 2",
                 "{value}"
             );
         }

@@ -49,6 +49,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | Several instances of a service run at once | Implemented | Leases, advisory locks and `SKIP LOCKED` in the code, and tests that run workers at once. Every load measurement used one instance |
 | The direction of the dependencies inside a service | Implemented | No check of the gate holds it. [#506](https://github.com/chrysaor/jaypay-rs/issues/506) inspects it |
 | A caller stops calling a service that fails | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
+| A stop of the payouts holds where the payout is written and where it is sent | Planned | payment-service decides and money-service writes, so a stop committed between the two stops nothing. [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) move the decision to money-service |
 | payment-service holds payments, merchants and settlement in one service | Partial | It works and is large. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) decides what leaves it |
 
 ## Target Architecture
@@ -58,6 +59,7 @@ Decided in [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-
 - money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
 - One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
 - A hold sets money aside before it is captured or released, [#358](https://github.com/chrysaor/jaypay-rs/issues/358).
+- money-service permits a payout at its entry in the ledger and again at the permission to send, banking-service sends only on that permission, and a payout the bank did not answer for is not sent again, [0172](../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md).
 - Proposed, not decided: what leaves payment-service, [#483](https://github.com/chrysaor/jaypay-rs/issues/483), and one reporting service in place of the two read services, [#25](https://github.com/chrysaor/jaypay-rs/issues/25).
 
 ## Architecture Evolution
@@ -77,4 +79,5 @@ Decided in [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-
 - [#275](https://github.com/chrysaor/jaypay-rs/issues/275): payments, remittances and bank transfers run on the same library as the top-up saga.
 - [#220](https://github.com/chrysaor/jaypay-rs/issues/220): a circuit breaker and a limit on the calls in flight.
 - [#506](https://github.com/chrysaor/jaypay-rs/issues/506): the refactoring of 0.19.0, which also checks the layers of each service.
+- [#728](https://github.com/chrysaor/jaypay-rs/issues/728), [#729](https://github.com/chrysaor/jaypay-rs/issues/729) and [#730](https://github.com/chrysaor/jaypay-rs/issues/730) in 0.21.0, then [#731](https://github.com/chrysaor/jaypay-rs/issues/731) to [#735](https://github.com/chrysaor/jaypay-rs/issues/735) in 0.22.0: the settlement gate of decision 0172.
 - [#483](https://github.com/chrysaor/jaypay-rs/issues/483): the decision on payment-service.

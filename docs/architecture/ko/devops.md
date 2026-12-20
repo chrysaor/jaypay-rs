@@ -21,14 +21,14 @@ flowchart LR
 | 개발자 컴퓨터 | `make verify`. 모든 검사를 명령 하나로 | 개발자와 CI가 서로 다른 것을 검사하는 일 |
 | Pull request | `ci.yml`이 gate의 모든 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임. 머지되면 `closed-issues.yml`이 그 PR이 가리킨 이슈를 닫음 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
 | `develop`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
-| `release/**`에 push | `release.yml`이 smoke 시험, amd64와 arm64 빌드, gate, 스캔을 거쳐 이미지와 차트를 후보로 게시 | 검사하지 않은 이미지 |
+| `release/**`에 push | `release.yml`이 두 플랫폼을 병렬로 빌드하고 스캔합니다. amd64 이미지로 smoke 시험을 실행하고 별도의 게시 작업이 이미지 아카이브를 검증합니다. 같은 푸시의 CI와 Security가 통과해야 후보를 게시합니다 | 검사하지 않은 이미지 |
 | 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
 | 매일 | `images.yml`이 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
 
 - **브랜치**: `master`는 릴리스된 코드, `develop`은 통합 브랜치입니다. 모든 변경은 pull request로 들어오고, `master` 머지와 태그는 소유자의 확인을 기다립니다.
 - **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 `dev`가 실행 중인 것을 복사합니다.
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
-- **환경**: `local`은 작업 폴더를 그대로 실행하는 kind 클러스터이고, `dev`는 AWS에 있습니다. `staging`과 `prod`에는 workload가 없습니다.
+- **환경**: [로컬 kind 클러스터](../../../deploy/README.md#local-cluster)는 `platform`과 함께 작업 폴더의 `local` 또는 환경 저장소의 `dev` 중 하나를 실행합니다. AWS용 구성도 `dev`를 사용합니다. kind에서는 `staging`과 `prod`를 실행하지 않습니다.
 
 ## 평가
 
@@ -42,6 +42,7 @@ flowchart LR
 | 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Implemented | AWS의 환경에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고합니다. [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
 | 규칙을 어긴 pod를 클러스터가 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소의 digest 옆에 거절을 쓰고, 로컬 클러스터는 경고합니다. [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
 | 배포를 되돌린다 | Implemented | [배포 안내](../../../deploy/README.md#gitops)의 절차. 실제로 해 본 기록은 여기에 없습니다 |
+| 스키마 변경이 그것을 필요로 하는 pod보다 먼저 실행된다 | Partial | money-service만 해당: `service` 차트의 Job 두 개가 sync wave로 Deployment보다 먼저 실행되고, pod는 자신이 만들어진 기준이 아닌 스키마에서 시작하지 않는다, [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 아직 이를 sync한 클러스터는 없다 |
 | 후보가 사람 없이 `dev`에 올라간다 | Not Implemented | 사람이 `make deploy-dev`를 실행하고 pull request를 엽니다 |
 | 반영 뒤에 배포를 확인한다 | Partial | `make k8s-smoke`가 있고 사람이 실행합니다 |
 | 일부 트래픽에 먼저 내보내고 스스로 멈춘다 | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -67,6 +68,8 @@ flowchart LR
 | 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
+| 0.21.0 (unreleased) | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 다음 단계
 

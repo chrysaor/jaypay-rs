@@ -110,12 +110,13 @@ use crate::{
         metrics::ReconciliationMetrics,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
-        persistence::{PgMoney, migrations},
+        persistence::PgMoney,
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
+        revision::RevisionTiming,
         web,
     },
-    application::{BankBalances, MoneyService, ReconciliationTiming},
+    application::{AskedReads, BankBalances, MoneyService, ReconciliationTiming},
     domain::{VerificationTiming, VerifyWhen},
 };
 
@@ -130,6 +131,14 @@ pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
     scheduled_budget: SCHEDULED_RECONCILIATION_BUDGET,
     on_demand_budget: ON_DEMAND_RECONCILIATION_BUDGET,
     abandoned_after: RECONCILIATION_ABANDONED_AFTER,
+    asked: ASKED_RECONCILIATIONS,
+};
+pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
+    spacing: Duration::from_secs(5),
+    callers: 64,
+    callers_not_a_service: 32,
+    caller_deadline: Duration::from_secs(15),
+    headroom: Duration::from_secs(1),
 };
 pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -145,6 +154,12 @@ pub const VERIFY_BANK_BALANCE_SUMS_AGAIN_AFTER_A_FAILURE: Duration = Duration::f
 pub const BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST: Duration = Duration::from_secs(60);
 pub const A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST: Duration = Duration::from_secs(60);
 pub const LOOK_AT_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(60);
+pub const REVISE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
+pub const REPAIR_BANK_BALANCE_CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
+pub const RECOUNT_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
+pub const CHECKS_AT_ONCE: u32 = 100;
+pub const DAYS_REVISED_AT_ONCE: u32 = 31;
+pub const BANK_BALANCE_REVISES_FOR_AT_MOST: Duration = Duration::from_secs(10);
 pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
     reads_the_ledger_for_at_most: BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
     verifies_the_sums: VerificationTiming {
@@ -154,6 +169,11 @@ pub const BALANCE_TIMING: BalanceTiming = BalanceTiming {
     verifies_the_sums_for_at_most: BANK_BALANCE_SUMS_ARE_VERIFIED_FOR_AT_MOST,
     a_verification_waits_for_a_comparison_for_at_most:
         A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST,
+    revises: RevisionTiming {
+        checks_at_once: CHECKS_AT_ONCE,
+        days_at_once: DAYS_REVISED_AT_ONCE,
+        for_at_most: BANK_BALANCE_REVISES_FOR_AT_MOST,
+    },
 };
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
@@ -175,6 +195,7 @@ pub struct Settings {
     pub holds_open: bool,
     pub top_ups_open: bool,
     pub starts_top_ups: bool,
+    pub compares_bank_balances: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -195,17 +216,34 @@ impl Settings {
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
             top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
+            compares_bank_balances: config::switch_on_unless_false("BANK_BALANCE_COMPARISON")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
     }
 }
 
+pub async fn bootstrap(metrics: Metrics) -> Result<(), Box<dyn Error>> {
+    let database = Database::one_from_env(&metrics).await?;
+    adapter::schema::bootstrap(&database).await?;
+    Ok(())
+}
+
+pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
+    let database = Database::one_from_env(&metrics).await?;
+    adapter::schema::migrate(&database).await?;
+    Ok(())
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let settings = Settings::from_env()?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
-    database.migrate(migrations()).await?;
+    adapter::schema::ready_to_serve(database.pool()).await?;
+    let reconciling_pool = reconciliation_pool(&database, 1);
+    let ready = adapter::schema::ready_to_serve(&reconciling_pool).await;
+    reconciling_pool.close().await;
+    ready?;
     let flow = FlowEvents::start(&kafka, &metrics);
     let pool = database.pool().clone();
     let workers = Workers::new(&metrics);
@@ -284,21 +322,15 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
     });
+    let bank_balance_gauges = BankBalanceGauges::new(&metrics);
     let balances = Arc::new(bank_balances(
         database.clone(),
         &settings,
-        BankBalanceGauges::new(&metrics),
+        bank_balance_gauges.clone(),
         metrics.clone(),
         BALANCE_TIMING,
     )?);
-    let comparing = balances.clone();
-    workers.start("compare-bank-balance", RESTART_AFTER, move || {
-        compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
-    });
-    let verifying = balances.clone();
-    workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
-        verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
-    });
+    start_bank_balance_workers(&workers, &balances, &bank_balance_gauges, &settings);
     let gave_up = GaveUpGauges::new(&metrics);
     let watched = pool.clone();
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
@@ -311,6 +343,35 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("forget-ended-recharges", RESTART_AFTER, move || {
         forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
     });
+    let proving = money.clone();
+    workers.start("prove-payout-obligations", RESTART_AFTER, move || {
+        let money = proving.clone();
+        async move {
+            loop {
+                match money
+                    .prove_the_payouts_recorded_before(PROVE_OBLIGATIONS_AT_ONCE)
+                    .await
+                {
+                    Ok(round) if round.proved + round.unproven > 0 => {
+                        tracing::info!(
+                            proved = round.proved,
+                            unproven = round.unproven,
+                            not_read = round.not_read,
+                            "Payouts recorded without an obligation were looked at"
+                        );
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        tracing::warn!(
+                            "Could not look at the payouts recorded without an obligation"
+                        );
+                    }
+                }
+                sleep(PROVE_OBLIGATIONS_EVERY).await;
+            }
+        }
+    });
     let approving = approvals(money.clone(), &settings, &metrics);
     let swept = approving.clone();
     workers.start("approvals", RESTART_AFTER, move || {
@@ -319,6 +380,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     Ok(App::with_database(
         router(money, approving, &settings)
             .merge(web::bank_balance_routes(balances))
+            .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
             .merge(web::reconciliation_routes(reconciliations)),
         metrics,
         database,
@@ -358,6 +420,72 @@ pub fn bank_balances(
         PgBalances::new(database, gauges, timing),
         BankingService::new(client, settings.banking.clone()),
     ))
+}
+
+pub fn start_bank_balance_workers(
+    workers: &Workers,
+    balances: &Arc<Balances>,
+    gauges: &BankBalanceGauges,
+    settings: &Settings,
+) {
+    gauges.comparison_enabled(settings.compares_bank_balances);
+    if !settings.compares_bank_balances {
+        tracing::warn!(
+            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance, verifies its sums, revises or recounts its days nor repairs its checkpoint"
+        );
+        return;
+    }
+    tracing::info!(
+        "This instance compares the bank balance, verifies its sums, revises and recounts its days and repairs its checkpoint"
+    );
+    let comparing = balances.clone();
+    workers.start("compare-bank-balance", RESTART_AFTER, move || {
+        compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY)
+    });
+    let verifying = balances.clone();
+    workers.start("verify-bank-balance-sums", RESTART_AFTER, move || {
+        verify_bank_balance_sums_every(verifying.clone(), LOOK_AT_BANK_BALANCE_SUMS_EVERY)
+    });
+    let revising = balances.clone();
+    workers.start("revise-bank-balance", RESTART_AFTER, move || {
+        revise_bank_balance_every(revising.clone(), REVISE_BANK_BALANCE_EVERY)
+    });
+    let repairing = balances.clone();
+    workers.start("repair-bank-balance-checkpoint", RESTART_AFTER, move || {
+        repair_bank_balance_checkpoint_every(
+            repairing.clone(),
+            REPAIR_BANK_BALANCE_CHECKPOINT_EVERY,
+        )
+    });
+    let recounting = balances.clone();
+    workers.start("recount-bank-balance", RESTART_AFTER, move || {
+        recount_bank_balance_every(recounting.clone(), RECOUNT_BANK_BALANCE_EVERY)
+    });
+}
+
+pub async fn recount_bank_balance_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        if balances.recount_days().await.is_err() {
+            tracing::warn!("Could not recount the days of the bank balance");
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn repair_bank_balance_checkpoint_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        if balances.repair().await.is_err() {
+            tracing::warn!("Could not repair the checkpoint of the bank balance");
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn revise_bank_balance_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        balances.revise().await;
+        sleep(every).await;
+    }
 }
 
 pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration) {
@@ -496,6 +624,7 @@ pub fn router(
             pool: money.store().pool().clone(),
             open: settings.holds_open,
         })))
+        .merge(web::payout_control_routes(money.store().pool().clone()))
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),
@@ -582,6 +711,8 @@ pub fn reconciliations(
 }
 
 const SLOT_WAKES_AFTER_ITS_START_AT_MOST: Duration = Duration::from_secs(5);
+const PROVE_OBLIGATIONS_AT_ONCE: i64 = 200;
+const PROVE_OBLIGATIONS_EVERY: Duration = Duration::from_secs(60);
 
 pub fn until_the_next_slot(every: Duration, now: Duration) -> Duration {
     let every_millis = every.as_millis().max(1);

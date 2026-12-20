@@ -267,8 +267,26 @@ impl Payment {
     }
 
     pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
+        Self::start_beside(postgres, policy, Router::new()).await
+    }
+
+    pub async fn start_beside(postgres: Postgres, policy: Policy, beside: Router) -> Self {
         let jaypay = JayPay::default();
-        let url = jaypay.start().await;
+        let url = jaypay.start_beside(beside).await;
+        let neighbours = Neighbours {
+            membership: url.clone(),
+            banking: url.clone(),
+            money: url,
+        };
+        Self::start_among(postgres, policy, jaypay, neighbours).await
+    }
+
+    pub async fn start_among(
+        postgres: Postgres,
+        policy: Policy,
+        jaypay: JayPay,
+        neighbours: Neighbours,
+    ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
@@ -276,11 +294,6 @@ impl Payment {
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
-        let neighbours = Neighbours {
-            membership: url.clone(),
-            banking: url.clone(),
-            money: url,
-        };
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),

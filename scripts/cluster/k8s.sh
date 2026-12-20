@@ -12,11 +12,14 @@ namespace=$(setting namespace)
 revision=$(setting revision)
 repo_path=$(setting repoURL)
 repo_path=${repo_path#file://}
-rendered=build/charts/local
-repository_only_envs=(dev prod)
-app_envs=(local)
-[ -z "${K8S_ENV_REPO:-}" ] || app_envs+=("${repository_only_envs[@]}")
-envs=(platform "${app_envs[@]}")
+app_env=local
+other_env=dev
+if [ -n "${K8S_ENV_REPO:-}" ]; then
+  app_env=dev
+  other_env=local
+fi
+envs=(platform "$app_env")
+inactive=("$other_env" staging prod)
 env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
 env_namespace() { env_setting "$1" namespace; }
 platform_namespace=$(env_namespace platform)
@@ -41,6 +44,7 @@ mirror_git() { git --git-dir "$mirror" "$@"; }
 in_node() { docker exec --interactive "$node" "$@"; }
 loaded_image() { in_node cat "/var/lib/jaypay-images/$1" 2>/dev/null </dev/null || true; }
 changed_images=()
+changed_ids=()
 published=""
 repository_envs=()
 
@@ -50,7 +54,9 @@ kyverno_install=build/charts/kyverno-local/kyverno.yaml
 . scripts/cluster/k8s-lib.sh
 
 rendered_containers() {
-  python3 - "$1" "${envs[@]/#/build/charts/}" <<'PY'
+  local images=(build/charts/platform)
+  is_repository_env "$app_env" || images+=("build/charts/$app_env")
+  python3 - "$1" "${images[@]}" <<'PY'
 import json, sys
 for path in sys.argv[2:]:
     for line in open(f"{path}.json"):
@@ -59,6 +65,34 @@ for path in sys.argv[2:]:
             container = manifest["spec"]["template"]["spec"]["containers"][0]
             print(manifest["metadata"]["name"], container["image"], container.get("imagePullPolicy", ""))
 PY
+}
+
+rendered_migrations() {
+  python3 - "$2" "build/charts/$1.json" <<'PY2'
+import json, sys
+for line in open(sys.argv[2]):
+    manifest = json.loads(line)
+    labels = manifest["metadata"].get("labels", {})
+    if manifest["kind"] == "Job" and labels.get("app.kubernetes.io/component") == "migration" and labels.get("app.kubernetes.io/name") == sys.argv[1]:
+        print(manifest["metadata"]["name"])
+PY2
+}
+
+migrations_completed() {
+  local namespace=$1 job
+  shift
+  for job in "$@"; do
+    cluster --namespace "$namespace" wait --for=condition=complete "job/$job" --timeout=5s >"$state/last" 2>&1 || return 1
+  done
+}
+
+run_migrations_again() {
+  local env=$1 name=$2 namespace jobs
+  namespace=$(env_namespace "$env")
+  jobs=$(rendered_migrations "$env" "$name")
+  [ -n "$jobs" ] || return 0
+  cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null || fail "could not delete the migration Jobs of $name in $env"
+  until_true "Argo CD ran the migration of $name again in $env" migrations_completed "$namespace" $jobs
 }
 
 stop_tree() {
@@ -104,12 +138,20 @@ load_images() {
   [ ${#sources[@]} -gt 0 ] || { log "the node already has every working tree image"; return; }
   log "loading ${#sources[@]} working tree image(s) into the node"
   docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
-  in_node mkdir -p /var/lib/jaypay-images </dev/null
   for index in "${!sources[@]}"; do
+    in_node rm -f "/var/lib/jaypay-images/${names[$index]}" </dev/null
     in_node ctr --namespace k8s.io images tag --force "docker.io/${sources[$index]}:latest" "${targets[$index]}" >/dev/null </dev/null
-    in_node tee "/var/lib/jaypay-images/${names[$index]}" <<<"${ids[$index]}" >/dev/null
   done
   changed_images=("${names[@]}")
+  changed_ids=("${ids[@]}")
+}
+
+record_loaded_images() {
+  local index
+  in_node mkdir -p /var/lib/jaypay-images </dev/null
+  for index in ${changed_images[@]+"${!changed_images[@]}"}; do
+    in_node tee "/var/lib/jaypay-images/${changed_images[$index]}" <<<"${changed_ids[$index]}" >/dev/null
+  done
 }
 
 require_docker_disk() {
@@ -120,13 +162,17 @@ require_docker_disk() {
     fail "Docker has $free GiB of disk left and the cluster needs $cluster_disk_gib, free some, for example with docker image prune"
 }
 
-start_cluster() {
+check_mount() {
   local mounts
+  mounts=$(docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}}{{println}}{{end}}' "$node")
+  grep -Fxq "$host_git:$(dirname "$repo_path")" <<<"$mounts" ||
+    fail "the running cluster $profile does not mount $host_git, use its owning worktree"
+}
+
+start_cluster() {
   mkdir -p "$host_git"
   if [ "$(docker inspect --format '{{.State.Running}}' "$node" 2>/dev/null)" = true ]; then
-    mounts=$(docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$node")
-    grep -qF "$host_git:$(dirname "$repo_path") " <<<"$mounts " ||
-      fail "the running cluster $profile does not mount $host_git, run make k8s-down first"
+    check_mount
     log "the kind cluster $profile is already running"
     kind export kubeconfig --name "$profile" >/dev/null 2>&1
   else
@@ -199,39 +245,34 @@ converged() {
   [ "$total" -eq "$expected" ] && [ "$ready" -eq "$expected" ]
 }
 
-read_environment_repository() {
-  local env clone branch readers=()
-  repository_envs=()
+validate_repository_settings() {
   [ -n "${K8S_ENV_REPO:-}${K8S_ENV_REPO_KEY:-}" ] || return 0
   [ -n "${K8S_ENV_REPO:-}" ] && [ -n "${K8S_ENV_REPO_KEY:-}" ] ||
     fail "set both K8S_ENV_REPO, the environment repository, and K8S_ENV_REPO_KEY, the path of its read-only deploy key, or neither"
   [ -f "$K8S_ENV_REPO_KEY" ] && [ -r "$K8S_ENV_REPO_KEY" ] || fail "K8S_ENV_REPO_KEY is $K8S_ENV_REPO_KEY, which is no readable file"
-  for env in "${app_envs[@]}"; do
-    [ -n "$(env_setting "$env" chartRepoURL)" ] || continue
-    readers+=("$env")
-    clone=$environments/$env
-    branch=$(env_setting "$env" environmentRevision)
-    rm -rf "$clone"
-    environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
-      fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
-    if ! holds_values "$clone/$env"; then
-      log "$K8S_ENV_REPO holds no values of $env, so $env reads the local mirror"
-      continue
-    fi
-    require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
-    repository_envs+=("$env")
-    log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
-  done
-  [ ${#repository_envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO holds values for none of ${readers[*]-}"
+}
+
+read_environment_repository() {
+  local env=$app_env clone branch
+  repository_envs=()
+  [ "$app_env" = dev ] || return 0
+  clone=$environments/$env
+  branch=$(env_setting "$env" environmentRevision)
+  rm -rf "$clone"
+  environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
+    fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
+  holds_values "$clone/$env" || fail "$K8S_ENV_REPO holds no values for $env"
+  require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
+  repository_envs+=("$env")
+  log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
 }
 
 render_repository_gitops() {
   local env
   for env in ${repository_envs[@]+"${repository_envs[@]}"}; do
-    mkdir -p "build/charts/$env"
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
       template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "deploy/envs/$env/gitops.yaml" \
-      --set-string "environmentRepoURL=$K8S_ENV_REPO" >"build/charts/$env/gitops.yaml"
+      --set-string "environmentRepoURL=$K8S_ENV_REPO" >"$state/$env-gitops.yaml"
   done
 }
 
@@ -249,11 +290,12 @@ gateway_service() {
 }
 
 up() {
-  local started=$SECONDS deployed name env kind
+  local started=$SECONDS deployed name env kind manifest
   scripts/verify/verify.sh charts
   read_environment_repository
   render_repository_gitops
   start_cluster
+  check_environment
   for env in "${envs[@]}"; do
     cluster create namespace "$(env_namespace "$env")" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
     cluster --namespace "$(env_namespace "$env")" create secret generic jaypay --from-env-file=infra/docker/.env --dry-run=client --output yaml |
@@ -274,18 +316,22 @@ up() {
   load_images
   wait_for_argocd
   log "Argo CD ready after $((SECONDS - started))s"
-  remove_repository_only_envs
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
   wait_for_kyverno
   wait_for_image_policies
   log "Kyverno ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
-    cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
+    manifest=build/charts/$env/gitops.yaml
+    if is_repository_env "$env"; then
+      manifest=$state/$env-gitops.yaml
+    fi
+    cluster apply --server-side --filename "$manifest" >/dev/null
   done
   for name in ${changed_images[@]+"${changed_images[@]}"}; do
     for env in "${envs[@]}"; do
       is_repository_env "$env" && continue
+      run_migrations_again "$env" "$name"
       for kind in deployment statefulset; do
         if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
           cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
@@ -293,6 +339,7 @@ up() {
       done
     done
   done
+  record_loaded_images
   until_true "the dependencies are synced and healthy" converged dependency "${envs[@]}"
   log "dependencies ready after $((SECONDS - started))s"
   until_true "every application is synced and healthy" converged "" "${envs[@]}"
@@ -300,19 +347,23 @@ up() {
   until_true "the gateway accepted every policy" policies_accepted
   log "$(cat "$state/last") after $((SECONDS - started))s, the local mirror at ${published:0:12}"
   report_restarts
-  log "KUBECONFIG=$KUBECONFIG kubectl --namespace $namespace get pods"
+  log "KUBECONFIG=$KUBECONFIG kubectl --namespace $(env_namespace "$app_env") get pods"
 }
 
-remove_repository_only_envs() {
-  local env namespace
-  for env in "${repository_only_envs[@]}"; do
-    [[ " ${app_envs[*]} " == *" $env "* ]] && continue
-    namespace=$(env_namespace "$env")
-    cluster get namespace "$namespace" >/dev/null 2>&1 || continue
-    log "removing $env, which the local cluster runs only with K8S_ENV_REPO"
-    cluster --namespace argocd delete applicationset "$env" --ignore-not-found >/dev/null
-    cluster --namespace argocd delete appproject "$env" --ignore-not-found >/dev/null
-    cluster delete namespace "$namespace" --wait=false >/dev/null
+check_environment() {
+  local existing crd resource
+  existing=$(cluster get namespace "${inactive[@]}" --ignore-not-found -o name)
+  [ -z "$existing" ] || fail "cannot run $app_env alongside $existing, preserve any data before recreating the kind cluster"
+  for resource in applicationsets appprojects applications; do
+    crd=$(cluster get crd "$resource.argoproj.io" --ignore-not-found -o name)
+    [ -n "$crd" ] || continue
+    if [ "$resource" = applications ]; then
+      existing=$(argocd get applications.argoproj.io -o 'custom-columns=PROJECT:.spec.project,DESTINATION:.spec.destination.namespace' --no-headers)
+      existing=$(awk -v other="$other_env" '$1 == other || $2 == other || $1 == "prod" || $2 == "prod" || $1 == "staging" || $2 == "staging"' <<<"$existing")
+    else
+      existing=$(argocd get "$resource.argoproj.io" "${inactive[@]}" --ignore-not-found -o name)
+    fi
+    [ -z "$existing" ] || fail "cannot run $app_env alongside $existing"
   done
 }
 
@@ -334,7 +385,7 @@ stop_forwards() {
 
 forward() {
   local name=$1 target_namespace=$2 target=$3 ports=$4 output=build/k8s/port-forward-$1.log
-  kubectl --context "$context" --namespace "$target_namespace" port-forward "$target" "$ports" >"$output" 2>&1 &
+  kubectl --context "$context" --namespace "$target_namespace" port-forward "$target" "$ports" 9>&- >"$output" 2>&1 &
   forwards+=($!)
   for _ in $(seq 1 30); do
     forwarded_port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$output" | head -1)
@@ -346,17 +397,17 @@ forward() {
 }
 
 smoke() {
-  local env
+  local env=$app_env
+  [ "${K8S_SMOKE_ENVS:-$env}" = "$env" ] || fail "K8S_SMOKE_ENVS must match $env"
   read_environment_repository
-  for env in ${K8S_SMOKE_ENVS:-${app_envs[@]}}; do
-    log "smoke test of $env"
-    if is_repository_env "$env"; then
-      until_true "$env runs what $K8S_ENV_REPO holds" converged "" "$env"
-      log "$(cat "$state/last") at $(env_revision "$env"), images: $(cluster --namespace "$(env_namespace "$env")" get deployments \
-        --output jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image}{"\n"}{end}' | sort -u | tr '\n' ' ')"
-    fi
-    (namespace=$(env_namespace "$env"); smoke_environment)
-  done
+  check_environment
+  log "smoke test of $env"
+  if is_repository_env "$env"; then
+    until_true "$env runs what $K8S_ENV_REPO holds" converged "" "$env"
+    log "$(cat "$state/last") at $(env_revision "$env"), images: $(cluster --namespace "$(env_namespace "$env")" get deployments \
+      --output jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image}{"\n"}{end}' | sort -u | tr '\n' ' ')"
+  fi
+  (namespace=$(env_namespace "$env"); smoke_environment)
   admission_check
   report_restarts
 }
@@ -493,6 +544,8 @@ restore_scaled_file() {
 
 gitops_check() {
   local workload=frontend-web file original replicas scaled commit started
+  [ "$app_env" = local ] || fail "the scale check needs local"
+  check_environment
   file=$env_dir/frontend/$workload.yaml
   [ -d "$mirror" ] || fail "$mirror is missing, run make k8s-up first"
   original=$(mirror_git show "refs/heads/$revision:$file")
@@ -526,9 +579,10 @@ replicas: $scaled")
 
 policy_check() {
   local env
+  check_environment
   for env in "${envs[@]}"; do
     [ -f "build/charts/$env.json" ] || fail "build/charts/$env.json is missing, run make k8s-up first"
-    python3 scripts/cluster/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context"
+    python3 scripts/cluster/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context" "${inactive[@]}"
   done
 }
 
@@ -557,9 +611,23 @@ refusal_check() {
 }
 
 down() {
-  kind delete cluster --name "$profile"
+  local nodes
+  nodes=$(docker ps --all --filter "name=^/$node$" --format '{{.Names}}')
+  if [ "$nodes" = "$node" ]; then
+    check_mount
+    kind delete cluster --name "$profile"
+  fi
   rm -rf "$KUBECONFIG" "$host_git"
 }
+
+case "${1:-}" in
+  up|smoke|environment-repository|gitops-check|admission-check|policy-check|down)
+    [ "$1" = down ] || validate_repository_settings
+    mkdir -p "$HOME/.cache/jaypay"
+    exec 9>"$HOME/.cache/jaypay/$profile.lock"
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' || fail "cannot lock the kind cluster"
+    ;;
+esac
 
 case "${1:-}" in
   up) up ;;
@@ -567,10 +635,10 @@ case "${1:-}" in
   restarts) report_restarts ;;
   gitops-check) gitops_check ;;
   policy-check) policy_check ;;
-  admission-check) read_environment_repository; admission_check ;;
+  admission-check) read_environment_repository; check_environment; admission_check ;;
   gateway-certificates) gateway_certificates ;;
   docker-disk) require_docker_disk ;;
-  environment-repository) read_environment_repository; render_repository_gitops; connect_environment_repository ;;
+  environment-repository) read_environment_repository; render_repository_gitops; check_environment; connect_environment_repository ;;
   down) down ;;
   *) echo "usage: $0 up|smoke|restarts|gitops-check|policy-check|admission-check|gateway-certificates|docker-disk|environment-repository|down" >&2; exit 2 ;;
 esac

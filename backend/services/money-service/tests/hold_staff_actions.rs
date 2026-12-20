@@ -60,7 +60,7 @@ async fn past_its_time(money: &Money, key: &str) {
         "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
     )
     .bind(key)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -77,7 +77,7 @@ async fn reserve(money: &Money, member: &str, reserved: i64) {
     sqlx::query("UPDATE wallet SET reserved = $2 WHERE membership_id = $1")
         .bind(member.parse::<i64>().unwrap())
         .bind(reserved)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 }

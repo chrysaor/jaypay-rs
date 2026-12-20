@@ -18,7 +18,69 @@ groups:
           service: payment-service
         expr: jaypay_settlement_payouts_stopped == 1
         annotations:
-          summary: Settlement on {{ $labels.instance }} pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
+          summary: Settlement on {{ $labels.instance }} starts no new payout for any merchant, because a stop of every merchant is open or the payout control of money-service was not read, and the Payout stop page of the settlement site names which
+      - alert: PayoutsBlockedByTheLedger
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_blocks_open{cause="LEDGER"}) > 0
+        annotations:
+          summary: "{{ $value }} blocks of the ledger keep new payout entries from being recorded, and each is lifted only by a reconciliation that balances, which a settlement manager asks for on the Payout stop page of the settlement site"
+      - alert: PayoutEvidenceGapOpen
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_block_oldest_age_seconds{cause="EVIDENCE_GAP"}) > 300
+        annotations:
+          summary: A scheduled reconciliation of the ledger did not complete and the block it left has kept new payout entries from being recorded for {{ $value | humanizeDuration }}, until the next reconciliation completes
+      - alert: PayoutEvidenceGettingOld
+        labels:
+          severity: warning
+          service: money-service
+        expr: >-
+          max by (namespace) (jaypay_payout_evidence_age_seconds) > 150
+          and on (namespace) max by (namespace) (jaypay_payout_control_enforced) == 1
+        annotations:
+          summary: The last completed reconciliation of the ledger read it {{ $value | humanizeDuration }} ago, and money-service refuses new payout entries once that passes PAYOUT_EVIDENCE_MAX_AGE_SECONDS
+      - alert: PayoutReconciliationPastItsDeadline
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_payout_runs_past_their_deadline) > 0
+        annotations:
+          summary: "{{ $value }} scheduled reconciliations of the ledger are still running past their deadline, and each keeps new payout entries from being recorded until it ends"
+      - alert: PayoutControlNotRead
+        labels:
+          severity: critical
+          service: money-service
+        expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="not_read"}[10m])) > 0
+        annotations:
+          summary: money-service could not read the control row of the payouts for {{ $value | printf "%.0f" }} new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
+      - alert: PayoutAuthorityInHandoverTooLong
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace) (jaypay_settlement_payout_authority{state="CUTOVER"}) == 1
+        for: 30m
+        annotations:
+          summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
+      - alert: PayoutAuthorityReadDifferently
+        labels:
+          severity: critical
+          service: payment-service
+        expr: count by (namespace) (count by (namespace, state) (jaypay_settlement_payout_authority == 1)) > 1
+        for: 5m
+        annotations:
+          summary: The instances of payment-service have read {{ $value }} different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
+      - alert: PayoutAuthorityWithoutEnforcement
+        labels:
+          severity: critical
+          service: payment-service
+        expr: >-
+          max by (namespace) (jaypay_settlement_payout_authority{state="MONEY"}) == 1
+          and on (namespace) max by (namespace) (jaypay_payout_control_enforced) == 0
+        annotations:
+          summary: payment-service handed the stops of the payouts over to money-service, and money-service does not enforce its payout control, so payment-service starts no new payout until the two agree again
       - alert: PaidPaymentNotPaidOut
         labels:
           severity: warning
@@ -134,6 +196,27 @@ groups:
         expr: jaypay_ledger_bank_claims_difference != 0
         annotations:
           summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+      - alert: AdjustmentRequestInconsistent
+        labels:
+          severity: critical
+          service: money-service
+        expr: |
+          max by (namespace) (jaypay_adjustment_requests_inconsistent)
+            > max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          or
+          (
+            max by (namespace) (jaypay_adjustment_requests_inconsistent) > 0
+              unless max by (namespace) (max_over_time(jaypay_adjustment_requests_inconsistent[1d] offset 30m))
+          )
+        annotations:
+          summary: money-service counts {{ $value }} adjustment requests whose request row, approval and adjustment do not agree, more than any instance counted in the day before the last 30 minutes, so a copy of the new one answers 503 and posts nothing
+      - alert: AdjustmentRequestRefusedAsInconsistent
+        labels:
+          severity: critical
+          service: money-service
+        expr: sum by (namespace) (increase(jaypay_adjustment_requests_refused_as_inconsistent_total[30m])) > 0
+        annotations:
+          summary: money-service refused a copy of an adjustment request or the carry of its approval in the last 30 minutes, because what the ledger keeps of the request does not agree
       - alert: LedgerEntryUnbalanced
         labels:
           severity: critical
@@ -319,6 +402,30 @@ groups:
         expr: max by (namespace, service) (jaypay_entries_not_posted) > 0
         annotations:
           summary: '{{ $value }} entries of {{ $labels.service }} could not be posted because the code built them wrongly, and what they stand for is not in the ledger'
+      - alert: PayoutObligationUnproven
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_payout_obligations_unproven) > 0
+        annotations:
+          summary: '{{ $value }} payouts of {{ $labels.service }} are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it'
+      - alert: RefundLineUnproven
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_refund_lines_unproven) > 0
+        annotations:
+          summary: '{{ $value }} refunds of {{ $labels.service }} are not recorded, because the ledger does not prove on which side of the payout of their payment they are, and each waits for a person'
+      - alert: RefundLineAskedOtherwise
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (increase(jaypay_refund_lines_asked_otherwise[1h])) > 0
+        annotations:
+          summary: '{{ $value }} refunds of {{ $labels.service }} were recorded on the other side of the payout than payment-service asked in the last hour'
+      - alert: RefundLineActivationWaits
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_refund_line_activation_waits) > 0
+        annotations:
+          summary: '{{ $value }} refunds and payments keep {{ $labels.service }} from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again'
       - alert: DeadlineFailed
         labels:
           severity: warning
@@ -479,6 +586,130 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_sums_not_verified_seconds) > 172800
         annotations:
           summary: 'No sums of the comparison of the bank balance were verified against the whole ledger for {{ $value | humanizeDuration }}, because the verification failed or did not run'
+      - alert: BankBalanceCheckpointDiffers
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_shadow_days{evidence="NEW_DIFFERS"}) > 0
+        annotations:
+          summary: 'On {{ $value }} of the days observed in the last 35 days the checkpoint of the bank balance and its tail did not add up to the whole ledger of the same snapshot, so the checkpoint must not decide a comparison, and the comparison of those days used the kept sums'
+      - alert: BankBalanceCheckpointStopped
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace, eligibility) (jaypay_bank_balance_checkpoint_eligibility{eligibility=~"WATERMARK_REGRESSED|GENERATION_UNKNOWN"}) > 0
+        annotations:
+          summary: 'The checkpoint of the bank balance stopped as {{ $labels.eligibility }} and does not move until a person looks at why, and the comparison goes on with the kept sums'
+      - alert: BankBalanceCheckpointMismatch
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="QUARANTINED"}) > 0
+        annotations:
+          summary: 'The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums'
+      - alert: BankBalanceLedgerIntegrityFinding
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) ({__name__=~"jaypay_bank_balance_integrity_findings|jaypay_bank_balance_lines_unseen"}) > 0
+        annotations:
+          summary: 'Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least {{ $value }} of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them'
+      - alert: BankBalanceCheckpointRebuildWaits
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_candidate_seconds) > 86400
+        annotations:
+          summary: 'Two equal reads confirmed a candidate for the quarantined checkpoint of the bank balance {{ $value | humanizeDuration }} ago, and it still waits for the approval of a person'
+      - alert: BankBalanceCheckpointRepairStuck
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_repair_without_progress_seconds and ignoring (state) jaypay_bank_balance_checkpoint_repair_state{state=~"LOCATING|READING"} > 0) > 3600
+        annotations:
+          summary: 'The repair of the checkpoint of the bank balance has not moved for {{ $value | humanizeDuration }} while it locates the wrong step or reads the candidate'
+      - alert: BankBalanceCheckpointReadsDiffer
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="READS_DIFFER"}) > 0
+        annotations:
+          summary: 'Two complete reads of the candidate of the checkpoint of the bank balance differ although the ledger they read was closed, so the repair stops until a person disposes of both reads'
+      - alert: BankBalanceRecountStuck
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_recount_work_oldest_seconds) > 86400
+        annotations:
+          summary: 'A recount of the days of the bank balance started {{ $value | humanizeDuration }} ago and has not reached the end of its days'
+      - alert: BankBalanceCheckpointVerificationOwed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_verification_owed_seconds) > 3600
+        annotations:
+          summary: 'The checkpoint of the bank balance has owed a verification of its head for {{ $value | humanizeDuration }}, so it is not trusted until one runs'
+      - alert: BankBalanceShadowFailed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_shadow_failed_days) > 0
+        for: 1d
+        annotations:
+          summary: 'On {{ $value }} of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it'
+      - alert: BankBalanceComparisonBehind
+        labels:
+          severity: critical
+          service: money-service
+        expr: min by (namespace) (jaypay_bank_balance_last_compared_seconds) > 194400
+        for: 10m
+        annotations:
+          summary: 'The last day whose bank balance was compared ended {{ $value | humanizeDuration }} ago, more than two bank days and the usual delay of the statement'
+      - alert: BankBalanceComparisonNotReported
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (up{job="jaypay", service="money-service"}) unless on (namespace) max by (namespace) (jaypay_bank_balance_last_compared_seconds)
+        for: 30m
+        annotations:
+          summary: No money-service reports how long ago the bank balance was last compared, so no running instance compares it or every instance runs a release that does not report it
+      - alert: BankBalanceComparisonOff
+        labels:
+          severity: warning
+          service: money-service
+        expr: jaypay_bank_balance_comparison_enabled == 0
+        for: 24h
+        annotations:
+          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums, revises its days nor repairs its checkpoint'
+      - alert: BankBalanceDayNotRevisable
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_days_not_revisable) > 0
+        annotations:
+          summary: '{{ $value }} of the days of the bank balance observed in the last 35 days were completed without a watermark or a trusted generation, so an entry that becomes visible after them cannot revise them'
+      - alert: BankBalanceLateEntriesNotChecked
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_originals_not_checked) > 0
+        for: 1h
+        annotations:
+          summary: '{{ $value }} completed days of the bank balance have waited an hour for the check of the entries that became visible after an earlier day'
+      - alert: BankBalanceRevisionWorkOld
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_revision_work_oldest_seconds) > 86400
+        annotations:
+          summary: 'A revision of the bank balance found {{ $value | humanizeDuration }} ago has not reached the end of its days, because a line added later to an entry holds it or its batches fail'
+      - alert: BankBalanceRevisedAfterResolution
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_revisions_of_resolved_days) > 0
+        annotations:
+          summary: '{{ $value }} revisions changed days of the bank balance whose difference a person resolved, and the revision or the resolution happened in the last 24 hours, so the resolution may need another look'
       - alert: FlowStepsDropped
         labels:
           severity: warning
@@ -528,6 +759,12 @@ groups:
         expr: sum by (namespace, service) (increase(db_statement_timeouts_total{job="jaypay"}[10m])) > 0
         annotations:
           summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} statements of {{ $labels.service }} in the last 10 minutes because they ran longer than the time limit of a statement, so what they belonged to failed'
+      - alert: DatabaseTransactionTimedOut
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_transaction_timeouts_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} transactions of {{ $labels.service }} in the last 10 minutes because they ran longer than the time limit of a transaction, so what they wrote was not kept'
       - alert: DatabaseTransactionOpenLong
         expr: max by (namespace, service) (db_oldest_transaction_seconds{job="jaypay"}) > 60
         for: 5m
@@ -641,3 +878,64 @@ groups:
           service: alertmanager
         annotations:
           summary: Alertmanager could not deliver {{ $value | printf "%.0f" }} notifications to {{ $labels.integration }} in the last 15 minutes, so the alerts sent there did not arrive, and the Alertmanager page at port 9093 still shows them
+  - name: rollout-http-shadow
+    rules:
+      - record: jaypay:rollout_http:scrapes30s
+        expr: >-
+          (
+            (sum_over_time(up{job="jaypay-rollout",namespace="dev",service="payment-service"}[30s]) == 3)
+            and on (namespace, service, instance) (count_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[30s]) == 3)
+            unless on (namespace, service, instance) (
+              min_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30s]) > 0
+              unless present_over_time(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30s] offset 30s)
+            )
+          )
+          or 0 * sum_over_time(up{job="jaypay-rollout",namespace="dev",service="payment-service"}[30s])
+      - record: jaypay:rollout_http:rate5m
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[5m])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[5m])) == 30
+      - record: jaypay:rollout_http_5xx:burn5m
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[5m]))
+            or 0 * jaypay:rollout_http:rate5m
+          ) / jaypay:rollout_http:rate5m
+      - record: jaypay:rollout_http:rate1h
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[1h])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[1h])) == 360
+      - record: jaypay:rollout_http_5xx:burn1h
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[1h]))
+            or 0 * jaypay:rollout_http:rate1h
+          ) / jaypay:rollout_http:rate1h
+      - record: jaypay:rollout_http:rate30m
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[30m])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[30m])) == 180
+      - record: jaypay:rollout_http_5xx:burn30m
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[30m]))
+            or 0 * jaypay:rollout_http:rate30m
+          ) / jaypay:rollout_http:rate30m
+      - record: jaypay:rollout_http:rate6h
+        expr: >-
+          (sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"[1-5].."}[6h])) > 0)
+          and min by (namespace, service) (sum_over_time(jaypay:rollout_http:scrapes30s[6h])) == 2160
+      - record: jaypay:rollout_http_5xx:burn6h
+        expr: >-
+          (
+            1000 * sum by (namespace, service) (rate(rollout_http_server_requests_seconds_count{job="jaypay-rollout",namespace="dev",service="payment-service",status=~"5.."}[6h]))
+            or 0 * jaypay:rollout_http:rate6h
+          ) / jaypay:rollout_http:rate6h
+      - record: jaypay:rollout_http_5xx:fast
+        expr: >-
+          (jaypay:rollout_http_5xx:burn5m > bool 13.44)
+          * (jaypay:rollout_http_5xx:burn1h > bool 13.44)
+      - record: jaypay:rollout_http_5xx:sustained
+        expr: >-
+          (jaypay:rollout_http_5xx:burn30m > bool 5.6)
+          * (jaypay:rollout_http_5xx:burn6h > bool 5.6)

@@ -17,6 +17,10 @@ use uuid::Uuid;
 
 use crate::{
     Money,
+    adapter::{
+        adjustment_requests::{self, RequestLink},
+        payout_control,
+    },
     application::{Books, ReviewFailed},
     domain::{Account, AccountType, Entry, Line, Reason, ReasonCode, Resolution},
     ledger::{Command, staff_named},
@@ -62,7 +66,7 @@ pub struct Adjustment {
     pub amount: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Adjusted {
     pub adjustment_id: i64,
@@ -72,6 +76,8 @@ pub struct Adjusted {
     pub proposed_by: String,
     pub approval_id: Option<i64>,
     pub lines: Vec<AdjustmentLine>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl Adjustment {
@@ -149,6 +155,7 @@ pub async fn adjust(
     adjustment: &Adjustment,
     by: &StaffReason,
     approval_id: Option<i64>,
+    control_revision: i64,
 ) -> Result<Adjusted, sqlx::Error> {
     let key = format!("adjustment:{}", Uuid::new_v4());
     adjust_under(
@@ -156,10 +163,43 @@ pub async fn adjust(
         Command::adjustment,
         key,
         adjustment,
-        by,
-        approval_id,
+        Corrected {
+            by,
+            approval_id,
+            control_revision,
+            link: None,
+        },
     )
     .await
+}
+
+pub async fn adjust_requested(
+    connection: &mut PgConnection,
+    adjustment: &Adjustment,
+    by: &StaffReason,
+    link: RequestLink,
+    control_revision: i64,
+) -> Result<Adjusted, sqlx::Error> {
+    adjust_under(
+        connection,
+        Command::adjustment,
+        link.entry_key(),
+        adjustment,
+        Corrected {
+            by,
+            approval_id: link.approval_id,
+            control_revision,
+            link: Some(link),
+        },
+    )
+    .await
+}
+
+struct Corrected<'a> {
+    by: &'a StaffReason,
+    approval_id: Option<i64>,
+    control_revision: i64,
+    link: Option<RequestLink>,
 }
 
 type CommandOfAnAdjustment = fn(Option<&str>, &str, i64, &str, &str) -> Command;
@@ -169,39 +209,50 @@ async fn adjust_under(
     command: CommandOfAnAdjustment,
     key: String,
     adjustment: &Adjustment,
-    by: &StaffReason,
-    approval_id: Option<i64>,
+    corrected: Corrected<'_>,
 ) -> Result<Adjusted, sqlx::Error> {
+    let Corrected {
+        by,
+        approval_id,
+        control_revision,
+        link,
+    } = corrected;
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
     let posting = entry
         .posting()
         .map_err(|_| sqlx::Error::Protocol("an adjustment that cannot be posted".to_owned()))?;
-    Books::record(&mut *connection, posting)
+    let posted = Books::record(&mut *connection, posting)
         .await
         .map_err(|_| {
             sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
         })?;
+    if !posted {
+        return Err(sqlx::Error::Protocol(format!(
+            "the key {key} of the adjustment is taken by another entry"
+        )));
+    }
     let lines = serde_json::to_string(&adjustment.lines)
         .map_err(|_| sqlx::Error::Protocol("the lines of an adjustment are not read".to_owned()))?;
-    Books::record_command(
-        &mut *connection,
-        &command(
-            Some(&staff_named(&by.staff)),
-            &key,
-            adjustment.amount,
-            &adjustment.incident,
-            &lines,
-        ),
-        "RECORDED",
-        &[key.as_str()],
-    )
-    .await
-    .map_err(|_| sqlx::Error::Protocol("the ledger did not record the command".to_owned()))?;
+    let command = command(
+        Some(&staff_named(&by.staff)),
+        &key,
+        adjustment.amount,
+        &adjustment.incident,
+        &lines,
+    );
+    Books::record_command(&mut *connection, &command, "RECORDED", &[key.as_str()])
+        .await
+        .map_err(|_| sqlx::Error::Protocol("the ledger did not record the command".to_owned()))?;
+    if !command_kept(connection, &command, &key).await? {
+        return Err(sqlx::Error::Protocol(format!(
+            "the command of the adjustment {key} is taken by another command"
+        )));
+    }
     let adjustment_id: i64 = sqlx::query_scalar(
-        "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING adjustment_id",
+        "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id, control_revision, request_id, request_path) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING adjustment_id",
     )
     .bind(&key)
     .bind(adjustment.amount)
@@ -211,6 +262,9 @@ async fn adjust_under(
     .bind(&by.note)
     .bind(by.reference.as_deref().unwrap_or_default())
     .bind(approval_id)
+    .bind(control_revision)
+    .bind(link.as_ref().map(|link| link.request_id))
+    .bind(link.as_ref().map(|link| link.path.name()))
     .fetch_one(&mut *connection)
     .await?;
     info!(
@@ -230,7 +284,25 @@ async fn adjust_under(
         proposed_by: by.staff.clone(),
         approval_id,
         lines: adjustment.lines.clone(),
+        request_id: link.map(|link| link.request_id.to_string()),
     })
+}
+
+async fn command_kept(
+    connection: &mut PgConnection,
+    command: &Command,
+    key: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM ledger_command \
+         WHERE scope = $1 AND business_id = $2 AND fingerprint = $3 AND $4 = ANY (entry_keys))",
+    )
+    .bind(command.operation().scope().name())
+    .bind(command.business_id())
+    .bind(command.fingerprint())
+    .bind(key)
+    .fetch_one(&mut *connection)
+    .await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +559,7 @@ pub async fn settle_direct_top_up(
     by: &StaffReason,
     approval_id: Option<i64>,
 ) -> Result<Option<SettledDirectTopUp>, sqlx::Error> {
+    let control_revision = payout_control::corrected(connection).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("direct-top-up:{request_id}"))
         .execute(&mut *connection)
@@ -520,8 +593,12 @@ pub async fn settle_direct_top_up(
         Command::direct_top_up_settlement,
         key,
         &adjustment,
-        by,
-        approval_id,
+        Corrected {
+            by,
+            approval_id,
+            control_revision,
+            link: None,
+        },
     )
     .await?;
     Ok(Some(SettledDirectTopUp {
@@ -557,28 +634,9 @@ impl PgAloneBook {
         limit: i64,
     ) -> Result<AloneRecorded, sqlx::Error> {
         let staff = action.staff.trim();
-        let key = format!(
-            "{}:{}:{}:{}",
-            action.service, action.action, action.subject, staff
-        );
+        let key = alone_key(action);
         let mut transaction = self.pool.begin().await?;
-        let day: String =
-            sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'Asia/Seoul')::date)::text")
-                .fetch_one(&mut *transaction)
-                .await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("staff-alone:{staff}:{day}"))
-            .execute(&mut *transaction)
-            .await?;
-        let total_before: i64 = sqlx::query_scalar(
-            "SELECT coalesce(sum(amount), 0)::bigint FROM staff_alone_action \
-             WHERE staff = $1 AND business_day = $2::date AND action_key <> $3",
-        )
-        .bind(staff)
-        .bind(&day)
-        .bind(&key)
-        .fetch_one(&mut *transaction)
-        .await?;
+        let AloneDay { day, total_before } = alone_day_in(&mut transaction, staff, &key).await?;
         let earlier: Option<i64> =
             sqlx::query_scalar("SELECT amount FROM staff_alone_action WHERE action_key = $1")
                 .bind(&key)
@@ -589,20 +647,7 @@ impl PgAloneBook {
         } else if total_before > limit {
             false
         } else {
-            sqlx::query(
-                "INSERT INTO staff_alone_action (action_key, staff, business_day, service, action, subject, amount) \
-                 VALUES ($1, $2, $3::date, $4, $5, $6, $7)",
-            )
-            .bind(&key)
-            .bind(staff)
-            .bind(&day)
-            .bind(action.service)
-            .bind(action.action)
-            .bind(action.subject)
-            .bind(action.amount)
-            .execute(&mut *transaction)
-            .await?;
-            true
+            counted_alone_in(&mut transaction, &key, &day, action).await?
         };
         transaction.commit().await?;
         info!(
@@ -620,6 +665,68 @@ impl PgAloneBook {
             total_before,
         })
     }
+}
+
+pub struct AloneDay {
+    pub day: String,
+    pub total_before: i64,
+}
+
+pub fn alone_key(action: &AloneAction<'_>) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        action.service,
+        action.action,
+        action.subject,
+        action.staff.trim()
+    )
+}
+
+pub async fn alone_day_in(
+    connection: &mut PgConnection,
+    staff: &str,
+    key: &str,
+) -> Result<AloneDay, sqlx::Error> {
+    let day: String = sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'Asia/Seoul')::date)::text")
+        .fetch_one(&mut *connection)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("staff-alone:{staff}:{day}"))
+        .execute(&mut *connection)
+        .await?;
+    let total_before: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(amount), 0)::bigint FROM staff_alone_action \
+         WHERE staff = $1 AND business_day = $2::date AND action_key <> $3",
+    )
+    .bind(staff)
+    .bind(&day)
+    .bind(key)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(AloneDay { day, total_before })
+}
+
+pub async fn counted_alone_in(
+    connection: &mut PgConnection,
+    key: &str,
+    day: &str,
+    action: &AloneAction<'_>,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO staff_alone_action (action_key, staff, business_day, service, action, subject, amount) \
+         VALUES ($1, $2, $3::date, $4, $5, $6, $7) ON CONFLICT (action_key) DO NOTHING",
+    )
+    .bind(key)
+    .bind(action.staff.trim())
+    .bind(day)
+    .bind(action.service)
+    .bind(action.action)
+    .bind(action.subject)
+    .bind(action.amount)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 impl AloneBook for PgAloneBook {
@@ -645,6 +752,19 @@ impl MoneyCarry {
         let Some(adjustment) = Adjustment::of(&request.detail) else {
             return CarriedOut::Overtaken("ADJUSTMENT_UNREADABLE".to_owned());
         };
+        match adjustment_requests::of_the_approval(&self.pool, request.id).await {
+            Ok(Some(request_id)) => {
+                return adjustment_requests::carry_out(
+                    &self.pool,
+                    request,
+                    request_id,
+                    &adjustment,
+                )
+                .await;
+            }
+            Ok(None) => {}
+            Err(error) => return CarriedOut::NotYet(error.to_string()),
+        }
         let written = async {
             let mut transaction = self.pool.begin().await?;
             let earlier: Option<i64> = sqlx::query_scalar(
@@ -654,6 +774,7 @@ impl MoneyCarry {
             .fetch_optional(&mut *transaction)
             .await?;
             if earlier.is_none() {
+                let control_revision = payout_control::corrected(&mut transaction).await?;
                 if takes_held_money(&mut transaction, &adjustment).await? {
                     return Ok(false);
                 }
@@ -662,6 +783,7 @@ impl MoneyCarry {
                     &adjustment,
                     &request.requester(),
                     Some(request.id),
+                    control_revision,
                 )
                 .await?;
             }

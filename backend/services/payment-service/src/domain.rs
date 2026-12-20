@@ -6,7 +6,7 @@ use std::{
 
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub mod export;
 pub mod report;
@@ -228,6 +228,27 @@ impl PayoutStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastPayout {
+    pub status: PayoutStatus,
+    pub bank_silent_since_close: bool,
+}
+
+impl LastPayout {
+    pub fn allows_a_new_attempt(self) -> bool {
+        self.status.allows_a_new_attempt() && !self.bank_silent_since_close
+    }
+}
+
+impl From<PayoutStatus> for LastPayout {
+    fn from(status: PayoutStatus) -> Self {
+        Self {
+            status,
+            bank_silent_since_close: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankRefusal {
     pub code: String,
@@ -361,9 +382,43 @@ pub struct PayoutsToHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
-    Recorded,
+    Recorded(Posted),
     Refused(SettlementHold),
+    QuoteStale,
     NotAnswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteDiscard {
+    Discarded,
+    Replaced,
+    Kept,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Posted {
+    Now,
+    Before,
+    NotSaid,
+}
+
+impl Posted {
+    pub fn named(name: Option<&str>) -> Option<Self> {
+        match name {
+            None => Some(Self::NotSaid),
+            Some("NOW") => Some(Self::Now),
+            Some("BEFORE") => Some(Self::Before),
+            Some(_) => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Now => "NOW",
+            Self::Before => "BEFORE",
+            Self::NotSaid => "NOT_SAID",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -388,6 +443,7 @@ pub enum UnpaidReason {
     PayoutProcessing,
     PayoutNeedsReview,
     PayoutNotSent,
+    PayoutClosedWithoutTheBank,
     PayoutRefused,
     PayoutNotSettled,
     PayoutClosedButPaid,
@@ -406,7 +462,7 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 21] = [
+    pub const ALL: [UnpaidReason; 22] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
@@ -424,6 +480,7 @@ impl UnpaidReason {
         UnpaidReason::PayoutProcessing,
         UnpaidReason::PayoutNeedsReview,
         UnpaidReason::PayoutNotSent,
+        UnpaidReason::PayoutClosedWithoutTheBank,
         UnpaidReason::PayoutRefused,
         UnpaidReason::PayoutClosedButPaid,
         UnpaidReason::PayoutNotSettled,
@@ -445,6 +502,7 @@ impl UnpaidReason {
             Self::PayoutProcessing => "PAYOUT_PROCESSING",
             Self::PayoutNeedsReview => "PAYOUT_NEEDS_REVIEW",
             Self::PayoutNotSent => "PAYOUT_NOT_SENT",
+            Self::PayoutClosedWithoutTheBank => "PAYOUT_CLOSED_WITHOUT_THE_BANK",
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
             Self::PayoutClosedButPaid => "PAYOUT_CLOSED_BUT_PAID",
@@ -464,7 +522,7 @@ impl UnpaidReason {
 
     pub fn of(
         merchant_switched_on: bool,
-        last_payout: Option<PayoutStatus>,
+        last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
         Self::of_merchant(
@@ -478,7 +536,7 @@ impl UnpaidReason {
     pub fn of_merchant(
         merchant_switched_on: bool,
         merchant: MerchantPayouts,
-        last_payout: Option<PayoutStatus>,
+        last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
         if !merchant_switched_on {
@@ -489,7 +547,10 @@ impl UnpaidReason {
             MerchantPayouts::NotReconciled => return Self::MerchantNotReconciled,
             MerchantPayouts::Flow => {}
         }
-        match (last_payout, hold) {
+        if last_payout.is_some_and(|last| last.bank_silent_since_close) {
+            return Self::PayoutClosedWithoutTheBank;
+        }
+        match (last_payout.map(|last| last.status), hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
             (Some(PayoutStatus::Processing), _) => Self::PayoutProcessing,
             (Some(PayoutStatus::NeedsReview), _) => Self::PayoutNeedsReview,
@@ -804,10 +865,21 @@ pub struct MerchantPayout {
     pub amount: i64,
     pub account: BankAccount,
     pub status: PayoutStatus,
+    pub bank_silent_since_close: bool,
     pub refusal_code: Option<String>,
     pub requested_at: OffsetDateTime,
     pub answered_at: Option<OffsetDateTime>,
     pub payments: Vec<CoveredPayment>,
+}
+
+impl MerchantPayout {
+    pub fn not_paid_reason(&self) -> Option<UnpaidReason> {
+        if self.bank_silent_since_close {
+            Some(UnpaidReason::PayoutClosedWithoutTheBank)
+        } else {
+            self.status.unpaid_reason()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,6 +986,8 @@ impl Confirmation {
 pub struct StartedPayout {
     pub owed: i64,
     pub offset: i64,
+    pub quote: i64,
+    pub fee: Option<i64>,
 }
 
 impl StartedPayout {
@@ -921,6 +995,16 @@ impl StartedPayout {
         Self {
             owed,
             offset: receivable.clamp(0, owed),
+            quote: 0,
+            fee: None,
+        }
+    }
+
+    pub fn quoted(self, quote: i64, fee: i64) -> Self {
+        Self {
+            quote,
+            fee: Some(fee),
+            ..self
         }
     }
 
@@ -973,6 +1057,16 @@ impl Payment {
 
     pub fn fee_kept(&self) -> i64 {
         self.charge.fee - self.refunded.fee
+    }
+
+    pub fn payout_fee(&self) -> i64 {
+        self.payout
+            .and_then(|payout| payout.fee)
+            .unwrap_or_else(|| self.fee_kept())
+    }
+
+    pub fn payout_quote(&self) -> i64 {
+        self.payout.map_or(0, |payout| payout.quote)
     }
 
     pub fn split_refund(&self, amount: i64) -> RefundSplit {
@@ -1151,6 +1245,17 @@ impl RefundRefusal {
         Self::ALL
             .into_iter()
             .find(|refusal| refusal.as_str() == value)
+    }
+
+    pub fn of_nothing_recorded(error: Option<&str>) -> Option<Self> {
+        match error {
+            Some("PAYMENT_DEBIT_NOT_IN_LEDGER") => Some(Self::DebitNotInLedger),
+            Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT") => Some(Self::DebitForAnotherMerchant),
+            Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Some(Self::DebitOfAnotherPayer),
+            Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Some(Self::OverThePayment),
+            Some("PAYMENT_REFUNDED_OTHERWISE") => Some(Self::RefundedOtherwise),
+            _ => None,
+        }
     }
 
     pub fn of_the_ledger(error: Option<&str>) -> Self {
@@ -1484,9 +1589,56 @@ pub enum RefundAsked {
     PaymentNotFound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundLineMode {
+    Legacy,
+    Ledger,
+}
+
+impl RefundLineMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "LEGACY",
+            Self::Ledger => "LEDGER",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Legacy, Self::Ledger]
+            .into_iter()
+            .find(|mode| mode.as_str() == text)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefundDispatch {
+    pub attempt: i32,
+    pub mode: RefundLineMode,
+    pub asked_after_payout: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundAttempt {
+    Begun(RefundDispatch),
+    NotRequested(Box<Refund>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundLineWaits {
+    pub refunds: Vec<i64>,
+    pub payments: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundLineActivation {
+    Activated,
+    Active,
+    Waits(RefundLineWaits),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefundLedgerAnswer {
-    Recorded(String),
+    Recorded(String, Option<bool>),
     Refused(RefundRefusal),
     NoWalletToReceive,
     NotPostable,
@@ -2153,6 +2305,7 @@ pub struct MerchantPayments {
     pub receivable: i64,
     pub receivable_recorded: i64,
     pub refunded_shares_after_payout_in_flight: i64,
+    pub refunded_shares_after_payout_undecided: i64,
     pub offsets_in_flight: i64,
 }
 
@@ -2245,9 +2398,11 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                 Mismatch::of(
                     Some(merchant),
                     Equation::Payables,
-                    paid.paid_out + paid.not_paid_out + paid.refunded_shares_unrecorded,
+                    paid.paid_out + paid.not_paid_out + paid.refunded_shares_unrecorded
+                        - paid.refunded_shares_after_payout_undecided,
                     paid.requested_payouts
                         + paid.refunded_shares_in_flight
+                        + paid.refunded_shares_after_payout_undecided
                         + paid.offsets_in_flight,
                     held.payables + held.open_payouts + held.confirmed_payouts,
                 ),
@@ -2571,10 +2726,33 @@ mod tests {
             (true, None, None, "NOT_TRIED"),
         ] {
             assert_eq!(
-                UnpaidReason::of(switched_on, last_payout, hold).as_str(),
+                UnpaidReason::of(switched_on, last_payout.map(LastPayout::from), hold).as_str(),
                 reason
             );
         }
+    }
+
+    #[test]
+    fn a_payout_closed_as_not_paid_makes_way_for_a_new_attempt_only_once_the_bank_answered_for_it()
+    {
+        let silent = LastPayout {
+            status: PayoutStatus::ClosedAsNotPaid,
+            bank_silent_since_close: true,
+        };
+        assert!(!silent.allows_a_new_attempt());
+        assert!(LastPayout::from(PayoutStatus::ClosedAsNotPaid).allows_a_new_attempt());
+        assert!(LastPayout::from(PayoutStatus::NotSent).allows_a_new_attempt());
+        assert!(!LastPayout::from(PayoutStatus::NeedsReview).allows_a_new_attempt());
+        for hold in [None, Some(SettlementHold::LedgerRefused)] {
+            assert_eq!(
+                UnpaidReason::of(true, Some(silent), hold).as_str(),
+                "PAYOUT_CLOSED_WITHOUT_THE_BANK"
+            );
+        }
+        assert_eq!(
+            UnpaidReason::of(false, Some(silent), None).as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
     }
 
     #[test]
@@ -3262,6 +3440,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refund_the_ledger_decides_that_was_asked_as_after_a_payout_the_ledger_did_not_answer_may_be_on_either_side()
+     {
+        let in_flight = |ledger: Option<bool>| {
+            broken(|payments, held| {
+                let merchant = payments.merchants.get_mut(&7).unwrap();
+                merchant.refunds = 1000;
+                merchant.fees -= 30;
+                merchant.receivable = 970;
+                merchant.refunded_shares_after_payout_in_flight = 970;
+                merchant.refunded_shares_after_payout_undecided = 970;
+                merchant.refund_entries_in_flight = 1;
+                payments.fees -= 30;
+                payments.fees_back_in_flight = 30;
+                if let Some(after_payout) = ledger {
+                    let ledger = held.merchants.get_mut(&7).unwrap();
+                    if after_payout {
+                        ledger.receivable += 970;
+                    } else {
+                        ledger.payables -= 970;
+                    }
+                    ledger.refunds = 1;
+                    held.fee_revenue -= 30;
+                }
+            })
+        };
+        assert_eq!(in_flight(None), []);
+        assert_eq!(in_flight(Some(true)), []);
+        assert_eq!(in_flight(Some(false)), []);
+    }
+
+    #[test]
     fn a_refund_after_the_payout_is_owed_by_the_merchant_until_a_payout_keeps_it_back() {
         let owed = |recorded_in_the_ledger: i64| {
             broken(|payments, ledger| {
@@ -3311,7 +3520,9 @@ mod tests {
             StartedPayout::of(4875, 9750),
             StartedPayout {
                 owed: 4875,
-                offset: 4875
+                offset: 4875,
+                quote: 0,
+                fee: None,
             }
         );
         let mut payment = paid_for(10000, 300, Refunded::default());
@@ -3631,7 +3842,7 @@ mod tests {
             UnpaidReason::of_merchant(
                 true,
                 MerchantPayouts::Stopped,
-                Some(PayoutStatus::Refused),
+                Some(PayoutStatus::Refused.into()),
                 None
             )
             .as_str(),
@@ -3641,7 +3852,7 @@ mod tests {
             UnpaidReason::of_merchant(
                 true,
                 MerchantPayouts::NotReconciled,
-                Some(PayoutStatus::Paid),
+                Some(PayoutStatus::Paid.into()),
                 None
             )
             .as_str(),
@@ -3726,4 +3937,299 @@ mod tests {
             ]
         );
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutAuthorityState {
+    Legacy,
+    Cutover,
+    Money,
+}
+
+impl PayoutAuthorityState {
+    pub const ALL: [Self; 3] = [Self::Legacy, Self::Cutover, Self::Money];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "LEGACY",
+            Self::Cutover => "CUTOVER",
+            Self::Money => "MONEY",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutEffect {
+    LedgerEntry,
+    BankSend,
+}
+
+impl PayoutEffect {
+    pub const ALL: [Self; 2] = [Self::LedgerEntry, Self::BankSend];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LedgerEntry => "LEDGER_ENTRY",
+            Self::BankSend => "BANK_SEND",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|effect| effect.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenStop {
+    pub stop_id: i64,
+    pub cause: StopCause,
+    pub merchant_id: Option<i64>,
+    pub stopped_at: String,
+    pub stopped_by: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: String,
+    pub reference: Option<String>,
+}
+
+impl FrozenStop {
+    pub fn command_key(&self) -> String {
+        format!("payment-stop-{}", self.stop_id)
+    }
+}
+
+const BETWEEN_FIELDS: char = '\u{1f}';
+const BETWEEN_STOPS: char = '\u{1e}';
+
+pub fn digest_of_the_stops(stops: &[FrozenStop]) -> String {
+    let mut hasher = Sha256::new();
+    for stop in stops {
+        let fields = [
+            stop.stop_id.to_string(),
+            stop.cause.as_str().to_owned(),
+            stop.merchant_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            stop.stopped_at.clone(),
+            stop.stopped_by.clone().unwrap_or_default(),
+            stop.reason_code.clone().unwrap_or_default(),
+            stop.reason.clone(),
+            stop.reference.clone().unwrap_or_default(),
+        ];
+        for field in fields {
+            hasher.update(field.as_bytes());
+            hasher.update(BETWEEN_FIELDS.to_string().as_bytes());
+        }
+        hasher.update(BETWEEN_STOPS.to_string().as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cutover {
+    pub id: uuid::Uuid,
+    pub source: Vec<FrozenStop>,
+    pub source_digest: String,
+    pub environment: String,
+    pub paused_at: OffsetDateTime,
+    pub paused_by: String,
+    pub held_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutAuthorityNow {
+    pub state: PayoutAuthorityState,
+    pub cutover: Option<Cutover>,
+    pub activation: Option<Activation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPermit {
+    pub id: i64,
+    pub effect: PayoutEffect,
+    pub payment_id: i64,
+    pub request_id: String,
+    pub executor: String,
+    pub opened_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlReceipt {
+    pub command_key: String,
+    pub block_id: i64,
+    pub outcome: String,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+    pub incarnation: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverRun {
+    pub run_id: i64,
+    pub outcome: String,
+    pub result: String,
+}
+
+impl HandoverRun {
+    pub fn completed(&self) -> bool {
+        self.outcome == "COMPLETED"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Activation {
+    pub activation_key: String,
+    pub cutover_id: uuid::Uuid,
+    pub source_digest: String,
+    pub environment: String,
+    pub incarnation: String,
+    pub activation_revision: i64,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub activated_at: String,
+}
+
+impl Activation {
+    pub fn of(&self, cutover: &Cutover) -> bool {
+        self.cutover_id == cutover.id
+            && self.source_digest == cutover.source_digest
+            && self.environment == cutover.environment
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlBlock {
+    pub block_id: i64,
+    pub scope: String,
+    pub merchant_id: Option<String>,
+    pub cause: String,
+    pub opened_at: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+}
+
+impl ControlBlock {
+    pub fn of_every_merchant(&self) -> bool {
+        self.merchant_id.is_none()
+    }
+
+    pub fn by_staff(&self) -> bool {
+        self.cause == "STAFF"
+    }
+
+    pub fn of_merchant(&self, merchant: &MembershipId) -> bool {
+        self.merchant_id
+            .as_deref()
+            .and_then(|named| named.parse::<i64>().ok())
+            == Some(merchant.number())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlSeen {
+    pub incarnation: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoneyControl {
+    pub incarnation: String,
+    pub revision: i64,
+    pub enforced: bool,
+    pub activation: Option<Activation>,
+    pub evidence_max_age_seconds: Option<i32>,
+    pub evidence_read_at: Option<String>,
+    pub runs_past_their_deadline: i64,
+    pub blocks: Vec<ControlBlock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewPayoutsHeldBy {
+    ControlNotRead,
+    Block,
+    RunPastItsDeadline,
+    EvidenceTooOld,
+}
+
+impl NewPayoutsHeldBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ControlNotRead => "CONTROL_NOT_READ",
+            Self::Block => "BLOCK",
+            Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
+            Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
+        }
+    }
+
+    pub fn of(control: Option<&MoneyControl>, now: OffsetDateTime) -> Option<Self> {
+        let Some(control) = control else {
+            return Some(Self::ControlNotRead);
+        };
+        if control.stops_every_merchant() {
+            return Some(Self::Block);
+        }
+        if control.runs_past_their_deadline > 0 {
+            return Some(Self::RunPastItsDeadline);
+        }
+        let young = control
+            .evidence_read_at
+            .as_deref()
+            .and_then(|read_at| OffsetDateTime::parse(read_at, &Rfc3339).ok())
+            .zip(control.evidence_max_age_seconds)
+            .is_some_and(|(read_at, max_age)| {
+                now - read_at <= time::Duration::seconds(i64::from(max_age))
+            });
+        (!young).then_some(Self::EvidenceTooOld)
+    }
+}
+
+impl MoneyControl {
+    pub fn in_force(&self, activation: &Activation) -> bool {
+        self.enforced && self.incarnation == activation.incarnation
+    }
+
+    pub fn stops_every_merchant(&self) -> bool {
+        self.blocks.iter().any(ControlBlock::of_every_merchant)
+    }
+
+    pub fn stops(&self, merchant: &MembershipId) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.of_every_merchant() || block.of_merchant(merchant))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked<T> {
+    Answered(T),
+    Refused {
+        status: u16,
+        error: String,
+        message: String,
+    },
+    NotAnswered,
+}
+
+pub struct ActivationAsked<'a> {
+    pub command_key: &'a str,
+    pub cutover: &'a Cutover,
+    pub run_id: i64,
+    pub evidence_max_age_seconds: i32,
+    pub empty_ledger_accepted: bool,
+    pub covered: &'a [ControlReceipt],
+    pub preflight: &'a str,
+    pub by: &'a Reason,
 }

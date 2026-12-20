@@ -329,6 +329,33 @@ async fn a_payout_the_ledger_refuses_for_held_money_is_tried_again_and_paid_once
 }
 
 #[tokio::test]
+async fn a_payout_the_ledger_refuses_while_payouts_are_blocked_is_tried_again_and_paid_once_the_block_is_gone()
+ {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    service.jaypay.with(|ledger| {
+        ledger.accounts.insert(
+            merchant.clone(),
+            (ACCOUNT.0.to_owned(), ACCOUNT.1.to_owned()),
+        );
+        ledger
+            .ledger_refusing_with
+            .insert(merchant.clone(), "PAYOUTS_BLOCKED".to_owned());
+    });
+    let payment = service.paid(&merchant, 1000).await;
+
+    service.settle().await;
+    assert_eq!(reasons(&service).await, [(payment, "NOT_TRIED".to_owned())]);
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_refusing_with.clear());
+    service.settle().await;
+
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    assert_eq!(reasons(&service).await, []);
+}
+
+#[tokio::test]
 async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_oldest() {
     let service = Payment::start().await;
     let before = service.metrics().await;
@@ -729,8 +756,45 @@ async fn only_the_unconfirmed_last_payout_of_a_paid_payment_is_asked_again() {
 }
 
 #[tokio::test]
-async fn nothing_is_asked_while_the_payouts_are_stopped_the_ledger_is_off_or_unread_or_the_merchant_is_switched_off()
+async fn the_bank_is_asked_while_the_payouts_are_stopped_or_the_ledger_is_off_or_unread_because_an_ask_sends_nothing()
  {
+    for (status, reconciliation, stopped_by_staff) in [
+        (503, "{}", false),
+        (200, BALANCED_NO_LONGER, false),
+        (200, support::jaypay::BALANCED, true),
+    ] {
+        let waiting = Waiting::for_the_answer_of_the_bank().await;
+        let service = &waiting.service;
+        answer_again(service);
+        if stopped_by_staff {
+            let (stopped, body) = service
+                .send(
+                    service
+                        .client()
+                        .post(format!("{}/settlement/payout-stop", service.service))
+                        .header("x-jaypay-staff", "manager-kim")
+                        .json(
+                            &json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"}),
+                        ),
+                )
+                .await;
+            assert_eq!(stopped, StatusCode::OK, "{body}");
+        }
+        service
+            .jaypay
+            .reconciliation_answers(status, reconciliation);
+
+        let (asked, payout) = ask(service, waiting.payout).await;
+
+        assert_eq!(asked, StatusCode::OK, "{reconciliation} {payout}");
+        assert_eq!(payout["paymentStatus"], "SETTLED", "{reconciliation}");
+        assert_eq!(service.jaypay.asked_ids().len(), 1, "{reconciliation}");
+        assert_eq!(service.jaypay.landed(), 1, "{reconciliation}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_asked_while_the_merchant_is_switched_off() {
     let waiting = Waiting::for_the_answer_of_the_bank().await;
     let service = &waiting.service;
     answer_again(service);
@@ -738,33 +802,10 @@ async fn nothing_is_asked_while_the_payouts_are_stopped_the_ledger_is_off_or_unr
         .fetch_one(service.database.pool())
         .await
         .unwrap();
-
-    service.jaypay.reconciliation_answers(503, "{}");
-    let unread = ask(service, waiting.payout).await;
-    service
-        .jaypay
-        .reconciliation_answers(200, BALANCED_NO_LONGER);
-    let off = ask(service, waiting.payout).await;
-    service
-        .jaypay
-        .reconciliation_answers(200, support::jaypay::BALANCED);
-    let stopped = ask(service, waiting.payout).await;
-    let (lifted, _) = service
-        .lift(
-            Some("admin-lee"),
-            r#"{"reasonCode":"OTHER","reason":"The ledger was corrected"}"#,
-        )
-        .await;
     switch(service, &merchant.to_string(), "SUSPENDED").await;
+
     let switched_off = ask(service, waiting.payout).await;
 
-    assert_eq!(unread.0, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error(&unread.1), "LEDGER_NOT_READ");
-    assert_eq!(off.0, StatusCode::CONFLICT);
-    assert_eq!(error(&off.1), "PAYOUTS_STOPPED");
-    assert_eq!(stopped.0, StatusCode::CONFLICT);
-    assert_eq!(error(&stopped.1), "PAYOUTS_STOPPED");
-    assert_eq!(lifted, StatusCode::OK);
     assert_eq!(switched_off.0, StatusCode::CONFLICT);
     assert_eq!(error(&switched_off.1), "PAYOUT_NOT_WAITING");
     assert_eq!(service.jaypay.asked_ids().len(), 1);

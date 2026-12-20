@@ -51,8 +51,8 @@ async fn a_member_has_one_wallet_whose_balance_never_goes_below_zero() {
 
 #[tokio::test]
 async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
-    let postgres = Postgres::start().await;
-    let database = postgres.database().await;
+    let postgres = Postgres::start_unmigrated().await;
+    let database = postgres.owner().await;
 
     database.migrate(migrations()).await.unwrap();
     database.migrate(migrations()).await.unwrap();
@@ -71,9 +71,30 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "account_balance_recount",
             "approval_decision",
             "approval_request",
+            "bank_balance_accepted_basis",
+            "bank_balance_checkpoint",
+            "bank_balance_checkpoint_activation",
+            "bank_balance_checkpoint_candidate",
+            "bank_balance_checkpoint_repair",
+            "bank_balance_checkpoint_repair_read",
+            "bank_balance_checkpoint_replacement",
+            "bank_balance_checkpoint_request",
+            "bank_balance_checkpoint_restart",
+            "bank_balance_checkpoint_state",
+            "bank_balance_checkpoint_verification",
             "bank_balance_comparison",
+            "bank_balance_comparison_revision",
+            "bank_balance_coverage_obligation",
             "bank_balance_difference",
             "bank_balance_difference_change",
+            "bank_balance_generation",
+            "bank_balance_integrity_event",
+            "bank_balance_integrity_event_batch",
+            "bank_balance_integrity_finding",
+            "bank_balance_late_entry_check",
+            "bank_balance_observation",
+            "bank_balance_recount_work",
+            "bank_balance_revision_work",
             "bank_balance_sum_verification",
             "bank_claim",
             "durably_deadline",
@@ -83,12 +104,14 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "durably_saga",
             "entry_not_posted",
             "ledger_adjustment",
+            "ledger_adjustment_request",
             "ledger_command",
             "ledger_entry",
             "ledger_fact",
             "ledger_hold",
             "ledger_line",
             "ledger_reconciliation_finding",
+            "ledger_reconciliation_merchant_difference",
             "ledger_reconciliation_run",
             "ledger_reconciliation_total",
             "ledger_top_up_opened",
@@ -99,6 +122,15 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "outlast_projection",
             "outlast_saga",
             "payment_refund",
+            "payout_block",
+            "payout_block_event",
+            "payout_control",
+            "payout_control_activation",
+            "payout_control_command",
+            "payout_obligation",
+            "payout_obligation_unproven",
+            "refund_line_authority",
+            "refund_line_unproven",
             "review_action",
             "staff_alone_action",
             "top_up_admission",

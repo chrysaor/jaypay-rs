@@ -58,7 +58,7 @@ spec:
         {{- range .Values.waitFor }}
         - name: wait-for-{{ .host }}
           image: {{ .image }}
-          command: [sh, -c, 'until nc -z -w 2 "$0" "$1"; do sleep 1; done', {{ .host | quote }}, {{ .port | quote }}]
+          command: [sh, -c, 'until nc -w 2 "$0" "$1" </dev/null; do sleep 1; done', {{ .host | quote }}, {{ .port | quote }}]
           resources:
             {{- toYaml .resources | nindent 12 }}
           securityContext:

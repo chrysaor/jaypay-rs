@@ -12,6 +12,7 @@ import {
   type BalanceComparison,
 } from '../api/bankBalance'
 import { useAccess } from '../permissions'
+import { Checkpoint } from './Checkpoint'
 import { DifferenceAct, DifferenceHistory } from './DifferenceActions'
 import { differenceStates } from './differenceStates'
 
@@ -166,6 +167,7 @@ export function BankBalance({ onDone }: { onDone: (message: string) => void }) {
         </table>
       ) : null}
       <CursorPager trail={comparedTrail} nextBefore={comparisons.data?.nextBefore} busy={comparisons.isFetching} label="Pages of the compared days" />
+      <Checkpoint onDone={onDone} />
     </>
   )
 }

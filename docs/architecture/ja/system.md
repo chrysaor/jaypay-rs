@@ -49,6 +49,7 @@ flowchart LR
 | 一つのサービスの複数インスタンスが同時に動く | Implemented | コードの lease、advisory lock、`SKIP LOCKED`、そして worker を並行に動かすテスト。負荷の測定はすべてインスタンス一つで行いました |
 | サービス内部の依存の向き | Implemented | これを捕まえる検査はありません。[#506](https://github.com/chrysaor/jaypay-rs/issues/506) で点検します |
 | 失敗しているサービスを呼び出し側が呼ぶのをやめる | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
+| 支払い停止が、支払いを記録する場所と送る場所で守られる | Planned | payment-service が判断し money-service が記録するため、その間にコミットされた停止は何も止めません。[#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で判断を money-service へ移します |
 | payment-service が決済、加盟店、精算を一つのサービスに持つ | Partial | 動いていますが大きいです。何を切り出すかは [#483](https://github.com/chrysaor/jaypay-rs/issues/483) で決めます |
 
 ## 目標アーキテクチャ
@@ -58,6 +59,7 @@ flowchart LR
 - money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 元帳に書く道はサービスの記録関数一つだけで、この関数は検査を通った仕訳だけを受け取ります。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold が、お金を確定または解放する前に別に確保します。[#358](https://github.com/chrysaor/jaypay-rs/issues/358)
+- money-service は元帳の支払い記録で一度、送信の許可でもう一度、支払いを許可します。banking-service はその許可があるときだけ送り、銀行が答えなかった支払いは送り直しません。[0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
 - 提案の段階で、決まっていないもの: payment-service から何を切り出すか([#483](https://github.com/chrysaor/jaypay-rs/issues/483))、読み取りサービス二つをレポートサービス一つにまとめるか([#25](https://github.com/chrysaor/jaypay-rs/issues/25))。
 
 ## 変遷
@@ -77,4 +79,5 @@ flowchart LR
 - [#275](https://github.com/chrysaor/jaypay-rs/issues/275): 決済、送金、銀行振込もチャージの saga と同じライブラリの上で動きます。
 - [#220](https://github.com/chrysaor/jaypay-rs/issues/220): circuit breaker と進行中の呼び出し数の上限。
 - [#506](https://github.com/chrysaor/jaypay-rs/issues/506): 0.19.0 のリファクタリング。サービス内部の層も点検します。
+- 0.21.0 の [#728](https://github.com/chrysaor/jaypay-rs/issues/728)、[#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、続いて 0.22.0 の [#731](https://github.com/chrysaor/jaypay-rs/issues/731) から [#735](https://github.com/chrysaor/jaypay-rs/issues/735) まで: 決定 0172 の精算ゲート。
 - [#483](https://github.com/chrysaor/jaypay-rs/issues/483): payment-service についての決定。

@@ -45,6 +45,22 @@ async fn change_since(money: &Money, before: &Value) -> Changes {
         .collect()
 }
 
+fn fact(payment_id: &str, debit: &str, merchant: &str, owed: i64, recorded: &str) -> Value {
+    json!({
+        "paymentId": payment_id,
+        "merchantId": merchant,
+        "amount": owed,
+        "recorded": recorded,
+        "debitRequestId": debit,
+        "entryKey": format!("payout:{payment_id}"),
+        "currency": "KRW",
+        "owed": owed,
+        "offset": 0,
+        "sent": owed,
+        "controlRevision": null,
+    })
+}
+
 async fn payout(
     money: &Money,
     payment_id: &str,
@@ -283,12 +299,9 @@ async fn a_payout_the_bank_did_not_answer_waits_in_the_bank_transfer_clearing_an
 
     assert_eq!(
         payout(&money, &payment_id, &debit, &merchant, 2910).await,
-        recorded
+        fact(&payment_id, &debit, &merchant, 2910, "BEFORE")
     );
-    assert_eq!(
-        recorded,
-        json!({ "paymentId": payment_id, "merchantId": merchant, "amount": 2910 })
-    );
+    assert_eq!(recorded, fact(&payment_id, &debit, &merchant, 2910, "NOW"));
     assert_eq!(
         change_since(&money, &before).await,
         changes(&[
@@ -611,10 +624,7 @@ async fn a_payout_that_names_the_fee_of_its_debit_is_recorded() {
         .await;
 
     assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(
-        recorded,
-        json!({ "paymentId": payment_id, "merchantId": merchant, "amount": 2910 })
-    );
+    assert_eq!(recorded, fact(&payment_id, &debit, &merchant, 2910, "NOW"));
     assert_eq!(nothing_owed["error"], "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT");
     assert_eq!(payables_of(&money, &merchant).await, 0);
 }
@@ -639,9 +649,17 @@ async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_answered
     let recorded = payout(&money, &payment_id, &debit, &merchant, 2910).await;
     confirm_payout(&money, &payment_id).await;
 
+    let mut without_a_proved_debit = fact(&payment_id, &debit, &merchant, 2910, "BEFORE");
+    without_a_proved_debit["debitRequestId"] = Value::Null;
+    assert_eq!(recorded, without_a_proved_debit);
     assert_eq!(
-        recorded,
-        json!({ "paymentId": payment_id, "merchantId": merchant, "amount": 2910 })
+        money
+            .count(
+                "SELECT count(*) FROM payout_obligation WHERE payment_id::text = $1",
+                &payment_id
+            )
+            .await,
+        0
     );
     assert_eq!(
         change_since(&money, &before).await,
@@ -1120,7 +1138,9 @@ async fn the_reconciliation_answers_its_fields_in_one_order() {
     assert!(run_id.parse::<i64>().unwrap() > 0, "{response}");
     assert!(
         read.starts_with(r#""result":"NOT_APPLICABLE","readAt":""#)
-            && read.ends_with(r#"Z","findings":[]}"#),
+            && read.ends_with(
+                r#"Z","findings":[],"contract":2,"freshness":"SHARED","scope":"CLEAN","merchantOverflow":false,"merchantDifferenceCount":0,"merchantsDiffering":[],"merchantDifferences":[]}"#
+            ),
         "{response}"
     );
 }

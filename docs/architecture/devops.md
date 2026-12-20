@@ -21,14 +21,14 @@ Current.
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
 | Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
 | Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
-| Push to `release/**` | `release.yml` runs the smoke test, builds for amd64 and arm64, runs the gate, scans and publishes the images and the charts as a candidate | An image that was not checked |
+| Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and verifies image archives in separate publishing jobs. The candidate checks CI and Security for the same push | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
 | Every day | `images.yml` scans the images of others and of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 
 - **Branches**: `master` holds released code and `develop` integrates. Every change arrives through a pull request, and a merge into `master` and a tag wait for the word of the owner.
 - **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
-- **Environments**: `local` is a kind cluster that runs the working tree, and `dev` is on AWS. `staging` and `prod` hold no workload.
+- **Environments**: The [local kind cluster](../../deploy/README.md#local-cluster) runs `platform` with the working tree in `local` or with the environment repository in `dev`. AWS also uses the `dev` configuration. Kind excludes `staging` and `prod`.
 
 ## Assessment
 
@@ -42,6 +42,7 @@ Current.
 | The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
 | The cluster refuses a pod that breaks a pod rule | Implemented | `make deploy-dev` and `make promote-prod` write the refusal next to the digests in the environment repository, and the local cluster warns, [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
+| A schema change runs before the pods that need it | Partial | money-service only: two Jobs of the chart `service` in sync waves before its Deployment, and its pods refuse a schema they were not built for, [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). No cluster has synced them yet |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
 | A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
 | A rollout goes to a part of the traffic first and stops by itself | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -67,6 +68,8 @@ Current.
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
+| 0.21.0 (unreleased) | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## Next Steps
 

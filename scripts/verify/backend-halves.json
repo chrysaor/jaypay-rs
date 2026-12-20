@@ -1,0 +1,15 @@
+{
+  "money-service": [
+    "approvals",
+    "bank_balance",
+    "holds",
+    "ledger",
+    "payout_control",
+    "payout_handover",
+    "recharge_notices",
+    "recharge_saga",
+    "reconciliation_runs",
+    "wallet_recharged",
+    "wallets"
+  ]
+}

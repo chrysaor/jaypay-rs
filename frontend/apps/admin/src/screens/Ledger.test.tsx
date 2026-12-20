@@ -1,5 +1,5 @@
-import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen, within } from '@testing-library/react'
+import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
@@ -276,7 +276,7 @@ describe('the ledger', () => {
   test('an operator records an adjustment of lines that add up to 0, with the incident, the reason and the evidence', async () => {
     const requests = fakeRoutes({
       ...signedInAs(),
-      'POST /api/money/ledger/adjustments': {
+      'POST /api/money/ledger/adjustment-requests': {
         status: 201,
         body: {
           adjustmentId: 4,
@@ -315,8 +315,10 @@ describe('the ledger', () => {
     expect(screen.getByLabelText('Incident')).toHaveValue('')
     expect(screen.getByLabelText('Amount of line 1')).toHaveValue('')
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
-    const sent = requests.find((request) => request.url.endsWith('/ledger/adjustments'))
-    expect(jsonBody(sent)).toEqual({
+    const sent = requests.find((request) => request.url.endsWith('/ledger/adjustment-requests'))
+    const { requestId, ...body } = jsonBody(sent) as { requestId: string }
+    expect(requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(body).toEqual({
       incident: 'INC-31',
       lines: [
         { accountType: 'MERCHANT_PAYABLES', accountOwner: '71', amount: 3000 },
@@ -331,7 +333,7 @@ describe('the ledger', () => {
   test('an adjustment above the limit waits for a second person, and a third line can be added and taken away', async () => {
     fakeRoutes({
       ...signedInAs(),
-      'POST /api/money/ledger/adjustments': {
+      'POST /api/money/ledger/adjustment-requests': {
         status: 202,
         body: {
           approvalId: 12,
@@ -386,28 +388,142 @@ describe('the ledger', () => {
     expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
   })
 
-  test('an adjustment whose answer was lost is not sent again until the operator checked and starts a new one', async () => {
+  test('an adjustment whose answer was lost is sent again by the operator with the same request id, and recorded once', async () => {
+    const answers = [{ status: 504, body: 'Gateway Timeout' }, recorded(5)]
     const requests = fakeRoutes({
       ...signedInAs(),
-      'POST /api/money/ledger/adjustments': { status: 504, body: 'Gateway Timeout' },
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
     })
-    const user = renderApp('/ledger?view=adjustment')
-
-    await user.type(await screen.findByLabelText('Incident'), 'INC-34')
-    await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Bank')
-    await user.type(screen.getByLabelText('Amount of line 1'), '3000')
-    await user.type(screen.getByLabelText('Amount of line 2'), '-3000')
-    await user.type(screen.getByLabelText('Reason for the adjustment'), 'r')
-    await user.type(screen.getByLabelText('Evidence for the adjustment'), 'INC-34')
+    const user = await filledAdjustment('INC-34')
     await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
 
     expect(
       await screen.findByText(
-        'It is not known whether the adjustment of INC-34 was recorded. Look for it under Approvals and in the ledger before you record it again.',
+        'It is not known whether the adjustment of INC-34 was recorded. Send it again: the same request is recorded once, and its answer says what was recorded. If you leave this page, look for it under Approvals and in the ledger before you enter it again.',
       ),
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
-    expect(requests.filter((request) => request.url.endsWith('/ledger/adjustments'))).toHaveLength(1)
+    expect(screen.getByLabelText('Amount of line 2')).toBeDisabled()
+    expect(adjustmentsSent(requests)).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: 'Send again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 5 is recorded as the entry adjustment:req:5.')
+    const [first, second] = adjustmentsSent(requests)
+    expect(second?.body).toBe(first?.body)
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+  })
+
+  test('a copy sent again that reaches the release before still leaves the outcome unknown', async () => {
+    const answers = [{ status: 504, body: 'Gateway Timeout' }, { status: 404 }]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-37')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+    await user.click(await screen.findByRole('button', { name: 'Send again' }))
+
+    await waitFor(() => {
+      expect(adjustmentsSent(requests)).toHaveLength(2)
+    })
+    expect(await screen.findByRole('button', { name: 'Send again' })).toBeEnabled()
+    expect(screen.getByText(/It is not known whether the adjustment of INC-37 was recorded/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing was recorded/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Incident')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+  })
+
+  test('a refusal of a copy sent again is shown, and the operator may start a new adjustment after looking', async () => {
+    const answers = [
+      { status: 504, body: 'Gateway Timeout' },
+      { status: 409, body: { error: 'MERCHANT_MONEY_HELD', message: 'An open hold sets this money aside.' } },
+      recorded(9),
+    ]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-38')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+    await user.click(await screen.findByRole('button', { name: 'Send again' }))
+
+    expect(await screen.findByText('An open hold sets this money aside.')).toBeInTheDocument()
+    expect(screen.getByText(/It is not known whether the adjustment of INC-38 was recorded/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Incident')).toBeDisabled()
+    await user.click(
+      screen.getByRole('button', { name: 'Start a new adjustment after looking under Approvals and in the ledger' }),
+    )
+    expect(screen.getByLabelText('Incident')).toBeEnabled()
+    await fillAdjustment(user, 'INC-38')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 9 is recorded')
+    const [first, , third] = adjustmentsSent(requests).map((request) => jsonBody(request) as { requestId: string })
+    expect(third?.requestId).not.toBe(first?.requestId)
+  })
+
+  test('an adjustment the service does not take yet records nothing and may be sent again', async () => {
+    const answers = [{ status: 404 }, recorded(6)]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-35')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(
+      await screen.findByText(
+        'The service is being updated and does not take adjustments yet, so nothing was recorded. Send it again in a few minutes.',
+      ),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 6 is recorded')
+    const [first, second] = adjustmentsSent(requests)
+    expect(second?.body).toBe(first?.body)
+  })
+
+  test('a request id that ended or was used for another adjustment is not sent again, and a new adjustment gets a new one', async () => {
+    const answers = [
+      {
+        status: 409,
+        body: { error: 'REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT', message: 'This requestId was sent with another adjustment.' },
+      },
+      recorded(7),
+    ]
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      get 'POST /api/money/ledger/adjustment-requests'() {
+        return answers.shift()
+      },
+    })
+    const user = await filledAdjustment('INC-36')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByText('This requestId was sent with another adjustment.')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'This request is not sent again. Look for the adjustment under Approvals and in the ledger before you start a new one.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Record the adjustment' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Start a new adjustment' }))
+    await fillAdjustment(user, 'INC-36')
+    await user.click(screen.getByRole('button', { name: 'Record the adjustment' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Adjustment 7 is recorded')
+    const [first, second] = adjustmentsSent(requests).map((request) => jsonBody(request) as { requestId: string })
+    expect(second?.requestId).not.toBe(first?.requestId)
   })
 
   test('a viewer reads what an adjustment is and cannot record one', async () => {
@@ -427,3 +543,29 @@ describe('the ledger', () => {
     expect(await screen.findByText('No hold is open.')).toBeInTheDocument()
   })
 })
+
+function recorded(id: number) {
+  return {
+    status: 201,
+    body: { adjustmentId: id, amount: 3000, approvalId: 0, entryKey: `adjustment:req:${String(id)}`, incident: 'INC', lines: [], proposedBy: 'operator' },
+  }
+}
+
+function adjustmentsSent(requests: ReceivedRequest[]) {
+  return requests.filter((request) => request.url.endsWith('/ledger/adjustment-requests'))
+}
+
+async function fillAdjustment(user: ReturnType<typeof renderApp>, incident: string) {
+  await user.type(await screen.findByLabelText('Incident'), incident)
+  await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Bank')
+  await user.type(screen.getByLabelText('Amount of line 1'), '3000')
+  await user.type(screen.getByLabelText('Amount of line 2'), '-3000')
+  await user.type(screen.getByLabelText('Reason for the adjustment'), 'r')
+  await user.type(screen.getByLabelText('Evidence for the adjustment'), incident)
+}
+
+async function filledAdjustment(incident: string) {
+  const user = renderApp('/ledger?view=adjustment')
+  await fillAdjustment(user, incident)
+  return user
+}

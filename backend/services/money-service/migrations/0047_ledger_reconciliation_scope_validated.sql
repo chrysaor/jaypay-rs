@@ -1,0 +1,12 @@
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_scope_named;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_merchant_differences_counted;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_scoped_only_when_completed;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_scoped_from_algorithm_3;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_scope_agrees_with_its_result;
+ALTER TABLE ledger_reconciliation_run
+    VALIDATE CONSTRAINT ledger_reconciliation_run_overflow_is_global;

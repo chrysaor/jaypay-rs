@@ -78,6 +78,7 @@ struct Script {
     money_service_drains_as_the_release_before: bool,
     request_ids_money_service_used: HashSet<String>,
     hold_the_next_page_of_old_top_ups: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    hold_the_next_charge: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
 #[derive(Clone, Default)]
@@ -247,6 +248,10 @@ fn old_top_up(request_id: &str, member: &str, status: &str, at: &str, running: b
 }
 
 async fn charge(State(world): State<World>, Json(body): Json<Value>) -> Json<Value> {
+    if let Some((sent, released)) = world.with(|script| script.hold_the_next_charge.take()) {
+        sent.send(()).unwrap();
+        released.await.unwrap();
+    }
     let mut answer = world.with(|script| {
         script.charged += 1;
         script.order.push("charge".to_owned());
@@ -1387,6 +1392,51 @@ async fn two_instances_that_take_the_same_top_up_at_once_charge_and_credit_it_on
             "{told:?}"
         );
     }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_answer_that_comes_after_another_instance_took_the_step_over_moves_the_top_up_once()
+ {
+    let stack = Stack::start().await;
+    let other = stack.another_instance().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let (sent, charge_sent) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    stack
+        .world
+        .with(|script| script.hold_the_next_charge = Some((sent, released)));
+    stack.start_top_up(&request_id, &member).await;
+
+    let (late, taken_over) = tokio::join!(stack.settle(), async {
+        charge_sent.await.unwrap();
+        sqlx::query("UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'")
+            .execute(&stack.pool)
+            .await
+            .unwrap();
+        let taken_over = other.steps.run_once().await.unwrap();
+        release.send(()).unwrap();
+        taken_over
+    });
+
+    assert!(
+        matches!(taken_over, Some(Sent::Delivered(_))),
+        "{taken_over:?}"
+    );
+    assert!(matches!(late, Some(Sent::Fenced(_))), "{late:?}");
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.world.with(|script| script.charged), 2);
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("credit")]);
+    let told = stack.told.named(&request_id);
+    for once in ["BANK_CHARGED", "WALLET_INCREASED"] {
+        assert_eq!(
+            told.iter().filter(|step| *step == once).count(),
+            1,
+            "{told:?}"
+        );
+    }
+    assert_eq!(stack.waiting_messages().await, 0);
     stack.stop().await;
 }
 

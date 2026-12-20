@@ -10,15 +10,18 @@ SURGE = 0.25
 SETTING = re.compile(r"^max_connections=(\d+)$")
 WITHOUT_JIT = "jit=off"
 ON_POSTGRES = re.compile(rf"^postgres://[^/]*@{POSTGRES}[:/]")
+OUTSIDE_THE_POOL = {"money-service": 1}
+ONE_CONNECTION = 1
 
 
 def max_connections(args):
     return next((int(found.group(1)) for found in map(SETTING.match, args) if found), DEFAULT_MAX)
 
 
-def pool_of(env):
+def pool_of(name, env):
     if ON_POSTGRES.match(env.get("DATABASE_URL", "")):
-        return int(env.get("DATABASE_POOL_SIZE", DEFAULT_POOL)) + int(env.get("DATABASE_RECONCILIATION_POOL_SIZE", 0))
+        return (int(env.get("DATABASE_POOL_SIZE", DEFAULT_POOL)) + int(env.get("DATABASE_RECONCILIATION_POOL_SIZE", 0))
+                + OUTSIDE_THE_POOL.get(name, 0))
     return int(env.get("KC_DB_POOL_MAX_SIZE", 0))
 
 
@@ -28,7 +31,7 @@ def pods_of(kind, replicas):
 
 def workloads(manifests):
     for manifest in manifests:
-        if manifest.get("kind") in ("Deployment", "StatefulSet"):
+        if manifest.get("kind") in ("Deployment", "StatefulSet", "Job"):
             for container in manifest["spec"]["template"]["spec"]["containers"]:
                 yield manifest["kind"], manifest["metadata"]["name"], manifest["spec"].get("replicas", 1), container
 
@@ -36,9 +39,9 @@ def workloads(manifests):
 def held(manifests):
     pools = {}
     for kind, name, replicas, container in workloads(manifests):
-        pool = pool_of({entry["name"]: entry.get("value", "") for entry in container.get("env") or []})
+        pool = pool_of(name, {entry["name"]: entry.get("value", "") for entry in container.get("env") or []})
         if pool:
-            pools[name] = pools.get(name, 0) + pool * pods_of(kind, replicas)
+            pools[name] = pools.get(name, 0) + (ONE_CONNECTION if kind == "Job" else pool * pods_of(kind, replicas))
     return pools
 
 
@@ -67,14 +70,20 @@ def problems(manifests):
 def compose_problems(services):
     if POSTGRES not in services:
         return []
+    command = service_command(services[POSTGRES])
+    return too_many(max_connections(command), compose_held(services)) + compiled(command)
+
+
+def compose_held(services):
     pools = {}
     for name, service in services.items():
         env = service.get("environment") or {}
-        pool = pool_of(env)
-        if pool:
+        pool = pool_of(name, env)
+        if pool and service.get("restart") == "no":
+            pools[name] = ONE_CONNECTION
+        elif pool:
             pools[name] = pool * pods_of("Deployment" if "DATABASE_URL" in env else "StatefulSet", 1)
-    command = service_command(services[POSTGRES])
-    return too_many(max_connections(command), pools) + compiled(command)
+    return pools
 
 
 def service_command(service):

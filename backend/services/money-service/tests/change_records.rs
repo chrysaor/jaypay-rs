@@ -64,7 +64,6 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
 {
     let postgres = Postgres::start().await;
     let database = postgres.database().await;
-    database.migrate(postgres.migrations()).await.unwrap();
     let banking = url(serve(Router::new().route(
         "/banking/statement-reconciliation/balance",
         get(balance_the_ledger_does_not_hold),
@@ -81,6 +80,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
         holds_open: true,
         top_ups_open: true,
         starts_top_ups: true,
+        compares_bank_balances: true,
         failpoints: Arc::default(),
     };
     let metrics = Metrics::default();

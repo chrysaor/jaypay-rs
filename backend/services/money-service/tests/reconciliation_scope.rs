@@ -1,0 +1,314 @@
+mod support;
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use jaypay_common::{database::Database, metrics::Metrics};
+use money_service::{
+    Reconciliations,
+    adapter::{
+        metrics::{LedgerGauges, ReconciliationMetrics},
+        reconciliation::{PgReconciliations, reconciliation_pool},
+        web::reconciliation_routes,
+    },
+    application::ReconciliationTiming,
+};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{ASKED_AT_ONCE, Postgres, WarningsOnFailure, serve};
+
+const BALANCED_IN_WON: &str = "\
+INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('opening', now()); \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES \
+  ('opening', 'BANK', '', 1000, 'KRW'), ('opening', 'FEE_REVENUE', '', -1000, 'KRW')";
+
+struct Books {
+    _warnings: WarningsOnFailure,
+    _postgres: Postgres,
+    database: Database,
+    address: SocketAddr,
+}
+
+impl Books {
+    async fn start() -> Self {
+        let warnings = WarningsOnFailure::default();
+        let postgres = Postgres::start().await;
+        let database = postgres.database().await;
+        sqlx::raw_sql(BALANCED_IN_WON)
+            .execute(postgres.owner().await.pool())
+            .await
+            .unwrap();
+        let metrics = Metrics::default();
+        let reconciliations = Arc::new(Reconciliations::new(
+            PgReconciliations::new(
+                database.pool().clone(),
+                reconciliation_pool(&database, 2),
+                "scoper",
+                LedgerGauges::new(&metrics),
+                ReconciliationMetrics::new(&metrics),
+            ),
+            ReconciliationTiming {
+                every: Duration::from_secs(60 * 60),
+                scheduled_budget: Duration::from_secs(5),
+                on_demand_budget: Duration::from_secs(5),
+                abandoned_after: Duration::from_millis(200),
+                asked: ASKED_AT_ONCE,
+            },
+        ));
+        let address = serve(reconciliation_routes(reconciliations)).await;
+        Self {
+            _warnings: warnings,
+            _postgres: postgres,
+            database,
+            address,
+        }
+    }
+
+    async fn holding(&self, sql: &'static str) {
+        sqlx::raw_sql("DELETE FROM account_balance; DELETE FROM ledger_hold; DELETE FROM wallet")
+            .execute(self._postgres.owner().await.pool())
+            .await
+            .unwrap();
+        sqlx::raw_sql(sql)
+            .execute(self._postgres.owner().await.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let response = reqwest::get(format!("http://{}{path}", self.address))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json().await.unwrap()
+    }
+
+    async fn read(&self) -> Value {
+        self.get("/ledger/reconciliation").await
+    }
+
+    async fn kept(&self, read: &Value) -> Value {
+        self.get(&format!(
+            "/ledger/reconciliation/runs/{}",
+            read["runId"].as_i64().unwrap()
+        ))
+        .await
+    }
+
+    async fn rows_kept(&self, read: &Value) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM ledger_reconciliation_merchant_difference WHERE run_id = $1",
+        )
+        .bind(read["runId"].as_i64().unwrap())
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+}
+
+fn scope_of(read: &Value) -> Value {
+    json!({
+        "scope": read["scope"],
+        "merchantOverflow": read["merchantOverflow"],
+        "merchantDifferenceCount": read["merchantDifferenceCount"],
+        "merchantsDiffering": read["merchantsDiffering"],
+        "merchantDifferences": read["merchantDifferences"],
+    })
+}
+
+async fn assert_kept_as_answered(books: &Books, read: &Value) {
+    let kept = books.kept(read).await;
+    assert_eq!(scope_of(&kept), scope_of(read));
+    assert_eq!(kept["algorithmVersion"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ledger_that_reconciles_is_clean_under_contract_2() {
+    let books = Books::start().await;
+
+    let read = books.read().await;
+
+    assert_eq!(read["result"], "PASS");
+    assert_eq!(read["contract"], 2);
+    assert_eq!(
+        scope_of(&read),
+        json!({
+            "scope": "CLEAN",
+            "merchantOverflow": false,
+            "merchantDifferenceCount": 0,
+            "merchantsDiffering": [],
+            "merchantDifferences": [],
+        })
+    );
+    assert_kept_as_answered(&books, &read).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_whose_payables_differ_is_named_and_kept_with_its_run() {
+    let books = Books::start().await;
+    books
+        .holding(
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) VALUES \
+             ('MERCHANT_PAYABLES', '9', 'KRW', 300), ('MERCHANT_PAYABLES', '9', 'USD', 20), \
+             ('MERCHANT_PAYABLES', '12', 'KRW', 5)",
+        )
+        .await;
+
+    let read = books.read().await;
+
+    assert_eq!(read["result"], "MISMATCH");
+    assert_eq!(
+        scope_of(&read),
+        json!({
+            "scope": "MERCHANT_ONLY",
+            "merchantOverflow": false,
+            "merchantDifferenceCount": 3,
+            "merchantsDiffering": ["9", "12"],
+            "merchantDifferences": [
+                {"merchantId": "12", "currency": "KRW", "booked": 5, "ledgerBalance": 0, "reserved": 0, "openHolds": 0},
+                {"merchantId": "9", "currency": "KRW", "booked": 300, "ledgerBalance": 0, "reserved": 0, "openHolds": 0},
+                {"merchantId": "9", "currency": "USD", "booked": 20, "ledgerBalance": 0, "reserved": 0, "openHolds": 0},
+            ],
+        })
+    );
+    assert_eq!(books.rows_kept(&read).await, 3);
+    assert_kept_as_answered(&books, &read).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hundred_rows_over_two_currencies_are_listed_and_one_more_makes_the_run_global() {
+    let books = Books::start().await;
+    books
+        .holding(
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) \
+             SELECT 'MERCHANT_PAYABLES', merchant::text, currency, 1 \
+             FROM generate_series(1, 50) merchant, unnest(ARRAY['KRW', 'USD']) currency",
+        )
+        .await;
+
+    let hundred = books.read().await;
+
+    assert_eq!(hundred["scope"], "MERCHANT_ONLY");
+    assert_eq!(hundred["merchantDifferenceCount"], 100);
+    assert_eq!(hundred["merchantsDiffering"].as_array().unwrap().len(), 50);
+    assert_eq!(
+        hundred["merchantDifferences"].as_array().unwrap().len(),
+        100
+    );
+    assert_eq!(books.rows_kept(&hundred).await, 100);
+    assert_kept_as_answered(&books, &hundred).await;
+
+    sqlx::query(
+        "INSERT INTO account_balance (account_type, account_owner, currency, booked) \
+         VALUES ('MERCHANT_PAYABLES', '51', 'USD', 1)",
+    )
+    .execute(books.database.pool())
+    .await
+    .unwrap();
+    let more = books.read().await;
+
+    assert_eq!(
+        scope_of(&more),
+        json!({
+            "scope": "GLOBAL",
+            "merchantOverflow": true,
+            "merchantDifferenceCount": 101,
+            "merchantsDiffering": [],
+            "merchantDifferences": [],
+        })
+    );
+    assert_eq!(books.rows_kept(&more).await, 0);
+    assert_kept_as_answered(&books, &more).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_difference_not_provably_of_one_merchant_makes_the_run_global() {
+    let books = Books::start().await;
+    for (case, rows) in [
+        (
+            "an owner that is no merchant number",
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) VALUES \
+             ('MERCHANT_PAYABLES', '9', 'KRW', 300), ('MERCHANT_PAYABLES', '007', 'KRW', 1)",
+        ),
+        (
+            "an owner that is not a number",
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) VALUES \
+             ('MERCHANT_PAYABLES', 'nine', 'KRW', 1)",
+        ),
+        (
+            "a balance row of another account type",
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) VALUES \
+             ('MERCHANT_PAYABLES', '9', 'KRW', 300), ('FEE_REVENUE', '9', 'KRW', 1)",
+        ),
+        (
+            "a hold without a balance row",
+            "INSERT INTO ledger_hold (hold_key, account_type, account_owner, currency, authorized, counter_lines, expires_at, opened_by) \
+             VALUES ('hold-of-the-merchant', 'MERCHANT_PAYABLES', '9', 'KRW', 50, '[]', now() + interval '1 hour', 'test')",
+        ),
+        (
+            "another gating finding beside a merchant",
+            "INSERT INTO account_balance (account_type, account_owner, currency, booked) VALUES \
+             ('MERCHANT_PAYABLES', '9', 'KRW', 300); \
+             INSERT INTO wallet (balance, membership_id, aggregate_identifier, reserved, currency) VALUES \
+             (500, 7, 'wallet-7', 0, 'KRW')",
+        ),
+    ] {
+        books.holding(rows).await;
+
+        let read = books.read().await;
+
+        assert_eq!(read["result"], "MISMATCH", "{case}");
+        assert_eq!(read["scope"], "GLOBAL", "{case}");
+        assert_eq!(read["merchantOverflow"], false, "{case}");
+        assert_eq!(read["merchantsDiffering"], json!([]), "{case}");
+        assert_eq!(books.rows_kept(&read).await, 0, "{case}");
+        assert_kept_as_answered(&books, &read).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_the_previous_algorithm_is_shown_without_a_scope() {
+    let books = Books::start().await;
+    sqlx::raw_sql(
+        "INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outcome, result, \
+           started_at, deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, \
+           wallet_balances, bank_claims) \
+         VALUES ('ON_DEMAND', 2, 'previous', 'COMPLETED', 'MISMATCH', now(), now() + interval '8 seconds', \
+           now(), 1, now(), 1, 2, 0, 0)",
+    )
+    .execute(books.database.pool())
+    .await
+    .unwrap();
+
+    let kept = books.get("/ledger/reconciliation/runs/1").await;
+
+    assert_eq!(kept["algorithmVersion"], 2);
+    assert_eq!(kept.get("scope"), None);
+    assert_eq!(kept.get("merchantsDiffering"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completed_run_of_algorithm_3_cannot_be_kept_without_its_scope() {
+    let books = Books::start().await;
+
+    let refused = sqlx::raw_sql(
+        "INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outcome, result, \
+           started_at, deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, \
+           wallet_balances, bank_claims) \
+         VALUES ('ON_DEMAND', 3, 'unscoped', 'COMPLETED', 'PASS', now(), now() + interval '8 seconds', \
+           now(), 1, now(), 1, 2, 0, 0)",
+    )
+    .execute(books.database.pool())
+    .await;
+    let contradicting = sqlx::raw_sql(
+        "INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outcome, result, \
+           started_at, deadline_at, read_at, snapshot_xmin, ended_at, entries_counted, lines_counted, \
+           wallet_balances, bank_claims, scope, merchant_overflow, merchant_differences) \
+         VALUES ('ON_DEMAND', 3, 'contradicting', 'COMPLETED', 'MISMATCH', now(), now() + interval '8 seconds', \
+           now(), 1, now(), 1, 2, 0, 0, 'CLEAN', false, 0)",
+    )
+    .execute(books.database.pool())
+    .await;
+
+    assert!(refused.is_err());
+    assert!(contradicting.is_err());
+}
