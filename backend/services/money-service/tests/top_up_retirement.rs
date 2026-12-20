@@ -131,7 +131,7 @@ async fn set_aside(money: &Money, sent_again: bool) -> (String, String, String) 
     .bind(&request_id)
     .bind(&member)
     .bind(sent_again)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     (message_id, request_id, member)
@@ -394,7 +394,9 @@ async fn after_the_retirement_no_action_of_staff_starts_work_of_an_old_top_up() 
 }
 
 async fn holding_the_admission(money: &Money, mode: &str) -> PgConnection {
-    let mut holder = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut holder = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut holder).await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT 1 FROM top_up_admission FOR {mode}"

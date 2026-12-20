@@ -118,6 +118,7 @@ The rules per stage:
 - On `develop` a migration is corrected with a new migration. A later migration may drop what the same release added.
 - A migration file that a release contains is fixed for good, and a new migration takes a higher number than every released one of its service or crate. The `migrations` step of `make verify` compares with the newest `vX.Y.Z` tag, fails in a shallow clone without tags, and before the first release checks only the names.
 - A release branch only adds the migrations that a fix needs.
+- A migration of money-service that creates a table, or a column the service writes, grants `money_service` what the code needs of it in the same file, and the list in `backend/services/money-service/tests/privileges.rs` changes with it. No default privileges: a table without its grant stays closed to the service ([decision 0195](docs/decisions/0195-the-grants-of-money-service-live-in-its-migrations-and-a-test-holds-their-list.md)).
 - The release PR lists the schema changes and the oldest release it can go back to.
 
 ## Events

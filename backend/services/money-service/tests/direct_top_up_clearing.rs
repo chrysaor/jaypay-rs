@@ -185,7 +185,7 @@ async fn a_settlement_above_the_limit_waits_for_a_second_person_and_is_carried_o
 }
 
 async fn control_revision(money: &Money) -> i64 {
-    let mut connection = sqlx::PgConnection::connect(&money.postgres.url)
+    let mut connection = sqlx::PgConnection::connect(&money.postgres.owner_url)
         .await
         .unwrap();
     let revision = sqlx::query_scalar("SELECT revision FROM payout_control")

@@ -649,7 +649,7 @@ async fn a_hold_past_its_time_is_not_captured_and_is_still_released() {
         "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
     )
     .bind(&key)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 
@@ -792,7 +792,7 @@ async fn past_its_time(money: &Money, key: &str) {
         "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
     )
     .bind(key)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -980,13 +980,13 @@ async fn a_hold_that_cannot_be_expired_stays_open_is_counted_and_does_not_stop_t
         "UPDATE ledger_hold SET expires_at = opened_at - interval '2 days' WHERE hold_key = $1",
     )
     .bind(&stuck)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     past_its_time(&money, &due).await;
     sqlx::query("UPDATE wallet SET reserved = 0 WHERE membership_id = $1")
         .bind(stuck_member.parse::<i64>().unwrap())
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     let metrics = jaypay_common::metrics::Metrics::default();
@@ -1045,7 +1045,7 @@ async fn a_wallet_that_reserves_other_than_its_open_holds_is_reported_by_the_rec
         sqlx::query("UPDATE wallet SET reserved = $2 WHERE membership_id = $1")
             .bind(member.parse::<i64>().unwrap())
             .bind(reserved)
-            .execute(money.database.pool())
+            .execute(money.owner.pool())
             .await
             .unwrap();
     }
@@ -1122,7 +1122,7 @@ async fn the_open_holds_of_one_member_are_listed_and_a_list_that_was_cut_says_so
          SELECT 'filler-' || n, 'WALLET', '999999', 1, '[]'::jsonb, now() + interval '1 day', 'test' \
          FROM generate_series(1, 201) n",
     )
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 

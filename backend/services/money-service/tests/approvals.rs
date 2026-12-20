@@ -370,11 +370,11 @@ async fn a_request_is_refused_by_another_or_cancelled_by_its_requester_and_each_
     assert_eq!(open, json!([]));
     assert_eq!(adjustments(&money).await, 0);
     let changed = sqlx::query("UPDATE approval_decision SET staff = 'someone-else'")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await;
     assert!(changed.is_err(), "a decision is never changed");
     let deleted = sqlx::query("DELETE FROM approval_decision")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await;
     assert!(deleted.is_err(), "a decision is never deleted");
 }

@@ -25,7 +25,7 @@ async fn requested(money: &Money, member: &str, amount: i64) -> String {
     .bind(&request_id)
     .bind(member)
     .bind(amount)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     request_id
@@ -636,7 +636,7 @@ async fn a_change_named_like_the_release_of_a_top_up_before_leaves_the_release_i
 }
 
 async fn move_entry(money: &Money, from: &str, to: &str) {
-    let mut transaction = money.database.pool().begin().await.unwrap();
+    let mut transaction = money.owner.pool().begin().await.unwrap();
     sqlx::query(
         "INSERT INTO ledger_entry (entry_key, recorded_at) \
          SELECT $2, recorded_at FROM ledger_entry WHERE entry_key = $1",
@@ -715,7 +715,7 @@ async fn a_top_up_held_by_the_release_before_and_failed_without_its_release_is_n
     move_entry(&money, &format!("held:{failed}"), &format!("{failed}-held")).await;
     sqlx::query("UPDATE wallet_change SET status = 'FAILED' WHERE request_id = $1")
         .bind(&failed)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 
@@ -764,7 +764,7 @@ async fn a_top_up_released_under_the_key_of_the_next_release_counts_as_released(
     let key = format!("released:{failed}");
     sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
         .bind(&key)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     sqlx::query(
@@ -773,7 +773,7 @@ async fn a_top_up_released_under_the_key_of_the_next_release_counts_as_released(
     )
     .bind(&key)
     .bind(&failed)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 

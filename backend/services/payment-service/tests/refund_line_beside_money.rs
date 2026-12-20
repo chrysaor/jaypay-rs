@@ -66,6 +66,10 @@ impl Beside {
         )
         .await
         .unwrap();
+        sqlx::raw_sql("CREATE ROLE money_service NOLOGIN")
+            .execute(money.pool())
+            .await
+            .unwrap();
         money
             .migrate(money_service::adapter::persistence::migrations())
             .await

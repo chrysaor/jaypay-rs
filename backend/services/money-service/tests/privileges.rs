@@ -1,0 +1,428 @@
+mod support;
+
+use std::collections::BTreeSet;
+
+use sqlx::{Connection, PgConnection};
+use support::{ADMINISTRATOR, Postgres, SERVICE};
+
+const INSERT_ONLY: &[&str] = &[
+    "account_balance_recount",
+    "approval_decision",
+    "bank_balance_accepted_basis",
+    "bank_balance_checkpoint_candidate",
+    "bank_balance_checkpoint_repair_read",
+    "bank_balance_checkpoint_replacement",
+    "bank_balance_checkpoint_restart",
+    "bank_balance_comparison_revision",
+    "bank_balance_difference_change",
+    "bank_balance_integrity_event",
+    "bank_balance_integrity_event_batch",
+    "bank_balance_integrity_finding",
+    "bank_balance_late_entry_check",
+    "bank_balance_observation",
+    "bank_balance_sum_verification",
+    "ledger_adjustment",
+    "ledger_adjustment_request",
+    "ledger_fact",
+    "ledger_reconciliation_finding",
+    "ledger_reconciliation_merchant_difference",
+    "ledger_reconciliation_total",
+    "ledger_top_up_opened",
+    "outlast_event",
+    "payment_refund",
+    "payout_block_event",
+    "payout_control_activation",
+    "payout_obligation",
+    "review_action",
+    "staff_alone_action",
+    "top_up_retirement",
+    "wallet_reserved_recount",
+];
+
+const CHANGED: &[&str] = &[
+    "account_balance",
+    "bank_balance_checkpoint_repair",
+    "bank_balance_checkpoint_request",
+    "bank_balance_checkpoint_verification",
+    "bank_balance_comparison",
+    "bank_balance_coverage_obligation",
+    "bank_balance_difference",
+    "bank_balance_generation",
+    "bank_balance_recount_work",
+    "bank_balance_revision_work",
+    "bank_claim",
+    "entry_not_posted",
+    "ledger_command",
+    "ledger_hold",
+    "ledger_reconciliation_run",
+    "payout_block",
+    "payout_control_command",
+    "wallet",
+    "wallet_change",
+    "wallet_recharged_set_aside",
+];
+
+const CHANGED_NEVER_ADDED: &[&str] = &[
+    "bank_balance_checkpoint_state",
+    "payout_control",
+    "refund_line_authority",
+    "top_up_admission",
+];
+
+const DELETED_FROM: &[&str] = &[
+    "outlast_deadline",
+    "outlast_inbox",
+    "outlast_outbox",
+    "outlast_projection",
+    "outlast_saga",
+    "payout_obligation_unproven",
+    "refund_line_unproven",
+];
+
+const READ_ONLY: &[&str] = &["_sqlx_migrations", "bank_balance_checkpoint_activation"];
+
+const COLUMNS: &[(&str, &str, &[&str])] = &[
+    ("ledger_entry", "INSERT", &["entry_key", "recorded_at"]),
+    (
+        "ledger_line",
+        "INSERT",
+        &["entry_key", "account_type", "account_owner", "amount"],
+    ),
+    (
+        "approval_request",
+        "INSERT",
+        &[
+            "action",
+            "subject",
+            "amount",
+            "needed",
+            "why",
+            "requested_by",
+            "reason_code",
+            "reason",
+            "reference",
+            "detail",
+            "status",
+        ],
+    ),
+    (
+        "approval_request",
+        "UPDATE",
+        &["status", "approved_at", "ended_at", "outcome"],
+    ),
+    ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
+];
+
+const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
+
+const CLOSED: &[&str] = &[
+    "durably_deadline",
+    "durably_event",
+    "durably_inbox",
+    "durably_outbox",
+    "durably_saga",
+];
+
+const FUNCTIONS: &[&str] = &[
+    "approval_decision_is_kept",
+    "bank_balance_comparison_is_kept",
+    "bank_balance_difference_change_is_kept",
+    "bank_balance_difference_keeps_its_facts",
+    "ledger_adjustment_is_kept",
+    "review_action_is_kept",
+];
+
+fn listed() -> BTreeSet<String> {
+    let tables = |names: &[&str], privileges: &[&str]| {
+        names
+            .iter()
+            .flat_map(|name| {
+                privileges
+                    .iter()
+                    .map(move |privilege| format!("table {name} {privilege}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut list = BTreeSet::new();
+    list.extend(tables(INSERT_ONLY, &["SELECT", "INSERT"]));
+    list.extend(tables(&["bank_balance_checkpoint"], &["SELECT", "INSERT"]));
+    list.extend(tables(CHANGED, &["SELECT", "INSERT", "UPDATE"]));
+    list.extend(tables(CHANGED_NEVER_ADDED, &["SELECT", "UPDATE"]));
+    list.extend(tables(
+        DELETED_FROM,
+        &["SELECT", "INSERT", "UPDATE", "DELETE"],
+    ));
+    list.extend(tables(READ_ONLY, &["SELECT"]));
+    list.extend(tables(SELECTED_WITH_COLUMNS, &["SELECT"]));
+    for (table, privilege, columns) in COLUMNS {
+        list.extend(
+            columns
+                .iter()
+                .map(|column| format!("column {table}.{column} {privilege}")),
+        );
+    }
+    list.extend(
+        FUNCTIONS
+            .iter()
+            .map(|function| format!("function {function}() EXECUTE")),
+    );
+    list.extend(
+        [
+            INSERT_ONLY,
+            &["bank_balance_checkpoint"],
+            CHANGED,
+            CHANGED_NEVER_ADDED,
+            DELETED_FROM,
+            READ_ONLY,
+            SELECTED_WITH_COLUMNS,
+            CLOSED,
+        ]
+        .concat()
+        .iter()
+        .map(|relation| format!("relation {relation}")),
+    );
+    list.insert("schema public USAGE".to_owned());
+    list.insert("database money CONNECT".to_owned());
+    list
+}
+
+const HELD: &str = "\
+WITH relations AS ( \
+  SELECT c.oid, c.relname FROM pg_class c \
+  WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+), table_privileges AS ( \
+  SELECT relations.relname, privilege FROM relations \
+  CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', \
+    'TRIGGER', 'MAINTAIN']) AS privilege \
+  WHERE has_table_privilege($1, relations.oid, privilege) \
+) \
+SELECT format('table %s %s', relname, privilege) FROM table_privileges \
+UNION ALL \
+SELECT format('relation %s', relname) FROM relations \
+UNION ALL \
+SELECT format('column %s.%s %s', relations.relname, a.attname, privilege) FROM relations \
+JOIN pg_attribute a ON a.attrelid = relations.oid AND a.attnum > 0 AND NOT a.attisdropped \
+CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'REFERENCES']) AS privilege \
+WHERE has_column_privilege($1, relations.oid, a.attnum, privilege) \
+  AND NOT has_table_privilege($1, relations.oid, privilege) \
+UNION ALL \
+SELECT format('column %s.%s SELECT', relations.relname, a.attname) FROM relations \
+JOIN pg_attribute a ON a.attrelid = relations.oid AND a.attnum > 0 AND NOT a.attisdropped \
+WHERE has_column_privilege($1, relations.oid, a.attnum, 'SELECT') \
+  AND NOT has_table_privilege($1, relations.oid, 'SELECT') \
+UNION ALL \
+SELECT format('sequence %s %s', c.relname, privilege) FROM pg_class c \
+CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) AS privilege \
+WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' \
+  AND has_sequence_privilege($1, c.oid, privilege) \
+UNION ALL \
+SELECT format('function %s EXECUTE', p.oid::regprocedure) FROM pg_proc p \
+WHERE p.pronamespace = 'public'::regnamespace AND has_function_privilege($1, p.oid, 'EXECUTE') \
+UNION ALL \
+SELECT format('schema public %s', privilege) FROM unnest(ARRAY['USAGE', 'CREATE']) AS privilege \
+WHERE has_schema_privilege($1, 'public', privilege) \
+UNION ALL \
+SELECT format('database %s %s', current_database(), privilege) \
+FROM unnest(ARRAY['CONNECT', 'CREATE', 'TEMPORARY']) AS privilege \
+WHERE has_database_privilege($1, current_database(), privilege)";
+
+async fn held_by(postgres: &Postgres, role: &str) -> BTreeSet<String> {
+    let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    sqlx::query_scalar(HELD)
+        .bind(role)
+        .fetch_all(&mut connection)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
+
+#[tokio::test]
+async fn the_service_holds_exactly_the_privileges_of_the_list() {
+    let postgres = Postgres::start().await;
+
+    let held = held_by(&postgres, SERVICE).await;
+    let listed = listed();
+
+    let missing: Vec<_> = listed.difference(&held).collect();
+    let beyond: Vec<_> = held.difference(&listed).collect();
+    assert!(
+        missing.is_empty() && beyond.is_empty(),
+        "missing {missing:#?}\nbeyond the list {beyond:#?}"
+    );
+}
+
+#[tokio::test]
+async fn the_service_grants_nothing_on_and_owns_nothing() {
+    let postgres = Postgres::start().await;
+    let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
+
+    let with_grant_option: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c, aclexplode(c.relacl) acl \
+         WHERE c.relnamespace = 'public'::regnamespace AND acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT format('%s.%s', c.relname, a.attname) FROM pg_attribute a \
+         JOIN pg_class c ON c.oid = a.attrelid, aclexplode(a.attacl) acl \
+         WHERE c.relnamespace = 'public'::regnamespace AND acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT p.proname::text FROM pg_proc p, aclexplode(p.proacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT n.nspname::text FROM pg_namespace n, aclexplode(n.nspacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable \
+         UNION ALL \
+         SELECT d.datname::text FROM pg_database d, aclexplode(d.datacl) acl \
+         WHERE acl.grantee = $1::regrole AND acl.is_grantable",
+    )
+    .bind(SERVICE)
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    let owned: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c WHERE c.relowner = $1::regrole \
+         UNION ALL SELECT p.proname::text FROM pg_proc p WHERE p.proowner = $1::regrole \
+         UNION ALL SELECT d.datname::text FROM pg_database d WHERE d.datdba = $1::regrole \
+         UNION ALL SELECT n.nspname::text FROM pg_namespace n WHERE n.nspowner = $1::regrole",
+    )
+    .bind(SERVICE)
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    let becomes: Vec<String> = sqlx::query_scalar(
+        "SELECT rolname::text FROM pg_roles \
+         WHERE rolname <> $1 AND (pg_has_role($1, oid, 'USAGE') OR pg_has_role($1, oid, 'SET'))",
+    )
+    .bind(SERVICE)
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    let attributes: (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolinherit \
+         FROM pg_roles WHERE rolname = $1",
+    )
+    .bind(SERVICE)
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+
+    assert_eq!(with_grant_option, Vec::<String>::new());
+    assert_eq!(owned, Vec::<String>::new());
+    assert_eq!(becomes, Vec::<String>::new());
+    assert_eq!(attributes, (false, false, false, false, false, false));
+}
+
+#[tokio::test]
+async fn every_object_of_the_schema_belongs_to_the_owner_and_clickhouse_still_reads_the_journal() {
+    let postgres = Postgres::start().await;
+    let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
+
+    let elsewhere: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c \
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relowner <> 'money_owner'::regrole \
+         UNION ALL SELECT p.proname::text FROM pg_proc p \
+         WHERE p.pronamespace = 'public'::regnamespace AND p.proowner <> 'money_owner'::regrole",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    let clickhouse_reads: bool = sqlx::query_scalar(
+        "SELECT has_table_privilege('clickhouse_money', 'ledger_entry', 'SELECT') \
+           AND has_table_privilege('clickhouse_money', 'ledger_line', 'SELECT')",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+
+    assert_eq!(elsewhere, Vec::<String>::new());
+    assert!(clickhouse_reads);
+    assert_ne!(ADMINISTRATOR, SERVICE);
+}
+
+fn code_of(failure: sqlx::Error) -> String {
+    failure
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned())
+        .unwrap_or_else(|| format!("not a refusal of the database: {failure}"))
+}
+
+const REFUSED: &str = "42501";
+
+#[tokio::test]
+async fn the_service_is_refused_what_would_rewrite_the_journal_or_widen_what_it_holds() {
+    let postgres = Postgres::start().await;
+    let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('kept', now())")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ('kept', 'WALLET', 'someone', 1), ('kept', 'CASH', 'bank', -1)",
+    )
+    .execute(&mut owner)
+    .await
+    .unwrap();
+    let mut service = PgConnection::connect(&postgres.url).await.unwrap();
+
+    let attempts = [
+        "UPDATE ledger_line SET amount = amount",
+        "UPDATE ledger_entry SET recorded_at = recorded_at",
+        "DELETE FROM ledger_line",
+        "DELETE FROM ledger_entry",
+        "TRUNCATE ledger_line",
+        "TRUNCATE ledger_entry",
+        "INSERT INTO ledger_entry (entry_key, recorded_at, posting_xid) VALUES ('named', now(), pg_current_xact_id())",
+        "INSERT INTO ledger_line (line_id, entry_key, account_type, account_owner, amount) VALUES (1, 'kept', 'CASH', 'bank', 0)",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES ('kept', 'CASH', 'bank', 0, 'KRW')",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) VALUES ('kept', 'CASH', 'bank', 0, pg_current_xact_id())",
+        "UPDATE approval_request SET amount = amount",
+        "UPDATE bank_balance_checkpoint SET watermark = watermark",
+        "SET ROLE money_owner",
+        "CREATE TABLE widened (id int)",
+        "CREATE TEMP TABLE widened (id int)",
+        "ALTER TABLE ledger_line DISABLE TRIGGER ALL",
+        "LOCK TABLE ledger_entry IN SHARE MODE",
+    ];
+    let mut answered = Vec::new();
+    for attempt in attempts {
+        let mut alone = service.begin().await.unwrap();
+        let failure = sqlx::raw_sql(attempt).execute(&mut *alone).await.err();
+        answered.push((attempt, failure.map(code_of)));
+    }
+
+    let not_refused: Vec<_> = answered
+        .iter()
+        .filter(|(_, code)| code.as_deref() != Some(REFUSED))
+        .collect();
+    assert!(not_refused.is_empty(), "{not_refused:#?}");
+}
+
+#[tokio::test]
+async fn the_service_posts_an_entry_without_naming_what_the_server_gives() {
+    let postgres = Postgres::start().await;
+    let mut service = PgConnection::connect(&postgres.url).await.unwrap();
+
+    let mut transaction = service.begin().await.unwrap();
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('posted', now())")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ('posted', 'WALLET', 'someone', 1), ('posted', 'CASH', 'bank', -1)",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    let given: (i64, bool) = sqlx::query_as(
+        "SELECT count(*), bool_and(line.posting_xid = entry.posting_xid) FROM ledger_line line \
+         JOIN ledger_entry entry ON entry.entry_key = line.entry_key WHERE entry.entry_key = 'posted'",
+    )
+    .fetch_one(&mut service)
+    .await
+    .unwrap();
+
+    assert_eq!(given, (2, true));
+}

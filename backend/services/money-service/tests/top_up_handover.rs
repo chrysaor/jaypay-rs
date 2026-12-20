@@ -21,7 +21,7 @@ async fn change(
     .bind(member)
     .bind(change_type)
     .bind(status)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     request_id.to_owned()
@@ -34,7 +34,7 @@ async fn saga(money: &Money, request_id: &str, ended: bool) {
     )
     .bind(request_id)
     .bind(ended)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -167,7 +167,7 @@ async fn the_old_top_ups_are_the_listed_top_ups_that_wallet_service_did_not_open
         "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, 'wallet-service')",
     )
     .bind(&opened)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 
@@ -270,7 +270,7 @@ async fn a_request_id_any_change_of_money_service_used_is_taken_and_one_wallet_s
         "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, 'wallet-service')",
     )
     .bind(&opened)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     let only_a_saga = format!("e-{run}");
@@ -374,7 +374,7 @@ async fn an_old_top_up_is_in_review_only_while_a_review_of_money_service_can_set
     sqlx::query("UPDATE wallet_change SET review_needed_at = now() WHERE request_id IN ($1, $2)")
         .bind(&in_review)
         .bind(&settled)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 

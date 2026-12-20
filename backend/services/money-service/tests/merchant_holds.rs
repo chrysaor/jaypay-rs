@@ -137,7 +137,7 @@ async fn past_its_time(money: &Money, key: &str) {
         "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
     )
     .bind(key)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -369,7 +369,7 @@ async fn what_a_merchant_account_reserves_other_than_its_open_holds_is_reported_
          WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
     )
     .bind(&paid.merchant)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     let recount = || {

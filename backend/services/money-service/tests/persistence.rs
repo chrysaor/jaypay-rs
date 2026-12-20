@@ -51,8 +51,8 @@ async fn a_member_has_one_wallet_whose_balance_never_goes_below_zero() {
 
 #[tokio::test]
 async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
-    let postgres = Postgres::start().await;
-    let database = postgres.database().await;
+    let postgres = Postgres::start_unmigrated().await;
+    let database = postgres.owner().await;
 
     database.migrate(migrations()).await.unwrap();
     database.migrate(migrations()).await.unwrap();

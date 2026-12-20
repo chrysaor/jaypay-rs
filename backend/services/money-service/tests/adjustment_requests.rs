@@ -560,7 +560,7 @@ async fn the_database_refuses_an_adjustment_that_names_another_pair_and_the_gaug
         crossed(&json!({"requestId": alone}), &one["approvalId"], "ALONE"),
     ] {
         let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(statement.clone()))
-            .execute(money.database.pool())
+            .execute(money.owner.pool())
             .await;
         assert!(refused.is_err(), "{statement}");
     }

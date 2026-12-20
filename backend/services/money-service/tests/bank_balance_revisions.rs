@@ -43,7 +43,6 @@ impl Books {
     async fn revising(revises: RevisionTiming) -> Self {
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
         let banking = PretendBanking::default();
         let settings = Settings {
             membership: jaypay_common::http_client::Url::parse(NOWHERE).unwrap(),
@@ -102,7 +101,7 @@ impl Books {
 
     async fn sql(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
     }
@@ -116,7 +115,7 @@ impl Books {
 
     async fn refused(&self, sql: &str) -> String {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap_err()
             .as_database_error()
@@ -138,7 +137,7 @@ impl Books {
     }
 
     async fn holding(&self, table: &str) -> Transaction<'static, Pg> {
-        let mut holding = self.database.pool().begin().await.unwrap();
+        let mut holding = self._postgres.owner().await.pool().begin().await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
         )))
