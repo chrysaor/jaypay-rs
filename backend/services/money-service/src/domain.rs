@@ -4,6 +4,7 @@ use std::{
 };
 
 pub mod checkpoint;
+pub mod repair;
 
 use jaypay_top_up_review::RefundObserved;
 use sha2::{Digest, Sha256};

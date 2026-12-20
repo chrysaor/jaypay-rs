@@ -1643,7 +1643,7 @@ tests:
               instance: money-service:9080
               job: jaypay
             exp_annotations:
-              summary: money-service:9080 has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums nor revises its days
+              summary: money-service:9080 has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums, revises its days nor repairs its checkpoint
 
   - name: a day of the bank balance completed without what a revision needs raises the alert at once
     interval: 1m
@@ -1779,10 +1779,12 @@ tests:
             exp_annotations:
               summary: The checkpoint of the bank balance stopped as WATERMARK_REGRESSED and does not move until a person looks at why, and the comparison goes on with the kept sums
 
-  - name: a checkpoint of the bank balance quarantined by its verification raises the alert at once
+  - name: a checkpoint of the bank balance quarantined by its verification raises the alert at once, and a candidate confirmed before a scrape does not hide it
     interval: 1m
     input_series:
-      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="SUM_MISMATCH"}'
+      - series: 'jaypay_bank_balance_checkpoint_fact{instance="money-service:9080", job="jaypay", service="money-service", fact="QUARANTINED"}'
+        values: '0x5 1x10'
+      - series: 'jaypay_bank_balance_checkpoint_eligibility{instance="money-service:9080", job="jaypay", service="money-service", eligibility="REBUILD_PENDING"}'
         values: '0x5 1x10'
     alert_rule_test:
       - eval_time: 4m
@@ -1813,7 +1815,195 @@ tests:
               severity: critical
               service: money-service
             exp_annotations:
-              summary: 2 lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and the checkpoint of the bank balance is not trusted until a person looks
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 2 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines that no scan wrote a finding for raise the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 3 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines a revision wrote as findings while the last scan still counts them unseen are counted once in the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 2 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: lines one instance counts unseen and another already counts as findings are counted once in the alert of an integrity finding
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '0x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '100x10'
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '100x10'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 100 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: findings and lines that no scan wrote a finding for give the alert of an integrity finding the larger of the two as a count of at least so many lines
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_integrity_findings{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '1000x20'
+      - series: 'jaypay_bank_balance_lines_unseen{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '500x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BankBalanceLedgerIntegrityFinding
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least 1000 of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them
+
+  - name: a candidate of the checkpoint that waits a day for its approval raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_candidate_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceCheckpointRebuildWaits
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceCheckpointRebuildWaits
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: Two equal reads confirmed a candidate for the quarantined checkpoint of the bank balance 1d 1h 0m 0s ago, and it still waits for the approval of a person
+
+  - name: a repair that has not moved for an hour while it reads raises the alert, and a confirmed one does not
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+600x20'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service:9080", job="jaypay", service="money-service", state="READING"}'
+        values: '1x10 0x10'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service:9080", job="jaypay", service="money-service", state="CONFIRMED"}'
+        values: '0x10 1x10'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: The repair of the checkpoint of the bank balance has not moved for 1h 10m 0s while it locates the wrong step or reads the candidate
+      - eval_time: 120m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+
+  - name: an old age on one instance and a new repair on another do not raise the repair alert together
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-a:9080", job="jaypay", service="money-service"}'
+        values: '7200x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-a:9080", job="jaypay", service="money-service", state="CONFIRMED"}'
+        values: '1x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_without_progress_seconds{instance="money-service-b:9080", job="jaypay", service="money-service"}'
+        values: '60x12'
+      - series: 'jaypay_bank_balance_checkpoint_repair_state{instance="money-service-b:9080", job="jaypay", service="money-service", state="LOCATING"}'
+        values: '1x12'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: BankBalanceCheckpointRepairStuck
+        exp_alerts: []
+
+  - name: two reads of the candidate that differ raise the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_fact{instance="money-service:9080", job="jaypay", service="money-service", fact="READS_DIFFER"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceCheckpointReadsDiffer
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: BankBalanceCheckpointReadsDiffer
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: Two complete reads of the candidate of the checkpoint of the bank balance differ although the ledger they read was closed, so the repair stops until a person disposes of both reads
+
+  - name: a recount open for a day raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_bank_balance_recount_work_oldest_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+3600x30'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BankBalanceRecountStuck
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BankBalanceRecountStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A recount of the days of the bank balance started 1d 1h 0m 0s ago and has not reached the end of its days
+
+  - name: a verification owed for an hour raises the alert
+    interval: 10m
+    input_series:
+      - series: 'jaypay_bank_balance_checkpoint_verification_owed_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+600x10'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: BankBalanceCheckpointVerificationOwed
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: BankBalanceCheckpointVerificationOwed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: The checkpoint of the bank balance has owed a verification of its head for 1h 10m 0s, so it is not trusted until one runs
 
   - name: a comparison of the bank balance that could not read its checkpoint for a day raises the alert
     interval: 1m

@@ -604,16 +604,51 @@ groups:
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_eligibility{eligibility="SUM_MISMATCH"}) > 0
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="QUARANTINED"}) > 0
         annotations:
           summary: 'The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums'
       - alert: BankBalanceLedgerIntegrityFinding
         labels:
           severity: critical
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_integrity_findings) > 0
+        expr: max by (namespace) ({__name__=~"jaypay_bank_balance_integrity_findings|jaypay_bank_balance_lines_unseen"}) > 0
         annotations:
-          summary: '{{ $value }} lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and the checkpoint of the bank balance is not trusted until a person looks'
+          summary: 'Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least {{ $value }} of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them'
+      - alert: BankBalanceCheckpointRebuildWaits
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_candidate_seconds) > 86400
+        annotations:
+          summary: 'Two equal reads confirmed a candidate for the quarantined checkpoint of the bank balance {{ $value | humanizeDuration }} ago, and it still waits for the approval of a person'
+      - alert: BankBalanceCheckpointRepairStuck
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_repair_without_progress_seconds and ignoring (state) jaypay_bank_balance_checkpoint_repair_state{state=~"LOCATING|READING"} > 0) > 3600
+        annotations:
+          summary: 'The repair of the checkpoint of the bank balance has not moved for {{ $value | humanizeDuration }} while it locates the wrong step or reads the candidate'
+      - alert: BankBalanceCheckpointReadsDiffer
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="READS_DIFFER"}) > 0
+        annotations:
+          summary: 'Two complete reads of the candidate of the checkpoint of the bank balance differ although the ledger they read was closed, so the repair stops until a person disposes of both reads'
+      - alert: BankBalanceRecountStuck
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_recount_work_oldest_seconds) > 86400
+        annotations:
+          summary: 'A recount of the days of the bank balance started {{ $value | humanizeDuration }} ago and has not reached the end of its days'
+      - alert: BankBalanceCheckpointVerificationOwed
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_checkpoint_verification_owed_seconds) > 3600
+        annotations:
+          summary: 'The checkpoint of the bank balance has owed a verification of its head for {{ $value | humanizeDuration }}, so it is not trusted until one runs'
       - alert: BankBalanceShadowFailed
         labels:
           severity: warning
@@ -645,7 +680,7 @@ groups:
         expr: jaypay_bank_balance_comparison_enabled == 0
         for: 24h
         annotations:
-          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums nor revises its days'
+          summary: '{{ $labels.instance }} has run with BANK_BALANCE_COMPARISON false for a day, so it neither compares the bank balance, verifies its sums, revises its days nor repairs its checkpoint'
       - alert: BankBalanceDayNotRevisable
         labels:
           severity: warning
