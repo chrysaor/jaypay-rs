@@ -41,6 +41,8 @@ To run both Jobs again in a cluster, raise `migration.runGeneration` in `deploy/
 
 A Job that completed before the restore does not run again by itself. Raise `migration.runGeneration`, so the bootstrap gives what the restore brought back to `money_owner` and the migration applies what the restored database lacks. Then follow [payout-control-incarnation.md](payout-control-incarnation.md).
 
+A backup taken before 0.22.0 does not give `jaypay` `CONNECT` on `money`. Where `jaypay` is not a superuser, grant it the membership of `money_owner` as the rollback section shows before the Jobs run again, so the bootstrap can sign in; the bootstrap takes it back.
+
 ## Rollback
 
 A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. Where `jaypay` is not a superuser, the bootstrap of 0.21.x needs the membership of `money_owner` that the bootstrap of 0.22.0 took back, so grant it as `jaypay` before the Jobs of 0.21.x run, whether or not the Job `databases` rolls back with them:

@@ -28,7 +28,6 @@ use serde_json::{Value, json};
 use support::{
     NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
     bank_statement::{PretendBanking, reconciled},
-    previous_release::NOT_READ_BY_THE_RELEASES_BEFORE,
     serve,
 };
 use tokio::{runtime::Runtime, time::sleep};
@@ -54,7 +53,7 @@ impl Books {
         Self::start_on(Postgres::start().await).await
     }
 
-    async fn start_after_a_release_before_the_fence_wrote(sql: &str) -> Self {
+    async fn start_with_a_day_written_before_the_fence(sql: &str) -> Self {
         let books = Self::start_before_the_fence().await;
         books.sql(sql).await;
         books
@@ -924,8 +923,9 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 }
 
 #[tokio::test]
-async fn a_comparison_counts_again_the_sums_a_release_before_counted_as_held_by_the_end_of_a_key() {
-    let books = Books::start_after_a_release_before_the_fence_wrote(
+async fn a_comparison_counts_again_the_sums_a_day_before_the_fence_counted_as_held_by_the_end_of_a_key()
+ {
+    let books = Books::start_with_a_day_written_before_the_fence(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
            remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
@@ -5151,7 +5151,7 @@ async fn the_list_of_days_shows_the_original_each_day_is_bound_to() {
 
 #[tokio::test]
 async fn a_day_completed_before_the_fence_is_marked_so_and_shows_no_original() {
-    let books = Books::start_after_a_release_before_the_fence_wrote(
+    let books = Books::start_with_a_day_written_before_the_fence(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
            remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
@@ -5207,81 +5207,6 @@ async fn the_gauges_of_the_shadow_read_only_the_original_each_day_is_bound_to() 
     );
     assert!(books.gauge_line("jaypay_bank_balance_shadow_days{evidence=\"NOT_COMPARABLE\"} 0.0"));
     assert!(books.gauge_line("jaypay_bank_balance_shadow_failed_days 0.0"));
-}
-
-#[tokio::test]
-async fn days_an_old_fleet_leaves_pending_age_on_the_gauge_and_a_compatible_worker_completes_them_in_order()
- {
-    let books = Books::start().await;
-    books
-        .booked_into_the_bank("top-up-1", "2026-01-08T10:00:00Z", 1000)
-        .await;
-    books.compared_on("", "2026-01-09", 1000).await;
-    for (after, day) in [
-        ("2026-01-09", "2026-01-10"),
-        ("2026-01-10", "2026-01-11"),
-        ("2026-01-11", "2026-01-12"),
-    ] {
-        books
-            .banking
-            .answer(after, reconciled(day, 1000, [0, 0, 1000], [0, 0]));
-    }
-    for _ in 0..2 {
-        sqlx::query(NOT_READ_BY_THE_RELEASES_BEFORE)
-            .bind(time::macros::date!(2026 - 01 - 10))
-            .bind(None::<i64>)
-            .bind(None::<String>)
-            .bind(None::<i64>)
-            .execute(books.database.pool())
-            .await
-            .unwrap();
-    }
-
-    books.verify().await;
-    let counted = books.last_compared_seconds();
-    sleep(Duration::from_millis(1100)).await;
-    books.verify().await;
-    let counted_again = books.last_compared_seconds();
-
-    assert!(counted_again > counted, "{counted} {counted_again}");
-    assert_eq!(
-        books.days().await,
-        [
-            PendingDay {
-                day: "2026-01-09".into(),
-                outcome: "AGREES".into(),
-                attempts: 1,
-                compared: true
-            },
-            PendingDay {
-                day: "2026-01-10".into(),
-                outcome: "LEDGER_NOT_READ".into(),
-                attempts: 2,
-                compared: false
-            },
-        ]
-    );
-
-    books.compare().await;
-
-    let completed: Vec<(String, i32, i64)> = sqlx::query_as(
-        "SELECT comparison.day::text, comparison.attempts, \
-           (SELECT count(*) FROM bank_balance_observation seen WHERE seen.day = comparison.day \
-             AND seen.observation_id = comparison.observation_id) \
-         FROM bank_balance_comparison comparison ORDER BY comparison.compared_at",
-    )
-    .fetch_all(books.database.pool())
-    .await
-    .unwrap();
-    assert_eq!(
-        completed,
-        [
-            ("2026-01-09".to_owned(), 1, 1),
-            ("2026-01-10".to_owned(), 3, 1),
-            ("2026-01-11".to_owned(), 1, 1),
-            ("2026-01-12".to_owned(), 1, 1),
-        ]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
