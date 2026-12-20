@@ -43,7 +43,13 @@ A Job that completed before the restore does not run again by itself. Raise `mig
 
 ## Rollback
 
-A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
+A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. Where `jaypay` is not a superuser, the bootstrap of 0.21.x needs the membership of `money_owner` that the bootstrap of 0.22.0 took back, so grant it as `jaypay` before the Jobs of 0.21.x run, whether or not the Job `databases` rolls back with them:
+
+```sql
+GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
+```
+
+The next bootstrap of 0.22.0 or later takes it back. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
 
 ## Who may use the administrator
 
@@ -56,4 +62,6 @@ SELECT grantor::regrole, inherit_option, set_option FROM pg_auth_members
 WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND (inherit_option OR set_option);
 ```
 
-A row that `jaypay` granted itself is taken back by the next bootstrap, or at once by `REVOKE money_owner FROM CURRENT_USER`. A row another role granted is taken back by that role.
+A row that `jaypay` granted itself is taken back by the next bootstrap, which first makes sure `jaypay` may connect to `money` without it. Do not take it back by hand: `jaypay` may have no other way to connect. A row another role granted is taken back by that role.
+
+The bootstrap refuses to give `money` to `money_owner` while `PUBLIC` may still connect to it or one of `clickhouse_money`, `money_migrator` and `money_service` may not, which is a run of `create-databases.sh` that stopped half way: run the script again, then the bootstrap.

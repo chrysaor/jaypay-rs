@@ -35,6 +35,14 @@ const MAY_CONNECT_WITHOUT_THE_OWNER: &str = "GRANT CONNECT ON DATABASE money TO 
 const OWNER_LENT_TO_ITSELF: &str = "SELECT EXISTS (SELECT FROM pg_auth_members m \
      JOIN pg_roles r ON r.oid = m.roleid \
      WHERE r.rolname = 'money_owner' AND m.member = current_user::regrole AND m.grantor = m.member)";
+const NOT_YET_PROVISIONED: &str = "\
+SELECT 'PUBLIC may connect' FROM pg_database d WHERE d.datname = current_database()
+  AND (d.datacl IS NULL OR EXISTS (SELECT FROM aclexplode(d.datacl) a
+    WHERE a.grantee = 0 AND a.privilege_type IN ('CONNECT', 'TEMPORARY')))
+UNION ALL
+SELECT format('%s may not connect', account) FROM unnest(ARRAY['clickhouse_money', 'money_migrator', 'money_service']) AS account
+WHERE CASE WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = account)
+  THEN NOT has_database_privilege(account, current_database(), 'CONNECT') ELSE true END";
 const OWNER_GIVEN_BACK: &str = "REVOKE money_owner FROM CURRENT_USER";
 
 const OBJECTS_OF_ANOTHER_OWNER: &str = "\
@@ -110,6 +118,7 @@ pub enum SchemaFailed {
     NotTheOwner(String),
     BootstrapFirst,
     BootstrapNotFinished(Vec<String>),
+    NotYetProvisioned(Vec<String>),
     OwnedByAnother(Vec<String>),
     OfAnExtension(Vec<String>),
     LeftWithAnotherOwner(Vec<String>),
@@ -141,6 +150,11 @@ impl fmt::Display for SchemaFailed {
                 f,
                 "objects of {DATABASE} do not belong to {OWNER} yet; run money-service bootstrap as the administrator again: {}",
                 objects.join(", ")
+            ),
+            Self::NotYetProvisioned(found) => write!(
+                f,
+                "who may connect to {DATABASE} is not provisioned yet; run postgres/create-databases.sh, the job databases outside the cluster, again before the bootstrap gives the database away: {}",
+                found.join(", ")
             ),
             Self::OwnedByAnother(objects) => write!(
                 f,
@@ -391,6 +405,12 @@ async fn given_to_the_owner(alone: &mut PgConnection) -> Result<(), SchemaFailed
         .fetch_one(&mut *alone)
         .await?
     {
+        let not_yet: Vec<String> = sqlx::query_scalar(NOT_YET_PROVISIONED)
+            .fetch_all(&mut *alone)
+            .await?;
+        if !not_yet.is_empty() {
+            return Err(SchemaFailed::NotYetProvisioned(not_yet));
+        }
         given(alone, DATABASE_GIVEN).await?;
     }
     may_connect_without_the_owner(alone).await?;

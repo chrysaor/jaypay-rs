@@ -387,6 +387,26 @@ async fn a_failed_bootstrap_on_a_database_the_release_before_gave_away_leaves_th
 }
 
 #[tokio::test]
+async fn a_bootstrap_keeps_a_database_whose_provisioning_stopped_half_way_until_the_script_ran_again()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    as_the_cloud(&server, "GRANT CONNECT ON DATABASE money TO PUBLIC").await;
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&refused, SchemaFailed::NotYetProvisioned(found) if found == &["PUBLIC may connect"]),
+        "{refused}"
+    );
+    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
 async fn a_bootstrap_that_never_held_the_lock_takes_back_no_membership() {
     let mut server = Server::start().await;
     of_a_cloud(&mut server).await;
