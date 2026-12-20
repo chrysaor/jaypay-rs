@@ -121,6 +121,35 @@ async fn a_transaction_runs_for_five_minutes_at_most_unless_set() {
     assert_eq!(shown, "5min");
 }
 
+#[test]
+fn a_transaction_limit_no_longer_than_the_limit_of_a_statement_or_of_an_idle_transaction_is_refused()
+ {
+    let refused = [
+        Pool {
+            transaction: Pool::default().statement,
+            ..Pool::default()
+        },
+        Pool {
+            transaction: Pool::default().idle_transaction,
+            ..Pool::default()
+        },
+        Pool {
+            statement: Duration::from_secs(400),
+            ..Pool::default()
+        },
+        Pool {
+            transaction: Duration::ZERO,
+            ..Pool::default()
+        },
+    ];
+
+    for pool in refused {
+        let refusal = pool.checked().unwrap_err().to_string();
+        assert!(refusal.contains("DATABASE_TRANSACTION_MS"), "{refusal}");
+    }
+    assert!(Pool::default().checked().is_ok());
+}
+
 #[tokio::test]
 async fn a_transaction_of_short_statements_longer_than_the_limit_is_ended_and_counted_and_the_pool_goes_on()
  {

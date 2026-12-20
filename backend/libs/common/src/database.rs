@@ -203,7 +203,7 @@ impl Default for Pool {
 
 impl Pool {
     pub fn from_env() -> Result<Self, ConfigError> {
-        Ok(Self {
+        Self {
             size: config::count_at_least_or("DATABASE_POOL_SIZE", POOL_SIZE_AT_LEAST, POOL_SIZE)?,
             wait: Duration::from_millis(u64::from(config::count_or(
                 "DATABASE_POOL_WAIT_MS",
@@ -225,7 +225,20 @@ impl Pool {
                 "DATABASE_TRANSACTION_MS",
                 TRANSACTION_MS,
             )?)),
-        })
+        }
+        .checked()
+    }
+
+    pub fn checked(self) -> Result<Self, ConfigError> {
+        let longest = self.statement.max(self.idle_transaction);
+        if self.transaction > longest {
+            Ok(self)
+        } else {
+            Err(ConfigError::because(format!(
+                "DATABASE_TRANSACTION_MS must be longer than DATABASE_STATEMENT_MS and DATABASE_IDLE_TRANSACTION_MS, {} ms, or PostgreSQL ends the whole session in their place",
+                longest.as_millis()
+            )))
+        }
     }
 }
 

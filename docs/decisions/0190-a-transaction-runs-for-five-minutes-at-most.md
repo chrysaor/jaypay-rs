@@ -23,6 +23,7 @@ PostgreSQL turns the setting off unless set and gives no value to use. GitLab se
 ## Decision
 
 - Option 2, the recommendation the owner accepted. `DATABASE_TRANSACTION_MS`, 300000 unless set, is the `transaction_timeout` of every connection of the pool, set when the connection starts as the other limits are. The longest transaction a service runs on purpose is the verification of the sums of the bank balance, which waits for the lock of the comparison for up to 60 seconds and verifies for up to 60 more. Five minutes is about two and a half times that, and shorter than the 60 seconds held for 5 minutes after which `DatabaseTransactionOpenLong` fires, so a transaction of a pool ends before that alert.
+- A service refuses to start when `DATABASE_TRANSACTION_MS` is not longer than `DATABASE_STATEMENT_MS` and `DATABASE_IDLE_TRANSACTION_MS`, because PostgreSQL would then end the whole session in their place.
 - `database::noted` counts SQLSTATE `25P04` in `db_transaction_timeouts_total`, and `DatabaseTransactionTimedOut` fires when a service counted one in the last 10 minutes.
 - The migrations at the start set `transaction_timeout = 0` where they already set `statement_timeout = 0`, in `Database::migrate` and in the migrations of money-service. When the migrations move out of the services, [#679](https://github.com/chrysaor/jaypay-rs/issues/679) step E, those lines go with them and the job of the migrations sets its own limit.
 - A prepared transaction is not bound to a session, so the limit does not end it.
