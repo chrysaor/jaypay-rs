@@ -19,6 +19,7 @@ use uuid::Uuid;
 const ADMINISTRATOR: &str = "jaypay";
 const SERVICE: &str = "money_service";
 const MIGRATOR: &str = "money_migrator";
+const ADMINISTRATOR_OF_A_CLOUD: &str = "administrator_of_a_cloud";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 const REFUSED_PASSWORD: &str = "28P01";
 
@@ -217,6 +218,45 @@ async fn an_empty_database_is_built_by_the_bootstrap_and_the_migrator_and_belong
         !server
             .scalar::<bool>("SELECT rolcreaterole FROM pg_roles WHERE rolname = 'money_owner'")
             .await
+    );
+}
+
+#[tokio::test]
+async fn an_administrator_that_is_not_a_superuser_prepares_an_empty_database() {
+    let mut server = Server::start().await;
+    server.provisioned().await;
+    let signs_in = generated();
+    let mut superuser = server.connection(ADMINISTRATOR).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE ROLE {ADMINISTRATOR_OF_A_CLOUD} LOGIN NOSUPERUSER CREATEDB CREATEROLE; \
+         GRANT money_owner TO {ADMINISTRATOR_OF_A_CLOUD} WITH INHERIT TRUE, SET TRUE; \
+         ALTER DATABASE money OWNER TO {ADMINISTRATOR_OF_A_CLOUD}"
+    )))
+    .execute(&mut superuser)
+    .await
+    .unwrap();
+    let signs_in_with: String =
+        sqlx::query_scalar("SELECT format('ALTER ROLE %I PASSWORD %L', $1::text, $2::text)")
+            .bind(ADMINISTRATOR_OF_A_CLOUD)
+            .bind(&signs_in)
+            .fetch_one(&mut superuser)
+            .await
+            .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(signs_in_with))
+        .execute(&mut superuser)
+        .await
+        .unwrap();
+    server.signs_in.insert(ADMINISTRATOR_OF_A_CLOUD, signs_in);
+
+    bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap();
+    migrate(&server.database(MIGRATOR).await).await.unwrap();
+
+    assert_eq!(server.applied().await, embedded());
+    assert_eq!(
+        server.objects_of_another_owner().await,
+        Vec::<String>::new()
     );
 }
 

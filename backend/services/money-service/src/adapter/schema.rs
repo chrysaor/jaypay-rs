@@ -253,18 +253,18 @@ async fn given_to_the_owner(alone: &mut PgConnection) -> Result<(), SchemaFailed
     if !of_another.is_empty() {
         return Err(SchemaFailed::OwnedByAnother(of_another));
     }
+    if sqlx::query_scalar::<_, bool>(DATABASE_OWNED_BY_ANOTHER)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        given(alone, DATABASE_GIVEN).await?;
+    }
     for object in &found {
         given(
             alone,
             &format!("ALTER {} {} OWNER TO {OWNER}", object.kind, object.name),
         )
         .await?;
-    }
-    if sqlx::query_scalar::<_, bool>(DATABASE_OWNED_BY_ANOTHER)
-        .fetch_one(&mut *alone)
-        .await?
-    {
-        given(alone, DATABASE_GIVEN).await?;
     }
     if !found.is_empty() {
         info!(
