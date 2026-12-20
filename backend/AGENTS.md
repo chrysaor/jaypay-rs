@@ -2,6 +2,12 @@
 
 [CLAUDE.md](../CLAUDE.md) holds the code rules, and the root [AGENTS.md](../AGENTS.md) the rules of every review.
 
+## Assumptions of a review
+
+A review works under these assumptions. Do not report a path that goes wrong only when one of them does not hold.
+
+- A row that the service only inserts does not change once it is written: the journal, `ledger_entry` and `ledger_line`, and the checkpoint of the bank balance, `bank_balance_checkpoint`. A person or the owner role that updates or deletes such a row by hand is outside the review, and [limitations](../docs/limitations.md#money-service) says what that leaves until [#679](https://github.com/chrysaor/jaypay-rs/issues/679) lets the service only insert into those tables. Report code of the service that updates or deletes one.
+
 ## Code Review Rules
 
 ### Ledger balance
