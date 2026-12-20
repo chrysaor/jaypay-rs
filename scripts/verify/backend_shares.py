@@ -57,12 +57,16 @@ def targets(root, share, crates):
         raise Refused(f"{crate} has {len(binaries)} test binaries, too few for {count} shares")
     loads = [0] * count
     placed = [[] for _ in range(count)]
+
+    def lightest():
+        return min(range(count), key=lambda share: (loads[share], len(placed[share]), share))
+
     for name in sorted((name for name in binaries if name in measured), key=lambda name: (-measured[name], name)):
-        least = loads.index(min(loads))
+        least = lightest()
         placed[least].append(name)
         loads[least] += measured[name]
     for name in (name for name in binaries if name not in measured):
-        least = loads.index(min(loads))
+        least = lightest()
         placed[least].append(name)
         print(f"backend-shares: {name} has no measured time in {TIMINGS}, so it runs in the share {least + 1}/{count}, the one with the least time", file=sys.stderr)
     found = [arg for name in placed[index - 1] for arg in ("--test", name)]

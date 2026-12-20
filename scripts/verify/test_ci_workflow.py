@@ -73,6 +73,13 @@ class CiWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(ci_workflow.problems(repository(shared)), [])
 
+    def test_a_package_in_ten_shares_is_tested_once(self):
+        shared = WORKFLOW.replace(
+            "          - part: one\n            packages: one\n",
+            "".join(f"          - part: one\n            packages: one\n            share: {share}/10\n" for share in range(1, 11)),
+        )
+        self.assertEqual(ci_workflow.problems(repository(shared)), [])
+
     def test_a_package_missing_a_share_is_named(self):
         shared = WORKFLOW.replace(
             "          - part: one\n            packages: one\n",

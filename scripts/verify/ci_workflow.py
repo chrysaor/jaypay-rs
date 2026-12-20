@@ -38,8 +38,9 @@ def share_problems(workflow):
         shares.setdefault(named[0], []).append(entry["share"])
     for package, listed in sorted(shares.items()):
         count = listed[0].split("/")[-1]
-        if sorted(listed) != [f"{share}/{count}" for share in range(1, len(listed) + 1)] or str(len(listed)) != count:
-            found.append(f"{package} is tested in the shares {', '.join(sorted(listed))}, not in 1/{count} to {count}/{count}")
+        ordered = sorted(listed, key=lambda share: [int(part) if part.isdigit() else -1 for part in share.split("/")])
+        if ordered != [f"{share}/{count}" for share in range(1, len(listed) + 1)] or str(len(listed)) != count:
+            found.append(f"{package} is tested in the shares {', '.join(ordered)}, not in 1/{count} to {count}/{count}")
     return sorted(set(found))
 
 

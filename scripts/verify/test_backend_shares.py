@@ -84,6 +84,13 @@ class BackendSharesTest(unittest.TestCase):
         with self.assertRaisesRegex(backend_shares.Refused, "one has 4 test binaries, too few for 5 shares"):
             backend_shares.targets(repository(TIMED), "1/5", ["one"])
 
+    def test_binaries_measured_at_no_time_are_spread_and_no_share_is_left_empty(self):
+        root = repository({"one": {"slow": 5, "quick": 0, "middle": 0}}, tests=("slow", "quick", "middle", "new"))
+        with redirect_stderr(io.StringIO()):
+            found = shares(root, 4)
+        self.assertTrue(all(share for share in found))
+        self.assertEqual([len([arg for arg in share if arg == "--test"]) for share in found], [1, 1, 1, 1])
+
     def test_the_timings_of_the_repository_name_test_binaries_of_its_crates(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         with open(os.path.join(root, "scripts", "verify", "backend-timings.json"), encoding="utf-8") as file:
@@ -92,7 +99,10 @@ class BackendSharesTest(unittest.TestCase):
             said = io.StringIO()
             with redirect_stderr(said):
                 self.assertTrue(all(shares(root, 3, crate)))
-            self.assertEqual(said.getvalue(), "")
+            self.assertEqual(
+                [line for line in said.getvalue().splitlines() if "has no measured time" not in line],
+                [],
+            )
 
 
 class BackendTimingsTest(unittest.TestCase):
