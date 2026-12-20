@@ -59,6 +59,10 @@ FROM unnest(ARRAY['money_migrator', 'money_service']) AS account
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
 ALTER ROLE money_migrator LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'migrator_password';
 ALTER ROLE money_service LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'service_password';
+SELECT format('REVOKE money_owner FROM %s CASCADE', member::regrole)
+FROM pg_auth_members
+WHERE roleid = 'money_owner'::regrole AND member <> current_user::regrole
+  AND NOT (member = 'money_migrator'::regrole AND NOT inherit_option AND set_option AND NOT admin_option) \gexec
 SELECT 'GRANT money_owner TO money_migrator WITH INHERIT FALSE, SET TRUE'
 WHERE NOT EXISTS (
   SELECT FROM pg_auth_members

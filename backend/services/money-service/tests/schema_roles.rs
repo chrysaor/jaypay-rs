@@ -449,6 +449,31 @@ async fn the_roles_sign_in_only_with_their_own_password() {
 }
 
 #[tokio::test]
+async fn a_membership_of_the_owner_beyond_the_migrator_becoming_it_is_taken_back() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
+    sqlx::raw_sql(
+        "GRANT money_owner TO money_service WITH INHERIT TRUE, SET TRUE; \
+         GRANT money_owner TO money_migrator WITH ADMIN TRUE, INHERIT TRUE",
+    )
+    .execute(&mut administrator)
+    .await
+    .unwrap();
+
+    server.provisioned().await;
+
+    let memberships: Vec<(String, bool, bool, bool)> = sqlx::query_as(
+        "SELECT member::regrole::text, admin_option, inherit_option, set_option FROM pg_auth_members \
+         WHERE roleid = 'money_owner'::regrole AND member <> current_user::regrole ORDER BY 1",
+    )
+    .fetch_all(&mut administrator)
+    .await
+    .unwrap();
+    assert_eq!(memberships, vec![(MIGRATOR.to_owned(), false, false, true)]);
+}
+
+#[tokio::test]
 async fn a_password_changed_in_the_environment_replaces_the_old_one() {
     let mut server = Server::start().await;
     server.provisioned().await;
