@@ -46,6 +46,7 @@ flowchart LR
 | 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
+| money-service는 자신이 만들어진 마이그레이션 위에서만 서비스한다 | Verified | money-service의 `tests/start_checks.rs`, [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 이전 릴리스가 새 스키마에서 돈다 | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes)의 규칙입니다. 이전 이미지를 새 스키마에서 띄워 보는 검사는 없습니다 |
 | 원장의 답과 분개의 사실 중 무엇이 먼저 오든 충전은 한 번만 진행되고, 같은 사실이 다시 와도 아무것도 바꾸지 않는다 | Verified | PostgreSQL에서 도는 wallet-service의 `tests/top_up_saga.rs`, 레코드는 money-service가 쓰는 타입으로 만든다 |
 | 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |

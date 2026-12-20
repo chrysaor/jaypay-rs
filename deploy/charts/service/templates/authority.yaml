@@ -5,6 +5,10 @@ metadata:
   name: {{ .Release.Name }}-authority
   labels:
     {{- include "service.labels" . | nindent 4 }}
+  {{- with .Values.migration }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ sub -1 (len .steps) | quote }}
+  {{- end }}
 data:
   authority.pem: {{ include "service.authority" . | quote }}
 {{- end }}

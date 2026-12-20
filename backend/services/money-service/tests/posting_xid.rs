@@ -2,7 +2,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use money_service::adapter::persistence::migrate;
+use money_service::adapter::schema::migrate;
 use sqlx::{Connection, PgConnection};
 use support::{Money, Postgres, new_request_id};
 
@@ -264,6 +264,8 @@ async fn an_index_left_invalid_by_an_interrupted_build_is_built_again() {
     let postgres = Postgres::start_unmigrated().await;
     let database = postgres.owner().await;
     database.migrate(postgres.migrations()).await.unwrap();
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
     let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
     sqlx::query("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'ledger_entry_posting_xid'::regclass")
         .execute(&mut connection)
@@ -281,7 +283,7 @@ async fn an_index_left_invalid_by_an_interrupted_build_is_built_again() {
             .unwrap()
     );
 
-    migrate(&database).await.unwrap();
+    migrate(&migrator).await.unwrap();
 
     assert!(
         sqlx::query_scalar::<_, bool>(THE_INDEX_IS_USABLE)
@@ -303,6 +305,8 @@ async fn an_index_built_before_its_migration_was_recorded_is_kept() {
     let postgres = Postgres::start_unmigrated().await;
     let database = postgres.owner().await;
     database.migrate(postgres.migrations()).await.unwrap();
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
     let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
     let before: i64 =
         sqlx::query_scalar("SELECT 'ledger_entry_posting_xid'::regclass::oid::bigint")
@@ -315,7 +319,7 @@ async fn an_index_built_before_its_migration_was_recorded_is_kept() {
         .await
         .unwrap();
 
-    migrate(&database).await.unwrap();
+    migrate(&migrator).await.unwrap();
 
     let after: i64 = sqlx::query_scalar("SELECT 'ledger_entry_posting_xid'::regclass::oid::bigint")
         .fetch_one(&mut connection)
@@ -336,6 +340,8 @@ async fn an_index_of_the_name_on_other_columns_is_replaced() {
     let postgres = Postgres::start_unmigrated().await;
     let database = postgres.owner().await;
     database.migrate(postgres.migrations()).await.unwrap();
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
     let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
     sqlx::query("DROP INDEX ledger_entry_posting_xid")
         .execute(&mut connection)
@@ -351,7 +357,7 @@ async fn an_index_of_the_name_on_other_columns_is_replaced() {
         .await
         .unwrap();
 
-    migrate(&database).await.unwrap();
+    migrate(&migrator).await.unwrap();
 
     let definition: String =
         sqlx::query_scalar("SELECT pg_get_indexdef('ledger_entry_posting_xid'::regclass)")
@@ -366,6 +372,8 @@ async fn an_invalid_index_whose_migration_is_recorded_is_left_for_a_person() {
     let postgres = Postgres::start_unmigrated().await;
     let database = postgres.owner().await;
     database.migrate(postgres.migrations()).await.unwrap();
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
     let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
     let before: i64 =
         sqlx::query_scalar("SELECT 'ledger_entry_posting_xid'::regclass::oid::bigint")
@@ -377,7 +385,7 @@ async fn an_invalid_index_whose_migration_is_recorded_is_left_for_a_person() {
         .await
         .unwrap();
 
-    let (migrated, logged) = support::logged(migrate(&database)).await;
+    let (migrated, logged) = support::logged(migrate(&migrator)).await;
 
     migrated.unwrap();
     let after: i64 = sqlx::query_scalar("SELECT 'ledger_entry_posting_xid'::regclass::oid::bigint")
@@ -403,8 +411,9 @@ fn the_migration_waits_for_the_locks_of_the_ledger_less_than_a_writer_does() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writer_is_not_refused_while_the_migration_waits_and_the_service_tries_it_again() {
     let postgres = Postgres::start_unmigrated().await;
-    let database = postgres.owner().await;
     drop(migrated_up_to(&postgres, BEFORE_THE_TRANSACTION_ID).await);
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
     let mut holder = PgConnection::connect(&postgres.owner_url).await.unwrap();
     let mut held = holder.begin().await.unwrap();
     sqlx::query(ENTRY_OF_THE_RELEASE_BEFORE)
@@ -430,7 +439,7 @@ async fn a_writer_is_not_refused_while_the_migration_waits_and_the_service_tries
         held.commit().await.unwrap();
         written
     };
-    let (migrated, written) = tokio::join!(migrate(&database), writing);
+    let (migrated, written) = tokio::join!(migrate(&migrator), writing);
     migrated.unwrap();
 
     assert!(written > 0);
@@ -446,9 +455,10 @@ async fn a_writer_is_not_refused_while_the_migration_waits_and_the_service_tries
 async fn instances_that_start_at_once_apply_the_migrations_one_after_the_other() {
     let postgres = Postgres::start_unmigrated().await;
     drop(migrated_up_to(&postgres, BEFORE_THE_TRANSACTION_ID).await);
-    let first = postgres.owner().await;
-    let second = postgres.owner().await;
-    let third = postgres.owner().await;
+    postgres.handed_to_the_owner().await;
+    let first = postgres.migrator().await;
+    let second = postgres.migrator().await;
+    let third = postgres.migrator().await;
 
     let (one, two, three) = tokio::join!(migrate(&first), migrate(&second), migrate(&third));
 

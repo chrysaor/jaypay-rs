@@ -97,6 +97,26 @@ def rendered_jobs(manifests_path):
     return jobs
 
 
+def credentials_of_migrations_in_deployments(manifests_path):
+    manifests = [json.loads(line) for line in read(manifests_path).splitlines()]
+    keys_of_jobs = {}
+    for manifest in manifests:
+        if manifest.get("kind") == "Job" and manifest["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "migration":
+            service = manifest["metadata"]["labels"]["app.kubernetes.io/name"]
+            keys_of_jobs.setdefault(service, set()).update(secret_keys_of(manifest["spec"]["template"]["spec"]))
+    problems = []
+    for manifest in manifests:
+        name = manifest["metadata"].get("name") if manifest.get("kind") == "Deployment" else None
+        for key in sorted(secret_keys_of(manifest["spec"]["template"]["spec"]) & keys_of_jobs.get(name, set()) if name else []):
+            problems.append(f"{name}: the Deployment reads the Secret key {key}, which only its migration Jobs may read")
+    return problems
+
+
+def secret_keys_of(pod):
+    return {entry["valueFrom"]["secretKeyRef"]["key"] for container in pod.get("containers") or [] for entry in container.get("env") or []
+            if "secretKeyRef" in (entry.get("valueFrom") or {})}
+
+
 def pods_blind_to_their_files(manifests_path):
     problems = []
     for line in read(manifests_path).splitlines():
@@ -658,13 +678,23 @@ def main():
         problems += compare_dependency(name, services.get(name), container)
         if name in services:
             problems += compare_security(name, services[name], dependency_pods[name])
+    backend_images = {image: service for service, image in service_images.load(root).items()}
     for name, pod in sorted(job_pods.items()):
         container = pod["containers"][0]
         if name not in services:
             problems.append(f"{name}: deploy/envs/local runs the Job {name} but compose.yaml does not")
             continue
-        problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
+        of_a_service = backend_images.get(services[name].get("image"))
+        if of_a_service:
+            problems += compare(name, services[name], container, secret_keys)
+            if container.get("image") != (deployed.get(of_a_service) or {}).get("image"):
+                problems.append(f"{name}: the Job runs {container.get('image')}, not the image of {of_a_service}")
+        else:
+            problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
         problems += compare_security(name, services[name], pod)
+    every_env = [os.path.join(rendered_dir, f"{env}.json") for env in sorted(os.listdir(os.path.join(root, "deploy", "envs")))]
+    every_env += sorted(glob.glob(os.path.join(rendered_dir, "environment-repository-*.json")))
+    problems += [problem for path in every_env for problem in credentials_of_migrations_in_deployments(path)]
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
