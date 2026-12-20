@@ -270,18 +270,37 @@ async fn the_script_run_by_an_administrator_that_is_not_a_superuser_leaves_it_un
     of_a_cloud(&mut server).await;
     assert!(!the_cloud_may_act_as_the_owner(&server).await);
 
-    as_the_cloud(
-        &server,
-        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
-    )
-    .await;
     server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
 
     assert!(!the_cloud_may_act_as_the_owner(&server).await);
 }
 
+async fn bootstrapped_and_migrated(server: &Server) {
+    bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
+        .await
+        .unwrap();
+    migrate(&server.database(MIGRATOR).await).await.unwrap();
+    assert_eq!(server.applied().await, embedded());
+    assert_eq!(
+        server.objects_of_another_owner().await,
+        Vec::<String>::new()
+    );
+    assert!(!the_cloud_may_act_as_the_owner(server).await);
+}
+
 #[tokio::test]
-async fn an_administrator_that_is_not_a_superuser_prepares_an_empty_database_and_gives_the_owner_back()
+async fn an_administrator_that_is_not_a_superuser_prepares_a_database_again_and_again_and_gives_the_owner_back()
+ {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+
+    bootstrapped_and_migrated(&server).await;
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
+}
+
+#[tokio::test]
+async fn the_membership_of_the_owner_the_release_before_granted_the_administrator_is_taken_back_by_the_bootstrap()
  {
     let mut server = Server::start().await;
     of_a_cloud(&mut server).await;
@@ -290,18 +309,11 @@ async fn an_administrator_that_is_not_a_superuser_prepares_an_empty_database_and
         "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
     )
     .await;
+    as_the_cloud(&server, "ALTER DATABASE money OWNER TO money_owner").await;
 
-    bootstrap(&server.database(ADMINISTRATOR_OF_A_CLOUD).await)
-        .await
-        .unwrap();
-    migrate(&server.database(MIGRATOR).await).await.unwrap();
-
-    assert_eq!(server.applied().await, embedded());
-    assert_eq!(
-        server.objects_of_another_owner().await,
-        Vec::<String>::new()
-    );
-    assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    bootstrapped_and_migrated(&server).await;
+    server.provisioned_by(ADMINISTRATOR_OF_A_CLOUD).await;
+    bootstrapped_and_migrated(&server).await;
 }
 
 #[tokio::test]
@@ -328,6 +340,12 @@ async fn a_bootstrap_of_an_administrator_that_is_not_a_superuser_gives_the_owner
         "{refused}"
     );
     assert!(!the_cloud_may_act_as_the_owner(&server).await);
+    as_the_cloud(
+        &server,
+        "SET ROLE stranger; DROP TABLE left_by_a_stranger; RESET ROLE",
+    )
+    .await;
+    bootstrapped_and_migrated(&server).await;
 }
 
 #[tokio::test]

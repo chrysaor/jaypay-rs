@@ -75,19 +75,18 @@ WHERE NOT EXISTS (
   WHERE roleid = 'money_owner'::regrole AND member = 'money_migrator'::regrole
     AND NOT inherit_option AND set_option AND NOT admin_option
 ) \gexec
-SELECT 'REVOKE money_owner FROM CURRENT_USER'
-WHERE EXISTS (
-  SELECT FROM pg_auth_members
-  WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND grantor = member
-) \gexec
 SQL
 
 for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypoint-initdb.d/01-databases.sql); do
-  psql -d postgres -q -v ON_ERROR_STOP=1 -c "REVOKE CONNECT, TEMPORARY ON DATABASE $database FROM PUBLIC" >/dev/null
+  psql -d postgres -q -v ON_ERROR_STOP=1 -v database="$database" >/dev/null <<'SQL'
+SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', datname)
+FROM pg_database WHERE datname = :'database' AND pg_has_role(current_user, datdba, 'USAGE') \gexec
+SQL
 done
 psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 GRANT CONNECT ON DATABASE payment TO clickhouse_payment;
-GRANT CONNECT ON DATABASE money TO clickhouse_money, money_migrator, money_service;
+SELECT 'GRANT CONNECT ON DATABASE money TO clickhouse_money, money_migrator, money_service'
+FROM pg_database WHERE datname = 'money' AND pg_has_role(current_user, datdba, 'USAGE') \gexec
 GRANT CONNECT ON DATABASE wallet TO wallet;
 SQL
 

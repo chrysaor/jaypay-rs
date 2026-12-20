@@ -26,8 +26,11 @@ const OWNER_MAY_CREATE_ROLES: &str =
 const DATABASE_OWNED_BY_ANOTHER: &str = "SELECT datdba <> 'money_owner'::regrole \
      FROM pg_database WHERE datname = current_database()";
 const DATABASE_GIVEN: &str = "ALTER DATABASE money OWNER TO money_owner";
-const MAY_NOT_BECOME_THE_OWNER: &str = "SELECT NOT pg_has_role(current_user, 'money_owner', 'SET')";
-const OWNER_LENT: &str = "GRANT money_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE";
+const MAY_NOT_ACT_AS_THE_OWNER: &str = "SELECT NOT (pg_has_role(current_user, 'money_owner', 'USAGE') \
+     AND pg_has_role(current_user, 'money_owner', 'SET'))";
+const OWNER_LENT: &str = "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE";
+const NOT_A_SUPERUSER: &str = "SELECT NOT rolsuper FROM pg_roles WHERE rolname = current_user";
+const MAY_CONNECT_WITHOUT_THE_OWNER: &str = "GRANT CONNECT ON DATABASE money TO CURRENT_USER";
 const OWNER_LENT_TO_ITSELF: &str = "SELECT EXISTS (SELECT FROM pg_auth_members m \
      JOIN pg_roles r ON r.oid = m.roleid \
      WHERE r.rolname = 'money_owner' AND m.member = current_user::regrole AND m.grantor = m.member)";
@@ -231,6 +234,7 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     }
     owner_may_not_create_roles(alone).await?;
     held_for_migrations(alone).await?;
+    owner_lent(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         info!(
             through = LAST_MIGRATION_OF_AN_ADMINISTRATOR,
@@ -241,7 +245,6 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     sqlx::query(WAIT_FOR_A_LOCK_AT_MOST)
         .execute(&mut *alone)
         .await?;
-    owner_lent(alone).await?;
     given_to_the_owner(alone).await?;
     let left: Vec<Object> = sqlx::query_as(OBJECTS_OF_ANOTHER_OWNER)
         .fetch_all(&mut *alone)
@@ -286,7 +289,7 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
 }
 
 async fn owner_lent(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
-    if sqlx::query_scalar::<_, bool>(MAY_NOT_BECOME_THE_OWNER)
+    if sqlx::query_scalar::<_, bool>(MAY_NOT_ACT_AS_THE_OWNER)
         .fetch_one(&mut *alone)
         .await?
     {
@@ -362,6 +365,14 @@ async fn given_to_the_owner(alone: &mut PgConnection) -> Result<(), SchemaFailed
         .await?
     {
         given(alone, DATABASE_GIVEN).await?;
+    }
+    if sqlx::query_scalar::<_, bool>(NOT_A_SUPERUSER)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(MAY_CONNECT_WITHOUT_THE_OWNER)
+            .execute(&mut *alone)
+            .await?;
     }
     for object in &found {
         given(

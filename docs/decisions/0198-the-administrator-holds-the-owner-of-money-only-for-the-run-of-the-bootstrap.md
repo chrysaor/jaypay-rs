@@ -21,8 +21,9 @@ On a PostgreSQL whose administrator is not a superuser, `create-databases.sh` of
 
 Option 2.
 
-- `create-databases.sh` grants the administrator no membership of `money_owner`, and takes back the one the administrator granted itself, so a run of the script after 0.21.0 leaves none and the next run grants none.
-- `money-service bootstrap` grants the administrator `money_owner WITH INHERIT FALSE, SET TRUE` when it may not become the owner, before it gives the objects of `money` away, and takes back at its end, also when it fails, every membership of `money_owner` that the administrator granted itself. A run that stopped before the end leaves the membership to the next run, which takes it back.
+- `create-databases.sh` grants the administrator no membership of `money_owner`. It changes who may connect to a database only while the administrator acts as the owner of that database, so a run after the bootstrap gave `money` away leaves the grants of `money` as the first run made them.
+- `money-service bootstrap` grants the administrator `money_owner WITH INHERIT TRUE, SET TRUE`, when it may not act as the owner already, right after it holds the lock of the migrations, so it reads the history of the migrations and gives the objects of `money` away. Once `money` belongs to `money_owner` it grants the administrator `CONNECT` on it, which the administrator keeps for the next bootstrap. At its end, also when it fails and still under the lock, it takes back every membership of `money_owner` that the administrator granted itself, the one of 0.21.0 included. A run that stopped before the end leaves the membership to the next run, which takes it back.
+- The script does not take the membership back: it holds no lock that the bootstrap holds, and could take it from a bootstrap that runs.
 - A membership that another role granted the administrator, and the option to administer `money_owner` that a role that is not a superuser keeps for the roles it created, stay. The administrator can grant itself the membership again, and the runbook says it does so only for its steps.
 - A superuser, as in Compose and in the clusters of this repository, needs no membership and is given none.
 

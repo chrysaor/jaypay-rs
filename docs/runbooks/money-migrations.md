@@ -49,11 +49,11 @@ A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` an
 
 `jaypay` stays in the Secret for the bootstrap, the Job `databases` and the other seven services, which still sign in with it. Use it on the database `money` only for the steps of this page. A change by hand is made as `money_migrator` after `SET ROLE money_owner`, so its objects belong to the owner.
 
-Where `jaypay` is not a superuser it holds no membership of `money_owner`. The bootstrap grants it one for its run and takes it back at the end, also after a failure, and `create-databases.sh` takes back one that `jaypay` granted itself. To find one left behind:
+Where `jaypay` is not a superuser it holds no membership of `money_owner`, and `CONNECT` on `money` of its own so that it can sign in for the next bootstrap. The bootstrap grants it the membership for its run and takes back every membership `jaypay` granted itself at the end, also after a failure. `create-databases.sh` grants it none, and changes who may connect to a database only while `jaypay` acts as its owner: what it granted on `money` before the bootstrap gave the database away stays with it. To find a membership left behind:
 
 ```sql
 SELECT grantor::regrole, inherit_option, set_option FROM pg_auth_members
 WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND (inherit_option OR set_option);
 ```
 
-A row that `jaypay` granted itself is taken back by the next bootstrap, or now by `REVOKE money_owner FROM CURRENT_USER`. A row another role granted is taken back by that role.
+A row that `jaypay` granted itself is taken back by the next bootstrap, or at once by `REVOKE money_owner FROM CURRENT_USER`. A row another role granted is taken back by that role.
