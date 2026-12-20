@@ -21,7 +21,7 @@ flowchart LR
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
 | Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
-| `release/**` への push | `release.yml` が smoke 試験、amd64 と arm64 のビルド、gate、スキャンを経て、イメージとチャートを候補として公開 | 検査していないイメージ |
+| `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
 | 毎日 | `images.yml` が外部のイメージと最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
@@ -67,6 +67,7 @@ flowchart LR
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 | 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.24.0 (unreleased) | 同じ push の検査結果を利用し、スキャン済みの amd64 イメージで smoke 試験を実行します | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 
 ## 次のステップ
 
