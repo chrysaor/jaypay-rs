@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-21
+
 ### Added
 
 - Platform Prometheus scrapes ready Dev payment Pods separately and records HTTP 5xx burn rates for rollout rehearsal ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
