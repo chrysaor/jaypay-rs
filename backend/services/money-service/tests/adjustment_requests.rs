@@ -283,8 +283,7 @@ async fn a_copy_sent_on_a_later_day_answers_the_adjustment_and_counts_nothing_to
 }
 
 #[tokio::test]
-async fn the_id_is_read_before_anything_is_written_and_the_route_of_before_still_records_without_one()
- {
+async fn the_id_is_read_before_anything_is_written_and_the_route_without_one_is_gone() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;
     let mut missing = moved("", &member, 5_000);
@@ -303,16 +302,9 @@ async fn the_id_is_read_before_anything_is_written_and_the_route_of_before_still
     }
     assert_eq!((requests(&money).await, adjustments(&money).await), (0, 0));
 
-    let (status, first) = by(&money, KIM, "/ledger/adjustments", &missing).await;
-    let (again, second) = by(&money, KIM, "/ledger/adjustments", &missing).await;
-    assert_eq!(
-        (status, again),
-        (StatusCode::CREATED, StatusCode::CREATED),
-        "{first} {second}"
-    );
-    assert_ne!(first["adjustmentId"], second["adjustmentId"]);
-    assert_ne!(first["requestId"], second["requestId"]);
-    assert_eq!(adjustments(&money).await, 2);
+    let (status, _) = by(&money, KIM, "/ledger/adjustments", &missing).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(adjustments(&money).await, 0);
 }
 
 #[tokio::test]
@@ -503,14 +495,6 @@ async fn an_adjustment_a_carrier_of_the_release_before_wrote_is_answered_only_wh
 async fn the_id_of_an_entry_of_before_starts_a_request_of_its_own_and_a_taken_key_posts_nothing() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;
-    let (status, old) = by(
-        &money,
-        KIM,
-        "/ledger/adjustments",
-        &moved("", &member, 1_000),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{old}");
     let suffix = Uuid::now_v7();
     money
         .execute(&format!(

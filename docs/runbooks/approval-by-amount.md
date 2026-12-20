@@ -12,7 +12,6 @@ Decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the
 | money-service | `POST /money/reviews/{requestId}/resolve` | `RESOLVE_RECHARGE_REVIEW` | the top-up | Included as unclear: `CHARGED` credits the wallet and `REFUNDED` ends the top-up, both on a person's word about the bank |
 | wallet-service | `POST /wallet/reviews/{requestId}/resolve` | `RESOLVE` | the top-up | The same resolution for a top-up wallet-service runs. The requests are listed and decided under `/wallet/approvals`, and kept in `approval_request` of the database `wallet` |
 | money-service | `POST /ledger/adjustment-requests` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it, decided once for each `requestId` |
-| money-service | `POST /ledger/adjustments` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it |
 
 Not targets, because the bank answered or no money moves: retry and ask-again, which ask the bank, `confirm-bank-mismatch`, `acknowledge-refunded-but-paid`, `acknowledge` and `acknowledge-closed-but-paid`, which record what a person checked, `close-refused-refund`, which asks the ledger and moves no money, `new-attempt`, which sends to the bank, and `settle-again`, which the ledger checks.
 

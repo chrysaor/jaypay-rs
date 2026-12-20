@@ -295,8 +295,9 @@ async fn an_adjustment_and_the_settlement_of_a_direct_top_up_are_recorded_with_t
     let member = money.member_with_balance(700).await;
     let (status, adjusted) = by_staff(
         &money,
-        "/ledger/adjustments",
+        "/ledger/adjustment-requests",
         &json!({
+            "requestId": support::new_request_id(),
             "lines": [
                 {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": 100},
                 {"accountType": "WALLET", "accountOwner": member, "amount": -100},

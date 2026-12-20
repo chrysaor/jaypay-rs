@@ -875,6 +875,7 @@ async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
 
 fn correction() -> Value {
     json!({
+        "requestId": uuid::Uuid::now_v7().to_string(),
         "reasonCode": "SYSTEM_FAULT",
         "reason": "The fee of a day was booked twice",
         "reference": "ticket 729",
@@ -891,7 +892,7 @@ async fn adjusted(money: &Money) -> (StatusCode, Value) {
         .send_once(
             money
                 .client()
-                .post(format!("{}/ledger/adjustments", money.service))
+                .post(format!("{}/ledger/adjustment-requests", money.service))
                 .header("x-jaypay-staff", "kim")
                 .json(&correction()),
         )
@@ -936,7 +937,7 @@ async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_record
         let client = money.client().clone();
         async move {
             client
-                .post(format!("{money_service}/ledger/adjustments"))
+                .post(format!("{money_service}/ledger/adjustment-requests"))
                 .header("x-jaypay-staff", "kim")
                 .json(&correction())
                 .send()
