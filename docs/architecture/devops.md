@@ -42,6 +42,7 @@ Current.
 | The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
 | The cluster refuses a pod that breaks a pod rule | Implemented | `make deploy-dev` and `make promote-prod` write the refusal next to the digests in the environment repository, and the local cluster warns, [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
+| A schema change runs before the pods that need it | Partial | money-service only: two Jobs of the chart `service` in sync waves before its Deployment, and its pods refuse a schema they were not built for, [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). No cluster has synced them yet |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
 | A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
 | A rollout goes to a part of the traffic first and stops by itself | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -68,6 +69,7 @@ Current.
 | 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 | 0.20.0 (unreleased) | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
+| 0.21.0 (unreleased) | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## Next Steps
 
