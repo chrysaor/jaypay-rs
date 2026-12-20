@@ -506,7 +506,7 @@ perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$
 expect charts fail "$dir" "keycloak-config calls keycloak on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-migration-credential)
-perl -pi -e 's/^  DATABASE_PASSWORD: MONEY_DATABASE_PASSWORD$/  DATABASE_PASSWORD: MONEY_MIGRATOR_PASSWORD/' "$dir/deploy/envs/local/service/money-service.yaml"
+perl -pi -e 's/^  DATABASE_PASSWORD: MONEY_DATABASE_PASSWORD$/  DATABASE_PASSWORD: MONEY_MIGRATOR_PASSWORD/' "$dir/deploy/envs/prod/service/money-service.yaml"
 expect_later charts fail "$dir" "money-service: the Deployment reads the Secret key MONEY_MIGRATOR_PASSWORD, which only its migration Jobs may read"
 
 dir=$(copy_repo charts-migration-job)

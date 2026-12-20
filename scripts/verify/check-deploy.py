@@ -692,7 +692,9 @@ def main():
         else:
             problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
         problems += compare_security(name, services[name], pod)
-    problems += [problem for path in stack for problem in credentials_of_migrations_in_deployments(path)]
+    every_env = [os.path.join(rendered_dir, f"{env}.json") for env in sorted(os.listdir(os.path.join(root, "deploy", "envs")))]
+    every_env += sorted(glob.glob(os.path.join(rendered_dir, "environment-repository-*.json")))
+    problems += [problem for path in every_env for problem in credentials_of_migrations_in_deployments(path)]
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
