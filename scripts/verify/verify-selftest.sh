@@ -675,6 +675,14 @@ dir=$(copy_repo charts-argocd-matrix)
 perl -pi -e 's/^    - matrix:$/    - matrix:\n        template:\n          metadata: {}\n          spec:\n            project: dev\n            destination:\n              namespace: argocd\n              server: https:\/\/kubernetes.default.svc/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "ApplicationSet dev must use the checked template"
 
+dir=$(copy_repo charts-argocd-reader)
+perl -pi -e 's/applications, get,/applications, *,/' "$dir/deploy/examples/argocd/argocd-rbac-cm.yaml"
+expect_later charts fail "$dir" "expected No for example:money-readers sync applications dev/dev-money-service"
+
+dir=$(copy_repo charts-argocd-sibling)
+perl -pi -e 's#dev/dev-money-service,#dev/dev-money-*,#' "$dir/deploy/examples/argocd/argocd-rbac-cm.yaml"
+expect_later charts fail "$dir" "expected No for example:money-readers get applications dev/dev-money-"
+
 dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect_later charts fail "$dir" "argocd: core-install.yaml of"

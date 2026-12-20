@@ -13,6 +13,7 @@ KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1
 KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
 KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/cluster/k8s.sh)
 ARGOCD_VERSION=v3.6.6
+ARGOCD_IMAGE=quay.io/argoproj/argocd:$ARGOCD_VERSION@sha256:f9e5538c04b2939ba54b4b880af4eeefd5cd8a87b4c64c8eb7bafb2e7fa057dc
 ARGOCD_INSTALL_SHA256=148cc5d3c84c8b6c3b12148f282bbf7e2e80798b6cc2f9d916268ecc01e5be6b
 ENVOY_GATEWAY_VERSION=v1.10.1
 ENVOY_GATEWAY_INSTALL_SHA256=fee298f4b50aecf1e61a356ca89df7efa12b07e897ed1e1a86f57e9fbe0ffb70
@@ -213,6 +214,10 @@ step_charts() {
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
     python3 scripts/verify/check-deploy.py . "$out" &&
     python3 scripts/verify/check-collector-logs.py . "$out" &&
+    scripts/verify/pull-image.sh "$ARGOCD_IMAGE" &&
+    docker run --rm --network none --read-only --tmpfs /tmp --entrypoint sh \
+      -v "$root/deploy/examples/argocd:/example:ro" -v "$root/scripts/verify/check-argocd-rbac.sh:/check.sh:ro" \
+      -v "$root/deploy/envs/dev:/workloads:ro" "$ARGOCD_IMAGE" /check.sh "$ARGOCD_VERSION" &&
     prometheus_rules &&
     python3 scripts/verify/alert_rules.py . &&
     bash scripts/verify/check-alert-delivery.sh
