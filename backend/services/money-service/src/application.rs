@@ -12,7 +12,6 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use crate::domain::checkpoint::RevisionRun;
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
@@ -27,6 +26,10 @@ use crate::domain::{
     ReviewActionKind, ReviewEvidence, RunOutcome, RunReason, Scoped, SetAsideMessage, SumsRun,
     TopUp, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
     debit_of_the_remittance, holds_the_recharge_of,
+};
+use crate::domain::{
+    checkpoint::RevisionRun,
+    repair::{CheckpointView, RepairRun},
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
@@ -3963,6 +3966,8 @@ pub trait BalanceBooks: Send + Sync {
 
     fn revise(&self) -> impl Future<Output = RevisionRun> + Send;
 
+    fn repair(&self) -> impl Future<Output = Result<RepairRun, StoreFailed>> + Send;
+
     fn verify_sums(
         &self,
         when: VerifyWhen,
@@ -3973,6 +3978,12 @@ pub trait BalanceBooks: Send + Sync {
         before: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<ComparedDay>, StoreFailed>> + Send;
+
+    fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> impl Future<Output = Result<CheckpointView, StoreFailed>> + Send;
 
     fn differences(
         &self,
@@ -4050,6 +4061,16 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         run
     }
 
+    pub async fn repair(&self) -> Result<RepairRun, StoreFailed> {
+        let run = self.store.repair().await;
+        if self.store.recount().await.is_err() {
+            warn!(
+                "Could not count the gauges of the bank balance after the repair of its checkpoint"
+            );
+        }
+        run
+    }
+
     pub async fn verify_sums(&self, when: VerifyWhen) -> Result<SumsRun, StoreFailed> {
         let run = self.store.verify_sums(when).await;
         if self.store.recount().await.is_err() {
@@ -4066,6 +4087,16 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         limit: i64,
     ) -> Result<Vec<ComparedDay>, StoreFailed> {
         self.store.comparisons(before, limit).await
+    }
+
+    pub async fn checkpoint(
+        &self,
+        findings_before: Option<i64>,
+        findings_at_most: i64,
+    ) -> Result<CheckpointView, StoreFailed> {
+        self.store
+            .checkpoint(findings_before, findings_at_most)
+            .await
     }
 
     pub async fn differences(

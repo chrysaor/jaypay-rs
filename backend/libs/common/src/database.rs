@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub const POOL_SIZE: u32 = 10;
+pub const POOL_SIZE_AT_LEAST: u32 = 2;
 pub const POOL_WAIT: Duration = Duration::from_secs(3);
 const POOL_WAIT_MS: u32 = 3000;
 pub const LOCK_WAIT: Duration = Duration::from_secs(1);
@@ -189,7 +190,7 @@ impl Default for Pool {
 impl Pool {
     pub fn from_env() -> Result<Self, ConfigError> {
         Ok(Self {
-            size: config::count_or("DATABASE_POOL_SIZE", POOL_SIZE)?,
+            size: config::count_at_least_or("DATABASE_POOL_SIZE", POOL_SIZE_AT_LEAST, POOL_SIZE)?,
             wait: Duration::from_millis(u64::from(config::count_or(
                 "DATABASE_POOL_WAIT_MS",
                 POOL_WAIT_MS,

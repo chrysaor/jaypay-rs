@@ -22,8 +22,8 @@ use jaypay_common::{
     paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, Page, QueuePage, sends_no_page},
     service_identity::may_call,
     staff::{
-        ReasonSent, Requester, SERVICE_NOT_NAMED, StaffReason, reason_of, requester, service_named,
-        staff_reason,
+        LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
+        StaffReason, reason_of, requester, service_named, staff_named, staff_reason,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -64,8 +64,10 @@ use crate::{
         MerchantDifference, MerchantLedger, MerchantLedgerPage, MerchantLedgers, NewHold,
         PaidTwice, Payee, PaymentRefund, PayoutObligation, Reason, ReasonCode, Reconciliation,
         RefundMismatch, Resolution, Review, Scoped, SetAsideMessage, TopUp, Wallet, WalletChange,
-        WalletMismatch, canonical_number, well_formed_digest, well_formed_number,
-        well_formed_request_id,
+        WalletMismatch, canonical_number,
+        checkpoint::{Facts, LedgerVector, Standing},
+        repair::{CheckpointView, IntegrityFinding, RepairView},
+        well_formed_digest, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -3058,7 +3060,7 @@ async fn gated_on(
 }
 
 fn asked_by(headers: &HeaderMap) -> Option<String> {
-    jaypay_common::staff::staff_named(headers)
+    staff_named(headers)
         .map(crate::ledger::staff_named)
         .or_else(|| service_named(headers).map(str::to_owned))
 }
@@ -5252,6 +5254,7 @@ async fn reconciliation_run(
 
 pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
     Router::new()
+        .route("/ledger/bank-balance/checkpoint", get(balance_checkpoint))
         .route("/ledger/bank-balance/comparisons", get(balance_comparisons))
         .route("/ledger/bank-balance/differences", get(balance_differences))
         .route(
@@ -5444,6 +5447,39 @@ impl From<BalanceDifferenceChange> for BalanceChangeView {
             changed_at: text(change.changed_at),
         }
     }
+}
+
+fn checkpoint_reader(headers: &HeaderMap) -> Result<(), Refused> {
+    match (
+        requester(headers),
+        headers.contains_key(SERVICE_HEADER),
+        staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF),
+    ) {
+        (Requester::AdminConsole, false, Some(_)) => Ok(()),
+        _ => Err(Refused::Answered(Box::new(
+            STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        ))),
+    }
+}
+
+async fn balance_checkpoint(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        checkpoint_reader(&headers)?;
+        let page = page(&pairs)?;
+        let mut view = balances.checkpoint(page.before, page.one_more()).await?;
+        let listed = page.cut(std::mem::take(&mut view.findings), |found| found.finding_id);
+        Ok(CheckpointStateView::of(
+            view,
+            listed.items,
+            listed.next_before,
+        ))
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn balance_comparisons(
@@ -5836,4 +5872,260 @@ async fn retire_top_ups(
         ))
     };
     answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SumsView {
+    openings: i64,
+    remittances: i64,
+    payouts: i64,
+    other: i64,
+    recharges_held: i64,
+    entries: i64,
+    lines: i64,
+}
+
+impl From<LedgerVector> for SumsView {
+    fn from(vector: LedgerVector) -> Self {
+        Self {
+            openings: vector.sums.openings,
+            remittances: vector.sums.remittances,
+            payouts: vector.sums.payouts,
+            other: vector.sums.other,
+            recharges_held: vector.sums.recharges_held,
+            entries: vector.entries,
+            lines: vector.lines,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointFactsView {
+    history_stopped: Option<&'static str>,
+    quarantined_from_checkpoint_id: Option<i64>,
+    lines_unseen: i64,
+    findings_unsettled: i64,
+    reads_differ: bool,
+    candidate_confirmed: bool,
+    head_standing: &'static str,
+    verification_owed_for_checkpoint_id: Option<i64>,
+}
+
+impl From<Facts> for CheckpointFactsView {
+    fn from(facts: Facts) -> Self {
+        Self {
+            history_stopped: facts.stopped.map(|stop| stop.eligibility().name()),
+            quarantined_from_checkpoint_id: facts.quarantined_from,
+            lines_unseen: facts.incident.lines_unseen,
+            findings_unsettled: facts.incident.findings_unsettled,
+            reads_differ: facts.incident.reads_differ,
+            candidate_confirmed: facts.candidate_confirmed,
+            head_standing: match facts.standing {
+                Standing::Verified => "VERIFIED",
+                Standing::Unverified => "UNVERIFIED",
+                Standing::VerificationFailed => "VERIFICATION_FAILED",
+            },
+            verification_owed_for_checkpoint_id: facts.verification_owed_for,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointHeadView {
+    checkpoint_id: i64,
+    origin: String,
+    watermark: String,
+    cut_off: String,
+    summed: Option<SumsView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepairReadView {
+    ordinal: i32,
+    summed: Option<SumsView>,
+    complete: bool,
+    scan_finished: bool,
+    lines_not_of_their_entry: Option<i64>,
+    lines_unseen: Option<i64>,
+    findings_unsettled: Option<i64>,
+    failure: Option<String>,
+    read_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RepairCandidateView {
+    summed: SumsView,
+    pending_revision: i64,
+    confirmed_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointRepairView {
+    repair_id: i64,
+    state: &'static str,
+    quarantined_from_checkpoint_id: i64,
+    scope: Option<String>,
+    scope_reason: Option<String>,
+    earliest_invalid_checkpoint_id: Option<i64>,
+    cursor_checkpoint_id: Option<i64>,
+    last_failure: Option<String>,
+    started_at: String,
+    changed_at: String,
+    reads_kept: i64,
+    reads: Vec<RepairReadView>,
+    candidate: Option<RepairCandidateView>,
+}
+
+impl From<RepairView> for CheckpointRepairView {
+    fn from(run: RepairView) -> Self {
+        Self {
+            repair_id: run.repair_id,
+            state: run.state.name(),
+            quarantined_from_checkpoint_id: run.quarantined_from,
+            scope: run.scope,
+            scope_reason: run.scope_reason,
+            earliest_invalid_checkpoint_id: run.earliest_invalid_checkpoint_id,
+            cursor_checkpoint_id: run.cursor_checkpoint_id,
+            last_failure: run.last_failure,
+            started_at: text(run.started_at),
+            changed_at: text(run.changed_at),
+            reads_kept: run.reads_kept,
+            reads: run
+                .reads
+                .into_iter()
+                .map(|read| RepairReadView {
+                    ordinal: read.ordinal,
+                    summed: read.vector.map(Into::into),
+                    complete: read.complete,
+                    scan_finished: read.scan_finished,
+                    lines_not_of_their_entry: read.lines_not_of_their_entry,
+                    lines_unseen: read.lines_unseen,
+                    findings_unsettled: read.findings_unsettled,
+                    failure: read.failure,
+                    read_at: text(read.read_at),
+                })
+                .collect(),
+            candidate: run.candidate.map(|candidate| RepairCandidateView {
+                summed: candidate.vector.into(),
+                pending_revision: candidate.pending_revision,
+                confirmed_at: text(candidate.confirmed_at),
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrityEventView {
+    event: String,
+    recorded_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IntegrityFindingView {
+    finding_id: i64,
+    line_id: i64,
+    entry_key: String,
+    account_type: String,
+    amount: i64,
+    found_by: String,
+    found_at: String,
+    settled: bool,
+    events: Vec<IntegrityEventView>,
+}
+
+impl From<IntegrityFinding> for IntegrityFindingView {
+    fn from(found: IntegrityFinding) -> Self {
+        Self {
+            finding_id: found.finding_id,
+            line_id: found.line_id,
+            entry_key: found.entry_key,
+            account_type: found.account_type,
+            amount: found.amount,
+            found_by: found.found_by,
+            found_at: text(found.found_at),
+            settled: found.settled,
+            events: found
+                .events
+                .into_iter()
+                .map(|event| IntegrityEventView {
+                    event: event.event,
+                    recorded_at: text(event.recorded_at),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OwedWorkView {
+    work: &'static str,
+    id: i64,
+    reason: String,
+    generation_id: i64,
+    first_day: Option<String>,
+    next_day: Option<String>,
+    last_day: Option<String>,
+    since: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointStateView {
+    revision: i64,
+    eligibility: &'static str,
+    trusted: bool,
+    blockers: Vec<&'static str>,
+    facts: CheckpointFactsView,
+    head: Option<CheckpointHeadView>,
+    repair: Option<CheckpointRepairView>,
+    works: Vec<OwedWorkView>,
+    works_open: i64,
+    findings: Vec<IntegrityFindingView>,
+    next_before: Option<i64>,
+}
+
+impl CheckpointStateView {
+    fn of(view: CheckpointView, findings: Vec<IntegrityFinding>, next_before: Option<i64>) -> Self {
+        Self {
+            revision: view.revision,
+            eligibility: view.eligibility.name(),
+            trusted: view.facts.trusted(),
+            blockers: view.facts.blockers(),
+            facts: view.facts.into(),
+            head: view.head.map(|head| CheckpointHeadView {
+                checkpoint_id: head.checkpoint_id,
+                origin: head.origin,
+                watermark: head.watermark,
+                cut_off: text(head.cut_off),
+                summed: head.summed.map(Into::into),
+            }),
+            repair: view.repair.map(Into::into),
+            works_open: view.works_open,
+            works: view
+                .owed
+                .into_iter()
+                .map(|owed| OwedWorkView {
+                    work: owed.owing.name(),
+                    id: owed.id,
+                    reason: owed.reason,
+                    generation_id: owed.generation_id,
+                    first_day: owed.first_day.map(day_text),
+                    next_day: owed.next_day.map(day_text),
+                    last_day: owed.last_day.map(day_text),
+                    since: text(owed.since),
+                })
+                .collect(),
+            findings: findings.into_iter().map(Into::into).collect(),
+            next_before,
+        }
+    }
 }

@@ -68,6 +68,11 @@ class Problems(unittest.TestCase):
 
         self.assertEqual(database_connections.held(manifests), {"money": 36})
 
+    def test_money_service_counts_the_connection_of_the_repair_outside_its_pool_in_every_pod(self):
+        manifests = [postgres(["-c", "max_connections=100", "-c", "jit=off"]), service("money-service", replicas=2)]
+
+        self.assertEqual(database_connections.held(manifests), {"money-service": 33})
+
     def test_a_service_without_a_database_and_a_database_elsewhere_do_not_count(self):
         manifests = [postgres(["-c", "max_connections=20", "-c", "jit=off"]), service("plain", {"KAFKA": "kafka:9092"}),
                      service("away", {"DATABASE_URL": "postgres://jaypay@aurora.example:5432/away"})]
@@ -94,6 +99,14 @@ class Compose(unittest.TestCase):
 
         self.assertEqual(len(database_connections.compose_problems(services)), 1)
         services["postgres"]["command"] = ["-c", "max_connections=200", "-c", "jit=off"]
+        self.assertEqual(database_connections.compose_problems(services), [])
+
+    def test_compose_counts_the_connection_of_the_repair_of_money_service(self):
+        services = {"postgres": {"command": ["-c", "max_connections=24", "-c", "jit=off"]},
+                    "money-service": {"environment": {"DATABASE_URL": "postgres://jaypay@postgres:5432/money"}}}
+
+        self.assertEqual(len(database_connections.compose_problems(services)), 1)
+        services["postgres"]["command"] = ["-c", "max_connections=25", "-c", "jit=off"]
         self.assertEqual(database_connections.compose_problems(services), [])
 
 

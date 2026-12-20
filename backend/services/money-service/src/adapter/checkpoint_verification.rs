@@ -7,12 +7,13 @@ use tracing::{error, info, warn};
 
 use crate::{
     adapter::{
-        checkpoint::{Failed, FoundBy, findings_kept},
+        checkpoint::{Failed, FoundBy, findings_kept, unseen_after_the_scan},
+        checkpoint_state::{self, Moved, Stored},
         sum_verification::{
             Fence, LEDGER_CLOSED_AT_A_CHECKPOINT, lock_of_the_comparison, waited_too_long,
         },
     },
-    domain::checkpoint::{Eligibility, LedgerVector, Lineage, Verdict},
+    domain::checkpoint::{Eligibility, Facts, Incident, LedgerVector, Lineage, Verdict},
 };
 
 const FINDINGS_KEPT_AT_ONCE: i64 = 1000;
@@ -32,46 +33,29 @@ const LINES_NOT_OF_THEIR_ENTRY: &str = "\
 SELECT (SELECT count(*) FROM ledger_line line \
     JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
     WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid) AS lines, \
-  coalesce((SELECT array_agg(line_id ORDER BY line_id) FROM ( \
-    SELECT line.line_id FROM ledger_line line \
-    JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-    WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid \
-      AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
-        WHERE found.line_id = line.line_id) \
-    ORDER BY line.line_id LIMIT $1) batch), '{}') AS line_ids";
+  coalesce(array_agg(line_id ORDER BY line_id) FILTER (WHERE ordinal <= $1), '{}') AS line_ids, \
+  count(*) AS unseen, (SELECT revision FROM bank_balance_checkpoint_state) AS revision \
+FROM (SELECT line.line_id, row_number() OVER (ORDER BY line.line_id) AS ordinal \
+  FROM ledger_line line \
+  JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+  WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid \
+    AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+      WHERE found.line_id = line.line_id)) unseen";
 
-macro_rules! state_with {
-    ($findings_open:literal) => {
-        concat!(
-            "SELECT state.head_checkpoint_id, state.eligibility, state.revision, \
-               coalesce(head.root_checkpoint_id, head.checkpoint_id) AS head_root_checkpoint_id, ",
-            $findings_open,
-            " AS findings_open \
-             FROM bank_balance_checkpoint_state state \
-             LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id"
-        )
-    };
-}
-
-const STATE: &str = state_with!("EXISTS (SELECT 1 FROM bank_balance_integrity_finding)");
-
-const STATE_WITHOUT_THE_FINDINGS: &str = state_with!("false");
-
-const STATE_JUDGED: &str = "\
-UPDATE bank_balance_checkpoint_state SET eligibility = $2, \
-  quarantined_from_checkpoint_id = CASE WHEN $3 THEN least(quarantined_from_checkpoint_id, $4) \
-    ELSE quarantined_from_checkpoint_id END, \
-  revision = revision + 1, changed_at = now() \
-WHERE revision = $1";
+const LINEAGE_OF_THE_HEAD: &str = "\
+SELECT coalesce(root_checkpoint_id, checkpoint_id) FROM bank_balance_checkpoint WHERE checkpoint_id = $1";
 
 const RECORDED: &str = "\
 INSERT INTO bank_balance_checkpoint_verification (checkpoint_id, watermark, cut_off, state, \
   eligibility_before, eligibility_after, kept, counted, lines_not_of_their_entry, scan_failure, \
-  snapshot_xmin, failure, started_at, ended_at) \
+  snapshot_xmin, failure, started_at, ended_at, lines_unseen) \
 SELECT checkpoint_id, watermark, cut_off, $2, $3, $4, summed, $5, $6, $7, $8::text::xid8, $9, $10, \
-  greatest(clock_timestamp(), $10) \
+  greatest(clock_timestamp(), $10), $11 \
 FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
 RETURNING verification_id";
+
+const ELIGIBILITY_WRITTEN: &str = "\
+UPDATE bank_balance_checkpoint_verification SET eligibility_after = $2 WHERE verification_id = $1";
 
 #[derive(FromRow)]
 struct HeadRow {
@@ -114,19 +98,15 @@ impl CountedRow {
     }
 }
 
+const REVISION_NOW: &str = "SELECT revision FROM bank_balance_checkpoint_state";
+const UNSEEN_NOW: &str = "SELECT lines_unseen FROM bank_balance_checkpoint_state";
+
 #[derive(FromRow)]
 struct NotOfTheirEntry {
     lines: i64,
     line_ids: Vec<i64>,
-}
-
-#[derive(FromRow)]
-struct StateRow {
-    head_checkpoint_id: Option<i64>,
-    eligibility: String,
+    unseen: i64,
     revision: i64,
-    head_root_checkpoint_id: Option<i64>,
-    findings_open: bool,
 }
 
 struct Read {
@@ -137,8 +117,11 @@ struct Read {
 }
 
 struct Judged {
+    scan_current: bool,
     before: Eligibility,
     after: Eligibility,
+    stored: Stored,
+    moved: Moved,
 }
 
 async fn read(connection: &mut PgConnection, checkpoint_id: i64) -> Result<Read, Failed> {
@@ -197,55 +180,45 @@ async fn judged(
     checkpoint_id: i64,
     verdict: Verdict,
     lineage: Option<Lineage>,
-    lines_not_of_their_entry: Option<i64>,
+    scan: Option<&NotOfTheirEntry>,
 ) -> Result<Judged, Failed> {
-    let state: StateRow = sqlx::query_as(match lines_not_of_their_entry {
-        Some(_) => STATE,
-        None => STATE_WITHOUT_THE_FINDINGS,
-    })
-    .fetch_one(&mut *connection)
-    .await?;
-    let before = Eligibility::named(&state.eligibility)
-        .ok_or_else(|| Failed(format!("eligibility {}", state.eligibility)))?;
-    let head = match (state.head_checkpoint_id, state.head_root_checkpoint_id) {
-        (Some(checkpoint_id), Some(root_checkpoint_id)) => Some(Lineage {
-            root_checkpoint_id,
-            checkpoint_id,
+    let stored = checkpoint_state::read(&mut *connection).await?;
+    let unseen_now = stored.facts.incident.lines_unseen;
+    let scan = scan.filter(|scan| scan.revision == stored.revision);
+    let head = match stored.head {
+        Some(head) => Some(Lineage {
+            root_checkpoint_id: sqlx::query_scalar(LINEAGE_OF_THE_HEAD)
+                .bind(head)
+                .fetch_one(&mut *connection)
+                .await?,
+            checkpoint_id: head,
         }),
-        _ => None,
+        None => None,
     };
-    let of_the_head = state.head_checkpoint_id == Some(checkpoint_id);
-    let held_by_the_head = match (head, lineage) {
-        (Some(head), Some(read)) => head.holds(read),
-        (_, None) => of_the_head,
-        (None, Some(_)) => false,
+    let facts = stored
+        .facts
+        .after_verification(checkpoint_id, verdict, lineage, head);
+    let seen_now = Facts {
+        incident: Incident {
+            lines_unseen: scan.map_or(unseen_now, |scan| scan.unseen),
+            ..facts.incident
+        },
+        ..facts
     };
-    let quarantines = verdict == Verdict::Differs && held_by_the_head;
-    let after = if held_by_the_head {
-        before.after_verification(verdict, of_the_head)
-    } else {
-        before
-    }
-    .with_findings_open(
-        state.findings_open || lines_not_of_their_entry.is_some_and(|lines| lines > 0),
-    );
-    if after != before || quarantines {
-        let changed = sqlx::query(STATE_JUDGED)
-            .bind(state.revision)
-            .bind(after.name())
-            .bind(quarantines)
-            .bind(checkpoint_id)
-            .execute(&mut *connection)
-            .await?
-            .rows_affected();
-        if changed != 1 {
-            return Err(Failed(format!(
-                "the state of the checkpoint is no longer at revision {}",
-                state.revision
-            )));
-        }
-    }
-    Ok(Judged { before, after })
+    let mut moved = Moved {
+        facts,
+        ..stored.unmoved()
+    };
+    moved.facts.incident.lines_unseen = scan.map_or(unseen_now, |scan| {
+        unseen_after_the_scan(scan.unseen, &scan.line_ids)
+    });
+    Ok(Judged {
+        scan_current: scan.is_some(),
+        before: stored.eligibility,
+        after: seen_now.eligibility(),
+        stored,
+        moved,
+    })
 }
 
 struct Outcome<'a> {
@@ -256,6 +229,7 @@ struct Outcome<'a> {
     scan_failure: Option<String>,
     failure: Option<&'a str>,
     started_at: OffsetDateTime,
+    lines_unseen: Option<i64>,
 }
 
 async fn recorded(
@@ -278,12 +252,14 @@ async fn recorded(
         .bind(outcome.counted.map(|counted| counted.snapshot_xmin.clone()))
         .bind(outcome.failure)
         .bind(outcome.started_at)
+        .bind(outcome.lines_unseen)
         .fetch_one(executor)
         .await
 }
 
 const DUE: &str = "\
-SELECT EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
+SELECT state.verification_owed_for_checkpoint_id IS NOT NULL \
+  OR EXISTS (SELECT 1 FROM bank_balance_sum_verification) \
   AND NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
     WHERE verified.eligibility_after IS NOT NULL \
       AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification) \
@@ -292,7 +268,7 @@ FROM bank_balance_checkpoint_state state \
 LEFT JOIN bank_balance_checkpoint head ON head.checkpoint_id = state.head_checkpoint_id";
 
 const THE_HEAD_NOT_VERIFIED_SINCE_THE_SUMS: &str = "\
-SELECT NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
+SELECT state.verification_owed_for_checkpoint_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification verified \
   WHERE verified.eligibility_after IS NOT NULL \
     AND verified.checkpoint_id = state.head_checkpoint_id \
     AND verified.started_at >= (SELECT max(ended_at) FROM bank_balance_sum_verification)) \
@@ -316,12 +292,23 @@ pub(super) enum HeadRun {
     Superseded,
 }
 
+pub(super) struct HeadTiming {
+    pub(super) at_most: Duration,
+    pub(super) waits_for_a_comparison_for_at_most: Duration,
+    pub(super) scans_again_under_the_lock_for_at_most: Duration,
+}
+
 pub(super) async fn verify_head(
     database: &Database,
-    at_most: Duration,
-    waits_for_a_comparison_for_at_most: Duration,
+    timing: HeadTiming,
     sums_verified: SumsVerified,
 ) -> Result<HeadRun, Failed> {
+    let HeadTiming {
+        at_most,
+        waits_for_a_comparison_for_at_most,
+        scans_again_under_the_lock_for_at_most,
+    } = timing;
+
     let mut transaction = database.begin().await?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(at_most.as_millis().to_string())
@@ -349,7 +336,7 @@ pub(super) async fn verify_head(
         return Ok(HeadRun::NothingToVerify);
     };
     savepoint(&mut transaction, "SAVEPOINT the_read").await?;
-    let read = match read(&mut transaction, checkpoint_id).await {
+    let mut read = match read(&mut transaction, checkpoint_id).await {
         Ok(read) => {
             savepoint(&mut transaction, "RELEASE SAVEPOINT the_read").await?;
             read
@@ -389,17 +376,53 @@ pub(super) async fn verify_head(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
+    let mut unseen_at_least = 0;
+    if let Ok(scan) = &mut read.scan {
+        let revision_now: i64 = sqlx::query_scalar(REVISION_NOW)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if scan.revision != revision_now {
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(
+                    scans_again_under_the_lock_for_at_most
+                        .as_millis()
+                        .to_string(),
+                )
+                .execute(&mut *transaction)
+                .await?;
+            match scanned(&mut transaction).await? {
+                Ok(again) => *scan = again,
+                Err(failure) => {
+                    warn!(
+                        checkpoint_id,
+                        error = %failure.0,
+                        "The ledger was not scanned again in time under the lock of the comparison, so the lines the first scan found are written as they were seen"
+                    );
+                    unseen_at_least = sqlx::query_scalar(UNSEEN_NOW)
+                        .fetch_one(&mut *transaction)
+                        .await?;
+                    scan.revision = revision_now;
+                }
+            }
+            sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+                .bind(at_most.as_millis().to_string())
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
     let counted = read.counted.vector();
     let verdict = Verdict::of(read.kept, counted);
     let found = read.scan.as_ref().ok().map(|scan| scan.lines);
-    let judged = judged(
+    let mut judged = judged(
         &mut transaction,
         checkpoint_id,
         verdict,
         Some(read.lineage),
-        found,
+        read.scan.as_ref().ok(),
     )
     .await?;
+    let unseen = &mut judged.moved.facts.incident.lines_unseen;
+    *unseen = (*unseen).max(unseen_at_least);
     let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,
@@ -411,17 +434,28 @@ pub(super) async fn verify_head(
             scan_failure: read.scan.as_ref().err().map(Failed::reason),
             failure: None,
             started_at,
+            lines_unseen: read.scan.as_ref().ok().map(|scan| {
+                if judged.scan_current {
+                    judged.moved.facts.incident.lines_unseen
+                } else {
+                    scan.unseen
+                }
+            }),
         },
     )
     .await?;
-    if let Ok(scan) = &read.scan {
-        findings_kept(
+    let mut moved = judged.moved;
+    if let Ok(scan) = read.scan.as_ref()
+        && judged.scan_current
+    {
+        moved.findings_added = findings_kept(
             &mut transaction,
             &scan.line_ids,
             FoundBy::Verification(verification_id),
         )
         .await?;
     }
+    let written = state_written(&mut transaction, verification_id, &mut judged, moved).await?;
     transaction.commit().await?;
     if let Err(failure) = &read.scan {
         error!(
@@ -436,6 +470,7 @@ pub(super) async fn verify_head(
         &read.kept,
         &counted,
         found.unwrap_or_default(),
+        written.facts.incident.holds_lines(),
         &judged,
     );
     Ok(HeadRun::Recorded)
@@ -447,9 +482,16 @@ fn report(
     kept: &LedgerVector,
     counted: &LedgerVector,
     found: i64,
+    lines_held: bool,
     judged: &Judged,
 ) {
-    if found > 0 {
+    if found > 0 && !lines_held {
+        info!(
+            checkpoint_id,
+            lines = found,
+            "Lines of the ledger carry a transaction id other than the one of their entry, and a person settled the finding of each"
+        );
+    } else if found > 0 {
         error!(
             checkpoint_id,
             lines = found,
@@ -516,15 +558,8 @@ async fn not_verified(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
-    let judged = judged(
-        &mut transaction,
-        checkpoint_id,
-        Verdict::Failed,
-        None,
-        Some(0),
-    )
-    .await?;
-    recorded(
+    let mut judged = judged(&mut transaction, checkpoint_id, Verdict::Failed, None, None).await?;
+    let verification_id = recorded(
         &mut *transaction,
         checkpoint_id,
         Outcome {
@@ -535,9 +570,31 @@ async fn not_verified(
             scan_failure: None,
             failure: Some(&reason),
             started_at,
+            lines_unseen: None,
         },
     )
     .await?;
+    let moved = judged.moved;
+    state_written(&mut transaction, verification_id, &mut judged, moved).await?;
     transaction.commit().await?;
     Ok(HeadRun::Recorded)
+}
+
+async fn state_written(
+    connection: &mut PgConnection,
+    verification_id: i64,
+    judged: &mut Judged,
+    moved: Moved,
+) -> Result<Stored, Failed> {
+    let written =
+        checkpoint_state::written(&mut *connection, &judged.stored, moved, "VERIFICATION").await?;
+    if written.eligibility != judged.after {
+        sqlx::query(ELIGIBILITY_WRITTEN)
+            .bind(verification_id)
+            .bind(written.eligibility.name())
+            .execute(connection)
+            .await?;
+        judged.after = written.eligibility;
+    }
+    Ok(written)
 }

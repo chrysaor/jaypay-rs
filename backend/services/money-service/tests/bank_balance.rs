@@ -3,12 +3,20 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, workers::Workers};
+use jaypay_common::{
+    database::{Database, Pool},
+    http_client::Url,
+    metrics::Metrics,
+    workers::Workers,
+};
 use money_service::{
     BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, web},
     bank_balances,
-    domain::{SumsRun, SumsState, VerificationTiming, VerifyWhen},
+    domain::{
+        SumsRun, SumsState, VerificationTiming, VerifyWhen,
+        repair::{Broken, RepairRun, Scope},
+    },
     start_bank_balance_workers,
 };
 use proptest::{
@@ -2688,6 +2696,40 @@ async fn another_incarnation_of_the_database_starts_the_checkpoint_again_from_a_
 }
 
 #[tokio::test]
+async fn a_root_of_another_incarnation_passes_an_owed_verification_on_with_the_time_it_was_owed_since()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verification_owed_again().await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_state \
+               SET verification_owed_since = '2026-01-10T00:00:00Z', revision = revision + 1",
+        )
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+    let (head, owed_for, owed_since): (i64, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT head_checkpoint_id, verification_owed_for_checkpoint_id, \
+           to_char(verification_owed_since AT TIME ZONE 'UTC', 'YYYY-MM-DD') \
+         FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(books.checkpoints().await[1].origin, "REBUILT");
+    assert_eq!(owed_for, Some(head));
+    assert_eq!(owed_since.as_deref(), Some("2026-01-10"));
+}
+
+#[tokio::test]
 async fn a_shadow_that_cannot_be_read_leaves_the_day_to_the_kept_sums_and_keeps_why() {
     let books = Books::start().await;
     books
@@ -3046,6 +3088,17 @@ impl Books {
             .unwrap()
     }
 
+    async fn verification_owed_again(&self) {
+        self.sql(
+            "UPDATE bank_balance_checkpoint_state \
+               SET verification_owed_for_checkpoint_id = head_checkpoint_id, \
+                 verification_owed_since = now(), head_standing = 'UNVERIFIED', \
+                 eligibility = CASE WHEN eligibility = 'VERIFIED' THEN 'UNVERIFIED' ELSE eligibility END, \
+                 revision = revision + 1",
+        )
+        .await;
+    }
+
     async fn lines_added_later_to(&self, key: &str, lines: &[(&str, &str, i64)]) {
         let mut sql = String::new();
         for (account, owner, amount) in lines {
@@ -3137,6 +3190,8 @@ async fn a_checkpoint_wrong_in_one_category_with_the_same_total_is_quarantined_f
 
     assert_eq!(books.eligibility().await, "SUM_MISMATCH");
     assert_eq!(books.quarantined_from().await, Some(corrupted));
+    assert_eq!(books.head().await, Some(corrupted));
+    assert_eq!(books.checkpoints().await.len(), 1);
     assert_eq!(books.comparisons().await[0]["outcome"], "AGREES");
 }
 
@@ -3573,6 +3628,638 @@ async fn a_mismatch_counted_again_holds_though_the_scan_of_the_lines_does_not_en
 }
 
 #[tokio::test]
+async fn lines_unseen_stay_while_a_scan_does_not_end_and_a_scan_that_ends_clears_them() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_state SET lines_unseen = 1, \
+               eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+        )
+        .await;
+    let unseen = || async {
+        sqlx::query_scalar::<_, i64>("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap()
+    };
+    let holder = books.locked("bank_balance_integrity_finding").await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_secs(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books
+        .until(
+            "the verification written while the findings stay locked",
+            "SELECT EXISTS (SELECT 1 FROM bank_balance_checkpoint_verification)",
+        )
+        .await;
+    drop(holder);
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(
+        books.checkpoint_verifications().await[0].lines_not_of_their_entry,
+        None
+    );
+    assert_eq!(unseen().await, 1);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+
+    books.verify().await;
+
+    assert_eq!(unseen().await, 0);
+    assert_eq!(books.eligibility().await, "VERIFIED");
+}
+
+#[tokio::test]
+async fn a_comparison_counts_the_lines_no_finding_holds_that_its_watermark_does_not_close() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    let mut elsewhere = books.other_database().await;
+    sqlx::raw_sql("BEGIN; SELECT pg_current_xact_id()")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    let unseen = || async {
+        sqlx::query_scalar::<_, i64>("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap()
+    };
+
+    books.compared_on("2026-01-10", "2026-01-11", 1000).await;
+
+    assert!(books.findings().await.is_empty());
+    assert_eq!(unseen().await, 2);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut elsewhere)
+        .await
+        .unwrap();
+    books.compared_on("2026-01-11", "2026-01-12", 1000).await;
+
+    assert_eq!(books.findings().await.len(), 2);
+    assert_eq!(unseen().await, 0);
+}
+
+#[tokio::test]
+async fn a_verification_scans_again_the_lines_added_after_its_scan_once_the_state_moved() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books.verification_owed_again().await;
+    let verified = books.checkpoint_verifications().await.len();
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    assert_eq!(books.checkpoint_verifications().await.len(), verified);
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 0));
+    assert_eq!(books.findings().await.len(), 2);
+    let recorded: Option<i64> = sqlx::query_scalar(
+        "SELECT lines_unseen FROM bank_balance_checkpoint_verification \
+         ORDER BY verification_id DESC LIMIT 1",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(recorded, Some(0));
+}
+
+#[tokio::test]
+async fn a_mismatch_a_verification_read_before_a_comparison_moved_the_head_quarantines_the_checkpoint_it_read()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    let read: i64 =
+        sqlx::query_scalar("SELECT head_checkpoint_id FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.verification_owed_again().await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "WITH next AS ( \
+           INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, origin, \
+             watermark, cut_off, generation_id, algorithm_version, summed, closed_since, \
+             dated_since, read_at) \
+           SELECT coalesce(root_checkpoint_id, checkpoint_id), checkpoint_id, 'INCREMENT', \
+             watermark, cut_off, generation_id, algorithm_version, \
+             summed[1:3] || ARRAY[summed[4] - 5] || summed[5:7], \
+             '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+           FROM bank_balance_checkpoint WHERE checkpoint_id = {read} \
+           RETURNING checkpoint_id) \
+         UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = (SELECT checkpoint_id FROM next), \
+           verification_owed_for_checkpoint_id = (SELECT checkpoint_id FROM next), \
+           revision = revision + 1"
+    )))
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(quarantined, Some(read));
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+}
+
+#[tokio::test]
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_what_the_first_scan_found_and_the_mismatch_holds()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'move-' || n, '2026-01-09T11:00:00Z'::timestamptz FROM generate_series(1, 50000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'move-' || n, 'WALLET', side.owner, side.amount \
+             FROM generate_series(1, 50000) n, (VALUES ('7', 1), ('8', -1)) side (owner, amount)",
+        )
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    let read: i64 =
+        sqlx::query_scalar("SELECT head_checkpoint_id FROM bank_balance_checkpoint_state")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            reads_the_ledger_for_at_most: Duration::from_millis(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 7), ("WALLET", "7", -7)])
+        .await;
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(books.findings().await.len(), 2);
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(quarantined, Some(read));
+}
+
+#[tokio::test]
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_unseen_lines_the_state_counted_since()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'move-' || n, '2026-01-09T11:00:00Z'::timestamptz FROM generate_series(1, 50000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'move-' || n, 'WALLET', side.owner, side.amount \
+             FROM generate_series(1, 50000) n, (VALUES ('7', 1), ('8', -1)) side (owner, amount)",
+        )
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.verification_owed_again().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            reads_the_ledger_for_at_most: Duration::from_millis(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint_state SET lines_unseen = 3, \
+           eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 3);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
+async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_unseen_lines_the_state_counted_beside_the_findings_written_since()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'move-' || n, '2026-01-09T11:00:00Z'::timestamptz FROM generate_series(1, 50000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'move-' || n, 'WALLET', side.owner, side.amount \
+             FROM generate_series(1, 50000) n, (VALUES ('7', 1), ('8', -1)) side (owner, amount)",
+        )
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let hurried = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        BalanceTiming {
+            reads_the_ledger_for_at_most: Duration::from_millis(2),
+            ..BALANCE_TIMING
+        },
+    );
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let verifying = tokio::spawn(async move { hurried.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, account_type, amount, \
+           line_posting_xid, entry_posting_xid, found_by) \
+         SELECT line.line_id, line.entry_key, line.account_type, line.amount, line.posting_xid, \
+           entry.posting_xid, 'VERIFICATION' \
+         FROM ledger_line line JOIN ledger_entry entry USING (entry_key) \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid; \
+         UPDATE bank_balance_checkpoint_state SET lines_unseen = 3, \
+           eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 3);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
+async fn a_verification_whose_scan_the_state_moved_past_scans_again_under_the_lock_and_writes_the_lines_as_findings()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let verified = books.checkpoint_verifications().await.len();
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(books.findings().await.len(), 2);
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 0);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
+}
+
+#[tokio::test]
+async fn a_verification_whose_scan_the_state_moved_past_does_not_count_again_the_lines_another_wrote_as_findings()
+ {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, line_posting_xid, \
+           entry_posting_xid, account_type, amount, found_by) \
+         SELECT line.line_id, line.entry_key, line.posting_xid, entry.posting_xid, \
+           line.account_type, line.amount, 'REVISION' \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'INTEGRITY_FINDING', \
+           revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(books.findings().await.len(), 2);
+    let unseen: i64 = sqlx::query_scalar("SELECT lines_unseen FROM bank_balance_checkpoint_state")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(unseen, 0);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+}
+
+#[tokio::test]
+async fn a_verification_whose_scan_the_state_moved_past_still_records_a_mismatch_it_found() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
+        .await;
+    books.verification_owed_again().await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let verified = books.checkpoint_verifications().await.len();
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
+           pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let verifying = tokio::spawn(async move { balances.verify_sums(VerifyWhen::Now).await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint_state SET lines_unseen = 2, \
+           eligibility = 'INTEGRITY_FINDING', revision = revision + 1",
+    )
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+    verifying.await.unwrap().unwrap();
+
+    assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
+    let quarantined: Option<i64> = sqlx::query_scalar(
+        "SELECT quarantined_from_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(quarantined.is_some());
+}
+
+#[tokio::test]
+async fn a_head_that_owes_a_verification_cannot_be_verified() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "VERIFIED");
+
+    let refused = books
+        .sql_fails(
+            "UPDATE bank_balance_checkpoint_state \
+               SET verification_owed_for_checkpoint_id = head_checkpoint_id, \
+                 verification_owed_since = now()",
+        )
+        .await;
+
+    assert!(
+        refused.contains("bank_balance_checkpoint_state_owes_a_verification_of_its_head"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_verification_cannot_be_owed_without_a_head() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books.verification_owed_again().await;
+
+    let refused = books
+        .sql_fails("UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = NULL")
+        .await;
+
+    assert!(
+        refused.contains("bank_balance_checkpoint_state_owes_a_verification_of_its_head"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn the_checkpoint_is_read_only_by_a_staff_member_named_by_a_console() {
+    let books = Books::start().await;
+    let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
+    let overlong_service = "s".repeat(65);
+    let overlong_staff = "k".repeat(201);
+    for (header, value) in [
+        (None, ""),
+        (Some("x-jaypay-service"), "payment-service"),
+        (Some("x-jaypay-service"), overlong_service.as_str()),
+        (Some("x-jaypay-customer-site"), "shop"),
+        (Some("x-jaypay-staff"), overlong_staff.as_str()),
+    ] {
+        let mut asked = books.client.get(&url);
+        if let Some(header) = header {
+            asked = asked.header(header, value);
+        }
+        if header.is_some_and(|header| header != "x-jaypay-staff") {
+            asked = asked.header("x-jaypay-staff", STAFF);
+        }
+        let response = asked.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{header:?}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "STAFF_NOT_NAMED", "{header:?}");
+    }
+
+    books.checkpoint_answer().await;
+}
+
+#[tokio::test]
+async fn the_checkpoint_shows_at_most_a_hundred_open_works_and_counts_them_all() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
+               first_day, last_day, next_day) \
+             SELECT generation_id, 1, 'ABANDONED_HISTORY', '2026-01-10', '2026-01-10', '2026-01-10' \
+             FROM bank_balance_checkpoint_state, generate_series(1, 101)",
+        )
+        .await;
+
+    let answer = books.checkpoint_answer().await;
+
+    assert_eq!(answer["works"].as_array().unwrap().len(), 100);
+    assert_eq!(answer["worksOpen"], 101);
+}
+
+#[tokio::test]
 async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
     let books = Books::start().await;
     books
@@ -3596,7 +4283,7 @@ async fn two_instances_verifying_at_once_verify_the_checkpoint_once() {
 
     let verified = books.checkpoint_verifications().await;
     assert_eq!(verified.len(), 1, "{verified:?}");
-    assert_eq!(verified[0].state, "VERIFIED");
+    assert_eq!(verified[0].state, "VERIFIED", "{verified:?}");
 }
 
 #[tokio::test]
@@ -3794,7 +4481,7 @@ impl Books {
     }
 
     async fn checkpoint_stopped(&self) {
-        self.sql("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED'")
+        self.sql("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED', history_stopped = 'WATERMARK_REGRESSED'")
             .await;
     }
 }
@@ -4239,7 +4926,7 @@ fn started(metrics: &Metrics) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verification_nor_the_revision_and_says_so()
+async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verification_the_revision_nor_the_repair_and_says_so()
  {
     let books = Books::start().await;
     books
@@ -4267,6 +4954,7 @@ async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verif
             "jaypay_worker_panics_total{worker=\"compare-bank-balance\"} 0",
             "jaypay_worker_panics_total{worker=\"verify-bank-balance-sums\"} 0",
             "jaypay_worker_panics_total{worker=\"revise-bank-balance\"} 0",
+            "jaypay_worker_panics_total{worker=\"repair-bank-balance-checkpoint\"} 0",
             "jaypay_bank_balance_comparison_enabled 1.0",
         ]
     );
@@ -4587,4 +5275,1983 @@ async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_wit
             1
         )]
     );
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Repair {
+    state: String,
+    scope: Option<String>,
+    scope_reason: Option<String>,
+    earliest_invalid_checkpoint_id: Option<i64>,
+    superseded_why: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+struct RepairRead {
+    ordinal: i32,
+    vector: Option<Vec<i64>>,
+    lines_unseen: Option<i64>,
+    complete: bool,
+}
+
+impl Books {
+    async fn repair(&self) -> RepairRun {
+        self.balances.repair().await.unwrap()
+    }
+
+    async fn checkpoint_answer(&self) -> Value {
+        let (status, body) = self.get("/ledger/bank-balance/checkpoint").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn repairs(&self) -> Vec<Repair> {
+        sqlx::query_as(
+            "SELECT state, scope, scope_reason, earliest_invalid_checkpoint_id, superseded_why \
+             FROM bank_balance_checkpoint_repair ORDER BY repair_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn repair_reads(&self) -> Vec<RepairRead> {
+        sqlx::query_as(
+            "SELECT ordinal, vector, lines_unseen, complete FROM bank_balance_checkpoint_repair_read \
+             ORDER BY read_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn candidate(&self) -> Option<(Vec<i64>, i64)> {
+        sqlx::query_as("SELECT vector, pending_revision FROM bank_balance_checkpoint_candidate")
+            .fetch_optional(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn state_revision(&self) -> i64 {
+        sqlx::query_scalar("SELECT revision FROM bank_balance_checkpoint_state")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn checkpoint_ids(&self) -> Vec<i64> {
+        sqlx::query_scalar(
+            "SELECT checkpoint_id FROM bank_balance_checkpoint ORDER BY checkpoint_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn chain_of_three_days(&self) -> Vec<i64> {
+        self.booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+            .await;
+        self.compared_on("", "2026-01-10", 1000).await;
+        self.booked_into_the_bank("top-up-2", "2026-01-10T10:00:00Z", 200)
+            .await;
+        self.compared_on("2026-01-10", "2026-01-11", 1200).await;
+        self.booked_into_the_bank("top-up-3", "2026-01-11T10:00:00Z", 30)
+            .await;
+        self.compared_on("2026-01-11", "2026-01-12", 1230).await;
+        self.checkpoint_ids().await
+    }
+
+    async fn quarantined_by(&self, corruption: &str) {
+        self.sql(corruption).await;
+        self.verify().await;
+        assert_eq!(self.eligibility().await, "SUM_MISMATCH");
+    }
+
+    async fn finding_opened(&self) -> i64 {
+        self.sql(
+            "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, account_type, amount, \
+               line_posting_xid, entry_posting_xid, found_by) \
+             SELECT line.line_id, line.entry_key, line.account_type, line.amount, NULL, \
+               entry.posting_xid, 'STEP' \
+             FROM ledger_line line JOIN ledger_entry entry USING (entry_key) \
+             ORDER BY line.line_id LIMIT 1",
+        )
+        .await;
+        sqlx::query_scalar("SELECT max(finding_id) FROM bank_balance_integrity_finding")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn finding_accepted(&self, finding_id: i64) {
+        let request = Uuid::now_v7();
+        self.sql(&format!(
+            "INSERT INTO bank_balance_checkpoint_request (request_id, staff, action, target, \
+               state_revision, reason, digest_version, body_digest, answer) \
+             VALUES ('{request}', '{STAFF}', 'RECORD_FINDING_EVENTS', '{finding_id}', 0, 'checked', 1, \
+               'digest', '{{}}'); \
+             INSERT INTO bank_balance_integrity_event_batch (request_id, event, explanation, staff, reason) \
+             VALUES ('{request}', 'ACCEPTED_AS_POSTED', 'posted on purpose', '{STAFF}', 'checked'); \
+             INSERT INTO bank_balance_integrity_event (batch_id, finding_id, closes) \
+             SELECT max(batch_id), {finding_id}, true FROM bank_balance_integrity_event_batch"
+        ))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_repair_names_the_earliest_wrong_step_and_two_equal_reads_confirm_a_candidate() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id >= {}",
+            chain[1]
+        ))
+        .await;
+    let ledger_now = books.checkpoints().await[2].summed.clone();
+
+    let located = books.repair().await;
+    let confirmed = books.repair().await;
+
+    assert_eq!(located, RepairRun::Located(Scope::FromStep(chain[1])));
+    assert_eq!(confirmed, RepairRun::Confirmed);
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 1, "{repairs:?}");
+    assert_eq!(repairs[0].state, "CONFIRMED");
+    assert_eq!(repairs[0].scope.as_deref(), Some("FROM_STEP"));
+    assert_eq!(repairs[0].earliest_invalid_checkpoint_id, Some(chain[1]));
+    let reads = books.repair_reads().await;
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    assert!(reads.iter().all(|read| read.complete));
+    let mut counted = ledger_now;
+    counted[3] -= 5;
+    assert_eq!(reads[0].vector.as_deref(), Some(counted.as_slice()));
+    assert_eq!(
+        books.candidate().await,
+        Some((counted.clone(), books.state_revision().await))
+    );
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    assert_eq!(books.head().await, Some(chain[2]));
+    assert!(
+        books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"CANDIDATE_CONFIRMED\"} 1.0")
+    );
+    assert!(
+        books.gauge_line("jaypay_bank_balance_checkpoint_repair_state{state=\"CONFIRMED\"} 1.0")
+    );
+    let answer = books.checkpoint_answer().await;
+    assert_eq!(answer["eligibility"], "REBUILD_PENDING", "{answer}");
+    assert_eq!(answer["trusted"], false);
+    assert_eq!(
+        answer["blockers"],
+        serde_json::json!(["CANDIDATE_WAITS_FOR_APPROVAL", "HEAD_NOT_VERIFIED"])
+    );
+    assert_eq!(answer["facts"]["quarantinedFromCheckpointId"], chain[2]);
+    assert_eq!(answer["head"]["checkpointId"], chain[2]);
+    assert_eq!(answer["repair"]["state"], "CONFIRMED");
+    assert_eq!(answer["repair"]["scope"], "FROM_STEP");
+    assert_eq!(answer["repair"]["earliestInvalidCheckpointId"], chain[1]);
+    assert_eq!(answer["repair"]["reads"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["repair"]["candidate"]["summed"]["other"], counted[3]);
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    assert_eq!(books.repair_reads().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_wrong_root_is_the_earliest_step_though_every_increment_after_it_adds_up() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[2] = summed[2] - 7")
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+}
+
+#[tokio::test]
+async fn a_step_whose_boundary_goes_back_breaks_the_lineage_and_the_scope_is_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '3 days' \
+             WHERE checkpoint_id = {middle}; \
+             UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 1 WHERE checkpoint_id = {head}",
+            middle = chain[1],
+            head = chain[2]
+        ))
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    assert_eq!(repairs[0].earliest_invalid_checkpoint_id, None);
+}
+
+#[tokio::test]
+async fn a_head_that_names_a_root_its_steps_do_not_lead_to_breaks_the_lineage() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET built_on_checkpoint_id = NULL, root_checkpoint_id = NULL, \
+               closed_since = NULL, dated_since = NULL, summed[4] = summed[4] + 3, \
+               origin = (SELECT origin FROM bank_balance_checkpoint WHERE checkpoint_id = {root}) \
+             WHERE checkpoint_id = {middle}; \
+             UPDATE bank_balance_checkpoint SET built_on_checkpoint_id = {root}, \
+               root_checkpoint_id = {middle}, summed[4] = summed[4] + 1 WHERE checkpoint_id = {head}",
+            root = chain[0],
+            middle = chain[1],
+            head = chain[2]
+        ))
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    assert_eq!(repairs[0].earliest_invalid_checkpoint_id, None);
+}
+
+#[tokio::test]
+async fn a_chain_kept_under_another_generation_than_the_state_breaks_the_lineage_once() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by(
+            "INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()); \
+             UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 1, \
+               generation_id = (SELECT max(generation_id) FROM bank_balance_generation)",
+        )
+        .await;
+
+    books.repair().await;
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 1, "{repairs:?}");
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    let bound: bool = sqlx::query_scalar(
+        "SELECT run.generation_id = state.generation_id FROM bank_balance_checkpoint_repair run, \
+         bank_balance_checkpoint_state state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(bound);
+}
+
+#[tokio::test]
+async fn a_chain_of_another_algorithm_is_repaired_from_its_root_under_the_current_one() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books.compared_on("", "2026-01-10", 1000).await;
+    books
+        .quarantined_by(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5, algorithm_version = 2",
+        )
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+    let version: i32 =
+        sqlx::query_scalar("SELECT algorithm_version FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[tokio::test]
+async fn a_head_of_another_generation_past_the_steps_one_run_walks_breaks_the_lineage() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .sql(&format!(
+            "DO $$ DECLARE below bigint := {head}; BEGIN \
+               FOR step IN 1..200 LOOP \
+                 INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, \
+                   origin, watermark, cut_off, generation_id, algorithm_version, summed, \
+                   closed_since, dated_since, read_at) \
+                 SELECT root_checkpoint_id, below, 'INCREMENT', watermark, cut_off, generation_id, \
+                   algorithm_version, summed, '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+                 FROM bank_balance_checkpoint WHERE checkpoint_id = below \
+                 RETURNING checkpoint_id INTO below; \
+               END LOOP; \
+               UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = below, \
+                 revision = revision + 1; \
+             END $$; \
+             INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()); \
+             UPDATE bank_balance_checkpoint SET \
+               generation_id = (SELECT max(generation_id) FROM bank_balance_generation) \
+             WHERE checkpoint_id = (SELECT head_checkpoint_id FROM bank_balance_checkpoint_state)",
+            head = chain[2]
+        ))
+        .await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id <> {}",
+            chain[0]
+        ))
+        .await;
+
+    for _ in 0..3 {
+        books.repair().await;
+    }
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("LINEAGE_BROKEN"));
+}
+
+#[tokio::test]
+async fn sums_of_the_ledger_past_the_range_of_a_bigint_widen_the_repair_to_the_root_as_an_overflow()
+{
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at, posting_xid) \
+             SELECT 'huge', recorded_at, posting_xid FROM ledger_entry WHERE entry_key = 'top-up-1'; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) \
+             SELECT 'huge', account_type, account_owner, amount, \
+               (SELECT posting_xid FROM ledger_entry WHERE entry_key = 'top-up-1') \
+             FROM (VALUES ('BANK', '', 9000000000000000000), ('BANK', '', 9000000000000000000), \
+               ('WALLET', '7', -9000000000000000000), ('WALLET', '7', -9000000000000000000)) \
+               lines (account_type, account_owner, amount)",
+        )
+        .await;
+
+    books.repair().await;
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(repairs[0].scope_reason.as_deref(), Some("SUMS_OVERFLOW"));
+}
+
+#[tokio::test]
+async fn a_writer_replaced_while_a_step_is_recounted_keeps_no_progress_of_the_walk_and_stops_the_history()
+ {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .sql(&format!(
+            "DO $$ DECLARE below bigint := {head}; BEGIN \
+               FOR step IN 1..200 LOOP \
+                 INSERT INTO bank_balance_checkpoint (root_checkpoint_id, built_on_checkpoint_id, \
+                   origin, watermark, cut_off, generation_id, algorithm_version, summed, \
+                   closed_since, dated_since, read_at) \
+                 SELECT root_checkpoint_id, below, 'INCREMENT', watermark, cut_off, generation_id, \
+                   algorithm_version, summed, '{{0,0,0,0,0,0,0}}', '{{0,0,0,0,0,0,0}}', read_at \
+                 FROM bank_balance_checkpoint WHERE checkpoint_id = below \
+                 RETURNING checkpoint_id INTO below; \
+               END LOOP; \
+               UPDATE bank_balance_checkpoint_state SET head_checkpoint_id = below, \
+                 revision = revision + 1; \
+             END $$",
+            head = chain[2]
+        ))
+        .await;
+    books
+        .quarantined_by(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 \
+             WHERE checkpoint_id = (SELECT head_checkpoint_id FROM bank_balance_checkpoint_state)",
+        )
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    let cursor = "SELECT cursor_checkpoint_id FROM bank_balance_checkpoint_repair";
+    let walked: Option<i64> = sqlx::query_scalar(cursor)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    let holder = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    holder.rollback().await.unwrap();
+
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    let after: Option<i64> = sqlx::query_scalar(cursor)
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(after, walked);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
+async fn a_writer_that_changes_while_a_finding_holds_the_repair_stops_the_history() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books.finding_opened().await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
+async fn a_finding_that_opens_over_a_quarantine_holds_the_repair_and_when_it_closes_the_repair_goes_on()
+ {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let finding = books.finding_opened().await;
+    books.verify().await;
+
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    let held = books.checkpoint_answer().await;
+    assert_eq!(held["findings"][0]["findingId"], finding, "{held}");
+    assert_eq!(held["findings"][0]["settled"], false);
+    assert_eq!(held["facts"]["findingsUnsettled"], 1);
+    assert!(
+        held["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("FINDINGS_UNSETTLED"))
+    );
+    assert!(books.gauge_line("jaypay_bank_balance_integrity_findings 1.0"));
+    assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+    let superseded = books.repairs().await;
+    assert_eq!(superseded[0].state, "SUPERSEDED", "{superseded:?}");
+    assert_eq!(
+        superseded[0].superseded_why.as_deref(),
+        Some("VERIFICATION")
+    );
+    books.compared_on("2026-01-12", "2026-01-13", 1230).await;
+    assert_eq!(books.head().await, Some(chain[2]));
+
+    books.finding_accepted(finding).await;
+    books.verify().await;
+
+    let settled = books.checkpoint_answer().await;
+    assert_eq!(settled["findings"][0]["settled"], true, "{settled}");
+    assert_eq!(
+        settled["findings"][0]["events"][0]["event"],
+        "ACCEPTED_AS_POSTED"
+    );
+    assert_eq!(settled["facts"]["findingsUnsettled"], 0);
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.quarantined_from().await, Some(chain[2]));
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    assert_eq!(books.checkpoint_ids().await, chain);
+}
+
+#[tokio::test]
+async fn a_finding_that_opens_and_closes_over_a_stopped_history_leaves_it_stopped() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.checkpoint_stopped().await;
+    let finding = books.finding_opened().await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+
+    books.finding_accepted(finding).await;
+    books.compared_on("2026-01-12", "2026-01-13", 1230).await;
+    books.verify().await;
+
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+    assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+}
+
+#[tokio::test]
+async fn a_second_mismatch_at_the_same_boundary_leaves_the_candidate_and_its_revision() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books.repair().await;
+    let pending = books.state_revision().await;
+
+    books.verify().await;
+
+    assert_eq!(books.state_revision().await, pending);
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    assert_eq!(
+        books.candidate().await.map(|(_, revision)| revision),
+        Some(pending)
+    );
+    assert_eq!(books.repairs().await[0].state, "CONFIRMED");
+}
+
+#[tokio::test]
+async fn a_repair_that_stopped_after_its_last_step_and_before_its_scope_locates_again() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] - 5")
+        .await;
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::NothingFound))
+    );
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_repair SET scope = NULL, scope_reason = NULL, \
+               earliest_invalid_checkpoint_id = NULL",
+        )
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::NothingFound))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].scope.as_deref(), Some("ROOT"), "{repairs:?}");
+    assert_eq!(books.head().await, Some(chain[2]));
+}
+
+#[tokio::test]
+async fn an_incomplete_read_or_a_failure_is_no_progress_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Reading);
+    books
+        .sql(
+            "UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours', \
+               last_failure = 'TIMED_OUT'",
+        )
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    let without_progress: f64 = books
+        .gauge("jaypay_bank_balance_checkpoint_repair_without_progress_seconds")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(without_progress >= 7200.0, "{without_progress}");
+}
+
+#[tokio::test]
+async fn a_first_read_that_is_incomplete_after_the_scope_is_located_is_no_progress_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert!(matches!(books.repair().await, RepairRun::Located(_)));
+    assert_eq!(books.repairs().await[0].state, "LOCATING");
+    books
+        .sql("UPDATE bank_balance_checkpoint_repair SET progressed_at = now() - interval '2 hours'")
+        .await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    let without_progress: f64 = books
+        .gauge("jaypay_bank_balance_checkpoint_repair_without_progress_seconds")
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(without_progress >= 7200.0, "{without_progress}");
+}
+
+#[tokio::test]
+async fn the_lines_a_read_of_the_repair_saw_without_a_finding_are_counted_as_unseen() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    assert!(
+        books
+            .gauge("jaypay_bank_balance_lines_unseen")
+            .ends_with(" 2.0"),
+        "{}",
+        books.gauge("jaypay_bank_balance_lines_unseen")
+    );
+}
+
+#[tokio::test]
+async fn an_unseen_line_makes_a_read_incomplete_and_it_is_read_again_without_a_disagreement() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Reading);
+
+    let reads = books.repair_reads().await;
+    assert!(reads.len() > 1, "{reads:?}");
+    assert!(
+        reads
+            .iter()
+            .all(|read| !read.complete && read.lines_unseen == Some(2))
+    );
+    assert_eq!(books.repairs().await[0].state, "READING");
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+}
+
+#[tokio::test]
+async fn two_complete_reads_that_differ_keep_both_and_open_an_incident() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, \
+               vector, snapshot_xmin, lines_not_of_their_entry, lines_unseen, findings_unsettled, \
+               scan_finished, complete, read_at) \
+             SELECT repair_id, 1, watermark, cut_off, '{1,1,1,1,1,1,1}', watermark, 0, 0, 0, true, \
+               true, now() \
+             FROM bank_balance_checkpoint_repair",
+        )
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::ReadsDiffer);
+
+    assert_eq!(books.repair_reads().await.len(), 2);
+    assert_eq!(books.repairs().await[0].state, "READS_DIFFER");
+    assert_eq!(books.candidate().await, None);
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    assert!(books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"READS_DIFFER\"} 1.0"));
+    assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+}
+
+#[tokio::test]
+async fn a_writer_that_names_no_incarnation_after_a_confirmed_candidate_stops_the_history() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    books.sql("DELETE FROM payout_control").await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn a_writer_that_changes_while_the_head_is_frozen_stops_the_history_and_supersedes_the_repair()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].state, "SUPERSEDED", "{repairs:?}");
+    assert_eq!(repairs[0].superseded_why.as_deref(), Some("REPAIR"));
+    assert_eq!(books.repair().await, RepairRun::NothingToRepair);
+}
+
+#[tokio::test]
+async fn the_checkpoint_is_not_answered_with_findings_it_could_not_count() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let mut holding = books.database.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let client = books.client.clone();
+    let url = format!("{}/ledger/bank-balance/checkpoint", books.service);
+    let reading = tokio::spawn(async move {
+        client
+            .get(url)
+            .header("x-jaypay-staff", STAFF)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    books
+        .until_a_statement_waits_for("bank_balance_integrity_finding")
+        .await;
+    for _ in 0..4000 {
+        let page_waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT finding_id, line_id%')",
+        )
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+        if page_waits || reading.is_finished() {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    holding.commit().await.unwrap();
+
+    let status = reading.await.unwrap();
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn a_confirmed_repair_superseded_at_its_start_leaves_the_state_without_its_candidate() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    for _ in 0..5 {
+        if books.eligibility().await == "REBUILD_PENDING" {
+            break;
+        }
+        books.repair().await;
+    }
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    books
+        .sql("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .await;
+    let mut holding = books.database.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+
+    let _ = books.balances.repair().await;
+    holding.rollback().await.unwrap();
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs[0].state, "SUPERSEDED", "{repairs:?}");
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    let bound: bool = sqlx::query_scalar(
+        "SELECT run.bound_at_revision = state.revision FROM bank_balance_checkpoint_repair run, \
+         bank_balance_checkpoint_state state WHERE run.ended_at IS NULL",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(bound);
+}
+
+#[tokio::test]
+async fn a_quarantine_with_lines_unseen_cannot_stand_as_a_mismatch() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+
+    let refused = books
+        .sql_fails("UPDATE bank_balance_checkpoint_state SET lines_unseen = 1")
+        .await;
+
+    assert!(
+        refused.contains("bank_balance_checkpoint_state_eligibility_follows_its_facts"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let incarnation: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    let lock = "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
+    let mut first = books.database.pool().begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *first).await.unwrap();
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE payout_control SET incarnation = '{incarnation}'"
+        ))
+        .await;
+    first.commit().await.unwrap();
+
+    let run = repairing.await.unwrap().unwrap();
+
+    assert_eq!(run, RepairRun::Confirmed);
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+}
+
+#[tokio::test]
+async fn a_writer_that_changes_during_the_second_read_of_the_candidate_stops_the_history_and_confirms_nothing()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let first = books.locked("ledger_line").await;
+
+    let (run, ()) = tokio::join!(books.balances.repair(), async {
+        books.until_a_statement_waits_for("ledger_line").await;
+        let (second, ()) = tokio::join!(books.locked("ledger_line"), async {
+            books
+                .until(
+                    "two waiting for ledger_line",
+                    "SELECT count(*) = 2 FROM pg_locks WHERE NOT granted AND relation = 'ledger_line'::regclass",
+                )
+                .await;
+            first.commit().await.unwrap();
+        });
+        books.until_a_statement_waits_for("ledger_line").await;
+        books
+            .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+            .await;
+        second.commit().await.unwrap();
+    });
+
+    assert_eq!(run.unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    let candidates: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM bank_balance_checkpoint_candidate")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(candidates, 0);
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn a_quarantined_head_whose_sums_cannot_be_read_is_shown_and_a_watermark_behind_it_stops_the_history()
+ {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let answer = books.checkpoint_answer().await;
+    assert_eq!(answer["head"]["summed"], Value::Null, "{answer}");
+    assert_eq!(answer["repair"]["state"], "CONFIRMED", "{answer}");
+    books
+        .booked_into_the_bank("top-up-4", "2026-01-12T10:00:00Z", 4)
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1234).await;
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET watermark = '999999999999'::xid8 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+
+    books.compared_on("2026-01-13", "2026-01-14", 1234).await;
+
+    assert_eq!(
+        days_and_evidence(&books.observations().await)[4],
+        ("2026-01-14", Some("WATERMARK_REGRESSED"), "NOT_COMPARABLE")
+    );
+    assert_eq!(books.eligibility().await, "WATERMARK_REGRESSED");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn a_writer_that_changes_while_a_candidate_waits_stops_the_history_and_supersedes_it() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Stopped);
+
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+    assert!(
+        books.gauge_line("jaypay_bank_balance_checkpoint_fact{fact=\"CANDIDATE_CONFIRMED\"} 0.0")
+    );
+}
+
+#[tokio::test]
+async fn a_repair_bound_to_an_earlier_revision_of_the_state_is_superseded_and_starts_again() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 2, "{repairs:?}");
+    assert_eq!(repairs[0].superseded_why.as_deref(), Some("STATE_MOVED"));
+    assert_eq!(repairs[1].state, "CONFIRMED");
+    assert_eq!(books.eligibility().await, "REBUILD_PENDING");
+}
+
+#[tokio::test]
+async fn the_checkpoint_answers_the_latest_reads_of_a_repair_and_its_complete_ones() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, \
+               vector, snapshot_xmin, scan_finished, complete, failure, read_at) \
+             SELECT repair_id, ordinal, watermark, cut_off, NULL, NULL, false, false, \
+               'TIMED_OUT', now() \
+             FROM bank_balance_checkpoint_repair, generate_series(1, 60) ordinal",
+        )
+        .await;
+
+    let answer = books.checkpoint_answer().await;
+
+    assert_eq!(answer["repair"]["readsKept"], 60, "{answer}");
+    let reads = answer["repair"]["reads"].as_array().unwrap();
+    assert_eq!(reads.len(), 20);
+    assert_eq!(reads[0]["ordinal"], 41);
+    assert_eq!(reads[19]["ordinal"], 60);
+}
+
+#[tokio::test]
+async fn a_repair_walks_on_a_pool_of_two_and_leaves_each_connection_its_statement_timeout() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let pool = Pool {
+        size: 2,
+        wait: Duration::from_secs(2),
+        ..Pool::default()
+    };
+    let configured = format!("{}ms", pool.statement.as_millis());
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        pool,
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+
+    assert_eq!(
+        balances.repair().await.unwrap(),
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+
+    let mut first = small.pool().acquire().await.unwrap();
+    let mut second = small.pool().acquire().await.unwrap();
+    for connection in [&mut first, &mut second] {
+        let timeout: String = sqlx::query_scalar(
+            "SELECT setting || unit FROM pg_settings WHERE name = 'statement_timeout'",
+        )
+        .fetch_one(&mut **connection)
+        .await
+        .unwrap();
+        assert_eq!(timeout, configured);
+    }
+}
+
+#[tokio::test]
+async fn a_repair_waiting_on_a_pool_of_two_leaves_a_connection_to_the_postings() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        Pool {
+            size: 2,
+            wait: Duration::from_secs(2),
+            ..Pool::default()
+        },
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+
+    let posting = tokio::time::timeout(Duration::from_millis(300), small.pool().acquire()).await;
+    let posted = matches!(posting, Ok(Ok(_)));
+    drop(posting);
+    holder.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+
+    assert!(posted);
+}
+
+#[tokio::test]
+async fn a_repair_reading_beside_a_verification_on_a_pool_of_two_leaves_a_connection_to_the_postings()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        Pool {
+            size: 2,
+            wait: Duration::from_secs(2),
+            ..Pool::default()
+        },
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+    let verifying = small.pool().acquire().await.unwrap();
+    let holder = books.locked("ledger_line").await;
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+
+    let posting = tokio::time::timeout(Duration::from_millis(300), small.pool().acquire()).await;
+    let posted = matches!(posting, Ok(Ok(_)));
+    drop(posting);
+    holder.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+    drop(verifying);
+
+    assert!(posted);
+}
+
+#[tokio::test]
+async fn a_repair_waiting_for_a_comparison_on_a_pool_of_two_leaves_a_connection_to_the_postings() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let small = Database::connect_sized(
+        &books._postgres.url,
+        None,
+        &Metrics::default(),
+        Duration::from_secs(10),
+        Pool {
+            size: 2,
+            wait: Duration::from_secs(2),
+            ..Pool::default()
+        },
+    )
+    .await
+    .unwrap();
+    let balances = Books::balances_on(&small, &books.settings, &Metrics::default());
+    let mut comparison = small.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+
+    let posting = tokio::time::timeout(Duration::from_millis(300), small.pool().acquire()).await;
+    let posted = matches!(posting, Ok(Ok(_)));
+    drop(posting);
+    comparison.rollback().await.unwrap();
+    let _ = repairing.await.unwrap();
+
+    assert!(posted);
+}
+
+#[tokio::test]
+async fn an_incarnation_replaced_while_a_read_of_the_candidate_is_kept_is_not_held_up_and_stops_the_history()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let holder = books.locked("bank_balance_checkpoint_candidate").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint_candidate")
+        .await;
+
+    books
+        .sql(
+            "SET lock_timeout = '300ms'; UPDATE payout_control SET incarnation = gen_random_uuid()",
+        )
+        .await;
+    holder.rollback().await.unwrap();
+
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn an_incarnation_seen_replaced_under_the_lock_as_a_read_is_kept_stops_the_history_although_it_comes_back()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let original: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    let holder = books.locked("bank_balance_checkpoint_candidate").await;
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint_candidate")
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    let pool = books.database.pool().clone();
+    let comparing = tokio::spawn(async move {
+        let mut comparison = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '10s'")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *comparison)
+            .await
+            .unwrap();
+        comparison
+    });
+    books.until_waiting_for_the_lock_of_the_comparison(1).await;
+    holder.rollback().await.unwrap();
+    let comparison = comparing.await.unwrap();
+    books
+        .sql(&format!(
+            "UPDATE payout_control SET incarnation = '{original}'"
+        ))
+        .await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        books.until_waiting_for_the_lock_of_the_comparison(1),
+    )
+    .await;
+    comparison.commit().await.unwrap();
+
+    assert_eq!(repairing.await.unwrap().unwrap(), RepairRun::Stopped);
+    assert_eq!(books.eligibility().await, "GENERATION_UNKNOWN");
+}
+
+#[tokio::test]
+async fn a_repair_with_nothing_quarantined_does_not_wait_on_the_findings_under_the_lock_of_the_comparison()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let holder = books.locked("bank_balance_integrity_event").await;
+
+    let idle = tokio::time::timeout(Duration::from_secs(2), books.repair()).await;
+    holder.rollback().await.unwrap();
+
+    assert_eq!(idle.ok(), Some(RepairRun::NothingToRepair));
+}
+
+#[tokio::test]
+async fn a_repair_cancelled_while_it_waits_gives_its_lock_back() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let holder = books.locked("bank_balance_checkpoint").await;
+    let balances = books.balances.clone();
+    let cancelled = tokio::spawn(async move { balances.repair().await });
+    books
+        .until_a_statement_waits_for("bank_balance_checkpoint")
+        .await;
+    cancelled.abort();
+    let _ = cancelled.await;
+    drop(holder);
+    let elsewhere = Database::connect(&books._postgres.url, None, &Metrics::default())
+        .await
+        .unwrap();
+    let other = Books::balances_on(&elsewhere, &books.settings, &Metrics::default());
+
+    let mut run = RepairRun::AnotherInstance;
+    for _ in 0..100 {
+        run = other.repair().await.unwrap();
+        if run != RepairRun::AnotherInstance {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_ne!(run, RepairRun::AnotherInstance);
+}
+
+#[tokio::test]
+async fn a_step_whose_sums_cannot_be_read_repairs_from_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Unreadable))
+    );
+}
+
+#[tokio::test]
+async fn a_checkpoint_keeps_each_of_its_sums_as_a_flat_list_that_starts_at_one() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+
+    for (column, shape) in [
+        ("summed", "'[0:6]={1,2,3,4,5,6,7}'"),
+        ("summed", "'{{1},{2},{3},{4},{5},{6},{7}}'"),
+        ("closed_since", "'[2:8]={1,2,3,4,5,6,7}'"),
+        ("dated_since", "'{{1},{2},{3},{4},{5},{6},{7}}'"),
+    ] {
+        let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE bank_balance_checkpoint SET {column} = {shape}::bigint[]"
+        )))
+        .execute(books.database.pool())
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused
+                .as_database_error()
+                .and_then(|failure| failure.code())
+                .as_deref(),
+            Some("23514"),
+            "{column} {shape}: {refused}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_head_whose_sums_cannot_be_read_repairs_from_the_root_and_a_candidate_is_confirmed() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Unreadable))
+    );
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+}
+
+#[tokio::test]
+async fn a_replacement_keeps_the_sums_of_the_head_it_replaces_also_when_one_cannot_be_read() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[1] = NULL WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+
+    books
+        .sql(&format!(
+            "INSERT INTO bank_balance_checkpoint_request (request_id, staff, action, target, \
+               state_revision, reason, digest_version, body_digest, answer) \
+             VALUES (gen_random_uuid(), 'kim', 'APPROVE_CANDIDATE', 'candidate', 1, 'checked', 1, \
+               'digest', '{{}}'); \
+             INSERT INTO bank_balance_checkpoint_replacement (candidate_id, request_id, \
+               replaced_checkpoint_id, root_checkpoint_id, kept, rebuilt, scope, staff, reason) \
+             SELECT candidate.candidate_id, (SELECT request_id FROM bank_balance_checkpoint_request), \
+               head.checkpoint_id, {root}, head.summed, ARRAY[0, 0, 0, 0, 0, 0, 0]::bigint[], \
+               'ROOT', 'kim', 'checked' \
+             FROM bank_balance_checkpoint_candidate candidate, bank_balance_checkpoint head \
+             WHERE head.checkpoint_id = {head}",
+            root = chain[0],
+            head = chain[2]
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_verification_that_keeps_findings_but_cannot_count_them_keeps_the_incident() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.verify().await;
+    assert_eq!(books.eligibility().await, "VERIFIED");
+    books
+        .lines_added_later_to("top-up-1", &[("BANK", "", 1), ("WALLET", "7", -1)])
+        .await;
+    let holder = books.locked("bank_balance_integrity_event").await;
+
+    books.verify().await;
+    drop(holder);
+
+    assert_eq!(books.eligibility().await, "INTEGRITY_FINDING");
+    let found: i64 = sqlx::query_scalar("SELECT count(*) FROM bank_balance_integrity_finding")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(found, 2);
+}
+
+#[tokio::test]
+async fn a_state_written_elsewhere_under_a_confirmed_candidate_supersedes_it_at_once() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let pending = books.state_revision().await;
+    let holder = books.locked("ledger_line").await;
+
+    books.balances.verify_sums(VerifyWhen::Now).await.unwrap();
+    drop(holder);
+
+    let verified = books.checkpoint_verifications().await;
+    assert_eq!(verified.last().unwrap().state, "VERIFICATION_FAILED");
+    assert_eq!(
+        verified.last().unwrap().eligibility_after.as_deref(),
+        Some("SUM_MISMATCH")
+    );
+    assert!(books.state_revision().await > pending);
+    assert_eq!(books.eligibility().await, "SUM_MISMATCH");
+    assert_eq!(books.repairs().await[0].state, "SUPERSEDED");
+}
+
+#[tokio::test]
+async fn a_repair_whose_progress_moved_under_it_writes_nothing() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    let holder = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let behind = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = {0}, \
+               (validated, validated_watermark, validated_cut_off) = \
+               (SELECT summed, watermark, cut_off FROM bank_balance_checkpoint WHERE checkpoint_id = {0})",
+            chain[1]
+        ))
+        .await;
+    drop(holder);
+
+    assert_eq!(behind.await.unwrap().unwrap(), RepairRun::Superseded);
+
+    let cursor: Option<i64> =
+        sqlx::query_scalar("SELECT cursor_checkpoint_id FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(cursor, Some(chain[1]));
+}
+
+#[tokio::test]
+async fn a_walk_that_resumes_at_a_step_whose_sums_moved_since_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = {0}, \
+               (validated, validated_watermark, validated_cut_off) = \
+               (SELECT summed, watermark, cut_off FROM bank_balance_checkpoint WHERE checkpoint_id = {0})",
+            chain[1]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 3 WHERE checkpoint_id = {}",
+            chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
+async fn a_walk_that_resumes_at_a_step_whose_boundary_moved_since_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = {0}, \
+               (validated, validated_watermark, validated_cut_off) = \
+               (SELECT summed, watermark, cut_off FROM bank_balance_checkpoint WHERE checkpoint_id = {0})",
+            chain[1]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '1 second' WHERE checkpoint_id = {}",
+            chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
+async fn a_walk_that_resumes_at_a_step_built_on_another_since_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Locating);
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_repair SET cursor_checkpoint_id = {0}, \
+               (validated, validated_watermark, validated_cut_off) = \
+               (SELECT summed, watermark, cut_off FROM bank_balance_checkpoint WHERE checkpoint_id = {0})",
+            chain[1]
+        ))
+        .await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET built_on_checkpoint_id = {} WHERE checkpoint_id = {}",
+            chain[2], chain[1]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
+async fn a_step_whose_sums_move_while_it_is_recounted_widens_the_repair_to_the_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[2]
+        ))
+        .await;
+    let holder = books.locked("ledger_line").await;
+    let balances = books.balances.clone();
+    let walking = tokio::spawn(async move { balances.repair().await });
+    books.until_a_statement_waits_for("ledger_line").await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 3 WHERE checkpoint_id = {}",
+            chain[0]
+        ))
+        .await;
+    drop(holder);
+
+    assert_eq!(
+        walking.await.unwrap().unwrap(),
+        RepairRun::Located(Scope::Root(Broken::Lineage))
+    );
+}
+
+#[tokio::test]
+async fn the_first_walk_of_a_repair_recounts_no_more_than_its_budget() {
+    let books = Books::start().await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    let first = time::Date::from_calendar_date(2026, time::Month::January, 10).unwrap();
+    let mut after = String::new();
+    for day in 0..202 {
+        let today = (first + time::Duration::days(day)).to_string();
+        books.compared_on(&after, &today, 1000).await;
+        after = today;
+    }
+    let chain = books.checkpoint_ids().await;
+    assert_eq!(chain.len(), 202);
+    books
+        .quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id = {}",
+            chain[201]
+        ))
+        .await;
+
+    assert_eq!(books.repair().await, RepairRun::Locating);
+
+    let cursor: Option<i64> =
+        sqlx::query_scalar("SELECT cursor_checkpoint_id FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(cursor, Some(chain[199]));
+}
+
+#[tokio::test]
+async fn a_read_whose_scan_fails_keeps_the_reason_of_the_failure() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    let holder = books.locked("bank_balance_integrity_event").await;
+
+    books.repair().await;
+    drop(holder);
+
+    let (vector_read, complete, failure): (bool, bool, Option<String>) = sqlx::query_as(
+        "SELECT vector IS NOT NULL, complete, failure FROM bank_balance_checkpoint_repair_read \
+         WHERE ordinal = 1",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert!(vector_read);
+    assert!(!complete);
+    assert_eq!(failure.as_deref(), Some("LOCK_NOT_AVAILABLE"));
+}
+
+#[tokio::test]
+async fn a_repair_that_cannot_read_the_findings_gives_them_up_within_the_lock_wait_of_its_pool() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let mut holder = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut holding = holder.begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let patient = Books::balances_timed(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        BalanceTiming {
+            verifies_the_sums_for_at_most: Duration::from_secs(60),
+            a_verification_waits_for_a_comparison_for_at_most: Duration::from_secs(60),
+            ..BALANCE_TIMING
+        },
+    );
+
+    let run = tokio::time::timeout(Duration::from_secs(20), patient.repair()).await;
+    holding.rollback().await.unwrap();
+
+    assert!(
+        run.is_ok(),
+        "the repair still waited on the findings after 20 s"
+    );
+}
+
+#[tokio::test]
+async fn a_head_whose_boundary_moved_while_it_is_repaired_supersedes_the_repair_and_is_repaired_at_its_boundary_now()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+    let head = books.head().await.unwrap();
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '1 second' \
+             WHERE checkpoint_id = {head}"
+        ))
+        .await;
+
+    books.repair().await;
+
+    let runs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT repair.state, repair.superseded_why, repair.cut_off = head.cut_off \
+         FROM bank_balance_checkpoint_repair repair \
+         JOIN bank_balance_checkpoint head ON head.checkpoint_id = repair.head_checkpoint_id \
+         ORDER BY repair.repair_id",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(runs[0].0, "SUPERSEDED", "{runs:?}");
+    assert_eq!(runs[0].1.as_deref(), Some("STATE_MOVED"));
+    assert!(runs[1].2, "{runs:?}");
+}
+
+#[tokio::test]
+async fn a_repair_waits_for_a_boundary_of_its_head_being_changed_and_is_superseded_by_it() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+    let head = books.head().await.unwrap();
+    let mut changer = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut changing = changer.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE bank_balance_checkpoint SET cut_off = cut_off - interval '1 second' \
+         WHERE checkpoint_id = $1",
+    )
+    .bind(head)
+    .execute(&mut *changing)
+    .await
+    .unwrap();
+    let balances = books.balances.clone();
+    let repairing = tokio::spawn(async move { balances.repair().await });
+    books
+        .until(
+            "the repair waiting for the head being changed",
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'transactionid')",
+        )
+        .await;
+    changing.commit().await.unwrap();
+
+    repairing.await.unwrap().unwrap();
+
+    let runs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT repair.state, repair.superseded_why, repair.cut_off = head.cut_off \
+         FROM bank_balance_checkpoint_repair repair \
+         JOIN bank_balance_checkpoint head ON head.checkpoint_id = repair.head_checkpoint_id \
+         ORDER BY repair.repair_id",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(runs[0].0, "SUPERSEDED", "{runs:?}");
+    assert_eq!(runs[0].1.as_deref(), Some("STATE_MOVED"));
+    assert!(runs[1].2, "{runs:?}");
+}
+
+#[tokio::test]
+async fn a_chain_that_cannot_be_read_is_written_as_the_last_failure_of_the_repair() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("ALTER TABLE bank_balance_checkpoint RENAME COLUMN closed_since TO closed_since_for_a_while")
+        .await;
+
+    let run = books.balances.repair().await;
+    books
+        .sql("ALTER TABLE bank_balance_checkpoint RENAME COLUMN closed_since_for_a_while TO closed_since")
+        .await;
+
+    assert_eq!(run.ok(), Some(RepairRun::Locating));
+    let (scope, last_failure): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT scope, last_failure FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(scope, None);
+    assert!(last_failure.is_some());
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+}
+
+#[tokio::test]
+async fn a_recount_that_fails_for_a_reason_other_than_its_data_walks_again_from_its_cursor() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at TO recorded_at_for_a_while")
+        .await;
+
+    let run = books.repair().await;
+    books
+        .sql("ALTER TABLE ledger_entry RENAME COLUMN recorded_at_for_a_while TO recorded_at")
+        .await;
+
+    assert_eq!(run, RepairRun::Locating);
+    let (scope, last_failure): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT scope, last_failure FROM bank_balance_checkpoint_repair")
+            .fetch_one(books.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(scope, None);
+    assert!(last_failure.is_some());
+    assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
+}
+
+#[tokio::test]
+async fn a_second_repair_worker_does_nothing_while_the_first_holds_its_lock() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    let mut first = books.database.pool().acquire().await.unwrap();
+    let held: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtext('bank_balance_checkpoint_repair'))",
+    )
+    .fetch_one(&mut *first)
+    .await
+    .unwrap();
+    assert!(held);
+
+    assert_eq!(books.repair().await, RepairRun::AnotherInstance);
+    assert!(books.repairs().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_repair_after_an_activation_writes_nothing() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.activated_by_a_newer_release().await;
+
+    assert_eq!(books.repair().await, RepairRun::Fenced);
+    assert!(books.repairs().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_repair_whose_head_was_quarantined_again_from_further_back_is_superseded() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_state SET quarantined_from_checkpoint_id = {}, \
+               revision = revision + 1",
+            chain[0]
+        ))
+        .await;
+
+    assert_eq!(
+        books.repair().await,
+        RepairRun::Located(Scope::FromStep(chain[0]))
+    );
+
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 2, "{repairs:?}");
+    assert_eq!(repairs[0].superseded_why.as_deref(), Some("STATE_MOVED"));
+}
+
+#[tokio::test]
+async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_head_clears_it() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books.verify().await;
+    let verified = books.checkpoint_verifications().await.len();
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_checkpoint_state SET verification_owed_for_checkpoint_id = {}, \
+               verification_owed_since = now(), head_standing = 'UNVERIFIED', \
+               eligibility = 'UNVERIFIED', revision = revision + 1",
+            chain[2]
+        ))
+        .await;
+
+    books
+        .balances
+        .verify_sums(VerifyWhen::WhenDue)
+        .await
+        .unwrap();
+
+    assert_eq!(books.checkpoint_verifications().await.len(), verified + 1);
+    assert_eq!(books.eligibility().await, "VERIFIED");
+    let owed: Option<i64> = sqlx::query_scalar(
+        "SELECT verification_owed_for_checkpoint_id FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(owed, None);
+    assert!(books.gauge_line("jaypay_bank_balance_checkpoint_verification_owed_seconds 0.0"));
 }

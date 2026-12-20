@@ -15,6 +15,7 @@ use support::{
 use tokio::time::sleep;
 
 const FENCE: i64 = 60;
+const REPAIR: i64 = 62;
 const FENCE_LOCKS_FOR_AT_MOST: Duration = Duration::from_secs(5);
 
 const EVIDENCE: &str = "bank_balance_comparison_completed_with_its_evidence";
@@ -23,7 +24,7 @@ const ONLY_BEFORE_IT: &str = "bank_balance_comparison_before_the_fence_only_befo
 const OF_ITS_DAY: &str = "bank_balance_comparison_evidence_is_of_its_day";
 const OF_ITS_MODE: &str = "bank_balance_observation_has_the_evidence_of_its_mode";
 const NOTHING_READ: &str = "bank_balance_observation_failed_with_nothing_read";
-const ITS_GENERATION: &str = "bank_balance_observation_baseline_is_its_generation";
+const ITS_GENERATION: &str = "bank_balance_observation_baseline_has_the_basis_of_its_mode";
 const WHOLE: &str = "bank_balance_observation_sums_are_whole";
 
 struct Schema {
@@ -39,13 +40,17 @@ impl Schema {
     }
 
     async fn before_the_fence() -> Self {
+        Self::before(FENCE).await
+    }
+
+    async fn before(version: i64) -> Self {
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
         let mut before = postgres.migrations();
         before.migrations = before
             .migrations
             .iter()
-            .filter(|migration| migration.version < FENCE)
+            .filter(|migration| migration.version < version)
             .cloned()
             .collect();
         before.run(database.pool()).await.unwrap();
@@ -483,6 +488,60 @@ async fn an_observation_carries_the_evidence_its_mode_needs_and_a_failure_carrie
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_original_has_its_basis_in_its_published_total_and_needs_no_reference() {
+    let schema = Schema::migrated().await;
+    let generation = schema.generation().await;
+    let checkpoint: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (origin, watermark, cut_off, generation_id, \
+           algorithm_version, summed, read_at) \
+         VALUES ('REBUILT', '700', '2026-01-10T15:00:00Z', {generation}, 1, '{{0,0,0,0,0,0,0}}', now()) \
+         RETURNING checkpoint_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    let zeros = "'{0,0,0,0,0,0,0}'";
+    let of_the_checkpoint = "mode, chain, checkpoint_id, observed_watermark, tail, generation_id, \
+         baseline_generation_id, evidence";
+
+    let published = schema
+        .observation(
+            "2026-01-10",
+            &format!("{of_the_checkpoint}, new_total"),
+            &format!(
+                "'CHECKPOINT', 'ROOT', {checkpoint}, '700', {zeros}, {generation}, {generation}, \
+                 'NOT_COMPARABLE', {zeros}"
+            ),
+        )
+        .await;
+    let without_a_total = schema
+        .refused(&format!(
+            "INSERT INTO bank_balance_observation (day, cut_off, algorithm_version, compared, \
+               payouts_not_confirmed, remittances_not_sent, remittances_not_confirmed, \
+               top_ups_not_credited, observed_at, {of_the_checkpoint}) \
+             VALUES ('2026-01-11', '2026-01-11T15:00:00Z', 1, '{{0,0,0,0,0}}', 0, 0, 0, 0, now(), \
+               'CHECKPOINT', 'ROOT', {checkpoint}, '700', {zeros}, {generation}, {generation}, \
+               'NOT_COMPARABLE')"
+        ))
+        .await;
+    let legacy_without_a_reference = schema
+        .refused(&format!(
+            "INSERT INTO bank_balance_observation (day, cut_off, algorithm_version, compared, \
+               payouts_not_confirmed, remittances_not_sent, remittances_not_confirmed, \
+               top_ups_not_credited, observed_at, mode, chain, observed_watermark, new_total, tail, \
+               generation_id, baseline_generation_id, evidence) \
+             VALUES ('2026-01-11', '2026-01-11T15:00:00Z', 1, '{{0,0,0,0,0}}', 0, 0, 0, 0, now(), \
+               'LEGACY_WITH_SHADOW', 'ROOT', '700', {zeros}, {zeros}, {generation}, {generation}, \
+               'NOT_COMPARABLE')"
+        ))
+        .await;
+
+    assert!(published > 0);
+    assert_eq!(without_a_total, ITS_GENERATION);
+    assert_eq!(legacy_without_a_reference, ITS_GENERATION);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_completed_day_never_changes_its_evidence() {
     let schema = Schema::migrated().await;
     let tenth = schema.shadow_of("2026-01-10").await;
@@ -636,6 +695,32 @@ async fn the_fence_that_waits_too_long_for_a_worker_fails_whole_and_runs_again_a
     assert!(failed.is_err());
     assert!(!left);
     assert!(schema.the_fence_exists().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_repair_migration_that_cannot_read_the_ledger_in_time_fails_whole_and_runs_again_after_it()
+ {
+    use sqlx::{Connection, PgConnection};
+    let schema = Schema::before(REPAIR).await;
+    let mut holding = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    let mut holder = holding.begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let mut alone = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    sqlx::raw_sql("SET lock_timeout = 0; SET statement_timeout = 0")
+        .execute(&mut alone)
+        .await
+        .unwrap();
+    let mut migrator = schema.postgres.migrations();
+    migrator.set_locking(false);
+
+    let failed = tokio::time::timeout(FENCE_LOCKS_FOR_AT_MOST * 3, migrator.run(&mut alone)).await;
+    holder.rollback().await.unwrap();
+
+    assert!(matches!(failed, Ok(Err(_))), "{failed:?}");
+    schema.fenced().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -816,4 +901,244 @@ async fn every_rule_of_the_fence_holds_for_the_rows_written_before_it() {
     .await
     .unwrap();
     assert!(not_validated.is_empty(), "{not_validated:?}");
+}
+
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+struct Basis {
+    day: time::Date,
+    number: i32,
+    source: String,
+    original_basis: String,
+    total: Vec<i64>,
+    tail: Vec<i64>,
+    revision_id: Option<i64>,
+}
+
+#[tokio::test]
+async fn the_repair_counts_the_lines_no_finding_holds_before_it_locks_and_derives_the_eligibility()
+{
+    let schema = Schema::before(REPAIR).await;
+    for sql in [
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('top-up-1', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 10), ('top-up-1', 'WALLET', '7', -10)",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 1), ('top-up-1', 'WALLET', '7', -1)",
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'VERIFIED'",
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(schema.pool())
+            .await
+            .unwrap();
+    }
+
+    schema.fenced().await;
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(schema.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 2));
+}
+
+#[tokio::test]
+async fn the_repair_does_not_count_as_unseen_the_lines_a_verification_found_while_it_waited_for_the_lock()
+ {
+    let schema = Schema::before(REPAIR).await;
+    for sql in [
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('top-up-1', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 10), ('top-up-1', 'WALLET', '7', -10)",
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+           VALUES ('top-up-1', 'BANK', '', 1), ('top-up-1', 'WALLET', '7', -1)",
+        "UPDATE bank_balance_checkpoint_state SET eligibility = 'VERIFIED'",
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(schema.pool())
+            .await
+            .unwrap();
+    }
+    let mut worker = schema.holding_the_lock_of_the_comparison().await;
+    let fencing = schema.fencing();
+    schema
+        .until_the_fence_waits_for_the_lock_of_the_comparison()
+        .await;
+    sqlx::query(
+        "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, line_posting_xid, \
+           entry_posting_xid, account_type, amount, found_by) \
+         SELECT line.line_id, line.entry_key, line.posting_xid, entry.posting_xid, \
+           line.account_type, line.amount, 'VERIFICATION' \
+         FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+         WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid",
+    )
+    .execute(&mut *worker)
+    .await
+    .unwrap();
+    worker.commit().await.unwrap();
+
+    fencing.await.unwrap().unwrap();
+
+    let state: (String, i64) =
+        sqlx::query_as("SELECT eligibility, lines_unseen FROM bank_balance_checkpoint_state")
+            .fetch_one(schema.pool())
+            .await
+            .unwrap();
+    assert_eq!(state, ("INTEGRITY_FINDING".to_owned(), 0));
+}
+
+#[tokio::test]
+async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revision_the_next_and_keeps_the_stopped_history()
+ {
+    let schema = Schema::before(REPAIR).await;
+    let generation = schema.generation().await;
+    let checkpoint: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_checkpoint (origin, watermark, cut_off, generation_id, \
+           algorithm_version, summed, read_at) \
+         VALUES ('REBUILT', '700', '2026-01-11T15:00:00Z', {generation}, 1, '{{0,0,0,0,0,0,0}}', now()) \
+         RETURNING checkpoint_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    let shadow = schema
+        .observation(
+            "2026-01-10",
+            "mode, chain, observed_watermark, new_total, tail, reference, evidence, generation_id, \
+             baseline_generation_id",
+            &format!(
+                "'LEGACY_WITH_SHADOW', 'ROOT', '700', '{{10,0,0,0,0,1,1}}', '{{1,0,0,0,0,1,1}}', \
+                 '{{10,0,0,0,0,1,1}}', 'BOTH_MATCH', {generation}, {generation}"
+            ),
+        )
+        .await;
+    let published = schema
+        .observation(
+            "2026-01-11",
+            "mode, chain, checkpoint_id, observed_watermark, new_total, tail, reference, evidence, \
+             generation_id, baseline_generation_id",
+            &format!(
+                "'CHECKPOINT', 'ROOT', {checkpoint}, '710', '{{20,0,0,0,0,2,2}}', '{{2,0,0,0,0,1,1}}', \
+                 '{{19,0,0,0,0,2,2}}', 'OLD_DIFFERS', {generation}, {generation}"
+            ),
+        )
+        .await;
+    let without_a_baseline = schema
+        .observation(
+            "2026-01-12",
+            "mode, chain, observed_watermark, new_total, tail, reference, evidence",
+            "'LEGACY_WITH_SHADOW', 'ROOT', '720', '{0,0,0,0,0,0,0}', '{0,0,0,0,0,0,0}', \
+             '{0,0,0,0,0,0,0}', 'BOTH_MATCH'",
+        )
+        .await;
+    for (day, mode, observation) in [
+        ("2026-01-10", "LEGACY_WITH_SHADOW", shadow),
+        ("2026-01-11", "CHECKPOINT", published),
+        ("2026-01-12", "LEGACY_WITH_SHADOW", without_a_baseline),
+    ] {
+        schema
+            .completed(
+                day,
+                &format!(", completion_mode, observation_id|, '{mode}', {observation}"),
+            )
+            .await
+            .unwrap();
+    }
+    let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH checked AS (INSERT INTO bank_balance_late_entry_check (observation_id, \
+             base_observation_id, next_base_observation_id, generation_id, algorithm_version, result, \
+             tail_seen, earliest_recorded_at, read_xmin, read_at) \
+           VALUES ({published}, {shadow}, {published}, {generation}, 1, 'LATE_ENTRY', \
+             '{{1,0,0,0,0,1,1}}', now(), '710', now()) RETURNING check_id), \
+         worked AS (INSERT INTO bank_balance_revision_work (check_id, generation_id, \
+             algorithm_version, reason, first_day, last_day, next_day, ended_at) \
+           SELECT check_id, {generation}, 1, 'LATE_ENTRY', '2026-01-10', '2026-01-10', '2026-01-11', \
+             now() FROM checked RETURNING work_id) \
+         INSERT INTO bank_balance_comparison_revision (day, number, original_observation_id, work_id, \
+           reason, tail, total, changed_from_the_original_reference, changed_from_the_last_accepted, \
+           read_xmin, observed_at) \
+         SELECT '2026-01-10', 1, {shadow}, work_id, 'LATE_ENTRY', '{{4,0,0,0,0,2,2}}', \
+           '{{13,0,0,0,0,2,2}}', '{{3,0,0,0,0,1,1}}', '{{3,0,0,0,0,1,1}}', '711', now() FROM worked \
+         RETURNING revision_id"
+    )))
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE bank_balance_checkpoint_state SET eligibility = 'WATERMARK_REGRESSED'")
+        .execute(schema.pool())
+        .await
+        .unwrap();
+
+    schema.fenced().await;
+
+    let bases: Vec<Basis> = sqlx::query_as(
+        "SELECT day, number, source, original_basis, total, tail, revision_id \
+         FROM bank_balance_accepted_basis ORDER BY day, number",
+    )
+    .fetch_all(schema.pool())
+    .await
+    .unwrap();
+    let day = |text: &str| {
+        time::Date::parse(
+            text,
+            time::macros::format_description!("[year]-[month]-[day]"),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        bases,
+        [
+            Basis {
+                day: day("2026-01-10"),
+                number: 1,
+                source: "ORIGINAL".into(),
+                original_basis: "REFERENCE".into(),
+                total: vec![10, 0, 0, 0, 0, 1, 1],
+                tail: vec![1, 0, 0, 0, 0, 1, 1],
+                revision_id: None,
+            },
+            Basis {
+                day: day("2026-01-10"),
+                number: 2,
+                source: "LATE_ENTRY".into(),
+                original_basis: "REFERENCE".into(),
+                total: vec![13, 0, 0, 0, 0, 2, 2],
+                tail: vec![4, 0, 0, 0, 0, 2, 2],
+                revision_id: Some(revision),
+            },
+            Basis {
+                day: day("2026-01-11"),
+                number: 1,
+                source: "ORIGINAL".into(),
+                original_basis: "PUBLISHED".into(),
+                total: vec![20, 0, 0, 0, 0, 2, 2],
+                tail: vec![2, 0, 0, 0, 0, 1, 1],
+                revision_id: None,
+            },
+        ]
+    );
+    let (original_basis, changed): (String, Vec<i64>) = sqlx::query_as(
+        "SELECT original_basis, changed_from_the_original FROM bank_balance_comparison_revision",
+    )
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(original_basis, "REFERENCE");
+    assert_eq!(changed, [3, 0, 0, 0, 0, 1, 1]);
+    let state: (String, Option<String>, String, i64) = sqlx::query_as(
+        "SELECT eligibility, history_stopped, head_standing, lines_unseen \
+         FROM bank_balance_checkpoint_state",
+    )
+    .fetch_one(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        state,
+        (
+            "WATERMARK_REGRESSED".to_owned(),
+            Some("WATERMARK_REGRESSED".to_owned()),
+            "UNVERIFIED".to_owned(),
+            0
+        )
+    );
 }
