@@ -1142,3 +1142,28 @@ async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revisio
         )
     );
 }
+
+#[tokio::test]
+async fn the_repair_retires_every_generation_whose_history_was_abandoned_before_it() {
+    let schema = Schema::before(REPAIR).await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()), (gen_random_uuid()); \
+         INSERT INTO bank_balance_coverage_obligation (reason, generation_id, algorithm_version, \
+           first_day, last_day, next_day) \
+         SELECT 'ABANDONED_HISTORY', min(generation_id), 1, '2026-01-10', '2026-01-11', '2026-01-10' \
+         FROM bank_balance_generation",
+    )
+    .execute(schema.pool())
+    .await
+    .unwrap();
+
+    schema.fenced().await;
+
+    let retired: Vec<bool> = sqlx::query_scalar(
+        "SELECT retired_at IS NOT NULL FROM bank_balance_generation ORDER BY generation_id",
+    )
+    .fetch_all(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(retired, [true, false]);
+}

@@ -7870,3 +7870,38 @@ async fn ending_the_obligation_of_a_retired_generation_ends_none_of_the_work_of_
         1
     );
 }
+
+#[tokio::test]
+async fn the_obligation_of_a_generation_left_when_the_writer_changed_can_be_ended() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let left: i64 = books
+        .counted("SELECT generation_id FROM bank_balance_checkpoint_state")
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1230).await;
+    assert_ne!(
+        books
+            .counted("SELECT generation_id FROM bank_balance_checkpoint_state")
+            .await,
+        left
+    );
+    let obligation_id: i64 = books
+        .counted(&format!(
+            "SELECT obligation_id FROM bank_balance_coverage_obligation \
+             WHERE generation_id = {left} AND reason = 'ABANDONED_HISTORY'"
+        ))
+        .await;
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            &format!("/ledger/bank-balance/coverage-obligations/{obligation_id}/end"),
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": books.state_revision().await, "reason": "covered by the new root" }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}

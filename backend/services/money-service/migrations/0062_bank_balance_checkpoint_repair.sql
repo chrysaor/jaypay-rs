@@ -17,6 +17,11 @@ LOCK TABLE bank_balance_checkpoint IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE bank_balance_generation ADD COLUMN retired_at timestamptz;
 
+UPDATE bank_balance_generation generation SET retired_at = obligation.created_at
+FROM (SELECT generation_id, min(created_at) AS created_at FROM bank_balance_coverage_obligation
+      WHERE reason = 'ABANDONED_HISTORY' GROUP BY generation_id) obligation
+WHERE obligation.generation_id = generation.generation_id;
+
 ALTER TABLE bank_balance_checkpoint
     ADD CONSTRAINT bank_balance_checkpoint_sums_are_flat_lists_from_one CHECK (
         array_ndims(summed) = 1 AND array_lower(summed, 1) = 1

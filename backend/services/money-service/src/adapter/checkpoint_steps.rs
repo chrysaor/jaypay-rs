@@ -107,9 +107,6 @@ UPDATE bank_balance_checkpoint_repair SET disposition = $2, disposed_by_request_
   changed_at = now(), ended_at = now() \
 WHERE repair_id = $1";
 
-const RETIRED: &str = "\
-UPDATE bank_balance_generation SET retired_at = coalesce(retired_at, now()) WHERE generation_id = $1";
-
 const RESTARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_restart (request_id, stopped, head_checkpoint_id, generation_id, \
   obligation_id, staff, reason) \
@@ -522,10 +519,6 @@ async fn restarted(
     };
     let obligation_id = match stored.generation_id {
         Some(generation_id) => {
-            sqlx::query(RETIRED)
-                .bind(generation_id)
-                .execute(&mut *connection)
-                .await?;
             Some(revision::history_abandoned(&mut *connection, generation_id).await?)
         }
         None => None,

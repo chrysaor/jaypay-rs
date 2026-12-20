@@ -1668,3 +1668,35 @@ async fn a_recount_whose_basis_moved_between_its_read_and_its_write_reads_the_da
         RecountRun::Inspected { revised: true }
     );
 }
+
+#[tokio::test]
+async fn a_recount_left_open_by_a_generation_no_longer_trusted_does_not_hold_up_the_recount_of_the_current_one()
+ {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.lines_added_later("top-up-1", 7).await;
+    let left = books.accepted_and_recounted_from(D1, D1).await;
+    books
+        .sql(&format!(
+            "WITH old AS (INSERT INTO bank_balance_generation (incarnation) \
+               VALUES (gen_random_uuid()) RETURNING generation_id) \
+             UPDATE bank_balance_recount_work SET generation_id = (SELECT generation_id FROM old) \
+             WHERE work_id = {left}"
+        ))
+        .await;
+    books.accepted_and_recounted_from(D1, D1).await;
+
+    assert_eq!(
+        books.recount().await,
+        RecountRun::Inspected { revised: true }
+    );
+
+    let bases = books.bases(D1).await;
+    assert_eq!(
+        bases
+            .last()
+            .map(|basis| (basis.number, basis.source.as_str())),
+        Some((2, "RECOUNT"))
+    );
+}

@@ -745,6 +745,13 @@ pub(super) async fn history_abandoned(
     connection: &mut PgConnection,
     generation_id: i64,
 ) -> Result<i64, Failed> {
+    sqlx::query(
+        "UPDATE bank_balance_generation SET retired_at = coalesce(retired_at, now()) \
+         WHERE generation_id = $1",
+    )
+    .bind(generation_id)
+    .execute(&mut *connection)
+    .await?;
     let obligation_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
            last_check_id, base_observation_id, first_day, last_day, next_day) \
@@ -764,7 +771,7 @@ pub(super) async fn history_abandoned(
     .await?;
     warn!(
         generation_id,
-        "The checkpoint of the bank balance starts a new generation, so the late entries of the old one are left to a person"
+        "The checkpoint of the bank balance starts a new generation, so the old one is retired and its late entries are left to a person"
     );
     Ok(obligation_id)
 }

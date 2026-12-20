@@ -27,7 +27,9 @@ SELECT work.work_id, work.reason, work.generation_id, work.algorithm_version, wo
   (SELECT min(comparison.day) FROM bank_balance_comparison comparison \
     WHERE comparison.day >= work.next_day AND comparison.day <= work.last_day \
       AND comparison.compared_at IS NOT NULL) AS day \
-FROM bank_balance_recount_work work WHERE work.ended_at IS NULL ORDER BY work.work_id LIMIT 1";
+FROM bank_balance_recount_work work \
+WHERE work.ended_at IS NULL AND work.generation_id = $1 AND work.algorithm_version = $2 \
+ORDER BY work.work_id LIMIT 1";
 
 const DAY: &str = "\
 SELECT original.observation_id, original.observed_watermark::text AS watermark, original.cut_off, \
@@ -156,7 +158,12 @@ pub(super) async fn recount(
 }
 
 async fn recounted(alone: &mut PgConnection, timing: RepairTiming) -> Result<RecountRun, Failed> {
+    let Some(generation_id) = generation_trusted_now(&mut *alone).await? else {
+        return Ok(RecountRun::NothingOwed);
+    };
     let Some(work): Option<WorkRow> = sqlx::query_as(OPEN_WORK)
+        .bind(generation_id)
+        .bind(ALGORITHM_VERSION)
         .fetch_optional(&mut *alone)
         .await?
     else {
