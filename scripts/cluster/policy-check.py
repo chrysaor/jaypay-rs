@@ -223,7 +223,14 @@ def main():
         for probe_namespace in (namespace, OUTSIDE_NAMESPACE):
             kubectl(context, "--namespace", probe_namespace, "wait", "--for=condition=Ready", f"pod/{PROBE}", "--timeout=180s")
 
-        callers = [(name, namespace, pod, name) for name, pod in sorted(running_pods(context, namespace).items())]
+        running = running_pods(context, namespace)
+        callers = [(name, namespace, pod, name) for name, pod in sorted(running.items())]
+        for job in sorted(one_shot_callers(jobs_of(context, namespace)) - set(running)):
+            stand_in = stand_in_name(job)
+            stand_ins.append((namespace, stand_in))
+            kubectl(context, "apply", "--filename", "-", stdin=json.dumps(probe_pod(namespace, job, image, stand_in)))
+            kubectl(context, "--namespace", namespace, "wait", "--for=condition=Ready", f"pod/{stand_in}", "--timeout=180s")
+            callers.append((job, namespace, stand_in, job))
         callers.append((STRANGER, OUTSIDE_NAMESPACE, PROBE, None))
         one_shots = {}
         for caller, (caller_namespace, selector) in sorted(outside.items()):

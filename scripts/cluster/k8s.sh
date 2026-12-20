@@ -91,8 +91,7 @@ run_migrations_again() {
   namespace=$(env_namespace "$env")
   jobs=$(rendered_migrations "$env" "$name")
   [ -n "$jobs" ] || return 0
-  [ -n "$(cluster --namespace "$namespace" get job $jobs --ignore-not-found --output name)" ] || return 0
-  cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null
+  cluster --namespace "$namespace" delete job $jobs --ignore-not-found >/dev/null || fail "could not delete the migration Jobs of $name in $env"
   until_true "Argo CD ran the migration of $name again in $env" migrations_completed "$namespace" $jobs
 }
 
@@ -140,6 +139,7 @@ load_images() {
   log "loading ${#sources[@]} working tree image(s) into the node"
   docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
   for index in "${!sources[@]}"; do
+    in_node rm -f "/var/lib/jaypay-images/${names[$index]}" </dev/null
     in_node ctr --namespace k8s.io images tag --force "docker.io/${sources[$index]}:latest" "${targets[$index]}" >/dev/null </dev/null
   done
   changed_images=("${names[@]}")
