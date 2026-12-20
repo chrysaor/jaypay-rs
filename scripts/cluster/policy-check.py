@@ -66,7 +66,7 @@ def probe_pod(namespace, label, image):
     }
 
 
-def outside_callers(manifests):
+def outside_callers(manifests, inactive_namespaces=()):
     found = {}
     for manifest in manifests:
         if manifest.get("kind") != "NetworkPolicy":
@@ -76,6 +76,8 @@ def outside_callers(manifests):
                 if "namespaceSelector" in peer:
                     labels = peer["podSelector"]["matchLabels"]
                     namespace = peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+                    if namespace in inactive_namespaces:
+                        continue
                     selector = ",".join(f"{key}={value}" for key, value in sorted(labels.items()))
                     name = network_policy.GATEWAY if network_policy.GATEWAY_POD_LABEL in labels else f"{namespace}/{labels[network_policy.NAME]}"
                     found[name] = (namespace, selector)
@@ -181,7 +183,7 @@ def judge(results, targets, allowed, required):
 
 
 def main():
-    root, rendered, namespace, context = sys.argv[1:5]
+    root, rendered, namespace, context, *inactive_namespaces = sys.argv[1:]
     manifests = network_policy.load(rendered)
     allowed, problems = network_policy.allowed_calls(manifests)
     if problems:
@@ -195,7 +197,7 @@ def main():
                 targets[f"{service}.{namespace}.svc.cluster.local:{port}"] = (service, target)
     targets[RATE_LIMIT_STORE] = ("valkey", "valkey")
 
-    outside = outside_callers(manifests)
+    outside = outside_callers(manifests, inactive_namespaces)
     kubectl(context, "wait", "--for=delete", f"namespace/{OUTSIDE_NAMESPACE}", "--timeout=180s", check=False)
     kubectl(context, "apply", "--filename", "-", stdin=json.dumps({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": OUTSIDE_NAMESPACE}}))
     try:

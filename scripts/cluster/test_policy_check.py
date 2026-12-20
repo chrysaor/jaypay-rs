@@ -53,6 +53,18 @@ class RequiredCallersTest(unittest.TestCase):
 
 
 class OutsideCallersTest(unittest.TestCase):
+    def test_only_inactive_application_namespaces_are_skipped(self):
+        peers = [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}},
+                  "podSelector": {"matchLabels": {network_policy.NAME: "money-service"}}}
+                 for namespace in ("local", "dev", "prod")]
+        gateway = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "envoy-gateway-system"}},
+                   "podSelector": {"matchLabels": {network_policy.GATEWAY_POD_LABEL: "gateway"}}}
+        manifests = [policy(*peers, gateway)]
+
+        for active, inactive in (("dev", "local"), ("local", "dev")):
+            callers = policy_check.outside_callers(manifests, [inactive, "prod"])
+            self.assertEqual({f"{active}/money-service", network_policy.GATEWAY}, set(callers))
+
     def test_a_workload_of_another_namespace_is_named_with_its_namespace(self):
         peer = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "jaypay"}},
                 "podSelector": {"matchLabels": {network_policy.NAME: "money-service"}}}

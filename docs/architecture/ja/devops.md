@@ -28,7 +28,7 @@ flowchart LR
 - **ブランチ**: `master` はリリース済みのコード、`develop` は統合ブランチです。すべての変更は pull request で入り、`master` へのマージとタグは所有者の確認を待ちます。
 - **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` は `dev` が動かしているものをコピーします。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
-- **環境**: `local` は作業フォルダーをそのまま動かす kind クラスターで、`dev` は AWS にあります。`staging` と `prod` には workload がありません。
+- **環境**: [ローカルの kind クラスター](../../../deploy/README.md#local-cluster)では、`platform` とともに作業ツリーの `local` または環境リポジトリの `dev` を実行します。AWS 用の構成も `dev` を使います。kind では `staging` と `prod` を実行しません。
 
 ## 評価
 

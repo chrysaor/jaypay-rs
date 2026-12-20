@@ -23,7 +23,7 @@ flowchart TB
 | 層 | 内容 | 定義されている場所 |
 | --- | --- | --- |
 | Compose | マシン一台にすべての workload、それぞれにメモリの上限 | `infra/docker/compose.yaml` |
-| ローカルクラスター | kind。Argo CD が作業フォルダーを読む | `make k8s-up`、`deploy/envs/local` |
+| ローカルクラスター | kind。Argo CD が作業ツリーまたは環境リポジトリを読む | `make k8s-up`、`deploy/envs` |
 | ネットワーク | 二つのゾーンにまたがる VPC、公開・非公開のサブネット、ゾーンごとの NAT ゲートウェイ | `modules/network` |
 | クラスター | マネージドノードグループ一つの EKS | `modules/cluster` |
 | データベース | Aurora PostgreSQL Serverless v2。接続がなければ止まり、PostgreSQL 18 | `modules/database` |

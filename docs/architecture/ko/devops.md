@@ -28,7 +28,7 @@ flowchart LR
 - **브랜치**: `master`는 릴리스된 코드, `develop`은 통합 브랜치입니다. 모든 변경은 pull request로 들어오고, `master` 머지와 태그는 소유자의 확인을 기다립니다.
 - **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 `dev`가 실행 중인 것을 복사합니다.
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
-- **환경**: `local`은 작업 폴더를 그대로 실행하는 kind 클러스터이고, `dev`는 AWS에 있습니다. `staging`과 `prod`에는 workload가 없습니다.
+- **환경**: [로컬 kind 클러스터](../../../deploy/README.md#local-cluster)는 `platform`과 함께 작업 폴더의 `local` 또는 환경 저장소의 `dev` 중 하나를 실행합니다. AWS용 구성도 `dev`를 사용합니다. kind에서는 `staging`과 `prod`를 실행하지 않습니다.
 
 ## 평가
 
