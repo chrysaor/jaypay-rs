@@ -29,6 +29,7 @@ async fn by(money: &Money, staff: &str, path: &str, body: Value) -> (StatusCode,
 
 fn moved(member: &str, amount: i64) -> Value {
     json!({
+        "requestId": support::new_request_id(),
         "lines": [
             {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": amount},
             {"accountType": "WALLET", "accountOwner": member, "amount": -amount},
@@ -41,7 +42,13 @@ fn moved(member: &str, amount: i64) -> Value {
 }
 
 async fn propose(money: &Money, staff: &str, member: &str, amount: i64) -> (StatusCode, Value) {
-    by(money, staff, "/ledger/adjustments", moved(member, amount)).await
+    by(
+        money,
+        staff,
+        "/ledger/adjustment-requests",
+        moved(member, amount),
+    )
+    .await
 }
 
 fn decision(reference: Option<&str>) -> Value {
@@ -117,21 +124,21 @@ async fn an_adjustment_without_evidence_or_that_does_not_balance_is_refused_and_
     let member = money.member_with_balance(10_000).await;
     let mut unproven = moved(&member, 500);
     unproven.as_object_mut().unwrap().remove("reference");
-    let (status, answer) = by(&money, KIM, "/ledger/adjustments", unproven).await;
+    let (status, answer) = by(&money, KIM, "/ledger/adjustment-requests", unproven).await;
     assert_eq!(
         (status, &answer["error"]),
         (StatusCode::BAD_REQUEST, &json!("REVIEW_REFERENCE_REQUIRED"))
     );
     let mut unbalanced = moved(&member, 500);
     unbalanced["lines"][1]["amount"] = json!(-499);
-    let (status, answer) = by(&money, KIM, "/ledger/adjustments", unbalanced).await;
+    let (status, answer) = by(&money, KIM, "/ledger/adjustment-requests", unbalanced).await;
     assert_eq!(
         (status, &answer["error"]),
         (StatusCode::BAD_REQUEST, &json!("INVALID_ADJUSTMENT"))
     );
     let mut nameless = moved(&member, 500);
     nameless.as_object_mut().unwrap().remove("incident");
-    let (status, _) = by(&money, KIM, "/ledger/adjustments", nameless).await;
+    let (status, _) = by(&money, KIM, "/ledger/adjustment-requests", nameless).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(adjustments(&money).await, 0);
 }
@@ -147,7 +154,7 @@ async fn an_adjustment_whose_debits_add_up_past_the_largest_amount_is_refused_an
         {"accountType": "BANK", "accountOwner": "", "amount": i64::MAX},
         {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -i64::MAX},
     ]);
-    let (status, answer) = by(&money, KIM, "/ledger/adjustments", wrapping).await;
+    let (status, answer) = by(&money, KIM, "/ledger/adjustment-requests", wrapping).await;
     assert_eq!(
         (status, &answer["error"]),
         (StatusCode::BAD_REQUEST, &json!("INVALID_ADJUSTMENT")),

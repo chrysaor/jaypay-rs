@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- `POST /ledger/adjustments` of money-service and its gateway route are removed: an adjustment is asked with `POST /ledger/adjustment-requests` and a `requestId`, as the admin console does since 0.21.0 ([#759](https://github.com/chrysaor/jaypay-rs/issues/759))
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 
 ### Fixed

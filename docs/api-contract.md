@@ -101,7 +101,6 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/money/top-up-retirement/notices` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustment-requests` |
-| money-service | POST | `/ledger/adjustments` |
 | money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
@@ -2340,7 +2339,7 @@ Response body: `object`
 
 ### POST `/ledger/adjustment-requests`
 
-`POST /ledger/adjustment-requests` asks for an adjustment entry of a staff member under a `requestId`, with the body of `POST /ledger/adjustments` below. The `requestId` is a UUID that the caller makes once for the adjustment and sends again with every copy of it. A missing, `null` or malformed `requestId` answers 400 `INVALID_ADJUSTMENT` and writes nothing. A request is decided once, in one transaction: recorded alone, 201 with the adjustment, or waiting for approval, 202 with the approval, whose `detail.requestId` names the request. A refusal, such as 409 `MERCHANT_MONEY_HELD`, writes nothing, and the same `requestId` may be sent again.
+`POST /ledger/adjustment-requests` asks for an adjustment entry of a staff member under a `requestId`, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below. An adjustment that would leave a merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and an approved one stays approved and is carried out once the hold ended. The `requestId` is a UUID that the caller makes once for the adjustment and sends again with every copy of it. A missing, `null` or malformed `requestId` answers 400 `INVALID_ADJUSTMENT` and writes nothing. A request is decided once, in one transaction: recorded alone, 201 with the adjustment, or waiting for approval, 202 with the approval, whose `detail.requestId` names the request. A refusal, such as 409 `MERCHANT_MONEY_HELD`, writes nothing, and the same `requestId` may be sent again.
 
 The admin console makes the `requestId` when the form of an adjustment opens and keeps it until the operator starts a new one. Once a body is sent, the form is locked to it until an answer says what happened. When an answer was lost, every later answer that does not say what the ledger keeps, such as a 404 of an instance of the release before, leaves the outcome unknown, and the console offers only Send again, which sends the same body under the same `requestId`. It shows the refusal of a copy, and the operator may start a new adjustment after looking under Approvals and in the ledger. A 404, or a refusal with an error code, to a first send records nothing and unlocks the form. After `ADJUSTMENT_REQUEST_ENDED`, `REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT` or `ADJUSTMENT_REQUEST_INCONSISTENT` it does not send that `requestId` again.
 
@@ -2355,7 +2354,7 @@ A copy of a request that was decided writes nothing and answers what the ledger 
 | Another body or another staff member under the same `requestId` | 409 `REQUEST_ID_USED_FOR_ANOTHER_ADJUSTMENT` |
 | A request, approval and adjustment that do not agree | 503 `ADJUSTMENT_REQUEST_INCONSISTENT`, nothing posted |
 
-The body is compared by the staff member, the reason code, the reason, the reference, the incident and the lines in their order, with the spaces around an `accountOwner` left out. An instance of the release before answers this path 404 and writes nothing. Decision [0179](decisions/0179-an-adjustment-request-is-one-row-decided-once-and-its-state-is-read-from-the-ledger.md).
+The body is compared by the staff member, the reason code, the reason, the reference, the incident and the lines in their order, with the spaces around an `accountOwner` left out. Decision [0179](decisions/0179-an-adjustment-request-is-one-row-decided-once-and-its-state-is-read-from-the-ledger.md).
 
 Request body: `object`
 
@@ -2370,39 +2369,6 @@ Request body: `object`
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
 | `requestId` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `adjustmentId` | `int64` |
-| `amount` | `int64` |
-| `approvalId` | `int64` |
-| `entryKey` | `string` |
-| `incident` | `string` |
-| `lines` | `list of object` |
-| `lines[].accountOwner` | `string` |
-| `lines[].accountType` | `string` |
-| `lines[].amount` | `int64` |
-| `proposedBy` | `string` |
-| `requestId` | `string` |
-
-### POST `/ledger/adjustments`
-
-`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below. An adjustment that would leave a merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and an approved one stays approved and is carried out once the hold ended. Every request is a new adjustment: the service makes its `requestId` and decides it as `POST /ledger/adjustment-requests` does, and a `requestId` in the body is not read. This path is removed in 0.22.0.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `incident` | `string` |
-| `lines` | `list of object` |
-| `lines[].accountOwner` | `string` |
-| `lines[].accountType` | `string` |
-| `lines[].amount` | `int64` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
 
 Response body: `object`
 

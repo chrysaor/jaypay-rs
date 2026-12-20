@@ -1055,10 +1055,6 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/money/ledger/adjustments
-        - method: POST
-          path:
-            type: RegularExpression
             value: /api/money/ledger/adjustment-requests
         - method: POST
           path:
