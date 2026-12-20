@@ -119,9 +119,25 @@ class BackendTimingsTest(unittest.TestCase):
     def test_the_time_of_each_binary_is_read_from_the_log_of_a_job(self):
         self.assertEqual(backend_shares.measured(self.LOG), {"slow": 61, "quick": 10})
 
-    def test_a_binary_that_ran_last_is_measured_to_the_end_of_the_log(self):
-        log = "\n".join(self.LOG.splitlines()[:3] + [self.LOG.splitlines()[4]])
+    def test_a_binary_that_ran_last_is_measured_to_its_result_and_not_to_the_cleanup_of_the_job(self):
+        log = "\n".join(
+            self.LOG.splitlines()[:3]
+            + [
+                "backend-tests\tRun\t2026-12-20T23:21:13.0000000Z test result: ok. 3 passed",
+                "backend-tests\tPost Run\t2026-12-20T23:23:00.0000000Z Post job cleanup.",
+            ]
+        )
         self.assertEqual(backend_shares.measured(log), {"slow": 61, "quick": 11})
+
+    def test_a_refresh_keeps_the_time_of_a_binary_no_log_ran(self):
+        root = repository(TIMED)
+        log = os.path.join(root, "share.log")
+        with open(log, "w", encoding="utf-8") as file:
+            file.write(self.LOG)
+        with redirect_stderr(io.StringIO()):
+            backend_shares.measure(root, "one", [log])
+        with open(os.path.join(root, "scripts", "verify", "backend-timings.json"), encoding="utf-8") as file:
+            self.assertEqual(json.load(file), {"one": {"slower": 100, "slow": 61, "middle": 50, "quick": 10}})
 
 
 if __name__ == "__main__":

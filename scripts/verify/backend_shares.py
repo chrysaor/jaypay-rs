@@ -84,19 +84,16 @@ def stamp(line):
 
 
 def measured(log):
-    times, running, since, last = {}, None, None, None
+    times, running, since = {}, None, None
     for line in log.splitlines():
         at = stamp(line)
         if at is None:
             continue
-        last = at
         started = re.search(r"Running (?:tests/(\S+)\.rs|unittests )", line)
-        if started or "Doc-tests" in line:
+        if started or "Doc-tests" in line or "test result:" in line:
             if running:
                 times[running] = round(at - since)
             running, since = (started.group(1), at) if started else (None, None)
-    if running:
-        times[running] = round(last - since)
     return times
 
 
@@ -107,10 +104,11 @@ def measure(root, crate, logs):
             times.update(measured(file.read()))
     binaries = test_binaries(root, crate)
     timings = read_timings(root)
-    timings[crate] = {name: times[name] for name in sorted(times) if name in binaries}
+    kept = timings.get(crate, {})
+    timings[crate] = {name: times.get(name, kept.get(name)) for name in binaries if name in times or name in kept}
     for name in binaries:
         if name not in times:
-            print(f"backend-shares: no log ran {name}, so it has no measured time", file=sys.stderr)
+            print(f"backend-shares: no log ran {name}, so it keeps {'the time it had' if name in kept else 'no measured time'}", file=sys.stderr)
     with open(os.path.join(root, TIMINGS), "w", encoding="utf-8") as file:
         json.dump(timings, file, indent=2, sort_keys=True)
         file.write("\n")
