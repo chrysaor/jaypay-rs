@@ -49,9 +49,25 @@ spec:
             - name: management
               containerPort: 9080
           env:
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_DEPLOYMENT
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['app.kubernetes.io/name']
+            - name: POD_REVISION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['pod-template-hash']
             {{- range $name, $value := .Values.env }}
             - name: {{ $name }}
+              {{- if eq $name "OTEL_RESOURCE_ATTRIBUTES" }}
+              value: {{ printf "%s,k8s.namespace.name=%s,k8s.deployment.name=$(POD_DEPLOYMENT),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID),k8s.pod.label.pod-template-hash=$(POD_REVISION)" $value $.Release.Namespace | quote }}
+              {{- else }}
               value: {{ $value | quote }}
+              {{- end }}
             {{- end }}
             {{- range $name, $key := .Values.secretEnv }}
             - name: {{ $name }}

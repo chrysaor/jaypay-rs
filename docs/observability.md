@@ -4,6 +4,9 @@ What the services write as logs, traces and metrics, how the stack collects them
 
 ## Logs, traces and metrics of a service
 
+On Kubernetes, application traces carry `k8s.namespace.name`, `k8s.deployment.name`, `k8s.pod.uid` and `k8s.pod.label.pod-template-hash`. The Pod UID also supplies `service.instance.id`. Use these fields to look up a replica or revision during a rollout. Use complete eligible event counts for SLO calculations. Sampled traces support diagnosis and cannot supply the denominator.
+
+
 The service writes one JSON line per log event to stdout, with `timestamp`, `level`, `target`, `message`, the `fields` of the event, and the `trace_id` and `span_id` of the request it belongs to. It sends its spans over OTLP HTTP to the Collector and carries the trace to membership-service and money-service in the `traceparent` header. It sends no logs over OTLP. The Collector reads the lines from the container log file, see [The Collector reads the stdout of a Rust service](#the-collector-reads-the-stdout-of-a-rust-service), and writes them to `otel.otel_logs`, where the Grafana dashboards of logs and traces show them.
 
 ### The Collector reads the stdout of a Rust service

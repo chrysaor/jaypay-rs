@@ -320,7 +320,29 @@ def repo_server_mount(rendered_dir):
     return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/local/gitops.yaml points at"]
 
 
-def compare(name, service, container, secret_keys):
+def trace_identity(root, rendered_dir):
+    problems = []
+    for environment in ("local", "dev", "prod"):
+        containers = rendered_containers(os.path.join(rendered_dir, environment + ".json"), "Deployment")
+        for path in glob.glob(os.path.join(root, "deploy", "envs", environment, "service", "*.yaml")):
+            name = os.path.basename(path)[:-5]
+            entries = containers.get(name, {}).get("env", [])
+            actual = [item for item in entries if item["name"] in ("POD_UID", "POD_DEPLOYMENT", "POD_REVISION", "OTEL_RESOURCE_ATTRIBUTES")]
+            expected = [
+                {"name": "POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
+                {"name": "POD_DEPLOYMENT", "valueFrom": {"fieldRef": {"fieldPath": "metadata.labels['app.kubernetes.io/name']"}}},
+                {"name": "POD_REVISION", "valueFrom": {"fieldRef": {"fieldPath": "metadata.labels['pod-template-hash']"}}},
+                {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": (
+                    f"deployment.environment.name={environment},k8s.namespace.name={environment},k8s.deployment.name=$(POD_DEPLOYMENT),"
+                    "k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID),k8s.pod.label.pod-template-hash=$(POD_REVISION)"
+                )},
+            ]
+            if actual != expected:
+                problems.append(f"{environment}/{name}: trace identity must use the pod UID and revision before resource attributes")
+    return problems
+
+
+def compare(name, service, container, secret_keys, trace_fields=False):
     problems = []
     compose_env = service.get("environment") or {}
     deployed_env = {}
@@ -330,6 +352,8 @@ def compare(name, service, container, secret_keys):
         deployed_env[entry["name"]] = entry
 
     expected = set(compose_env)
+    if trace_fields:
+        expected.update(("POD_UID", "POD_DEPLOYMENT", "POD_REVISION"))
     for key in sorted(expected - set(deployed_env)):
         problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/local does not")
     for key in sorted(set(deployed_env) - expected):
@@ -619,14 +643,14 @@ def main():
     services = compose_services(os.path.join(root, "infra", "docker"))
     secret_keys = {line.split("=", 1)[0] for line in read(os.path.join(root, "infra", "docker", ".env.example")).splitlines() if "=" in line}
 
-    problems = []
+    problems = trace_identity(root, rendered_dir)
     expected = set()
     for name, service in workloads(root, services):
         expected.add(name)
         if name not in deployed:
             problems.append(f"{name}: compose.yaml runs it but deploy/envs/local has no workload {name}")
             continue
-        problems += compare(name, service, deployed[name], secret_keys)
+        problems += compare(name, service, deployed[name], secret_keys, trace_fields=os.path.isfile(os.path.join(root, "deploy", "envs", "local", "service", name + ".yaml")))
         problems += compare_security(name, service, deployed_pods[name])
     for name in sorted(set(deployed) - expected):
         problems.append(f"{name}: deploy/envs/local has it but compose.yaml does not run it")
