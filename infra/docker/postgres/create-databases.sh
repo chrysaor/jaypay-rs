@@ -63,6 +63,12 @@ SELECT format('REVOKE money_owner FROM %s CASCADE', member::regrole)
 FROM pg_auth_members
 WHERE roleid = 'money_owner'::regrole AND member <> current_user::regrole
   AND NOT (member = 'money_migrator'::regrole AND NOT inherit_option AND set_option AND NOT admin_option) \gexec
+SELECT format('REVOKE %s FROM %s CASCADE', roleid::regrole, member::regrole)
+FROM pg_auth_members
+WHERE member <> current_user::regrole
+  AND (member IN ('money_migrator'::regrole, 'money_service'::regrole)
+       OR roleid IN ('money_migrator'::regrole, 'money_service'::regrole))
+  AND NOT (roleid = 'money_owner'::regrole AND member = 'money_migrator'::regrole) \gexec
 SELECT 'GRANT money_owner TO money_migrator WITH INHERIT FALSE, SET TRUE'
 WHERE NOT EXISTS (
   SELECT FROM pg_auth_members

@@ -455,7 +455,10 @@ async fn a_membership_of_the_owner_beyond_the_migrator_becoming_it_is_taken_back
     let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
     sqlx::raw_sql(
         "GRANT money_owner TO money_service WITH INHERIT TRUE, SET TRUE; \
-         GRANT money_owner TO money_migrator WITH ADMIN TRUE, INHERIT TRUE",
+         GRANT money_owner TO money_migrator WITH ADMIN TRUE, INHERIT TRUE; \
+         GRANT money_migrator TO money_service WITH SET TRUE; \
+         CREATE ROLE stranger NOLOGIN; \
+         GRANT money_migrator TO stranger WITH SET TRUE",
     )
     .execute(&mut administrator)
     .await
@@ -471,6 +474,15 @@ async fn a_membership_of_the_owner_beyond_the_migrator_becoming_it_is_taken_back
     .await
     .unwrap();
     assert_eq!(memberships, vec![(MIGRATOR.to_owned(), false, false, true)]);
+    let may_become_the_owner: Vec<String> = sqlx::query_scalar(
+        "SELECT rolname::text FROM pg_roles \
+         WHERE rolname <> current_user AND NOT rolsuper AND rolname NOT IN ('money_owner', 'money_migrator') \
+           AND pg_has_role(oid, 'money_owner', 'SET') ORDER BY 1",
+    )
+    .fetch_all(&mut administrator)
+    .await
+    .unwrap();
+    assert_eq!(may_become_the_owner, Vec::<String>::new());
 }
 
 #[tokio::test]
