@@ -16,6 +16,7 @@ use tokio::time::sleep;
 
 const FENCE: i64 = 60;
 const REPAIR: i64 = 62;
+const RETIREMENT: i64 = 63;
 const FENCE_LOCKS_FOR_AT_MOST: Duration = Duration::from_secs(5);
 
 const EVIDENCE: &str = "bank_balance_comparison_completed_with_its_evidence";
@@ -1144,8 +1145,8 @@ async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revisio
 }
 
 #[tokio::test]
-async fn the_repair_retires_every_generation_whose_history_was_abandoned_before_it() {
-    let schema = Schema::before(REPAIR).await;
+async fn every_generation_whose_history_was_abandoned_before_the_retirement_is_retired() {
+    let schema = Schema::before(RETIREMENT).await;
     sqlx::raw_sql(
         "INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()), (gen_random_uuid()); \
          INSERT INTO bank_balance_coverage_obligation (reason, generation_id, algorithm_version, \
