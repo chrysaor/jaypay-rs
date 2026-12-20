@@ -16,6 +16,7 @@ use tokio::time::sleep;
 
 const FENCE: i64 = 60;
 const REPAIR: i64 = 62;
+const RETIREMENT: i64 = 63;
 const FENCE_LOCKS_FOR_AT_MOST: Duration = Duration::from_secs(5);
 
 const EVIDENCE: &str = "bank_balance_comparison_completed_with_its_evidence";
@@ -1141,4 +1142,29 @@ async fn the_repair_gives_each_revisable_day_its_original_basis_and_each_revisio
             0
         )
     );
+}
+
+#[tokio::test]
+async fn every_generation_whose_history_was_abandoned_before_the_retirement_is_retired() {
+    let schema = Schema::before(RETIREMENT).await;
+    sqlx::raw_sql(
+        "INSERT INTO bank_balance_generation (incarnation) VALUES (gen_random_uuid()), (gen_random_uuid()); \
+         INSERT INTO bank_balance_coverage_obligation (reason, generation_id, algorithm_version, \
+           first_day, last_day, next_day) \
+         SELECT 'ABANDONED_HISTORY', min(generation_id), 1, '2026-01-10', '2026-01-11', '2026-01-10' \
+         FROM bank_balance_generation",
+    )
+    .execute(schema.pool())
+    .await
+    .unwrap();
+
+    schema.fenced().await;
+
+    let retired: Vec<bool> = sqlx::query_scalar(
+        "SELECT retired_at IS NOT NULL FROM bank_balance_generation ORDER BY generation_id",
+    )
+    .fetch_all(schema.pool())
+    .await
+    .unwrap();
+    assert_eq!(retired, [true, false]);
 }

@@ -731,7 +731,7 @@ fn chain_name(step: Step) -> &'static str {
     }
 }
 
-async fn checkpoint_written(
+pub(super) async fn checkpoint_written(
     connection: &mut PgConnection,
     built_on: Option<(i64, i64)>,
     boundary: Boundary,

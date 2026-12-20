@@ -67,6 +67,10 @@ use crate::{
         WalletMismatch, canonical_number,
         checkpoint::{Facts, LedgerVector, Standing},
         repair::{CheckpointView, IntegrityFinding, RepairView},
+        steps::{
+            FINDINGS_A_REQUEST, FindingEvent, Grant, LONGEST_DISPOSITION, LONGEST_EXPLANATION,
+            LONGEST_TRACKED_AT, Step, StepAsked, StepFailed, StepRefused, StepSent,
+        },
         well_formed_digest, well_formed_number, well_formed_request_id,
     },
 };
@@ -5269,7 +5273,358 @@ pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
             "/ledger/bank-balance/differences/{differenceId}/resolve",
             post(resolve_balance_difference),
         )
+        .route(
+            "/ledger/bank-balance/checkpoints/candidates/{candidateId}/approval",
+            post(approve_checkpoint_candidate),
+        )
+        .route(
+            "/ledger/bank-balance/integrity-findings/events",
+            post(record_integrity_finding_events),
+        )
+        .route(
+            "/ledger/bank-balance/checkpoints/repairs/{repairId}/disposition",
+            post(dispose_checkpoint_reads),
+        )
+        .route(
+            "/ledger/bank-balance/checkpoints/restart",
+            post(restart_checkpoint_history),
+        )
+        .route(
+            "/ledger/bank-balance/coverage-obligations/{obligationId}/end",
+            post(end_coverage_obligation),
+        )
         .with_state(balances)
+}
+
+const CHECKPOINT_STEP_GROUPS: [&str; 2] = ["finance", "risk"];
+
+const CHECKPOINT_STEP_NOT_GRANTED: Refusal = Refusal {
+    error: "CHECKPOINT_STEP_NOT_GRANTED",
+    message: "Your settlement role or your groups do not grant this step on the checkpoint of the bank balance.",
+};
+
+fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refused> {
+    use jaypay_common::settlement_staff::{SettlementRole, groups_held, highest_role};
+    let refused = |refusal: Refusal| {
+        Err(Refused::Answered(Box::new(
+            refusal.answer(StatusCode::FORBIDDEN),
+        )))
+    };
+    use jaypay_common::staff::{
+        LONGEST_STAFF, Requester, SERVICE_HEADER, STAFF_NOT_NAMED, requester, staff_named,
+    };
+    match requester(headers) {
+        Requester::AdminConsole if !headers.contains_key(SERVICE_HEADER) => {}
+        Requester::Network => return refused(STAFF_NOT_NAMED),
+        _ => return refused(CHECKPOINT_STEP_NOT_GRANTED),
+    }
+    let Some(staff) = staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF)
+    else {
+        return refused(STAFF_NOT_NAMED);
+    };
+    let needed = match step.needs() {
+        Grant::SettlementManager => SettlementRole::Manager,
+        Grant::SettlementAdmin => SettlementRole::Admin,
+    };
+    let in_a_group = groups_held(headers)
+        .iter()
+        .any(|group| CHECKPOINT_STEP_GROUPS.contains(group));
+    match highest_role(headers) {
+        Some(role) if role >= needed && in_a_group => Ok(staff.to_owned()),
+        _ => refused(CHECKPOINT_STEP_NOT_GRANTED),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckpointStepSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    revision: Sent<i64>,
+    #[serde(default)]
+    reason: Sent<String>,
+    #[serde(default)]
+    event: Sent<String>,
+    #[serde(default)]
+    finding_ids: Sent<Vec<i64>>,
+    #[serde(default)]
+    tracked_at: Sent<String>,
+    #[serde(default)]
+    explanation: Sent<String>,
+    #[serde(default)]
+    disposition: Sent<String>,
+}
+
+fn invalid_step(error: &'static str, message: &str) -> Refused {
+    Refused::Rejected(Rejection::new(error, message))
+}
+
+fn written_text(sent: Sent<String>, longest: usize) -> Result<Option<String>, ()> {
+    match sent.read() {
+        Ok(None) => Ok(None),
+        Ok(Some(text)) => {
+            let text = text.trim().to_owned();
+            if text.is_empty() || text.contains('\0') || text.chars().count() > longest {
+                Err(())
+            } else {
+                Ok(Some(text))
+            }
+        }
+        Err(_) => Err(()),
+    }
+}
+
+fn checkpoint_step_asked(
+    sent: &mut CheckpointStepSent,
+    staff: String,
+) -> Result<StepAsked, Refused> {
+    let request_id = std::mem::take(&mut sent.request_id)
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .ok_or_else(|| invalid_step("INVALID_REQUEST_ID", "Send a requestId that is a UUID."))?;
+    let revision = std::mem::take(&mut sent.revision)
+        .read()
+        .ok()
+        .flatten()
+        .filter(|revision| *revision >= 0)
+        .ok_or_else(|| {
+            invalid_step(
+                "INVALID_STATE_REVISION",
+                "Send the revision of the state of the checkpoint you read, a number from 0.",
+            )
+        })?;
+    let reason = written_text(std::mem::take(&mut sent.reason), LONGEST_STEP_REASON)
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            invalid_step(
+                "REASON_REQUIRED",
+                "Send a reason of 1 to 1000 characters for the step.",
+            )
+        })?;
+    Ok(StepAsked {
+        request_id,
+        staff,
+        reason,
+        revision,
+    })
+}
+
+const LONGEST_STEP_REASON: usize = 1000;
+
+async fn checkpoint_step(
+    balances: &Balances,
+    headers: &HeaderMap,
+    body: &Bytes,
+    step: Step,
+    sent_of: impl FnOnce(&mut CheckpointStepSent) -> Result<StepSent, Refused>,
+) -> Result<serde_json::Value, Refused> {
+    let staff = checkpoint_step_staff(headers, step)?;
+    let mut sent: CheckpointStepSent = body::read(headers, body)?;
+    let asked = checkpoint_step_asked(&mut sent, staff)?;
+    let step_sent = sent_of(&mut sent)?;
+    let answer = balances.step(&asked, &step_sent).await?;
+    serde_json::from_str(&answer.json).map_err(|_| Refused::Failed)
+}
+
+fn path_id(sent: &str, error: &'static str, what: &str) -> Result<i64, Refused> {
+    sent.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| invalid_step(error, &format!("Send the id of {what}, a number from 1.")))
+}
+
+async fn approve_checkpoint_candidate(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let candidate_id = path_id(&sent, "INVALID_CANDIDATE_ID", "the candidate")?;
+        checkpoint_step(&balances, &headers, &body, Step::ApproveCandidate, |_| {
+            Ok(StepSent::ApproveCandidate { candidate_id })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn record_integrity_finding_events(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = checkpoint_step(
+        &balances,
+        &headers,
+        &body,
+        Step::RecordFindingEvents,
+        |sent| {
+            let event = std::mem::take(&mut sent.event)
+                .read()
+                .ok()
+                .flatten()
+                .and_then(|event| FindingEvent::named(&event))
+                .ok_or_else(|| {
+                    invalid_step(
+                        "INVALID_FINDING_EVENT",
+                        "Send an event, REPORTED or ACCEPTED_AS_POSTED.",
+                    )
+                })?;
+            let mut finding_ids = std::mem::take(&mut sent.finding_ids)
+                .read()
+                .ok()
+                .flatten()
+                .filter(|ids| {
+                    !ids.is_empty()
+                        && ids.len() <= FINDINGS_A_REQUEST
+                        && ids.iter().all(|id| *id > 0)
+                })
+                .ok_or_else(|| {
+                    invalid_step(
+                        "INVALID_FINDING_IDS",
+                        "Send findingIds, 1 to 100 ids of findings, each a number from 1.",
+                    )
+                })?;
+            finding_ids.sort_unstable();
+            if finding_ids.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(invalid_step(
+                    "INVALID_FINDING_IDS",
+                    "Send each id of a finding once.",
+                ));
+            }
+            let tracked_at = written_text(std::mem::take(&mut sent.tracked_at), LONGEST_TRACKED_AT)
+                .map_err(|()| {
+                    invalid_step(
+                        "INVALID_TRACKED_AT",
+                        "Send trackedAt, 1 to 200 characters that say where the incident is tracked.",
+                    )
+                })?;
+            let explanation =
+                written_text(std::mem::take(&mut sent.explanation), LONGEST_EXPLANATION).map_err(
+                    |()| {
+                        invalid_step(
+                            "INVALID_EXPLANATION",
+                            "Send an explanation of 1 to 1000 characters.",
+                        )
+                    },
+                )?;
+            match event {
+                FindingEvent::Reported if tracked_at.is_none() => Err(invalid_step(
+                    "TRACKED_AT_REQUIRED",
+                    "A report sends trackedAt, where the incident is tracked.",
+                )),
+                FindingEvent::AcceptedAsPosted if explanation.is_none() => Err(invalid_step(
+                    "EXPLANATION_REQUIRED",
+                    "An acceptance of the lines as posted sends an explanation.",
+                )),
+                _ => Ok(StepSent::RecordFindingEvents {
+                    event,
+                    finding_ids,
+                    tracked_at,
+                    explanation,
+                }),
+            }
+        },
+    );
+    answered(uri.path(), answer.await)
+}
+
+async fn dispose_checkpoint_reads(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let repair_id = path_id(&sent, "INVALID_REPAIR_ID", "the repair")?;
+        checkpoint_step(&balances, &headers, &body, Step::DisposeReads, |sent| {
+            let disposition =
+                written_text(std::mem::take(&mut sent.disposition), LONGEST_DISPOSITION)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| {
+                        invalid_step(
+                            "DISPOSITION_REQUIRED",
+                            "Send a disposition of 1 to 1000 characters that says what was found.",
+                        )
+                    })?;
+            Ok(StepSent::DisposeReads {
+                repair_id,
+                disposition,
+            })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn restart_checkpoint_history(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = checkpoint_step(&balances, &headers, &body, Step::RestartHistory, |_| {
+        Ok(StepSent::RestartHistory)
+    });
+    answered(uri.path(), answer.await)
+}
+
+async fn end_coverage_obligation(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let obligation_id = path_id(&sent, "INVALID_OBLIGATION_ID", "the obligation")?;
+        checkpoint_step(&balances, &headers, &body, Step::EndObligation, |_| {
+            Ok(StepSent::EndObligation { obligation_id })
+        })
+        .await
+    };
+    answered(uri.path(), answer.await)
+}
+
+impl From<StepFailed> for Refused {
+    fn from(failed: StepFailed) -> Self {
+        match failed {
+            StepFailed::StoreFailed => Self::Failed,
+            StepFailed::Refused(StepRefused::Activated) => Self::Conflict(Rejection::new(
+                "CHECKPOINT_SUPERSEDED",
+                "The payout control was activated, so the checkpoint of the bank balance takes no step of a person here.",
+            )),
+            StepFailed::Refused(StepRefused::Busy) => Self::Unavailable(Rejection::new(
+                "CHECKPOINT_BUSY",
+                "A comparison of the bank balance holds the checkpoint; send the same request again.",
+            )),
+            StepFailed::Refused(StepRefused::RequestReused) => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was used for another step; send a new one.",
+            )),
+            StepFailed::Refused(StepRefused::StateMoved) => Self::Conflict(Rejection::new(
+                "STATE_MOVED",
+                "The state of the checkpoint moved since you read it; read it again and send its revision.",
+            )),
+            StepFailed::Refused(StepRefused::NotFound(error)) => Self::NotFound(Rejection::new(
+                error,
+                "Nothing of the checkpoint of the bank balance has this id.",
+            )),
+            StepFailed::Refused(StepRefused::Conflict(error)) => Self::Conflict(Rejection::new(
+                error,
+                "The checkpoint of the bank balance is not in a state that takes this step; read it again.",
+            )),
+        }
+    }
 }
 
 impl From<BalanceActFailed> for Refused {
@@ -5959,6 +6314,7 @@ struct RepairReadView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RepairCandidateView {
+    candidate_id: i64,
     summed: SumsView,
     pending_revision: i64,
     confirmed_at: String,
@@ -6012,6 +6368,7 @@ impl From<RepairView> for CheckpointRepairView {
                 })
                 .collect(),
             candidate: run.candidate.map(|candidate| RepairCandidateView {
+                candidate_id: candidate.candidate_id,
                 summed: candidate.vector.into(),
                 pending_revision: candidate.pending_revision,
                 confirmed_at: text(candidate.confirmed_at),

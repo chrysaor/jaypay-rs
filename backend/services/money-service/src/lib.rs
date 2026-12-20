@@ -156,6 +156,7 @@ pub const A_VERIFICATION_WAITS_FOR_A_COMPARISON_FOR_AT_MOST: Duration = Duration
 pub const LOOK_AT_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(60);
 pub const REVISE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const REPAIR_BANK_BALANCE_CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
+pub const RECOUNT_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const CHECKS_AT_ONCE: u32 = 100;
 pub const DAYS_REVISED_AT_ONCE: u32 = 31;
 pub const BANK_BALANCE_REVISES_FOR_AT_MOST: Duration = Duration::from_secs(10);
@@ -414,12 +415,12 @@ pub fn start_bank_balance_workers(
     gauges.comparison_enabled(settings.compares_bank_balances);
     if !settings.compares_bank_balances {
         tracing::warn!(
-            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance, verifies its sums, revises its days nor repairs its checkpoint"
+            "BANK_BALANCE_COMPARISON is false, so this instance neither compares the bank balance, verifies its sums, revises or recounts its days nor repairs its checkpoint"
         );
         return;
     }
     tracing::info!(
-        "This instance compares the bank balance, verifies its sums, revises its days and repairs its checkpoint"
+        "This instance compares the bank balance, verifies its sums, revises and recounts its days and repairs its checkpoint"
     );
     let comparing = balances.clone();
     workers.start("compare-bank-balance", RESTART_AFTER, move || {
@@ -440,6 +441,19 @@ pub fn start_bank_balance_workers(
             REPAIR_BANK_BALANCE_CHECKPOINT_EVERY,
         )
     });
+    let recounting = balances.clone();
+    workers.start("recount-bank-balance", RESTART_AFTER, move || {
+        recount_bank_balance_every(recounting.clone(), RECOUNT_BANK_BALANCE_EVERY)
+    });
+}
+
+pub async fn recount_bank_balance_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        if balances.recount_days().await.is_err() {
+            tracing::warn!("Could not recount the days of the bank balance");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn repair_bank_balance_checkpoint_every(balances: Arc<Balances>, every: Duration) {

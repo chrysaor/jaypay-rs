@@ -11,9 +11,9 @@ use crate::{
     NAME,
     adapter::{
         banking::BankingService,
-        checkpoint, checkpoint_verification, checkpoint_view,
+        checkpoint, checkpoint_steps, checkpoint_verification, checkpoint_view,
         metrics::{BankBalanceCounts, BankBalanceGauges},
-        repair,
+        recount, repair,
         revision::{self, RevisionTiming},
         sum_verification::{self, Fence},
     },
@@ -176,6 +176,15 @@ pub struct PgBalances {
 }
 
 impl PgBalances {
+    fn repair_timing(&self) -> repair::RepairTiming {
+        repair::RepairTiming {
+            statements_take_at_most: self.timing.verifies_the_sums_for_at_most,
+            waits_for_a_comparison_for_at_most: self
+                .timing
+                .a_verification_waits_for_a_comparison_for_at_most,
+        }
+    }
+
     pub fn new(database: Database, gauges: BankBalanceGauges, timing: BalanceTiming) -> Self {
         Self {
             database,
@@ -1185,16 +1194,42 @@ impl BalanceBooks for PgBalances {
         }
     }
 
+    async fn step(
+        &self,
+        asked: &crate::domain::steps::StepAsked,
+        sent: &crate::domain::steps::StepSent,
+    ) -> Result<crate::domain::steps::StepAnswer, crate::domain::steps::StepFailed> {
+        use crate::domain::steps::{StepAnswer, StepFailed};
+        match checkpoint_steps::taken(&self.database, self.repair_timing(), asked, sent).await {
+            Ok(Ok(answer)) => Ok(StepAnswer {
+                json: answer.to_string(),
+            }),
+            Ok(Err(refused)) => Err(StepFailed::Refused(refused)),
+            Err(failure) => {
+                warn!(
+                    error = %failure.0,
+                    action = sent.step().name(),
+                    "A step of a person on the checkpoint of the bank balance was not taken"
+                );
+                Err(StepFailed::StoreFailed)
+            }
+        }
+    }
+
+    async fn days_recounted(&self) -> Result<crate::domain::steps::RecountRun, StoreFailed> {
+        recount::recount(&self.database, self.repair_timing())
+            .await
+            .map_err(|failure| {
+                warn!(
+                    error = %failure.0,
+                    "The days of the bank balance were not recounted, and the recount goes on at the next look"
+                );
+                StoreFailed
+            })
+    }
+
     async fn repair(&self) -> Result<RepairRun, StoreFailed> {
-        repair::repair(
-            &self.database,
-            repair::RepairTiming {
-                statements_take_at_most: self.timing.verifies_the_sums_for_at_most,
-                waits_for_a_comparison_for_at_most: self
-                    .timing
-                    .a_verification_waits_for_a_comparison_for_at_most,
-            },
-        )
+        repair::repair(&self.database, self.repair_timing())
         .await
         .map_err(|failure| {
             warn!(

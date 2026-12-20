@@ -38,9 +38,16 @@ WHERE repair.ended_at IS NULL FOR UPDATE OF repair FOR SHARE OF head";
 
 const STARTED: &str = "\
 INSERT INTO bank_balance_checkpoint_repair (generation_id, algorithm_version, head_checkpoint_id, \
-  watermark, cut_off, quarantined_from_checkpoint_id, bound_at_revision, state) \
-SELECT $4, $5, checkpoint_id, watermark, cut_off, $2, $3, 'LOCATING' \
-FROM bank_balance_checkpoint WHERE checkpoint_id = $1 \
+  watermark, cut_off, quarantined_from_checkpoint_id, bound_at_revision, scope, scope_reason, state) \
+SELECT $4, $5, head.checkpoint_id, head.watermark, head.cut_off, \
+  $2, $3, CASE WHEN disposed THEN 'ROOT' END, CASE WHEN disposed THEN $6 END, \
+  CASE WHEN disposed THEN 'READING' ELSE 'LOCATING' END \
+FROM bank_balance_checkpoint head, LATERAL (SELECT EXISTS (SELECT 1 \
+  FROM bank_balance_checkpoint_repair earlier \
+  WHERE earlier.head_checkpoint_id = head.checkpoint_id \
+    AND earlier.quarantined_from_checkpoint_id = $2 \
+    AND earlier.disposed_by_request_id IS NOT NULL) AS disposed) after_a_disposition \
+WHERE head.checkpoint_id = $1 \
 RETURNING repair_id, head_checkpoint_id, generation_id, quarantined_from_checkpoint_id, \
   watermark::text AS watermark, cut_off, cursor_checkpoint_id, validated, \
   validated_watermark::text AS validated_watermark, validated_cut_off, scope, state, \
@@ -123,7 +130,7 @@ const QUARANTINED_AND_GOING: &str = "\
 SELECT quarantined_from_checkpoint_id IS NOT NULL AND history_stopped IS NULL \
 FROM bank_balance_checkpoint_state";
 
-const INCARNATION_HELD: &str = "SELECT the_only_row FROM payout_control FOR SHARE";
+pub(super) const INCARNATION_HELD: &str = "SELECT the_only_row FROM payout_control FOR SHARE";
 
 const READ_KEPT: &str = "\
 INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, vector, \
@@ -460,6 +467,7 @@ async fn started(
         .bind(stored.revision)
         .bind(generation_id)
         .bind(ALGORITHM_VERSION)
+        .bind(Broken::Disposed.name())
         .fetch_one(&mut *transaction)
         .await?;
     transaction.commit().await?;
@@ -472,7 +480,9 @@ async fn started(
     Ok(Ok(run))
 }
 
-async fn generation_held_now(connection: &mut PgConnection) -> Result<GenerationSeen, Failed> {
+pub(super) async fn generation_held_now(
+    connection: &mut PgConnection,
+) -> Result<GenerationSeen, Failed> {
     sqlx::query(INCARNATION_HELD)
         .execute(&mut *connection)
         .await?;

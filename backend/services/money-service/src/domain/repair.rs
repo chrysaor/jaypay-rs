@@ -32,6 +32,7 @@ pub enum Broken {
     Overflow,
     Unreadable,
     NothingFound,
+    Disposed,
 }
 
 impl Broken {
@@ -41,6 +42,7 @@ impl Broken {
             Self::Overflow => "SUMS_OVERFLOW",
             Self::Unreadable => "STEP_UNREADABLE",
             Self::NothingFound => "NOTHING_FOUND",
+            Self::Disposed => "READS_DISPOSED",
         }
     }
 }
@@ -181,6 +183,7 @@ pub struct ReadView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateView {
+    pub candidate_id: i64,
     pub vector: LedgerVector,
     pub pending_revision: i64,
     pub confirmed_at: OffsetDateTime,
