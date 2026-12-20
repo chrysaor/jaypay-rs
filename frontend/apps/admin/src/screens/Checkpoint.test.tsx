@@ -538,6 +538,17 @@ describe('the checkpoint of the bank balance', () => {
     expect(sentTo(received, endRoute)).toEqual({ revision: 9, reason: 'The old generation is gone' })
   })
 
+  test('the count of owed work comes from the same read as its rows', async () => {
+    serve('VIEWER', {
+      [checkpointRoute]: { body: { ...stopped, worksOpen: 1 } },
+      [worksRoute]: { body: { works: [], nextAfter: null, total: 0 } },
+    })
+    renderApp('/bank-statement')
+
+    expect(await screen.findByText('No coverage, revision or recount is owed.')).toBeInTheDocument()
+    expect(screen.getByText('Owed work, 0 open')).toBeInTheDocument()
+  })
+
   test('a page of owed work left empty says that earlier pages still hold work, not that nothing is owed', async () => {
     serve('VIEWER', {
       [checkpointRoute]: { body: { ...stopped, worksOpen: 1 } },
@@ -550,6 +561,7 @@ describe('the checkpoint of the bank balance', () => {
     await screen.findByText('coverage 43')
     await user.click(within(screen.getByRole('navigation', { name: 'Pages of the owed work' })).getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('No open work is on this page. Open in all: 1.')).toBeInTheDocument()
+    expect(screen.getByText('Owed work, 1 open')).toBeInTheDocument()
     expect(screen.queryByText('No coverage, revision or recount is owed.')).not.toBeInTheDocument()
     await user.click(within(screen.getByRole('navigation', { name: 'Pages of the owed work' })).getByRole('button', { name: 'Oldest' }))
     expect(await screen.findByText('coverage 43')).toBeInTheDocument()

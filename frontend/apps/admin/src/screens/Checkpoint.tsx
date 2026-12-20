@@ -497,7 +497,7 @@ export function Checkpoint({ onDone }: { onDone: (message: string) => void }) {
             />
           )}
           <CursorPager trail={trail} nextBefore={state.nextBefore} busy={read.isFetching} label="Pages of the integrity findings" />
-          <h4>Owed work, {state.worksOpen} open</h4>
+          <h4>Owed work, {owed.data?.total ?? state.worksOpen} open</h4>
           <ErrorNotice error={owed.error} />
           {owed.data === undefined ? null : owed.data.works.length === 0 && owed.data.total === 0 ? (
             <p className="empty">No coverage, revision or recount is owed.</p>
