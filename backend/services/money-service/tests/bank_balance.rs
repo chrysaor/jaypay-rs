@@ -53,7 +53,7 @@ impl Books {
         Self::start_on(Postgres::start().await).await
     }
 
-    async fn start_after_a_release_before_the_fence_wrote(sql: &str) -> Self {
+    async fn start_with_a_day_written_before_the_fence(sql: &str) -> Self {
         let books = Self::start_before_the_fence().await;
         books.sql(sql).await;
         books
@@ -923,8 +923,8 @@ async fn a_comparison_counts_as_held_what_moved_into_the_suspense_of_a_top_up_wh
 }
 
 #[tokio::test]
-async fn a_comparison_counts_again_the_sums_a_release_before_counted_as_held_by_the_end_of_a_key() {
-    let books = Books::start_after_a_release_before_the_fence_wrote(
+async fn a_comparison_counts_again_the_sums_a_day_before_the_fence_counted_as_held_by_the_end_of_a_key() {
+    let books = Books::start_with_a_day_written_before_the_fence(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
            remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
@@ -5150,7 +5150,7 @@ async fn the_list_of_days_shows_the_original_each_day_is_bound_to() {
 
 #[tokio::test]
 async fn a_day_completed_before_the_fence_is_marked_so_and_shows_no_original() {
-    let books = Books::start_after_a_release_before_the_fence_wrote(
+    let books = Books::start_with_a_day_written_before_the_fence(
         "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, statement_revision, \
            ledger_balance, bank_balance, unexplained, compared_at, summed_until, openings_summed, \
            remittances_summed, payouts_summed, other_summed, recharges_held_summed) \
