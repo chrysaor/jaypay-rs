@@ -651,6 +651,30 @@ dir=$(copy_repo charts-applicationset-environment-repository)
 perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
+dir=$(copy_repo charts-argocd-sources)
+perl -pi -e 's/- \{\{ \.Values\.environmentRepoURL \}\}/- "*"/' "$dir/deploy/charts/gitops/templates/appproject.yaml"
+expect_later charts fail "$dir" "AppProject dev must allow only the configured repositories"
+
+dir=$(copy_repo charts-argocd-destination)
+perl -pi -e 's/namespace: \{\{ \.Values\.namespace \}\}/namespace: argocd/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet local must target only the configured namespace"
+
+dir=$(copy_repo charts-argocd-generator)
+perl -pi -e 's/repoURL: \{\{ \.Values\.environmentRepoURL \}\}/repoURL: {{ .Values.chartRepoURL }}/ if /repoURL/ && ++$n == 2' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet dev must discover files in the configured repository"
+
+dir=$(copy_repo charts-argocd-template)
+perl -pi -e 's/^  goTemplate: true/  templatePatch: |\n    spec:\n      destination:\n        namespace: argocd\n  goTemplate: true/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet local must use the checked template"
+
+dir=$(copy_repo charts-argocd-identity)
+perl -pi -e 's/^environment: local$/environment: platform/' "$dir/deploy/envs/local/gitops.yaml"
+expect_later charts fail "$dir" "expected one AppProject and ApplicationSet named local in argocd"
+
+dir=$(copy_repo charts-argocd-matrix)
+perl -pi -e 's/^    - matrix:$/    - matrix:\n        template:\n          metadata: {}\n          spec:\n            project: dev\n            destination:\n              namespace: argocd\n              server: https:\/\/kubernetes.default.svc/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "ApplicationSet dev must use the checked template"
+
 dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect_later charts fail "$dir" "argocd: core-install.yaml of"
