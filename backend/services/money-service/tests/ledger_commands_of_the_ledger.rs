@@ -186,7 +186,7 @@ async fn a_payout_recorded_before_the_command_record_is_answered_as_it_was() {
     let paid = paid(&money).await;
     let first = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
     sqlx::query("DELETE FROM ledger_command")
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 

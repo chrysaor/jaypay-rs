@@ -32,7 +32,7 @@ async fn a_change_whose_key_another_entry_holds_moves_nothing_and_leaves_a_row()
     let id = format!("{top_up}-held");
     sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
         .bind(&id)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     sqlx::query(
@@ -41,7 +41,7 @@ async fn a_change_whose_key_another_entry_holds_moves_nothing_and_leaves_a_row()
     )
     .bind(&id)
     .bind(&top_up)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 

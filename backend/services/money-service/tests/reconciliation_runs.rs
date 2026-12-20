@@ -97,7 +97,6 @@ impl Bare {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
         Self {
             _warnings: warnings,
             postgres,
@@ -188,7 +187,9 @@ impl Bare {
     }
 
     async fn lock_the_ledger(&self) -> PgConnection {
-        let mut locker = PgConnection::connect(&self.postgres.url).await.unwrap();
+        let mut locker = PgConnection::connect(&self.postgres.owner_url)
+            .await
+            .unwrap();
         sqlx::raw_sql("BEGIN; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
             .execute(&mut locker)
             .await
@@ -251,7 +252,7 @@ async fn a_run_ends_when_the_clock_of_the_database_stepped_back_since_it_started
         "UPDATE ledger_reconciliation_run SET started_at = clock_timestamp() + interval '2 seconds', \
          deadline_at = clock_timestamp() + interval '5 seconds'",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
 
@@ -517,7 +518,9 @@ async fn a_result_whose_keeping_runs_past_the_deadline_is_not_kept() {
             claim.run_id
         ))
         .await;
-    let mut locker = PgConnection::connect(&service.postgres.url).await.unwrap();
+    let mut locker = PgConnection::connect(&service.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; LOCK TABLE ledger_reconciliation_total IN ACCESS EXCLUSIVE MODE")
         .execute(&mut locker)
         .await
@@ -575,7 +578,7 @@ async fn a_result_whose_commit_comes_past_the_deadline_leaves_no_dead_connection
          WHERE run_id = $1",
     )
     .bind(claim.run_id)
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
 
@@ -624,7 +627,7 @@ async fn the_gauges_follow_the_newest_snapshot_and_not_the_newest_run() {
          VALUES ('ON_DEMAND', 1, 'older', 'COMPLETED', 'PASS', now() - interval '60 seconds', \
                  now() - interval '2 seconds', now() - interval '59 seconds', 1, now() - interval '3 seconds', 0, 0, 0, 0)",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
     let newer_ended: f64 = sqlx::query_scalar(
@@ -660,7 +663,7 @@ async fn a_run_that_failed_cannot_be_kept_as_passed() {
          (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \
          VALUES ('ON_DEMAND', 1, 'any', 'FAILED', 'PASS', now(), now() + interval '1 second', now(), 'broken')",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap_err();
 
@@ -684,7 +687,7 @@ async fn slots_no_instance_claimed_are_counted_as_missed() {
                  'FAILED', 'INCOMPLETE', now() - interval '5 minutes', now() - interval '4 minutes', \
                  now() - interval '4 minutes', 'broken')",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
     let metrics = Metrics::default();
@@ -765,7 +768,9 @@ async fn an_instance_that_runs_nothing_serves_the_gauges_of_the_latest_run_anoth
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_that_cannot_lock_the_ledger_answers_an_error_and_keeps_its_run_incomplete() {
     let service = Money::start().await;
-    let mut locker = PgConnection::connect(&service.postgres.url).await.unwrap();
+    let mut locker = PgConnection::connect(&service.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
         .execute(&mut locker)
         .await
@@ -849,7 +854,7 @@ async fn a_strict_read_never_gets_a_snapshot_taken_before_it_was_asked_for() {
         "INSERT INTO account_balance (account_type, account_owner, currency, booked) \
          VALUES ('MERCHANT_PAYABLES', '9', 'KRW', 300)",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
     let strict = read(Freshness::Strict);
@@ -1257,7 +1262,7 @@ impl Bare {
     async fn holding(sql: &'static str) -> Self {
         let bare = Self::start().await;
         sqlx::raw_sql(sql)
-            .execute(bare.database.pool())
+            .execute(bare.postgres.owner().await.pool())
             .await
             .unwrap();
         bare
@@ -1461,7 +1466,7 @@ async fn a_clean_run_never_closes_the_block_of_the_ledger() {
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
          VALUES ('lopsided', 'FEE_REVENUE', '', -1, 'KRW')",
     )
-    .execute(bare.database.pool())
+    .execute(bare.postgres.owner().await.pool())
     .await
     .unwrap();
 
@@ -1491,7 +1496,7 @@ async fn a_run_of_another_incarnation_opens_the_block_of_the_ledger_and_closes_n
     let asked = store.start(Duration::from_secs(5), None).await.unwrap();
     let read = store.read(&asked).await.unwrap();
     sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
 
@@ -1539,7 +1544,9 @@ async fn a_result_that_waits_for_the_control_past_its_deadline_is_not_kept_and_o
     let store = instance.store();
     let claim = store.start(Duration::from_secs(1), None).await.unwrap();
     let read = store.read(&claim).await.unwrap();
-    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
         .execute(&mut holder)
         .await
@@ -1606,7 +1613,7 @@ async fn the_gate_of_a_payout_is_open_only_while_a_complete_read_of_this_incarna
     assert_eq!(bare.gate().await, PayoutGate::Open);
 
     sqlx::query("UPDATE ledger_reconciliation_run SET read_at = read_at - interval '61 seconds'")
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
     assert_eq!(
@@ -1617,7 +1624,7 @@ async fn the_gate_of_a_payout_is_open_only_while_a_complete_read_of_this_incarna
     bare.completed().await;
     assert_eq!(bare.gate().await, PayoutGate::Open);
     sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
     assert_eq!(
@@ -1733,7 +1740,7 @@ impl Lifting {
 
     async fn sql(&self, sql: &'static str) {
         sqlx::raw_sql(sql)
-            .execute(self.bare.database.pool())
+            .execute(self.bare.postgres.owner().await.pool())
             .await
             .unwrap();
     }
@@ -2163,7 +2170,7 @@ async fn a_mismatch_read_before_a_newer_clean_run_still_opens_the_block_of_the_l
     let older = store.start(Duration::from_secs(5), None).await.unwrap();
     let found = store.read(&older).await.unwrap();
     sqlx::raw_sql(BALANCED_AGAIN)
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
     let newer = store.start(Duration::from_secs(5), None).await.unwrap();
@@ -2210,7 +2217,7 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
 async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_block() {
     let bare = Bare::holding(LOPSIDED).await;
     sqlx::raw_sql("DELETE FROM payout_control")
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
     let instance = bare.instance("no-row", timing(Duration::from_secs(5)));
@@ -2248,7 +2255,7 @@ async fn a_lift_asked_again_while_another_holds_the_control_is_answered_from_wha
     lifting
         .sql("UPDATE payout_control_command SET answered_at = answered_at - interval '2 minutes'")
         .await;
-    let mut holder = PgConnection::connect(&lifting.bare.postgres.url)
+    let mut holder = PgConnection::connect(&lifting.bare.postgres.owner_url)
         .await
         .unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
@@ -2271,7 +2278,9 @@ async fn a_sweep_that_is_not_given_the_control_marks_nothing_and_does_not_fail()
     let store = instance.store();
     let left = store.start(Duration::from_secs(5), None).await.unwrap();
     bare.overdue(left.run_id).await;
-    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
         .execute(&mut holder)
         .await
@@ -2291,7 +2300,9 @@ async fn a_read_that_was_asked_for_and_failed_ends_without_the_control() {
     let instance = bare.instance("asked", timing(Duration::from_secs(5)));
     let store = instance.store();
     let claim = store.start(Duration::from_secs(5), None).await.unwrap();
-    let mut holder = PgConnection::connect(&bare.postgres.url).await.unwrap();
+    let mut holder = PgConnection::connect(&bare.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
         .execute(&mut holder)
         .await
@@ -2319,7 +2330,7 @@ async fn an_evidence_gap_of_an_earlier_incarnation_is_closed_by_a_complete_read_
         .unwrap();
     store.not_read(&scheduled, &unread()).await.unwrap();
     sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
-        .execute(bare.database.pool())
+        .execute(bare.postgres.owner().await.pool())
         .await
         .unwrap();
     assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);

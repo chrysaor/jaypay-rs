@@ -220,7 +220,7 @@ async fn a_refund_of_a_payment_whose_payout_stands_under_another_debit_is_not_re
         "UPDATE payout_obligation SET debit_request_id = 'debit-of-nothing' WHERE payment_id = $1",
     )
     .bind(paid.payment_id.parse::<i64>().unwrap())
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 
@@ -303,7 +303,7 @@ async fn a_refund_the_ledger_could_not_place_is_no_longer_kept_apart_once_it_is_
     let kept_apart = lines_unproven(&money, &paid).await;
     sqlx::query("UPDATE payout_obligation SET debit_request_id = $1")
         .bind(&paid.debit)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
 

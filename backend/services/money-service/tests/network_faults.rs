@@ -16,7 +16,6 @@ use outlast::deadline::Outcome;
 use outlast::outbox::Outcome as Sent;
 use reqwest::StatusCode;
 use serde_json::json;
-use sqlx::{Connection, PgConnection};
 use support::{
     Members, Money, Postgres, Process, RECHARGE_TIMING, TEST_TIMEOUT, change_body, free_port,
     new_request_id,
@@ -360,13 +359,7 @@ impl Stack {
 }
 
 async fn database_of_banking_service(postgres: &Postgres) -> Database {
-    let mut connection = PgConnection::connect(&postgres.url).await.unwrap();
-    sqlx::raw_sql("CREATE DATABASE banking")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-    let (server, _) = postgres.url.rsplit_once('/').unwrap();
+    let (server, _) = postgres.owner_url.rsplit_once('/').unwrap();
     let database = Database::connect(&format!("{server}/banking"), None, &Metrics::default())
         .await
         .unwrap();

@@ -95,9 +95,8 @@ impl Handing {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
         sqlx::raw_sql(ledger)
-            .execute(database.pool())
+            .execute(postgres.owner().await.pool())
             .await
             .unwrap();
         let instance = Arc::new(money_service::reconciliations(
@@ -204,7 +203,7 @@ impl Handing {
 
     async fn sql(&self, sql: &'static str) {
         sqlx::raw_sql(sql)
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
     }

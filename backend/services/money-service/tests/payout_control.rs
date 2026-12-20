@@ -57,7 +57,7 @@ async fn enforcing() -> Money {
     sqlx::query(
         "UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = 3600",
     )
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     money
@@ -168,7 +168,7 @@ async fn observed_after_every_run_of_the_test(money: &Money, block_id: i64) {
          WHERE block_id = $1",
     )
     .bind(block_id)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -226,7 +226,7 @@ async fn a_clean_database_holds_one_control_row_and_takes_no_second_one() {
         "INSERT INTO payout_control (the_only_row, incarnation, revision, changed_at) \
          VALUES (false, gen_random_uuid(), 1, now())",
     )
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await;
     assert!(second.is_err());
     let read = control(&money).await;
@@ -320,7 +320,9 @@ async fn a_payout_is_refused_when_the_control_row_is_gone() {
 async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
     let money = enforcing().await;
     let paid = paid(&money).await;
-    let mut stopping = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut stopping = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut stopping).await.unwrap();
     sqlx::query(
         "WITH control AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
@@ -336,7 +338,9 @@ async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
         let request = payout_of(&money, &paid, FEE);
         async move { request.send().await.unwrap() }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     waits_for_the_control(&mut watching).await;
     sqlx::query("COMMIT").execute(&mut stopping).await.unwrap();
     let answered = racing.await.unwrap();
@@ -351,7 +355,9 @@ async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
 async fn a_payout_is_refused_when_a_stop_holds_the_control_row_longer_than_it_waits() {
     let money = enforcing().await;
     let paid = paid(&money).await;
-    let mut stopping = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut stopping = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut stopping).await.unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR UPDATE")
         .execute(&mut stopping)
@@ -375,7 +381,9 @@ async fn a_payout_is_refused_when_a_stop_holds_the_control_row_longer_than_it_wa
 async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_once_it_commits() {
     let money = enforcing().await;
     let paid = paid(&money).await;
-    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut paying = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
         .execute(&mut paying)
@@ -390,7 +398,9 @@ async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_on
         );
         async move { request.send().await.unwrap() }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     waits_for_the_control(&mut watching).await;
     assert_eq!(rows(&money, "payout_block").await, 0);
     sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
@@ -405,7 +415,9 @@ async fn a_stop_waits_for_a_payout_that_holds_the_control_row_and_is_in_force_on
 async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_reads_it() {
     let money = enforcing().await;
     let paid = paid(&money).await;
-    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut paying = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))")
         .execute(&mut paying)
@@ -423,7 +435,9 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
         );
         async move { request.send().await.unwrap() }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     while queued_for_the_control(&mut watching, "pg_advisory_xact_lock(").await
         < THE_STOP_AND_THE_END_OF_A_RUN
     {
@@ -452,7 +466,9 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_that_is_not_given_the_control_row_says_it_was_not_committed() {
     let money = enforcing().await;
-    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut paying = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
         .execute(&mut paying)
@@ -777,7 +793,7 @@ async fn every_open_cause_blocks_and_each_is_lifted_alone() {
            closed_revision = control.revision FROM control WHERE block_id = $1",
     )
     .bind(ledger)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
     let (status, blocked) = payout(&money, &stopped).await;
@@ -907,7 +923,9 @@ async fn an_adjustment_of_the_ledger_raises_the_revision_and_makes_a_lift_read_b
 async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_recorded_under_a_stop() {
     let money = enforcing().await;
     stop(&money, &generated(12), None).await;
-    let mut paying = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut paying = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut paying).await.unwrap();
     sqlx::query("SELECT 1 FROM payout_control FOR SHARE")
         .execute(&mut paying)
@@ -926,7 +944,9 @@ async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_record
                 .unwrap()
         }
     });
-    let mut watching = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut watching = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     waits_for_the_control(&mut watching).await;
     assert_eq!(rows(&money, "ledger_adjustment").await, 0);
     sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
@@ -939,7 +959,9 @@ async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_record
 async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_changed() {
     let money = Money::start().await;
     let seen = revision(&money).await;
-    let mut holder = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut holder = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("BEGIN; SELECT 1 FROM payout_control FOR UPDATE")
         .execute(&mut holder)
         .await
@@ -951,7 +973,9 @@ async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_change
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
     assert_eq!(revision(&money).await, seen);
-    let mut reading = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut reading = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     let alone: i64 = sqlx::query_scalar("SELECT count(*) FROM staff_alone_action")
         .fetch_one(&mut reading)
         .await

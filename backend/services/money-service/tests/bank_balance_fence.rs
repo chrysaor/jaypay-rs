@@ -45,8 +45,8 @@ impl Schema {
     }
 
     async fn before(version: i64) -> Self {
-        let postgres = Postgres::start().await;
-        let database = postgres.database().await;
+        let postgres = Postgres::start_unmigrated().await;
+        let database = postgres.owner().await;
         let mut before = postgres.migrations();
         before.migrations = before
             .migrations
@@ -703,13 +703,17 @@ async fn the_repair_migration_that_cannot_read_the_ledger_in_time_fails_whole_an
  {
     use sqlx::{Connection, PgConnection};
     let schema = Schema::before(REPAIR).await;
-    let mut holding = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    let mut holding = PgConnection::connect(&schema.postgres.owner_url)
+        .await
+        .unwrap();
     let mut holder = holding.begin().await.unwrap();
     sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *holder)
         .await
         .unwrap();
-    let mut alone = PgConnection::connect(&schema.postgres.url).await.unwrap();
+    let mut alone = PgConnection::connect(&schema.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::raw_sql("SET lock_timeout = 0; SET statement_timeout = 0")
         .execute(&mut alone)
         .await

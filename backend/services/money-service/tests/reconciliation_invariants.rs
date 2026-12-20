@@ -36,8 +36,10 @@ impl Books {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
-        sqlx::raw_sql(sql).execute(database.pool()).await.unwrap();
+        sqlx::raw_sql(sql)
+            .execute(postgres.owner().await.pool())
+            .await
+            .unwrap();
         Self {
             _warnings: warnings,
             _postgres: postgres,
@@ -48,7 +50,7 @@ impl Books {
 
     async fn also(&self, sql: &'static str) {
         sqlx::raw_sql(sql)
-            .execute(self.database.pool())
+            .execute(self._postgres.owner().await.pool())
             .await
             .unwrap();
     }

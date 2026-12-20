@@ -39,6 +39,7 @@ const THE_FENCE: i64 = 60;
 
 struct Books {
     database: Database,
+    owner: Database,
     banking: PretendBanking,
     balances: Arc<Balances>,
     settings: Settings,
@@ -57,7 +58,9 @@ impl Books {
         let books = Self::start_before_the_fence().await;
         books.sql(sql).await;
         books
-            .database
+            ._postgres
+            .owner()
+            .await
             .migrate(books._postgres.migrations())
             .await
             .unwrap();
@@ -65,7 +68,7 @@ impl Books {
     }
 
     async fn start_before_the_fence() -> Self {
-        let postgres = Postgres::start().await;
+        let postgres = Postgres::start_unmigrated().await;
         let database = postgres.database().await;
         let mut before = postgres.migrations();
         before.migrations = before
@@ -74,13 +77,12 @@ impl Books {
             .filter(|migration| migration.version < THE_FENCE)
             .cloned()
             .collect();
-        before.run(database.pool()).await.unwrap();
+        before.run(postgres.owner().await.pool()).await.unwrap();
         Self::started_on(postgres, database).await
     }
 
     async fn start_on(postgres: Postgres) -> Self {
         let database = postgres.database().await;
-        database.migrate(postgres.migrations()).await.unwrap();
         Self::started_on(postgres, database).await
     }
 
@@ -114,6 +116,7 @@ impl Books {
             metrics,
             service,
             client: reqwest::Client::new(),
+            owner: postgres.owner().await,
             _postgres: postgres,
         }
     }
@@ -187,7 +190,7 @@ impl Books {
     }
 
     async fn locked(&self, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
-        let mut holder = self.database.pool().begin().await.unwrap();
+        let mut holder = self.owner.pool().begin().await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"
         )))
@@ -200,7 +203,7 @@ impl Books {
     async fn until(&self, what: &str, holds: &str) {
         for _ in 0..4000 {
             let reached: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(holds.to_owned()))
-                .fetch_one(self.database.pool())
+                .fetch_one(self.owner.pool())
                 .await
                 .unwrap();
             if reached {
@@ -222,7 +225,7 @@ impl Books {
     }
 
     async fn a_mismatch_is_found_while_the_next_day_is_compared(&self, next_day: Value) {
-        let mut comparison = self.database.pool().begin().await.unwrap();
+        let mut comparison = self.owner.pool().begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
             .execute(&mut *comparison)
             .await
@@ -278,7 +281,7 @@ impl Books {
     }
 
     async fn holding_the_rows_of(&self, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
-        let mut holder = self.database.pool().begin().await.unwrap();
+        let mut holder = self.owner.pool().begin().await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT 1 FROM {table} FOR UPDATE"
         )))
@@ -291,7 +294,7 @@ impl Books {
     async fn holding_the_lock_of_the_comparison(
         &self,
     ) -> sqlx::Transaction<'static, sqlx::Postgres> {
-        let mut comparison = self.database.pool().begin().await.unwrap();
+        let mut comparison = self.owner.pool().begin().await.unwrap();
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
             .execute(&mut *comparison)
             .await
@@ -371,7 +374,7 @@ impl Books {
 
     async fn sql(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap();
     }
@@ -385,7 +388,7 @@ impl Books {
 
     async fn sql_fails(&self, sql: &str) -> String {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(self.database.pool())
+            .execute(self.owner.pool())
             .await
             .unwrap_err()
             .to_string()
@@ -1015,7 +1018,7 @@ async fn an_entry_committed_after_a_comparison_with_a_time_before_its_cut_off_is
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
         .await;
-    let mut written_late = books.database.pool().begin().await.unwrap();
+    let mut written_late = books.owner.pool().begin().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO ledger_entry (entry_key, recorded_at) \
            VALUES ('top-up-late', '2026-01-09T09:00:00Z'::timestamptz); \
@@ -1201,6 +1204,7 @@ async fn a_verification_is_kept_when_the_clock_of_the_database_stepped_back_sinc
             "CREATE SEQUENCE public.steps_of_the_clock; \
              CREATE FUNCTION public.clock_timestamp() RETURNS timestamptz LANGUAGE sql AS \
                'SELECT pg_catalog.clock_timestamp() - make_interval(secs => 5 * nextval(''public.steps_of_the_clock''))'; \
+             GRANT USAGE ON SEQUENCE public.steps_of_the_clock TO money_service; \
              ALTER DATABASE money SET search_path = public, pg_catalog",
         )
         .await;
@@ -1271,7 +1275,7 @@ async fn a_kept_sum_of_the_top_ups_held_that_is_wrong_is_a_sum_mismatch_though_t
 #[tokio::test]
 async fn an_entry_committed_behind_the_kept_sums_is_a_sum_mismatch() {
     let books = Books::start().await;
-    let mut written_late = books.database.pool().begin().await.unwrap();
+    let mut written_late = books.owner.pool().begin().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO ledger_entry (entry_key, recorded_at) \
            VALUES ('top-up-late', '2026-01-05T09:00:00Z'::timestamptz); \
@@ -1793,7 +1797,7 @@ async fn a_day_on_mismatched_sums_whose_whole_ledger_is_not_summed_in_time_is_no
     assert_eq!(all.len(), 1, "{all:?}");
     assert_eq!(all[0]["day"], "2026-01-10");
 
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
         .execute(&mut *comparison)
         .await
@@ -1925,7 +1929,7 @@ async fn a_verification_that_waits_too_long_for_a_comparison_writes_nothing_and_
             ..BALANCE_TIMING
         },
     ));
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
         .execute(&mut *comparison)
         .await
@@ -2548,7 +2552,7 @@ async fn an_entry_posted_behind_a_transaction_still_open_is_in_the_tail_and_then
     books
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
         .await;
-    let mut still_open = books.database.pool().begin().await.unwrap();
+    let mut still_open = books.owner.pool().begin().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO ledger_entry (entry_key, recorded_at) \
            VALUES ('top-up-late', '2026-01-09T09:00:00Z'::timestamptz); \
@@ -2827,16 +2831,18 @@ async fn the_gauges_of_the_comparison_are_counted_though_the_checkpoint_cannot_b
 impl Books {
     async fn instance_of_a_role_that_cannot_read_the_control_of_the_cluster(&self) -> Balances {
         self.sql(
-            "CREATE ROLE money_without_the_control NOLOGIN; \
+            "CREATE ROLE money_without_the_control LOGIN; \
+             GRANT CONNECT ON DATABASE money TO money_without_the_control; \
              GRANT ALL ON ALL TABLES IN SCHEMA public TO money_without_the_control; \
              GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO money_without_the_control; \
              REVOKE EXECUTE ON FUNCTION pg_control_system() FROM PUBLIC; \
-             REVOKE EXECUTE ON FUNCTION pg_control_checkpoint() FROM PUBLIC; \
-             DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET role = %L', \
-               current_database(), 'money_without_the_control'); END $$",
+             REVOKE EXECUTE ON FUNCTION pg_control_checkpoint() FROM PUBLIC",
         )
         .await;
-        let database = self._postgres.database().await;
+        let database = self
+            ._postgres
+            .signed_in_as("money_without_the_control")
+            .await;
         let role: String = sqlx::query_scalar("SELECT current_user::text")
             .fetch_one(database.pool())
             .await
@@ -3127,7 +3133,7 @@ impl Books {
 
     async fn other_database(&self) -> sqlx::PgConnection {
         use sqlx::Connection;
-        let url = self._postgres.url.replace("/money", "/postgres");
+        let url = self._postgres.owner_url.replace("/money", "/postgres");
         sqlx::PgConnection::connect(&url).await.unwrap()
     }
 }
@@ -3727,7 +3733,7 @@ async fn a_verification_scans_again_the_lines_added_after_its_scan_once_the_stat
     books.verify().await;
     books.verification_owed_again().await;
     let verified = books.checkpoint_verifications().await.len();
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -3784,7 +3790,7 @@ async fn a_mismatch_a_verification_read_before_a_comparison_moved_the_head_quara
         .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
     books.verification_owed_again().await;
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -3865,7 +3871,7 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_what_t
             ..BALANCE_TIMING
         },
     );
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -3926,7 +3932,7 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_un
             ..BALANCE_TIMING
         },
     );
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -3988,7 +3994,7 @@ async fn a_scan_again_under_the_lock_that_does_not_end_in_its_bound_keeps_the_un
             ..BALANCE_TIMING
         },
     );
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -4036,7 +4042,7 @@ async fn a_verification_whose_scan_the_state_moved_past_scans_again_under_the_lo
         .await;
     books.verification_owed_again().await;
     let verified = books.checkpoint_verifications().await.len();
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -4077,7 +4083,7 @@ async fn a_verification_whose_scan_the_state_moved_past_does_not_count_again_the
         .lines_added_later_to("top-up-1", &[("BANK", "", 5), ("WALLET", "7", -5)])
         .await;
     books.verification_owed_again().await;
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -4134,7 +4140,7 @@ async fn a_verification_whose_scan_the_state_moved_past_still_records_a_mismatch
         .sql("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
     let verified = books.checkpoint_verifications().await.len();
-    let mut comparison = books.database.pool().begin().await.unwrap();
+    let mut comparison = books.owner.pool().begin().await.unwrap();
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison')), \
            pg_advisory_xact_lock(hashtext('bank_balance_sum_verification'))",
@@ -4408,7 +4414,7 @@ async fn a_checkpoint_verification_that_found_another_instance_verifying_runs_ag
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
         .await;
     books.compared_on("", "2026-01-10", 1000).await;
-    let mut another = books.database.pool().begin().await.unwrap();
+    let mut another = books.owner.pool().begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_checkpoint_verification'))")
         .execute(&mut *another)
         .await
@@ -4480,7 +4486,7 @@ async fn a_checkpoint_verification_an_instance_left_undone_is_run_by_another_at_
         .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
         .await;
     books.compared_on("", "2026-01-10", 1000).await;
-    let mut another = books.database.pool().begin().await.unwrap();
+    let mut another = books.owner.pool().begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_checkpoint_verification'))")
         .execute(&mut *another)
         .await
@@ -5286,7 +5292,7 @@ async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_wit
     books
         .banking
         .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
-    let mut reader = books.database.pool().begin().await.unwrap();
+    let mut reader = books.owner.pool().begin().await.unwrap();
     sqlx::query("SET LOCAL lock_timeout = 0")
         .execute(&mut *reader)
         .await
@@ -5305,7 +5311,7 @@ async fn a_worker_that_starts_while_the_fence_commits_completes_the_day_once_wit
     };
 
     let (fenced, while_the_fence_waits) = tokio::join!(
-        money_service::adapter::persistence::migrate(&books.database),
+        money_service::adapter::persistence::migrate(&books.owner),
         waiting
     );
     fenced.unwrap();
@@ -6075,7 +6081,7 @@ async fn a_writer_that_changes_while_the_head_is_frozen_stops_the_history_and_su
 async fn the_checkpoint_is_not_answered_with_findings_it_could_not_count() {
     let books = Books::start().await;
     books.chain_of_three_days().await;
-    let mut holding = books.database.pool().begin().await.unwrap();
+    let mut holding = books.owner.pool().begin().await.unwrap();
     sqlx::query("LOCK TABLE bank_balance_integrity_finding IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *holding)
         .await
@@ -6131,7 +6137,7 @@ async fn a_confirmed_repair_superseded_at_its_start_leaves_the_state_without_its
     books
         .sql("UPDATE bank_balance_checkpoint_state SET revision = revision + 1")
         .await;
-    let mut holding = books.database.pool().begin().await.unwrap();
+    let mut holding = books.owner.pool().begin().await.unwrap();
     sqlx::query("LOCK TABLE ledger_line IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *holding)
         .await
@@ -6184,7 +6190,7 @@ async fn a_writer_restored_before_the_repair_takes_the_lock_stops_nothing() {
         .await
         .unwrap();
     let lock = "SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))";
-    let mut first = books.database.pool().begin().await.unwrap();
+    let mut first = books.owner.pool().begin().await.unwrap();
     sqlx::query(lock).execute(&mut *first).await.unwrap();
     let balances = books.balances.clone();
     let repairing = tokio::spawn(async move { balances.repair().await });
@@ -6682,7 +6688,7 @@ async fn a_checkpoint_keeps_each_of_its_sums_as_a_flat_list_that_starts_at_one()
         let refused = sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE bank_balance_checkpoint SET {column} = {shape}::bigint[]"
         )))
-        .execute(books.database.pool())
+        .execute(books.owner.pool())
         .await
         .unwrap_err();
         assert_eq!(
@@ -7048,7 +7054,7 @@ async fn a_repair_that_cannot_read_the_findings_gives_them_up_within_the_lock_wa
         .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
         .await;
     let mut holder = sqlx::PgConnection::connect_with(
-        &(*books.database.pool().connect_options())
+        &(*books.owner.pool().connect_options())
             .clone()
             .options([("idle_in_transaction_session_timeout", "0")]),
     )
@@ -7123,7 +7129,7 @@ async fn a_repair_waits_for_a_boundary_of_its_head_being_changed_and_is_supersed
     assert_eq!(books.repair().await, RepairRun::Located(Scope::FromStep(1)));
     let head = books.head().await.unwrap();
     let mut changer = sqlx::PgConnection::connect_with(
-        &(*books.database.pool().connect_options())
+        &(*books.owner.pool().connect_options())
             .clone()
             .options([("idle_in_transaction_session_timeout", "0")]),
     )
@@ -7173,11 +7179,12 @@ async fn a_role_that_may_only_lock_a_checkpoint_holds_its_row_and_changes_nothin
     books
         .sql(
             "CREATE ROLE locks_only LOGIN; \
+             GRANT CONNECT ON DATABASE money TO locks_only; \
              GRANT SELECT, INSERT, UPDATE (row_lock_permit) ON bank_balance_checkpoint TO locks_only",
         )
         .await;
     let mut locker = sqlx::PgConnection::connect_with(
-        &(*books.database.pool().connect_options())
+        &(*books.owner.pool().connect_options())
             .clone()
             .username("locks_only")
             .options([("idle_in_transaction_session_timeout", "0")]),
@@ -7193,7 +7200,7 @@ async fn a_role_that_may_only_lock_a_checkpoint_holds_its_row_and_changes_nothin
     .await
     .unwrap();
     assert_eq!(held, head);
-    let mut changing = books.database.pool().begin().await.unwrap();
+    let mut changing = books.owner.pool().begin().await.unwrap();
     sqlx::query("SET LOCAL lock_timeout = '200ms'")
         .execute(&mut *changing)
         .await
@@ -8088,7 +8095,7 @@ async fn an_approval_waits_for_an_incarnation_being_replaced_and_is_refused_by_i
     let candidate_id = books.confirmed_candidate().await;
     let revision = books.state_revision().await;
     let mut changer = sqlx::PgConnection::connect_with(
-        &(*books.database.pool().connect_options())
+        &(*books.owner.pool().connect_options())
             .clone()
             .options([("idle_in_transaction_session_timeout", "0")]),
     )
@@ -8171,7 +8178,7 @@ async fn a_step_that_cannot_read_the_findings_is_refused_as_busy_and_keeps_nothi
     books.checkpoint_stopped().await;
     let revision = books.state_revision().await;
     let mut holder = sqlx::PgConnection::connect_with(
-        &(*books.database.pool().connect_options())
+        &(*books.owner.pool().connect_options())
             .clone()
             .options([("idle_in_transaction_session_timeout", "0")]),
     )

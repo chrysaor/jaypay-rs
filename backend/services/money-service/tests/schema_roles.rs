@@ -1,6 +1,6 @@
 mod support;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::adapter::{
@@ -8,7 +8,7 @@ use money_service::adapter::{
     schema::{SchemaFailed, bootstrap, migrate},
 };
 use sqlx::{Connection, PgConnection};
-use support::{POSTGRES, POSTGRES_TAG, free_port};
+use support::{ADMINISTRATOR, MIGRATOR, POSTGRES, POSTGRES_TAG, SERVICE, free_port, of_the_stack};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
@@ -16,26 +16,12 @@ use testcontainers::{
 };
 use uuid::Uuid;
 
-const ADMINISTRATOR: &str = "jaypay";
-const SERVICE: &str = "money_service";
-const MIGRATOR: &str = "money_migrator";
 const ADMINISTRATOR_OF_A_CLOUD: &str = "administrator_of_a_cloud";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 const REFUSED_PASSWORD: &str = "28P01";
 
 fn generated() -> String {
     Uuid::new_v4().simple().to_string()
-}
-
-fn of_the_stack(path: &str) -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../infra/docker/postgres")
-        .join(path)
-        .canonicalize()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned()
 }
 
 struct Server {

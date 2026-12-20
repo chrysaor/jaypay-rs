@@ -141,7 +141,7 @@ async fn recharging() -> (Money, Process, Banking) {
 async fn sql(money: &Money, statement: &'static str, request_id: &str) {
     let done = sqlx::query(statement)
         .bind(request_id)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     assert!(done.rows_affected() > 0, "{statement} {request_id}");
@@ -191,7 +191,7 @@ async fn kept_before_the_ledger_as(
     .bind(member)
     .bind(status)
     .bind(in_review)
-    .execute(money.database.pool())
+    .execute(money.owner.pool())
     .await
     .unwrap();
 }
@@ -199,7 +199,7 @@ async fn kept_before_the_ledger_as(
 async fn posted_by_hand(money: &Money, entry_key: &str, lines: &[(&str, &str, i64)]) {
     sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
         .bind(entry_key)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     for (account_type, account_owner, amount) in lines {
@@ -210,7 +210,7 @@ async fn posted_by_hand(money: &Money, entry_key: &str, lines: &[(&str, &str, i6
         .bind(account_type)
         .bind(account_owner)
         .bind(amount)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     }
@@ -520,7 +520,7 @@ async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none()
     sqlx::query("UPDATE wallet_change SET membership_id = $2::bigint WHERE request_id = $1")
         .bind(&other_member)
         .bind(&other)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     let without_command = credited_by_wallet_service(&money, &member, 3000).await;
@@ -552,7 +552,7 @@ async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none()
     sqlx::query("UPDATE wallet_change SET membership_id = $2::bigint WHERE request_id = $1")
         .bind(&journal_of_another)
         .bind(&other)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     let unknown_status = kept_before_the_ledger(&money, &member, "SOMEWHERE", false).await;
@@ -886,7 +886,7 @@ async fn a_succeeded_top_up_without_its_wallet_credit_is_unknown_whatever_record
     .await;
     sqlx::query("DELETE FROM ledger_fact WHERE entry_key = $1")
         .bind(&saga_alone)
-        .execute(money.database.pool())
+        .execute(money.owner.pool())
         .await
         .unwrap();
     sql(

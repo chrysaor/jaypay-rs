@@ -63,7 +63,9 @@ struct Holder {
 
 impl Holder {
     async fn of(money: &Money, sql: &'static str, bound: &str) -> Self {
-        let mut connection = PgConnection::connect(&money.postgres.url).await.unwrap();
+        let mut connection = PgConnection::connect(&money.postgres.owner_url)
+            .await
+            .unwrap();
         sqlx::query("BEGIN").execute(&mut connection).await.unwrap();
         let rows = sqlx::query(sql)
             .bind(bound)
@@ -112,7 +114,9 @@ async fn until_waiting(money: &Money, count: usize, on: i32) -> Vec<(i32, Vec<i3
 }
 
 async fn free_now(money: &Money, merchant: &str) -> bool {
-    let mut connection = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut connection = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut connection).await.unwrap();
     let taken = sqlx::query(BALANCE_ROW_NOW)
         .bind(merchant)
@@ -137,7 +141,9 @@ async fn free_now(money: &Money, merchant: &str) -> bool {
 }
 
 async fn creating_waits(money: &Money, merchant: &str) -> bool {
-    let mut connection = PgConnection::connect(&money.postgres.url).await.unwrap();
+    let mut connection = PgConnection::connect(&money.postgres.owner_url)
+        .await
+        .unwrap();
     sqlx::query("BEGIN").execute(&mut connection).await.unwrap();
     sqlx::query("SET LOCAL lock_timeout = '300ms'")
         .execute(&mut connection)
