@@ -44,6 +44,7 @@ mirror_git() { git --git-dir "$mirror" "$@"; }
 in_node() { docker exec --interactive "$node" "$@"; }
 loaded_image() { in_node cat "/var/lib/jaypay-images/$1" 2>/dev/null </dev/null || true; }
 changed_images=()
+changed_ids=()
 published=""
 repository_envs=()
 
@@ -137,12 +138,19 @@ load_images() {
   [ ${#sources[@]} -gt 0 ] || { log "the node already has every working tree image"; return; }
   log "loading ${#sources[@]} working tree image(s) into the node"
   docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
-  in_node mkdir -p /var/lib/jaypay-images </dev/null
   for index in "${!sources[@]}"; do
     in_node ctr --namespace k8s.io images tag --force "docker.io/${sources[$index]}:latest" "${targets[$index]}" >/dev/null </dev/null
-    in_node tee "/var/lib/jaypay-images/${names[$index]}" <<<"${ids[$index]}" >/dev/null
   done
   changed_images=("${names[@]}")
+  changed_ids=("${ids[@]}")
+}
+
+record_loaded_images() {
+  local index
+  in_node mkdir -p /var/lib/jaypay-images </dev/null
+  for index in ${changed_images[@]+"${!changed_images[@]}"}; do
+    in_node tee "/var/lib/jaypay-images/${changed_images[$index]}" <<<"${changed_ids[$index]}" >/dev/null
+  done
 }
 
 require_docker_disk() {
@@ -330,6 +338,7 @@ up() {
       done
     done
   done
+  record_loaded_images
   until_true "the dependencies are synced and healthy" converged dependency "${envs[@]}"
   log "dependencies ready after $((SECONDS - started))s"
   until_true "every application is synced and healthy" converged "" "${envs[@]}"

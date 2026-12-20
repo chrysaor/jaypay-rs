@@ -71,6 +71,23 @@ class OutsideCallersTest(unittest.TestCase):
 
         self.assertEqual({"jaypay/money-service": ("jaypay", f"{network_policy.NAME}=money-service")}, policy_check.outside_callers([policy(peer)]))
 
+    def test_a_job_is_a_one_shot_caller_and_a_deployment_is_not(self):
+        def workload(kind, name):
+            return {"kind": kind, "metadata": {"name": f"{name}-0123456789"},
+                    "spec": {"template": {"metadata": {"labels": {network_policy.NAME: name}}}}}
+
+        manifests = [workload("Job", "money-migrate"), workload("Deployment", "money-service")]
+
+        self.assertEqual({"money-migrate"}, policy_check.one_shot_callers(manifests))
+
+    def test_a_stand_in_of_a_one_shot_caller_carries_its_name_and_differs_from_the_probe(self):
+        name = policy_check.stand_in_name("jaypay/money-migrate")
+        pod = policy_check.probe_pod("jaypay", "money-migrate", "busybox", name)
+
+        self.assertEqual("money-migrate", pod["metadata"]["labels"][network_policy.NAME])
+        self.assertEqual("jaypay", pod["metadata"]["namespace"])
+        self.assertNotEqual(policy_check.PROBE, pod["metadata"]["name"])
+
     def test_the_gateway_is_named_the_gateway(self):
         peer = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "envoy-gateway-system"}},
                 "podSelector": {"matchLabels": {network_policy.GATEWAY_POD_LABEL: "gateway"}}}
