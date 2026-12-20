@@ -9,7 +9,7 @@ money-service keeps a checkpoint of the `BANK` account of the ledger: the sums o
 3. `FINDINGS_UNSETTLED` and `LINES_UNSEEN` mean a line was added to an entry after it was posted. Follow `BankBalanceLedgerIntegrityFinding` in [alerts.md](../alerts.md). No repair runs while either holds.
 4. `READS_DIFFER` means two complete reads of the same closed ledger differ. Treat it as a finding: something wrote under the watermark.
 5. `QUARANTINED` means a verification found the head is not what the ledger sums to. The repair runs on its own, below.
-6. `CANDIDATE_WAITS_FOR_APPROVAL` means two reads agreed on a candidate. The approval comes with a later PR of [#679](https://github.com/chrysaor/jaypay-rs/issues/679).
+6. `CANDIDATE_WAITS_FOR_APPROVAL` means two reads agreed on a candidate. A person approves it, below.
 7. `VERIFICATION_OWED`, `HEAD_NOT_VERIFIED` and `VERIFICATION_FAILED` clear with the next verification of `verify-bank-balance-sums`, every look of which tries again.
 
 ## How the repair runs
@@ -24,5 +24,16 @@ The worker `repair-bank-balance-checkpoint` runs every minute on one instance at
 ## When it does not move
 
 - `BankBalanceCheckpointRepairStuck`: read `repair.lastFailure`, which names the kind of the failure, and the log of `repair-bank-balance-checkpoint`, which keeps what the database said. A failed attempt or an incomplete read does not count as progress, so the alert holds while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
-- `BankBalanceRecountStuck`: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `revise-bank-balance`. A day waits while a finding dated before it is unsettled.
+- `BankBalanceRecountStuck`: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `recount-bank-balance`. A day waits while a line dated before it is unsettled or unseen, so settle the findings first.
 - `BankBalanceCheckpointVerificationOwed`: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
+
+## Steps of a person
+
+Each step is a `POST` of money-service under `/ledger/bank-balance`, in [the API contract](../api-contract.md#post-ledgerbank-balancecheckpointscandidatescandidateidapproval), decision [0187](../decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md). The admin console takes them from the next PR of [#679](https://github.com/chrysaor/jaypay-rs/issues/679), and the gateway does not route them until then. A step needs the settlement role it names and the group `finance` or `risk`.
+
+1. Read the state first and send its `revision`, a new UUID as `requestId` and the `reason`. A lost answer is taken by sending the same request again: the same person with the same body gets the same answer. `STATE_MOVED` means the state changed since you read it: read it again and decide again. `CHECKPOINT_BUSY` means a comparison held the lock: send the same request again.
+2. `CANDIDATE_WAITS_FOR_APPROVAL`: compare `repair.candidate` with the head and both reads, and with the bank for the days the earliest wrong step covers. A `settlement-manager` approves it with `.../checkpoints/candidates/{candidateId}/approval`. The head is then unverified until the next look of `verify-bank-balance-sums`, and `recount-bank-balance` recounts the days from the earliest wrong step on.
+3. `FINDINGS_UNSETTLED`: for each finding, find what wrote the line. A `settlement-admin` records `REPORTED` with where the incident is tracked, which leaves it open, or `ACCEPTED_AS_POSTED` with the explanation, which closes it and recounts the days after its entry, with `.../integrity-findings/events`, at most 100 findings a request.
+4. `READS_DIFFER`: once you found what wrote under the watermark, a `settlement-admin` records it with `.../checkpoints/repairs/{repairId}/disposition`. Neither read is used, and the next repair reads twice again from the root.
+5. `HISTORY_STOPPED`: once you know why the database changed, a `settlement-admin` restarts the history with `.../checkpoints/restart`. The next comparison builds a new root on a new generation, and the chain left gets an obligation `ABANDONED_HISTORY`.
+6. An obligation `ABANDONED_HISTORY` in `obligations`: once nothing more is to be learned from the old chain, a `settlement-admin` ends it with `.../coverage-obligations/{obligationId}/end`, which abandons the open works of that generation only.

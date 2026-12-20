@@ -4005,6 +4005,18 @@ pub trait BalanceBooks: Send + Sync {
         action: BalanceDifferenceAction,
         by: &Reason,
     ) -> impl Future<Output = Result<BalanceDifference, BalanceActFailed>> + Send;
+
+    fn days_recounted(
+        &self,
+    ) -> impl Future<Output = Result<crate::domain::steps::RecountRun, StoreFailed>> + Send;
+
+    fn step(
+        &self,
+        asked: &crate::domain::steps::StepAsked,
+        sent: &crate::domain::steps::StepSent,
+    ) -> impl Future<
+        Output = Result<crate::domain::steps::StepAnswer, crate::domain::steps::StepFailed>,
+    > + Send;
 }
 
 pub struct BankBalances<S, B> {
@@ -4131,6 +4143,28 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
         let acted = self.store.act(difference_id, action, by).await?;
         self.store.recount().await?;
         Ok(acted)
+    }
+
+    pub async fn recount_days(&self) -> Result<crate::domain::steps::RecountRun, StoreFailed> {
+        let run = self.store.days_recounted().await;
+        if self.store.recount().await.is_err() {
+            warn!(
+                "The gauges of the bank balance were not counted again after a recount of its days"
+            );
+        }
+        run
+    }
+
+    pub async fn step(
+        &self,
+        asked: &crate::domain::steps::StepAsked,
+        sent: &crate::domain::steps::StepSent,
+    ) -> Result<crate::domain::steps::StepAnswer, crate::domain::steps::StepFailed> {
+        let answer = self.store.step(asked, sent).await?;
+        if self.store.recount().await.is_err() {
+            warn!("The gauges of the bank balance were not counted again after a step of a person");
+        }
+        Ok(answer)
     }
 }
 

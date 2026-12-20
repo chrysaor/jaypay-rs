@@ -4926,7 +4926,7 @@ fn started(metrics: &Metrics) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verification_the_revision_nor_the_repair_and_says_so()
+async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verification_the_revision_the_repair_nor_the_recount_and_says_so()
  {
     let books = Books::start().await;
     books
@@ -4955,6 +4955,7 @@ async fn an_instance_told_not_to_compare_starts_neither_the_comparison_the_verif
             "jaypay_worker_panics_total{worker=\"verify-bank-balance-sums\"} 0",
             "jaypay_worker_panics_total{worker=\"revise-bank-balance\"} 0",
             "jaypay_worker_panics_total{worker=\"repair-bank-balance-checkpoint\"} 0",
+            "jaypay_worker_panics_total{worker=\"recount-bank-balance\"} 0",
             "jaypay_bank_balance_comparison_enabled 1.0",
         ]
     );
@@ -7254,4 +7255,618 @@ async fn a_verification_owed_runs_although_the_sums_are_not_due_and_only_its_hea
     .unwrap();
     assert_eq!(owed, None);
     assert!(books.gauge_line("jaypay_bank_balance_checkpoint_verification_owed_seconds 0.0"));
+}
+
+const FINANCE: &str = "finance";
+const MANAGER: &str = "settlement-manager";
+const ADMIN: &str = "settlement-admin";
+
+impl Books {
+    async fn step_as(
+        &self,
+        path: &str,
+        body: Value,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!("{}{path}", self.service))
+            .json(&body);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn step_by(
+        &self,
+        staff: &str,
+        role: &str,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        self.step_as(
+            path,
+            body,
+            &[
+                ("x-jaypay-staff", staff),
+                ("x-jaypay-staff-roles", role),
+                ("x-jaypay-staff-groups", FINANCE),
+            ],
+        )
+        .await
+    }
+
+    async fn step(&self, role: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.step_by(STAFF, role, path, body).await
+    }
+
+    async fn confirmed_candidate(&self) -> i64 {
+        let chain = self.chain_of_three_days().await;
+        self.quarantined_by(&format!(
+            "UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5 WHERE checkpoint_id >= {}",
+            chain[1]
+        ))
+        .await;
+        assert_eq!(
+            self.repair().await,
+            RepairRun::Located(Scope::FromStep(chain[1]))
+        );
+        assert_eq!(self.repair().await, RepairRun::Confirmed);
+        sqlx::query_scalar("SELECT candidate_id FROM bank_balance_checkpoint_candidate")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn approval(
+        &self,
+        candidate_id: i64,
+        request: Uuid,
+        revision: i64,
+    ) -> (StatusCode, Value) {
+        self.step(
+            MANAGER,
+            &format!("/ledger/bank-balance/checkpoints/candidates/{candidate_id}/approval"),
+            json!({ "requestId": request.to_string(), "revision": revision, "reason": "two reads agree" }),
+        )
+        .await
+    }
+
+    async fn counted(&self, sql: &str) -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn finding_events(&self, event: &str, finding_ids: &[i64]) -> (StatusCode, Value) {
+        let revision = self.state_revision().await;
+        self.step(
+            ADMIN,
+            "/ledger/bank-balance/integrity-findings/events",
+            json!({
+                "requestId": Uuid::now_v7().to_string(),
+                "revision": revision,
+                "reason": "checked with the team that posted it",
+                "event": event,
+                "findingIds": finding_ids,
+                "trackedAt": "INC-1",
+                "explanation": "posted on purpose",
+            }),
+        )
+        .await
+    }
+
+    async fn finding_closed(&self, finding_id: i64) -> bool {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bank_balance_integrity_event \
+               WHERE finding_id = $1 AND closes)",
+        )
+        .bind(finding_id)
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_step_is_taken_only_by_a_staff_member_of_finance_or_risk_whose_role_grants_it() {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let path = format!("/ledger/bank-balance/checkpoints/candidates/{candidate_id}/approval");
+    let revision = books.state_revision().await;
+    let body =
+        json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "agree" });
+    let staff = ("x-jaypay-staff", STAFF);
+    let manager = ("x-jaypay-staff-roles", MANAGER);
+    let finance = ("x-jaypay-staff-groups", FINANCE);
+    let overlong = "s".repeat(65);
+
+    let refusals = [
+        (
+            vec![("x-jaypay-staff-roles", MANAGER), finance],
+            StatusCode::FORBIDDEN,
+            "STAFF_NOT_NAMED",
+        ),
+        (
+            vec![
+                staff,
+                manager,
+                finance,
+                ("x-jaypay-service", "payment-service"),
+            ],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![staff, manager, finance, ("x-jaypay-customer-site", "shop")],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![
+                staff,
+                manager,
+                finance,
+                ("x-jaypay-service", overlong.as_str()),
+            ],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![staff, finance],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![
+                staff,
+                ("x-jaypay-staff-roles", "settlement-operator"),
+                finance,
+            ],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+        (
+            vec![staff, manager, ("x-jaypay-staff-groups", "support")],
+            StatusCode::FORBIDDEN,
+            "CHECKPOINT_STEP_NOT_GRANTED",
+        ),
+    ];
+    for (headers, status, error) in refusals {
+        let (answered, answer) = books.step_as(&path, body.clone(), &headers).await;
+        assert_eq!(
+            (answered, answer["error"].as_str()),
+            (status, Some(error)),
+            "{headers:?} {answer}"
+        );
+    }
+    let (disposed, answer) = books
+        .step(
+            MANAGER,
+            "/ledger/bank-balance/checkpoints/repairs/1/disposition",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "r", "disposition": "d" }),
+        )
+        .await;
+    assert_eq!(
+        (disposed, answer["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("CHECKPOINT_STEP_NOT_GRANTED"))
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_request")
+            .await,
+        0
+    );
+    assert_eq!(books.state_revision().await, revision);
+
+    let (approved, answer) = books
+        .step_as(
+            &path,
+            body,
+            &[staff, manager, ("x-jaypay-staff-groups", "risk")],
+        )
+        .await;
+    assert_eq!(approved, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
+async fn an_approval_makes_a_rebuilt_root_the_head_and_its_verification_runs_although_the_sums_are_not_due()
+ {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let replaced = books.head().await.unwrap();
+    let revision = books.state_revision().await;
+
+    let (status, answer) = books.approval(candidate_id, Uuid::now_v7(), revision).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let root = answer["rootCheckpointId"].as_i64().unwrap();
+    assert_eq!(answer["replacedCheckpointId"], replaced);
+    assert_eq!(answer["revision"], revision + 1);
+    assert_eq!(answer["action"], "APPROVE_CANDIDATE");
+    assert!(answer["recountWorkId"].is_i64(), "{answer}");
+    assert_eq!(books.head().await, Some(root));
+    assert_eq!(books.quarantined_from().await, None);
+    assert_eq!(books.eligibility().await, "UNVERIFIED");
+    assert_eq!(books.repairs().await[0].state, "APPROVED");
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_replacement")
+            .await,
+        1
+    );
+
+    assert!(matches!(
+        books
+            .balances
+            .verify_sums(VerifyWhen::WhenDue)
+            .await
+            .unwrap(),
+        SumsRun::Ended(_) | SumsRun::NotDue
+    ));
+    assert_eq!(books.eligibility().await, "VERIFIED");
+}
+
+#[tokio::test]
+async fn an_approval_of_a_revision_that_moved_is_refused_and_writes_nothing() {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+    let head = books.head().await;
+
+    let (status, answer) = books
+        .approval(candidate_id, Uuid::now_v7(), revision - 1)
+        .await;
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::CONFLICT, Some("STATE_MOVED"))
+    );
+    assert_eq!(books.head().await, head);
+    assert_eq!(books.state_revision().await, revision);
+    assert_eq!(books.repairs().await[0].state, "CONFIRMED");
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_request")
+            .await,
+        0
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_replacement")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_lost_answer_sent_again_is_the_same_answer_and_another_person_target_or_body_with_its_id_is_refused()
+ {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+    let request = Uuid::now_v7();
+    let (status, first) = books.approval(candidate_id, request, revision).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+
+    let (again, second) = books.approval(candidate_id, request, revision).await;
+    let path = format!("/ledger/bank-balance/checkpoints/candidates/{candidate_id}/approval");
+    let body = json!({ "requestId": request.to_string(), "revision": revision, "reason": "two reads agree" });
+    let (other_person, by_other) = books.step_by("operator-lee", MANAGER, &path, body).await;
+    let (other_body, with_other) = books
+        .step(
+            MANAGER,
+            &path,
+            json!({ "requestId": request.to_string(), "revision": revision, "reason": "another reason" }),
+        )
+        .await;
+    let (other_target, at_other) = books.approval(candidate_id + 1, request, revision).await;
+
+    assert_eq!((again, &second), (StatusCode::OK, &first));
+    assert_eq!(
+        (other_target, at_other["error"].as_str()),
+        (StatusCode::CONFLICT, Some("REQUEST_ID_REUSED"))
+    );
+    assert_eq!(
+        (other_person, by_other["error"].as_str()),
+        (StatusCode::CONFLICT, Some("REQUEST_ID_REUSED"))
+    );
+    assert_eq!(
+        (other_body, with_other["error"].as_str()),
+        (StatusCode::CONFLICT, Some("REQUEST_ID_REUSED"))
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_replacement")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn two_approvers_at_once_replace_the_head_once() {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+
+    let (first, second) = tokio::join!(
+        books.approval(candidate_id, Uuid::now_v7(), revision),
+        books.approval(candidate_id, Uuid::now_v7(), revision)
+    );
+
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{first:?} {second:?}"
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_replacement")
+            .await,
+        1
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_request")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_approval_waits_for_a_comparison_that_holds_the_checkpoint_and_then_finds_the_state_moved_or_takes_it()
+ {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+    let holding = books.holding_the_lock_of_the_comparison().await;
+
+    let approving = books.approval(candidate_id, Uuid::now_v7(), revision);
+    let released = async {
+        books.until_waiting_for_the_lock_of_the_comparison(1).await;
+        holding.rollback().await.unwrap();
+    };
+    let ((status, answer), ()) = tokio::join!(approving, released);
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
+async fn a_step_after_the_payout_control_was_activated_is_refused_and_writes_nothing() {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+    books.activated_by_a_newer_release().await;
+
+    let (status, answer) = books.approval(candidate_id, Uuid::now_v7(), revision).await;
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::CONFLICT, Some("CHECKPOINT_SUPERSEDED"))
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_checkpoint_request")
+            .await,
+        0
+    );
+    assert_eq!(books.repairs().await[0].state, "CONFIRMED");
+}
+
+#[tokio::test]
+async fn a_report_leaves_a_finding_open_and_an_acceptance_after_it_closes_it() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let finding_id = books.finding_opened().await;
+
+    let (reported, report) = books.finding_events("REPORTED", &[finding_id]).await;
+    assert_eq!(reported, StatusCode::OK, "{report}");
+    assert!(!books.finding_closed(finding_id).await);
+
+    let (accepted, acceptance) = books
+        .finding_events("ACCEPTED_AS_POSTED", &[finding_id])
+        .await;
+    assert_eq!(accepted, StatusCode::OK, "{acceptance}");
+    assert!(books.finding_closed(finding_id).await);
+    assert_eq!(acceptance["findingIds"], json!([finding_id]));
+
+    let (again, refused) = books
+        .finding_events("ACCEPTED_AS_POSTED", &[finding_id])
+        .await;
+    assert_eq!(
+        (again, refused["error"].as_str()),
+        (StatusCode::CONFLICT, Some("FINDING_CLOSED"))
+    );
+    let (unknown, missing) = books.finding_events("REPORTED", &[finding_id + 1000]).await;
+    assert_eq!(
+        (unknown, missing["error"].as_str()),
+        (StatusCode::NOT_FOUND, Some("FINDING_NOT_FOUND"))
+    );
+}
+
+#[tokio::test]
+async fn a_request_of_more_than_a_hundred_findings_is_refused_whole() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let finding_id = books.finding_opened().await;
+    let ids: Vec<i64> = (finding_id..finding_id + 101).collect();
+
+    let (status, answer) = books.finding_events("REPORTED", &ids).await;
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("INVALID_FINDING_IDS"))
+    );
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM bank_balance_integrity_event")
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_disposition_of_reads_that_differ_starts_a_fresh_pair_from_the_root_and_uses_neither_old_read()
+ {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books
+        .quarantined_by("UPDATE bank_balance_checkpoint SET summed[4] = summed[4] + 5")
+        .await;
+    books.repair().await;
+    books
+        .sql(
+            "INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, \
+               vector, snapshot_xmin, lines_not_of_their_entry, lines_unseen, findings_unsettled, \
+               scan_finished, complete, read_at) \
+             SELECT repair_id, 1, watermark, cut_off, '{1,1,1,1,1,1,1}', watermark, 0, 0, 0, true, \
+               true, now() \
+             FROM bank_balance_checkpoint_repair",
+        )
+        .await;
+    assert_eq!(books.repair().await, RepairRun::ReadsDiffer);
+    let repair_id: i64 = books
+        .counted("SELECT max(repair_id) FROM bank_balance_checkpoint_repair")
+        .await;
+    let revision = books.state_revision().await;
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            &format!("/ledger/bank-balance/checkpoints/repairs/{repair_id}/disposition"),
+            json!({
+                "requestId": Uuid::now_v7().to_string(),
+                "revision": revision,
+                "reason": "the second read ran on a replica that lagged",
+                "disposition": "a replica lagged",
+            }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(books.repair().await, RepairRun::Confirmed);
+    let repairs = books.repairs().await;
+    assert_eq!(repairs.len(), 2, "{repairs:?}");
+    assert_eq!(repairs[1].scope.as_deref(), Some("ROOT"));
+    assert_eq!(repairs[1].scope_reason.as_deref(), Some("READS_DISPOSED"));
+    assert_eq!(repairs[1].state, "CONFIRMED");
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_checkpoint_repair_read WHERE repair_id = {repair_id}"
+            ))
+            .await,
+        2
+    );
+    assert_eq!(
+        books.candidate().await.map(|(_, revision)| revision),
+        Some(books.state_revision().await)
+    );
+}
+
+#[tokio::test]
+async fn a_restart_retires_the_generation_and_the_next_comparison_builds_a_new_root() {
+    let books = Books::start().await;
+    let chain = books.chain_of_three_days().await;
+    books.checkpoint_stopped().await;
+    let generation: i64 = books
+        .counted("SELECT generation_id FROM bank_balance_checkpoint_state")
+        .await;
+    let revision = books.state_revision().await;
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            "/ledger/bank-balance/checkpoints/restart",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "the watermark regressed after a restore" }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["retiredGenerationId"], generation);
+    assert_eq!(books.head().await, None);
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_generation WHERE generation_id = {generation} AND retired_at IS NOT NULL"
+            ))
+            .await,
+        1
+    );
+    books
+        .booked_into_the_bank("top-up-4", "2026-01-12T10:00:00Z", 4)
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1234).await;
+    let head = books.head().await.unwrap();
+    assert!(head > *chain.last().unwrap());
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_checkpoint WHERE checkpoint_id = {head} AND root_checkpoint_id IS NULL"
+            ))
+            .await,
+        1
+    );
+    let (again, refused) = books
+        .step(
+            ADMIN,
+            "/ledger/bank-balance/checkpoints/restart",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": books.state_revision().await, "reason": "again" }),
+        )
+        .await;
+    assert_eq!(
+        (again, refused["error"].as_str()),
+        (StatusCode::CONFLICT, Some("HISTORY_NOT_STOPPED"))
+    );
+}
+
+#[tokio::test]
+async fn ending_the_obligation_of_a_retired_generation_ends_none_of_the_work_of_the_new_one() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    books.checkpoint_stopped().await;
+    let revision = books.state_revision().await;
+    let (_, restart) = books
+        .step(
+            ADMIN,
+            "/ledger/bank-balance/checkpoints/restart",
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": revision, "reason": "restored" }),
+        )
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1230).await;
+    let new_generation: i64 = books
+        .counted("SELECT generation_id FROM bank_balance_checkpoint_state")
+        .await;
+    books
+        .sql(&format!(
+            "INSERT INTO bank_balance_coverage_obligation (reason, generation_id, algorithm_version, first_day, last_day, next_day) \
+             SELECT 'ABANDONED_HISTORY', {new_generation}, algorithm_version, first_day, last_day, next_day \
+             FROM bank_balance_coverage_obligation LIMIT 1"
+        ))
+        .await;
+    let obligation_id = restart["obligationId"].as_i64().unwrap();
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            &format!("/ledger/bank-balance/coverage-obligations/{obligation_id}/end"),
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": books.state_revision().await, "reason": "covered by the new root" }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_coverage_obligation WHERE generation_id = {new_generation} AND ended_at IS NULL"
+            ))
+            .await,
+        1
+    );
 }

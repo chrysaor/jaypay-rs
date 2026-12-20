@@ -190,6 +190,36 @@ impl Revised {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recounted {
+    pub basis: Basis,
+    pub revised: Option<Revised>,
+}
+
+impl Recounted {
+    pub fn of(
+        original: LedgerVector,
+        accepted: Basis,
+        closed: LedgerVector,
+        tail: LedgerVector,
+    ) -> Option<Self> {
+        let total = closed.plus(tail)?;
+        let revised = if total == accepted.total {
+            None
+        } else {
+            Some(Revised {
+                total,
+                changed_from_the_original: total.minus(original)?,
+                changed_from_the_last_accepted: total.minus(accepted.total)?,
+            })
+        };
+        Some(Self {
+            basis: Basis { total, tail },
+            revised,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Boundary {
     pub watermark: PostingXid,
     pub cut_off: OffsetDateTime,
@@ -960,6 +990,73 @@ mod tests {
         assert_eq!(
             revised.changed_from_the_last_accepted,
             vector([5, 0, 0, 0, 0, 1, 1])
+        );
+    }
+
+    #[test]
+    fn a_recount_whose_total_is_the_same_keeps_a_new_pair_and_writes_no_revision() {
+        let original = Basis {
+            total: vector([100, 0, 0, 0, 0, 2, 2]),
+            tail: vector([10, 0, 0, 0, 0, 1, 1]),
+        };
+
+        let recounted = Recounted::of(
+            original.total,
+            original,
+            vector([97, 0, 0, 0, 0, 1, 1]),
+            vector([3, 0, 0, 0, 0, 1, 1]),
+        )
+        .unwrap();
+
+        assert_eq!(recounted.revised, None);
+        assert_eq!(recounted.basis.total, original.total);
+        assert_eq!(recounted.basis.tail, vector([3, 0, 0, 0, 0, 1, 1]));
+        let later = vector([8, 0, 0, 0, 0, 1, 1]);
+        assert_eq!(
+            Revised::of(original.total, recounted.basis, later)
+                .unwrap()
+                .total,
+            vector([105, 0, 0, 0, 0, 2, 2])
+        );
+        assert_eq!(
+            Revised::of(original.total, original, later).unwrap().total,
+            vector([98, 0, 0, 0, 0, 2, 2])
+        );
+    }
+
+    #[test]
+    fn a_recount_whose_total_differs_is_a_revision_from_the_original_and_the_last_accepted() {
+        let original = Basis {
+            total: vector([100, 0, 0, 0, 0, 1, 1]),
+            tail: vector([0, 0, 0, 0, 0, 0, 0]),
+        };
+        let accepted = Basis {
+            total: vector([104, 0, 0, 0, 0, 2, 2]),
+            tail: vector([4, 0, 0, 0, 0, 1, 1]),
+        };
+
+        let recounted = Recounted::of(
+            original.total,
+            accepted,
+            vector([97, 0, 0, 0, 0, 1, 1]),
+            vector([10, 0, 0, 0, 0, 1, 1]),
+        )
+        .unwrap();
+
+        assert_eq!(
+            recounted.revised,
+            Some(Revised {
+                total: vector([107, 0, 0, 0, 0, 2, 2]),
+                changed_from_the_original: vector([7, 0, 0, 0, 0, 1, 1]),
+                changed_from_the_last_accepted: vector([3, 0, 0, 0, 0, 0, 0]),
+            })
+        );
+        assert_eq!(
+            recounted.basis,
+            Basis {
+                total: vector([107, 0, 0, 0, 0, 2, 2]),
+                tail: vector([10, 0, 0, 0, 0, 1, 1]),
+            }
         );
     }
 

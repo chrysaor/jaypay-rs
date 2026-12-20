@@ -20,6 +20,7 @@ pub mod parked;
 pub mod producer;
 pub mod server;
 pub mod service_identity;
+pub mod settlement_staff;
 pub mod staff;
 pub mod trace_context;
 pub mod work;

@@ -744,8 +744,8 @@ pub(super) async fn original_accepted(
 pub(super) async fn history_abandoned(
     connection: &mut PgConnection,
     generation_id: i64,
-) -> Result<(), Failed> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+) -> Result<i64, Failed> {
+    let obligation_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
            last_check_id, base_observation_id, first_day, last_day, next_day) \
          SELECT $1, $2, $3, last_check.check_id, last_check.next_base_observation_id, \
@@ -754,18 +754,19 @@ pub(super) async fn history_abandoned(
          LEFT JOIN LATERAL (SELECT check_id, next_base_observation_id \
            FROM bank_balance_late_entry_check \
            WHERE generation_id = $1 AND algorithm_version = $2 \
-           ORDER BY check_id DESC LIMIT 1) last_check ON true"
+           ORDER BY check_id DESC LIMIT 1) last_check ON true \
+         RETURNING obligation_id"
     )))
     .bind(generation_id)
     .bind(ALGORITHM_VERSION)
     .bind(ABANDONED_HISTORY)
-    .execute(connection)
+    .fetch_one(connection)
     .await?;
     warn!(
         generation_id,
         "The checkpoint of the bank balance starts a new generation, so the late entries of the old one are left to a person"
     );
-    Ok(())
+    Ok(obligation_id)
 }
 
 #[derive(Clone, Copy, Debug, Default, FromRow)]

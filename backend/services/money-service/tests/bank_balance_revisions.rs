@@ -7,7 +7,10 @@ use money_service::{
     BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, revision::RevisionTiming},
     bank_balances,
-    domain::checkpoint::{RevisionBatch, RevisionRun},
+    domain::{
+        checkpoint::{RevisionBatch, RevisionRun},
+        steps::RecountRun,
+    },
 };
 use sqlx::{Postgres as Pg, Transaction};
 use support::{
@@ -1431,4 +1434,237 @@ async fn a_work_stopped_at_a_revised_day_without_its_first_basis_lets_a_later_wo
     books.revise().await;
 
     assert!(books.days_revised().await.len() > revised_before);
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Basis {
+    number: i32,
+    source: String,
+    total: Vec<i64>,
+    tail: Vec<i64>,
+}
+
+fn money(vector: &[i64]) -> i64 {
+    vector[..5].iter().sum()
+}
+
+impl Books {
+    async fn bases(&self, day: &str) -> Vec<Basis> {
+        sqlx::query_as(
+            "SELECT number, source, total, tail FROM bank_balance_accepted_basis \
+             WHERE day = $1::date ORDER BY number",
+        )
+        .bind(day)
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn lines_added_later(&self, key: &str, amount: i64) {
+        self.sql(&format!(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             VALUES ('{key}', 'BANK', '', {amount}), ('{key}', 'WALLET', '7', {opposite})",
+            opposite = -amount
+        ))
+        .await;
+    }
+
+    async fn accepted_and_recounted_from(&self, first_day: &str, last_day: &str) -> i64 {
+        let request = uuid::Uuid::now_v7();
+        self.sql(&format!(
+            "INSERT INTO bank_balance_integrity_finding (line_id, entry_key, account_type, amount, \
+               line_posting_xid, entry_posting_xid, found_by) \
+             SELECT line.line_id, line.entry_key, line.account_type, line.amount, NULL, \
+               entry.posting_xid, 'STEP' \
+             FROM ledger_line line JOIN ledger_entry entry USING (entry_key) \
+             WHERE line.posting_xid IS DISTINCT FROM entry.posting_xid \
+               AND NOT EXISTS (SELECT 1 FROM bank_balance_integrity_finding found \
+                 WHERE found.line_id = line.line_id); \
+             INSERT INTO bank_balance_checkpoint_request (request_id, staff, action, target, \
+               state_revision, reason, digest_version, body_digest, answer) \
+             VALUES ('{request}', 'operator-kim', 'RECORD_FINDING_EVENTS', 'all', 0, 'checked', 1, \
+               'digest', '{{}}'); \
+             INSERT INTO bank_balance_integrity_event_batch (request_id, event, explanation, staff, reason) \
+             VALUES ('{request}', 'ACCEPTED_AS_POSTED', 'posted on purpose', 'operator-kim', 'checked'); \
+             INSERT INTO bank_balance_integrity_event (batch_id, finding_id, closes) \
+             SELECT (SELECT max(batch_id) FROM bank_balance_integrity_event_batch), found.finding_id, true \
+             FROM bank_balance_integrity_finding found WHERE NOT EXISTS ( \
+               SELECT 1 FROM bank_balance_integrity_event event \
+               WHERE event.finding_id = found.finding_id AND event.closes); \
+             INSERT INTO bank_balance_recount_work (event_batch_id, reason, generation_id, \
+               algorithm_version, first_day, last_day, next_day) \
+             SELECT (SELECT max(batch_id) FROM bank_balance_integrity_event_batch), 'FINDING_ACCEPTED', \
+               original.baseline_generation_id, original.algorithm_version, '{first_day}', '{last_day}', \
+               '{first_day}' \
+             FROM bank_balance_comparison comparison \
+             JOIN bank_balance_observation original ON original.observation_id = comparison.observation_id \
+             WHERE comparison.day = '{first_day}'"
+        ))
+        .await;
+        self.sql_counted("SELECT max(work_id) FROM bank_balance_recount_work")
+            .await
+    }
+
+    async fn recount(&self) -> RecountRun {
+        self.balances.recount_days().await.unwrap()
+    }
+
+    async fn recount_work(&self) -> (String, i32, i32, bool) {
+        sqlx::query_as(
+            "SELECT next_day::text, days_inspected, days_revised, ended_at IS NOT NULL \
+             FROM bank_balance_recount_work ORDER BY work_id DESC LIMIT 1",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_late_entry_after_a_recount_is_revised_from_the_recounted_basis() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.lines_added_later("top-up-1", 7).await;
+    books.accepted_and_recounted_from(D1, D1).await;
+
+    assert_eq!(
+        books.recount().await,
+        RecountRun::Inspected { revised: true }
+    );
+
+    let bases = books.bases(D1).await;
+    assert_eq!(
+        bases
+            .iter()
+            .map(|basis| (basis.number, basis.source.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "ORIGINAL"), (2, "RECOUNT")]
+    );
+    assert_eq!(money(&bases[1].total) - money(&bases[0].total), 7);
+    assert_eq!(books.days_revised().await, [(D1.to_owned(), 1)]);
+    assert_eq!(books.recount_work().await, (D2.to_owned(), 1, 1, true));
+    assert_eq!(books.recount().await, RecountRun::NothingOwed);
+
+    books.booked("top-up-late", BEFORE_D1, 15).await;
+    books.completed(D2).await;
+    books.revise().await;
+
+    let bases = books.bases(D1).await;
+    let last = bases.last().unwrap();
+    assert_eq!((last.number, last.source.as_str()), (3, "LATE_ENTRY"));
+    assert_eq!(money(&last.total) - money(&bases[0].total), 22);
+}
+
+#[tokio::test]
+async fn a_recount_that_moves_money_from_the_tail_to_the_closed_part_keeps_its_pair_and_a_later_tail_starts_from_it()
+ {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    let twelve = books.open("top-up-12", BEFORE_D1, 400).await;
+    books.completed(D1).await;
+    twelve.commit().await.unwrap();
+    books.completed(D2).await;
+    books.revise().await;
+    let revised = books.bases(D1).await;
+    assert_eq!(revised.last().map(|basis| basis.number), Some(2));
+    let revisions = books.revisions().await.len();
+    books.lines_added_later("top-up-1", 7).await;
+    books.lines_added_later("top-up-12", -7).await;
+    books.accepted_and_recounted_from(D1, D1).await;
+
+    assert_eq!(
+        books.recount().await,
+        RecountRun::Inspected { revised: true }
+    );
+
+    let bases = books.bases(D1).await;
+    let recounted = bases.last().unwrap();
+    assert_eq!(
+        (recounted.number, recounted.source.as_str()),
+        (3, "RECOUNT")
+    );
+    assert_eq!(money(&recounted.total), money(&revised[1].total));
+    assert_eq!(money(&recounted.tail), money(&revised[1].tail) - 7);
+    let all = books.revisions().await;
+    assert_eq!(all.len(), revisions + 1);
+    assert_eq!(
+        money(&all.last().unwrap().changed_from_the_last_accepted),
+        0
+    );
+
+    books.booked("top-up-late", BEFORE_D1, 8).await;
+    books.completed(D3).await;
+    books.revise().await;
+    books.revise().await;
+
+    let bases = books.bases(D1).await;
+    let last = bases.last().unwrap();
+    assert_eq!((last.number, last.source.as_str()), (4, "LATE_ENTRY"));
+    assert_eq!(money(&last.total) - money(&recounted.total), 8);
+}
+
+#[tokio::test]
+async fn a_recount_waits_while_a_line_dated_before_its_day_is_unsettled_and_writes_nothing() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.lines_added_later("top-up-1", 7).await;
+    books.accepted_and_recounted_from(D1, D1).await;
+    books.lines_added_later("top-up-1", 3).await;
+
+    assert_eq!(books.recount().await, RecountRun::Waits);
+
+    assert_eq!(books.bases(D1).await.len(), 1);
+    assert_eq!(books.recount_work().await, (D1.to_owned(), 0, 0, false));
+}
+
+#[tokio::test]
+async fn a_recount_whose_basis_moved_between_its_read_and_its_write_reads_the_day_again() {
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.lines_added_later("top-up-1", 7).await;
+    let work = books.accepted_and_recounted_from(D1, D1).await;
+    let mut comparison = books.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+        .execute(&mut *comparison)
+        .await
+        .unwrap();
+    let balances = books.balances.clone();
+    let recounting = tokio::spawn(async move { balances.recount_days().await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while books
+            .sql_counted(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            )
+            .await
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, tail, \
+           cut_off, watermark, generation_id, algorithm_version, source, original_basis, read_xmin, \
+           recount_work_id) \
+         SELECT day, 2, original_observation_id, total, tail, cut_off, watermark, generation_id, \
+           algorithm_version, 'RECOUNT', original_basis, read_xmin, {work} \
+         FROM bank_balance_accepted_basis WHERE day = '{D1}' AND number = 1"
+    )))
+    .execute(&mut *comparison)
+    .await
+    .unwrap();
+    comparison.commit().await.unwrap();
+
+    assert_eq!(recounting.await.unwrap().unwrap(), RecountRun::ReadAgain);
+
+    assert_eq!(books.bases(D1).await.len(), 2);
+    assert_eq!(books.recount_work().await, (D1.to_owned(), 0, 0, false));
+    assert_eq!(
+        books.recount().await,
+        RecountRun::Inspected { revised: true }
+    );
 }
