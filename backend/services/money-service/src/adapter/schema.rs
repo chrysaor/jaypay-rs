@@ -173,6 +173,7 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     {
         return Err(SchemaFailed::NoOwnerRole);
     }
+    owner_may_not_create_roles(alone).await?;
     held_for_migrations(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         info!(
@@ -193,12 +194,6 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
             left.iter().map(Object::named).collect(),
         ));
     }
-    if sqlx::query_scalar::<_, bool>(OWNER_MAY_CREATE_ROLES)
-        .fetch_one(&mut *alone)
-        .await?
-    {
-        return Err(SchemaFailed::OwnerMayCreateRoles);
-    }
     Ok(())
 }
 
@@ -209,6 +204,7 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     if user != OWNER {
         return Err(SchemaFailed::NotTheOwner(user));
     }
+    owner_may_not_create_roles(alone).await?;
     held_for_migrations(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         return Err(SchemaFailed::BootstrapFirst);
@@ -229,6 +225,16 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
         return Err(SchemaFailed::BootstrapNotFinished(left));
     }
     applied(alone, None).await?;
+    Ok(())
+}
+
+async fn owner_may_not_create_roles(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
+    if sqlx::query_scalar::<_, bool>(OWNER_MAY_CREATE_ROLES)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        return Err(SchemaFailed::OwnerMayCreateRoles);
+    }
     Ok(())
 }
 

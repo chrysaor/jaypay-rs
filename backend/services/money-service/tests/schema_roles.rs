@@ -351,6 +351,50 @@ async fn the_migrator_refuses_a_database_whose_bootstrap_stopped_half_way() {
 }
 
 #[tokio::test]
+async fn an_owner_that_may_create_roles_is_given_nothing_and_migrates_nothing() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
+    sqlx::raw_sql("ALTER ROLE money_owner CREATEROLE")
+        .execute(&mut administrator)
+        .await
+        .unwrap();
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR).await)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, SchemaFailed::OwnerMayCreateRoles),
+        "{refused}"
+    );
+    assert!(
+        !server
+            .scalar::<bool>(
+                "SELECT datdba = 'money_owner'::regrole FROM pg_database WHERE datname = 'money'"
+            )
+            .await
+    );
+
+    migrations().run(&mut administrator).await.unwrap();
+    sqlx::raw_sql(
+        "ALTER DATABASE money OWNER TO money_owner; \
+         DO $$ DECLARE t record; BEGIN \
+           FOR t IN SELECT c.oid::regclass AS name FROM pg_class c \
+             WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm') LOOP \
+             EXECUTE format('ALTER TABLE %s OWNER TO money_owner', t.name); \
+           END LOOP; END $$",
+    )
+    .execute(&mut administrator)
+    .await
+    .unwrap();
+    let refused = migrate(&server.database(MIGRATOR).await).await.unwrap_err();
+    assert!(
+        matches!(refused, SchemaFailed::OwnerMayCreateRoles),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn the_bootstrap_refuses_an_object_of_a_role_it_does_not_know() {
     let server = Server::start().await;
     server.provisioned().await;

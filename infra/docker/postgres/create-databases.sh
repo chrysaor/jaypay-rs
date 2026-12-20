@@ -32,7 +32,8 @@ SQL
 
 WALLET_DATABASE_PASSWORD=$wallet_signs_in psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 \getenv password WALLET_DATABASE_PASSWORD
-SELECT format('CREATE ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', :'password')
+SELECT pg_advisory_xact_lock(hashtext('jaypay roles of the databases'));
+SELECT 'CREATE ROLE wallet NOLOGIN'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'wallet') \gexec
 ALTER ROLE wallet LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'password';
 SELECT 'GRANT wallet TO CURRENT_USER WITH INHERIT TRUE, SET TRUE'
@@ -49,11 +50,12 @@ SQL
 MONEY_DATABASE_PASSWORD=$money_service_signs_in MONEY_MIGRATOR_PASSWORD=$money_migrator_signs_in psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 \getenv service_password MONEY_DATABASE_PASSWORD
 \getenv migrator_password MONEY_MIGRATOR_PASSWORD
+SELECT pg_advisory_xact_lock(hashtext('jaypay roles of the databases'));
 SELECT 'CREATE ROLE money_owner NOLOGIN'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'money_owner') \gexec
 ALTER ROLE money_owner NOLOGIN NOCREATEDB NOCREATEROLE;
-SELECT format('CREATE ROLE %I LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', account, password)
-FROM (VALUES ('money_migrator', :'migrator_password'), ('money_service', :'service_password')) AS logins (account, password)
+SELECT format('CREATE ROLE %I NOLOGIN', account)
+FROM unnest(ARRAY['money_migrator', 'money_service']) AS account
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
 ALTER ROLE money_migrator LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'migrator_password';
 ALTER ROLE money_service LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'service_password';
