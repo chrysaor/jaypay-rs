@@ -23,5 +23,6 @@ pub mod reconciliation;
 mod recount;
 mod repair;
 pub mod revision;
+pub mod schema;
 pub mod sum_verification;
 pub mod web;

@@ -1,0 +1,362 @@
+mod support;
+
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+use jaypay_common::{database::Database, metrics::Metrics};
+use money_service::adapter::{
+    persistence::migrations,
+    schema::{SchemaFailed, bootstrap, migrate},
+};
+use sqlx::{Connection, PgConnection};
+use support::{POSTGRES, POSTGRES_TAG, free_port};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
+    runners::AsyncRunner,
+};
+use uuid::Uuid;
+
+const ADMINISTRATOR: &str = "jaypay";
+const SERVICE: &str = "money_service";
+const MIGRATOR: &str = "money_migrator";
+const SERVER_LISTENS: &str = "listening on IPv4 address";
+const REFUSED_PASSWORD: &str = "28P01";
+
+fn generated() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+fn of_the_stack(path: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../infra/docker/postgres")
+        .join(path)
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+struct Server {
+    container: ContainerAsync<GenericImage>,
+    port: u16,
+    signs_in: HashMap<&'static str, String>,
+}
+
+impl Server {
+    async fn start() -> Self {
+        let signs_in = HashMap::from([
+            (ADMINISTRATOR, generated()),
+            (SERVICE, generated()),
+            (MIGRATOR, generated()),
+        ]);
+        let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_mapped_port(free_port(), 5432.tcp())
+            .with_env_var("POSTGRES_USER", ADMINISTRATOR)
+            .with_env_var("POSTGRES_PASSWORD", &signs_in[ADMINISTRATOR])
+            .with_mount(
+                Mount::bind_mount(of_the_stack("initdb.d"), "/docker-entrypoint-initdb.d")
+                    .with_access_mode(AccessMode::ReadOnly),
+            )
+            .with_mount(
+                Mount::bind_mount(
+                    of_the_stack("create-databases.sh"),
+                    "/usr/local/bin/create-databases.sh",
+                )
+                .with_access_mode(AccessMode::ReadOnly),
+            )
+            .with_startup_timeout(Duration::from_secs(120))
+            .start()
+            .await
+            .unwrap();
+        let port = container.get_host_port_ipv4(5432).await.unwrap();
+        let server = Self {
+            container,
+            port,
+            signs_in,
+        };
+        server.answers().await;
+        server
+    }
+
+    async fn answers(&self) {
+        for _ in 0..120 {
+            if let Ok(connection) = self.connection(ADMINISTRATOR).await {
+                connection.close().await.unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        panic!("PostgreSQL did not answer");
+    }
+
+    fn url(&self, role: &str) -> String {
+        format!("postgres://{role}@127.0.0.1:{}/money", self.port)
+    }
+
+    async fn signed_in_with(
+        &self,
+        role: &str,
+        password: &str,
+    ) -> Result<PgConnection, sqlx::Error> {
+        let options: sqlx::postgres::PgConnectOptions = self.url(role).parse().unwrap();
+        PgConnection::connect_with(&options.password(password)).await
+    }
+
+    async fn connection(&self, role: &'static str) -> Result<PgConnection, sqlx::Error> {
+        self.signed_in_with(role, &self.signs_in[role]).await
+    }
+
+    async fn database(&self, role: &'static str) -> Database {
+        Database::connect(
+            &self.url(role),
+            Some(&self.signs_in[role]),
+            &Metrics::default(),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn provisioned(&self) {
+        let mut run = self
+            .container
+            .exec(ExecCommand::new([
+                "env",
+                &format!("SETTLEMENT_COPY_PASSWORD={}", generated()),
+                &format!("WALLET_DATABASE_PASSWORD={}", generated()),
+                &format!("MONEY_DATABASE_PASSWORD={}", self.signs_in[SERVICE]),
+                &format!("MONEY_MIGRATOR_PASSWORD={}", self.signs_in[MIGRATOR]),
+                "sh",
+                "/usr/local/bin/create-databases.sh",
+            ]))
+            .await
+            .unwrap();
+        let said = String::from_utf8(run.stderr_to_vec().await.unwrap()).unwrap();
+        assert_eq!(run.exit_code().await.unwrap(), Some(0), "{said}");
+    }
+
+    async fn scalar<T>(&self, query: &'static str) -> T
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+    {
+        let mut connection = self.connection(ADMINISTRATOR).await.unwrap();
+        sqlx::query_scalar(query)
+            .fetch_one(&mut connection)
+            .await
+            .unwrap()
+    }
+
+    async fn objects_of_another_owner(&self) -> Vec<String> {
+        let mut connection = self.connection(ADMINISTRATOR).await.unwrap();
+        sqlx::query_scalar(
+            "SELECT c.relname::text FROM pg_class c \
+             WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'S') \
+               AND c.relowner <> 'money_owner'::regrole \
+             UNION ALL SELECT p.proname::text FROM pg_proc p \
+             WHERE p.pronamespace = 'public'::regnamespace AND p.proowner <> 'money_owner'::regrole \
+             UNION ALL SELECT d.datname::text FROM pg_database d \
+             WHERE d.datname = 'money' AND d.datdba <> 'money_owner'::regrole",
+        )
+        .fetch_all(&mut connection)
+        .await
+        .unwrap()
+    }
+
+    async fn applied(&self) -> Vec<i64> {
+        let mut connection = self.connection(ADMINISTRATOR).await.unwrap();
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap()
+    }
+}
+
+fn embedded() -> Vec<i64> {
+    migrations()
+        .iter()
+        .map(|migration| migration.version)
+        .collect()
+}
+
+fn code_of(failure: &sqlx::Error) -> Option<String> {
+    failure
+        .as_database_error()
+        .and_then(|database| database.code())
+        .map(|code| code.into_owned())
+}
+
+#[tokio::test]
+async fn an_empty_database_is_built_by_the_bootstrap_and_the_migrator_and_belongs_to_the_owner() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    server.provisioned().await;
+
+    bootstrap(&server.database(ADMINISTRATOR).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        server.applied().await,
+        embedded()
+            .into_iter()
+            .filter(|version| *version <= 20)
+            .collect::<Vec<_>>()
+    );
+    migrate(&server.database(MIGRATOR).await).await.unwrap();
+    bootstrap(&server.database(ADMINISTRATOR).await)
+        .await
+        .unwrap();
+    migrate(&server.database(MIGRATOR).await).await.unwrap();
+
+    assert_eq!(server.applied().await, embedded());
+    assert_eq!(
+        server.objects_of_another_owner().await,
+        Vec::<String>::new()
+    );
+    assert!(
+        !server
+            .scalar::<bool>("SELECT rolcreaterole FROM pg_roles WHERE rolname = 'money_owner'")
+            .await
+    );
+}
+
+#[tokio::test]
+async fn a_database_that_the_administrator_built_is_given_to_the_owner_and_migrated_on() {
+    let server = Server::start().await;
+    let administrator = server.database(ADMINISTRATOR).await;
+    let mut before = migrations();
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|migration| migration.version < 64)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    before.set_ignore_missing(true);
+    before.run(administrator.pool()).await.unwrap();
+    server.provisioned().await;
+
+    bootstrap(&administrator).await.unwrap();
+    migrate(&server.database(MIGRATOR).await).await.unwrap();
+
+    assert_eq!(server.applied().await, embedded());
+    assert_eq!(
+        server.objects_of_another_owner().await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_bootstrap_that_gave_away_part_of_the_database_ends_the_work_when_run_again() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
+    migrations().run(&mut administrator).await.unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE ledger_entry OWNER TO money_owner; \
+         ALTER TABLE ledger_line OWNER TO money_owner",
+    )
+    .execute(&mut administrator)
+    .await
+    .unwrap();
+
+    bootstrap(&server.database(ADMINISTRATOR).await)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        server.objects_of_another_owner().await,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test]
+async fn the_migrator_refuses_a_database_the_bootstrap_has_not_prepared_and_names_it() {
+    let server = Server::start().await;
+    server.provisioned().await;
+
+    let refused = migrate(&server.database(MIGRATOR).await).await.unwrap_err();
+
+    assert!(matches!(refused, SchemaFailed::BootstrapFirst), "{refused}");
+    assert!(refused.to_string().contains("money-service bootstrap"));
+    assert!(
+        server
+            .scalar::<Option<String>>("SELECT to_regclass('public._sqlx_migrations')::text")
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn the_bootstrap_refuses_an_object_of_a_role_it_does_not_know() {
+    let server = Server::start().await;
+    server.provisioned().await;
+    let mut administrator = server.connection(ADMINISTRATOR).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE ROLE stranger NOLOGIN; \
+         CREATE TABLE left_by_a_stranger (id int); \
+         ALTER TABLE left_by_a_stranger OWNER TO stranger",
+    )
+    .execute(&mut administrator)
+    .await
+    .unwrap();
+
+    let refused = bootstrap(&server.database(ADMINISTRATOR).await)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, SchemaFailed::OwnedByAnother(_)),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("left_by_a_stranger"));
+}
+
+#[tokio::test]
+async fn the_roles_sign_in_only_with_their_own_password() {
+    let server = Server::start().await;
+    server.provisioned().await;
+
+    for role in [SERVICE, MIGRATOR] {
+        server
+            .connection(role)
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let wrong = server.signed_in_with(role, &generated()).await.unwrap_err();
+        assert_eq!(code_of(&wrong).as_deref(), Some(REFUSED_PASSWORD), "{role}");
+    }
+    let swapped = server
+        .signed_in_with(SERVICE, &server.signs_in[MIGRATOR])
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&swapped).as_deref(), Some(REFUSED_PASSWORD));
+    let mut service = server.connection(SERVICE).await.unwrap();
+    let not_the_owner = sqlx::query("SET ROLE money_owner")
+        .execute(&mut service)
+        .await
+        .unwrap_err();
+    assert_eq!(code_of(&not_the_owner).as_deref(), Some("42501"));
+}
+
+#[tokio::test]
+async fn a_password_changed_in_the_environment_replaces_the_old_one() {
+    let mut server = Server::start().await;
+    server.provisioned().await;
+    let old = server.signs_in[SERVICE].clone();
+
+    server.signs_in.insert(SERVICE, generated());
+    server.provisioned().await;
+
+    server
+        .connection(SERVICE)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let refused = server.signed_in_with(SERVICE, &old).await.unwrap_err();
+    assert_eq!(code_of(&refused).as_deref(), Some(REFUSED_PASSWORD));
+}
