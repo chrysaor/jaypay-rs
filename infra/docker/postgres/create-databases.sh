@@ -42,17 +42,44 @@ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND c.relowner <> 'wallet'::regrole \gexec
 SQL
 
+: "${MONEY_DATABASE_PASSWORD:?the password with which money-service signs in to its database}"
+: "${MONEY_MIGRATOR_PASSWORD:?the password with which the migrations of money-service sign in to its database}"
+psql -d postgres -1 -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+\getenv service_password MONEY_DATABASE_PASSWORD
+\getenv migrator_password MONEY_MIGRATOR_PASSWORD
+SELECT 'CREATE ROLE money_owner NOLOGIN'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'money_owner') \gexec
+ALTER ROLE money_owner NOLOGIN NOCREATEDB NOCREATEROLE;
+SELECT format('CREATE ROLE %I LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %L', account, password)
+FROM (VALUES ('money_migrator', :'migrator_password'), ('money_service', :'service_password')) AS logins (account, password)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
+ALTER ROLE money_migrator LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'migrator_password';
+ALTER ROLE money_service LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD :'service_password';
+SELECT 'GRANT money_owner TO money_migrator WITH INHERIT FALSE, SET TRUE'
+WHERE NOT EXISTS (
+  SELECT FROM pg_auth_members
+  WHERE roleid = 'money_owner'::regrole AND member = 'money_migrator'::regrole
+    AND NOT inherit_option AND set_option AND NOT admin_option
+) \gexec
+SELECT 'GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE'
+WHERE NOT (pg_has_role(current_user, 'money_owner', 'USAGE') AND pg_has_role(current_user, 'money_owner', 'SET')) \gexec
+SQL
+
 for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypoint-initdb.d/01-databases.sql); do
   psql -d postgres -q -v ON_ERROR_STOP=1 -c "REVOKE CONNECT, TEMPORARY ON DATABASE $database FROM PUBLIC" >/dev/null
 done
 psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 GRANT CONNECT ON DATABASE payment TO clickhouse_payment;
-GRANT CONNECT ON DATABASE money TO clickhouse_money;
+GRANT CONNECT ON DATABASE money TO clickhouse_money, money_migrator, money_service;
 GRANT CONNECT ON DATABASE wallet TO wallet;
 SQL
 
 psql -d postgres -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 SELECT format('ALTER ROLE %I NOSUPERUSER NOREPLICATION NOBYPASSRLS', account)
-FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money', 'wallet']) AS account
+FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money', 'wallet', 'money_owner', 'money_migrator', 'money_service']) AS account
 WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) \gexec
 SQL
+
+if [ -n "${PROVISIONED_MARK:-}" ]; then
+  psql -d postgres -tAc 'SELECT pg_postmaster_start_time()' > "$PROVISIONED_MARK"
+fi
