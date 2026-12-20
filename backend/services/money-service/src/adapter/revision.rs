@@ -741,17 +741,25 @@ pub(super) async fn original_accepted(
     Ok(())
 }
 
-pub(super) async fn history_abandoned(
+pub(super) async fn generation_retired(
     connection: &mut PgConnection,
     generation_id: i64,
-) -> Result<i64, Failed> {
+) -> Result<(), Failed> {
     sqlx::query(
         "UPDATE bank_balance_generation SET retired_at = coalesce(retired_at, now()) \
          WHERE generation_id = $1",
     )
     .bind(generation_id)
-    .execute(&mut *connection)
+    .execute(connection)
     .await?;
+    Ok(())
+}
+
+pub(super) async fn history_abandoned(
+    connection: &mut PgConnection,
+    generation_id: i64,
+) -> Result<i64, Failed> {
+    generation_retired(&mut *connection, generation_id).await?;
     let obligation_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO bank_balance_coverage_obligation (generation_id, algorithm_version, reason, \
            last_check_id, base_observation_id, first_day, last_day, next_day) \

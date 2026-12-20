@@ -1700,3 +1700,44 @@ async fn a_recount_left_open_by_a_generation_no_longer_trusted_does_not_hold_up_
         Some((2, "RECOUNT"))
     );
 }
+
+#[tokio::test]
+async fn a_recount_waits_for_an_incarnation_being_replaced_and_writes_nothing() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    books.booked("top-up-1", "2026-01-09T10:00:00Z", 1000).await;
+    books.completed(D1).await;
+    books.lines_added_later("top-up-1", 7).await;
+    books.accepted_and_recounted_from(D1, D1).await;
+    let mut changer = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut changing = changer.begin().await.unwrap();
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(&mut *changing)
+        .await
+        .unwrap();
+    let balances = books.balances.clone();
+    let recounting = tokio::spawn(async move { balances.recount_days().await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while books
+            .sql_counted(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted",
+            )
+            .await
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the recount waits for the incarnation being replaced");
+    changing.commit().await.unwrap();
+
+    assert_eq!(recounting.await.unwrap().unwrap(), RecountRun::NothingOwed);
+    assert_eq!(books.bases(D1).await.len(), 1);
+}

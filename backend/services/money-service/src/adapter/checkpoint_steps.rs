@@ -5,9 +5,9 @@ use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use super::{
-    checkpoint::{Failed, checkpoint_written, generation_seen_now},
+    checkpoint::{Failed, checkpoint_written},
     checkpoint_state::{self, Moved, Stored},
-    repair::RepairTiming,
+    repair::{RepairTiming, generation_held_now},
     revision,
     sum_verification::{Fence, lock_of_the_comparison, waited_too_long},
 };
@@ -114,9 +114,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING restart_id";
 
 const OBLIGATION_OF_THE_STEP: &str = "\
 SELECT obligation.reason, obligation.ended_at IS NULL AS open, obligation.generation_id, \
-  obligation.algorithm_version, generation.retired_at IS NOT NULL AS retired \
+  obligation.algorithm_version \
 FROM bank_balance_coverage_obligation obligation \
-JOIN bank_balance_generation generation ON generation.generation_id = obligation.generation_id \
 WHERE obligation.obligation_id = $1 FOR UPDATE OF obligation";
 
 const OBLIGATION_ENDED: &str = "\
@@ -182,7 +181,6 @@ struct ObligationRow {
     open: bool,
     generation_id: i64,
     algorithm_version: i32,
-    retired: bool,
 }
 
 type Taken = Result<Value, StepRefused>;
@@ -338,7 +336,7 @@ async fn approved(
     if stored.facts.stopped.is_some() || stored.facts.incident.open() {
         return Ok(Err(StepRefused::Conflict("CHECKPOINT_NOT_REPAIRABLE")));
     }
-    if generation_seen_now(&mut *connection).await? != GenerationSeen::Same {
+    if generation_held_now(&mut *connection).await? != GenerationSeen::Same {
         return Ok(Err(StepRefused::Conflict("GENERATION_CHANGED")));
     }
     let vector = whole(&candidate.vector)?;
@@ -578,11 +576,11 @@ async fn obligation_ended(
     };
     let endable = obligation.open
         && obligation.reason == ABANDONED_HISTORY
-        && obligation.retired
         && stored.generation_id != Some(obligation.generation_id);
     if !endable {
         return Ok(Err(StepRefused::Conflict("OBLIGATION_NOT_ENDABLE")));
     }
+    revision::generation_retired(&mut *connection, obligation.generation_id).await?;
     sqlx::query(OBLIGATION_ENDED)
         .bind(obligation_id)
         .bind(asked.request_id)

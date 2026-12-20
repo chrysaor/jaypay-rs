@@ -130,7 +130,7 @@ const QUARANTINED_AND_GOING: &str = "\
 SELECT quarantined_from_checkpoint_id IS NOT NULL AND history_stopped IS NULL \
 FROM bank_balance_checkpoint_state";
 
-const INCARNATION_HELD: &str = "SELECT the_only_row FROM payout_control FOR SHARE";
+pub(super) const INCARNATION_HELD: &str = "SELECT the_only_row FROM payout_control FOR SHARE";
 
 const READ_KEPT: &str = "\
 INSERT INTO bank_balance_checkpoint_repair_read (repair_id, ordinal, watermark, cut_off, vector, \
@@ -480,7 +480,9 @@ async fn started(
     Ok(Ok(run))
 }
 
-async fn generation_held_now(connection: &mut PgConnection) -> Result<GenerationSeen, Failed> {
+pub(super) async fn generation_held_now(
+    connection: &mut PgConnection,
+) -> Result<GenerationSeen, Failed> {
     sqlx::query(INCARNATION_HELD)
         .execute(&mut *connection)
         .await?;

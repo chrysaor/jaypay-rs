@@ -7905,3 +7905,95 @@ async fn the_obligation_of_a_generation_left_when_the_writer_changed_can_be_ende
 
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test]
+async fn the_checkpoint_answers_the_id_of_its_confirmed_candidate() {
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+
+    let answer = books.checkpoint_answer().await;
+
+    assert_eq!(answer["repair"]["candidate"]["candidateId"], candidate_id);
+}
+
+#[tokio::test]
+async fn an_approval_waits_for_an_incarnation_being_replaced_and_is_refused_by_it() {
+    use sqlx::Connection;
+    let books = Books::start().await;
+    let candidate_id = books.confirmed_candidate().await;
+    let revision = books.state_revision().await;
+    let mut changer = sqlx::PgConnection::connect_with(
+        &(*books.database.pool().connect_options())
+            .clone()
+            .options([("idle_in_transaction_session_timeout", "0")]),
+    )
+    .await
+    .unwrap();
+    let mut changing = changer.begin().await.unwrap();
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(&mut *changing)
+        .await
+        .unwrap();
+    let waiting = &books;
+
+    let ((status, answer), ()) = tokio::join!(
+        books.approval(candidate_id, Uuid::now_v7(), revision),
+        async move {
+            waiting
+                .until(
+                    "the approval waiting for the incarnation being replaced",
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'transactionid')",
+                )
+                .await;
+            changing.commit().await.unwrap();
+        }
+    );
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::CONFLICT, Some("GENERATION_CHANGED")),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+async fn the_obligation_of_a_generation_a_release_before_left_unretired_is_ended_and_retires_it() {
+    let books = Books::start().await;
+    books.chain_of_three_days().await;
+    let left: i64 = books
+        .counted("SELECT generation_id FROM bank_balance_checkpoint_state")
+        .await;
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    books.compared_on("2026-01-12", "2026-01-13", 1230).await;
+    books
+        .sql(&format!(
+            "UPDATE bank_balance_generation SET retired_at = NULL WHERE generation_id = {left}"
+        ))
+        .await;
+    let obligation_id: i64 = books
+        .counted(&format!(
+            "SELECT obligation_id FROM bank_balance_coverage_obligation \
+             WHERE generation_id = {left} AND reason = 'ABANDONED_HISTORY'"
+        ))
+        .await;
+
+    let (status, answer) = books
+        .step(
+            ADMIN,
+            &format!("/ledger/bank-balance/coverage-obligations/{obligation_id}/end"),
+            json!({ "requestId": Uuid::now_v7().to_string(), "revision": books.state_revision().await, "reason": "covered by the new root" }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM bank_balance_generation WHERE generation_id = {left} AND retired_at IS NOT NULL"
+            ))
+            .await,
+        1
+    );
+}

@@ -7,7 +7,7 @@ use tracing::{info, warn};
 
 use super::{
     checkpoint::{Failed, TAIL_OF_AN_ORIGINAL, generation_trusted_now},
-    repair::RepairTiming,
+    repair::{INCARNATION_HELD, RepairTiming},
     sum_verification::{
         Fence, LEDGER_CLOSED_AT_A_CHECKPOINT, lock_of_the_comparison, waited_too_long,
     },
@@ -306,6 +306,9 @@ async fn passed(
         }
         Err(not_locked) => return Err(not_locked.into()),
     }
+    sqlx::query(INCARNATION_HELD)
+        .execute(&mut *transaction)
+        .await?;
     if generation_trusted_now(&mut transaction).await? != Some(work.generation_id) {
         transaction.rollback().await?;
         return Ok(RecountRun::NothingOwed);

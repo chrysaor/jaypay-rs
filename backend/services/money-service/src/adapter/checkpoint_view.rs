@@ -34,7 +34,7 @@ const READS_KEPT: &str =
 const LATEST_READS: i64 = 20;
 
 const CANDIDATE: &str = "\
-SELECT vector, pending_revision, confirmed_at FROM bank_balance_checkpoint_candidate \
+SELECT candidate_id, vector, pending_revision, confirmed_at FROM bank_balance_checkpoint_candidate \
 WHERE repair_id = $1";
 
 const FINDINGS: &str = "\
@@ -105,6 +105,7 @@ struct ReadRow {
 
 #[derive(FromRow)]
 struct CandidateRow {
+    candidate_id: i64,
     vector: Vec<i64>,
     pending_revision: i64,
     confirmed_at: OffsetDateTime,
@@ -234,6 +235,7 @@ pub(super) async fn viewed(
                 candidate: candidate
                     .map(|candidate| {
                         Ok::<_, Failed>(CandidateView {
+                            candidate_id: candidate.candidate_id,
                             vector: vector(&candidate.vector, "the candidate")?,
                             pending_revision: candidate.pending_revision,
                             confirmed_at: candidate.confirmed_at,

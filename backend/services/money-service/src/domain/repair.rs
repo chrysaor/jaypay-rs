@@ -183,6 +183,7 @@ pub struct ReadView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateView {
+    pub candidate_id: i64,
     pub vector: LedgerVector,
     pub pending_revision: i64,
     pub confirmed_at: OffsetDateTime,

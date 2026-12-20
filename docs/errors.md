@@ -198,7 +198,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `NOT_YOUR_MERCHANT` | 403 | payment-service | The API key belongs to another merchant. | Do not send it again as the same caller. |
 | `NO_BANK_CLAIM` | 409 | money-service | No refund ahead of the bank waits for the answer of this transfer. | Read the record again before another attempt. Nothing changed. |
 | `NO_WALLET_TO_RECEIVE` | 409 | money-service | The member who paid cannot receive money any more, so the refund was not recorded. | Read the record again before another attempt. Nothing changed. |
-| `OBLIGATION_NOT_ENDABLE` | 409 | money-service | The obligation is not open, is not of an abandoned history, or its generation is not retired or is the one of the state. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
+| `OBLIGATION_NOT_ENDABLE` | 409 | money-service | The obligation is not open, is not of an abandoned history, or its generation is the one of the state. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
 | `OBLIGATION_NOT_FOUND` | 404 | money-service | No coverage obligation of the bank balance has this id. | Change the request. The same request gets the same answer. |
 | `OFFSET_OVER_THE_RECEIVABLE` | 409 | money-service | The merchant owes less than the offset, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `OLD_TOP_UP_NOT_CONFIRMED` | 503 | wallet-service | Whether money-service used this requestId could not be checked, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |

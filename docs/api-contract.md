@@ -1325,6 +1325,7 @@ Response body: `object`
 | `head.summed` | `sums` |
 | `head.watermark` | `string` |
 | `nextBefore` | `int64` |
+| `repair.candidate.candidateId` | `int64` |
 | `repair.candidate.confirmedAt` | `instant` |
 | `repair.candidate.pendingRevision` | `int64` |
 | `repair.candidate.summed` | `sums` |
@@ -1360,7 +1361,7 @@ Response body: `object`
 | `works[].work` | `one of COVERAGE, REVISION, RECOUNT` |
 | `worksOpen` | `int64` |
 
-The answer is read in one snapshot, and is a 500 when the unsettled findings cannot be counted in it, as while another transaction locks them. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and `head` is null before the first checkpoint. `repair.reads` holds the latest 20 reads and every complete one, and `readsKept` counts all the reads of the repair. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate, records an event on findings, disposes of reads that differ, restarts a stopped history and ends an obligation with the five steps of decision [0187](decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md).
+The answer is read in one snapshot, and is a 500 when the unsettled findings cannot be counted in it, as while another transaction locks them. `eligibility` is the first fact that applies, in the order history stopped, an open incident, a quarantine and the standing of the head, and `blockers` names every fact that keeps the checkpoint from being trusted, in that order, and is empty when `trusted` is true. A `sums` object has `openings`, `remittances`, `payouts`, `other`, `rechargesHeld`, `entries` and `lines`, each an `int64`. `repair` is null without an open repair, `candidate` is null until two complete reads agree, and its `candidateId` names it in the approval, and `head` is null before the first checkpoint. `repair.reads` holds the latest 20 reads and every complete one, and `readsKept` counts all the reads of the repair. `before` and `size` page `findings` only, by `findingId`, and `settled` is true once an event closed the finding. A person approves a candidate, records an event on findings, disposes of reads that differ, restarts a stopped history and ends an obligation with the five steps of decision [0187](decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md).
 
 ### GET `/ledger/bank-balance/comparisons`
 
@@ -2564,7 +2565,7 @@ Response body: `object`
 
 ### POST `/ledger/bank-balance/coverage-obligations/{obligationId}/end`
 
-`POST /ledger/bank-balance/coverage-obligations/{obligationId}/end` ends an open obligation `ABANDONED_HISTORY` of a retired generation, and abandons the open late works and recount works of that generation, none of the current one. It needs `settlement-admin` and follows the rules of the approval above. It answers 404 `OBLIGATION_NOT_FOUND`, and 409 `OBLIGATION_NOT_ENDABLE` for an obligation that is not open, not of an abandoned history, or whose generation is not retired or is the one of the state.
+`POST /ledger/bank-balance/coverage-obligations/{obligationId}/end` ends an open obligation `ABANDONED_HISTORY` of a generation that is not the one of the state, retires that generation when a release before left it unretired, and abandons the open late works and recount works of that generation, none of the current one. It needs `settlement-admin` and follows the rules of the approval above. It answers 404 `OBLIGATION_NOT_FOUND`, and 409 `OBLIGATION_NOT_ENDABLE` for an obligation that is not open, not of an abandoned history, or whose generation is the one of the state.
 
 Request body: `object`
 

@@ -6314,6 +6314,7 @@ struct RepairReadView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RepairCandidateView {
+    candidate_id: i64,
     summed: SumsView,
     pending_revision: i64,
     confirmed_at: String,
@@ -6367,6 +6368,7 @@ impl From<RepairView> for CheckpointRepairView {
                 })
                 .collect(),
             candidate: run.candidate.map(|candidate| RepairCandidateView {
+                candidate_id: candidate.candidate_id,
                 summed: candidate.vector.into(),
                 pending_revision: candidate.pending_revision,
                 confirmed_at: text(candidate.confirmed_at),
