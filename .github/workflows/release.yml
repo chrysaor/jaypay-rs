@@ -13,10 +13,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  smoke:
-    if: github.ref_type == 'branch'
-    uses: ./.github/workflows/smoke.yml
-
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -43,7 +39,7 @@ jobs:
 
   images:
     if: github.ref_type == 'branch'
-    needs: [smoke, version]
+    needs: version
     strategy:
       matrix:
         include:
@@ -62,15 +58,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: lts/*
-          package-manager-cache: false
-
-      - run: rustup toolchain install
-        working-directory: backend
-      - run: make verify
-        if: matrix.arch == 'amd64'
       - run: make images
       - run: make scan-images SCAN_RESULT="$RUNNER_TEMP/scan.json"
         id: scan
@@ -81,6 +68,10 @@ jobs:
           SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 scripts/verify/security_notice.py scan-failed --what "the images this release builds" --result "$RUNNER_TEMP/scan.json" --run "$RUN"
+
+      - name: Run make smoke and make e2e with ZAP on the scanned images
+        if: matrix.arch == 'amd64'
+        uses: ./.github/actions/smoke
 
       - name: Log in to ghcr.io
         env:
@@ -98,6 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       packages: write
     outputs:
       subjects: ${{ steps.subjects.outputs.subjects }}
@@ -105,6 +97,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check make verify results from CI and Security for this push
+        timeout-minutes: 65
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/release_gate.py
 
       - name: Log in to ghcr.io
         env:
