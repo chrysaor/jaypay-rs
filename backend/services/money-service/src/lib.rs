@@ -223,6 +223,18 @@ impl Settings {
     }
 }
 
+pub async fn bootstrap(metrics: Metrics) -> Result<(), Box<dyn Error>> {
+    let database = Database::one_from_env(&metrics).await?;
+    adapter::schema::bootstrap(&database).await?;
+    Ok(())
+}
+
+pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
+    let database = Database::one_from_env(&metrics).await?;
+    adapter::schema::migrate(&database).await?;
+    Ok(())
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let settings = Settings::from_env()?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;

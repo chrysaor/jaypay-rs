@@ -19,7 +19,7 @@
                 command: [sh, /scripts/create-databases.sh]
           readinessProbe:
             exec:
-              command: [psql, -h, 127.0.0.1, -U, jaypay, -d, keycloak, -tAc, "select 1 / (not has_database_privilege('public', 'wallet', 'CONNECT'))::int"]
+              command: [sh, -c, "[ \"$(sha256sum /scripts/create-databases.sh | cut -c1-64)\" = \"$(psql -h 127.0.0.1 -U jaypay -d postgres -tAc 'SELECT description FROM pg_shdescription JOIN pg_database ON pg_database.oid = objoid WHERE datname = current_database()')\" ]"]
             periodSeconds: 5
             timeoutSeconds: 5
           volumeMounts:

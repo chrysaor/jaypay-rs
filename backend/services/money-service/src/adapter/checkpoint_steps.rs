@@ -75,7 +75,7 @@ const FINDINGS_OF_THE_STEP: &str = "\
 SELECT found.finding_id, EXISTS (SELECT 1 FROM bank_balance_integrity_event event \
   WHERE event.finding_id = found.finding_id AND event.closes) AS closed \
 FROM bank_balance_integrity_finding found WHERE found.finding_id = ANY($1) \
-ORDER BY found.finding_id FOR UPDATE";
+ORDER BY found.finding_id";
 
 const BATCH: &str = "\
 INSERT INTO bank_balance_integrity_event_batch (request_id, event, tracked_at, explanation, staff, reason) \
