@@ -16,13 +16,13 @@ describe('an answer whose body is lost', () => {
   it('leaves a change unknown when the body of a success breaks off', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answerThatBreaks(201)))
 
-    await expect(request('money', '/ledger/adjustments', postJson({}))).rejects.toBeInstanceOf(OutcomeUnknown)
+    await expect(request('money', '/ledger/adjustment-requests', postJson({}))).rejects.toBeInstanceOf(OutcomeUnknown)
   })
 
   it('leaves a change unknown when the body of a refusal breaks off', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answerThatBreaks(500)))
 
-    await expect(request('money', '/ledger/adjustments', postJson({}))).rejects.toBeInstanceOf(OutcomeUnknown)
+    await expect(request('money', '/ledger/adjustment-requests', postJson({}))).rejects.toBeInstanceOf(OutcomeUnknown)
   })
 
   it('says a read failed, not that its outcome is unknown', async () => {
