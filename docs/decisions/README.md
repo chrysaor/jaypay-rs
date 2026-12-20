@@ -131,3 +131,4 @@ This table holds the recent records. The older ones are in [archive/0001-0050](a
 | [0190](0190-kind-runs-the-platform-with-one-application-environment.md) | Kind runs the platform with one application environment | 0.21.0 | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | [0191](0191-a-transaction-runs-for-five-minutes-at-most.md) | A transaction runs for five minutes at most | 0.21.0 | accepted | [#679](https://github.com/chrysaor/jaypay-rs/issues/679) |
 | [0192](0192-release-build-jobs-have-read-only-access.md) | Release build jobs have read-only access | 0.21.0 | open | [#20](https://github.com/chrysaor/jaypay-rs/issues/20) |
+| [0193](0193-dev-rehearsal-and-production-rollout-use-separate-thresholds.md) | Dev rehearsal and production rollout use separate thresholds | 0.21.0 | open | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |

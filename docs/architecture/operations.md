@@ -19,7 +19,7 @@ flowchart LR
 
 Current.
 
-- **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request.
+- **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request. Kubernetes application traces carry the pod UID and Deployment revision. Use the [Dev rollout rehearsal](../runbooks/rollout-dev.md) to exercise the decision with supplied counts. The service scrape reaches one pod per Service, so revision-level SLO evidence still requires per-replica metrics and longer retention.
 - **Alerts**: every rule has a severity. `critical` means money moved wrongly or stopped for everyone and a person acts now, `warning` means work waits for a person. Alertmanager groups, holds back what another alert explains, and delivers to Slack and Discord.
 - **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of the ledger, the reconciliation of a merchant, refund controls, approval by amount, the handover of the payout authority and a payout control after a recovery.
 - **Health**: readiness follows PostgreSQL and liveness does not, so a database that stops takes a pod out of traffic without a restart.
@@ -42,7 +42,7 @@ Current.
 | The data is restored after a loss | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). Nothing copies the data volume today |
 | A flow id leads to its logs and its trace | Planned | [#211](https://github.com/chrysaor/jaypay-rs/issues/211) |
 | The logs have a retention policy beyond 72 hours | Planned | [#145](https://github.com/chrysaor/jaypay-rs/issues/145) |
-| A goal for availability or latency is stated and measured | Not Implemented | [Load](../load.md) is a baseline without a goal. No issue yet |
+| A goal for availability or latency is stated and measured | Planned | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | Someone is on call | Not Implemented | One maintainer |
 
 ## Target Architecture
@@ -51,7 +51,7 @@ Current.
 - A flow id leads to its logs and its trace, [#211](https://github.com/chrysaor/jaypay-rs/issues/211), and the level of every log call is reviewed, [#144](https://github.com/chrysaor/jaypay-rs/issues/144).
 - Calls between services get a circuit breaker, [#220](https://github.com/chrysaor/jaypay-rs/issues/220).
 - A check runs the stack slow, with restarts and a stepping clock, before a release, [#344](https://github.com/chrysaor/jaypay-rs/issues/344).
-- Proposed, not decided: goals for availability and latency that the alerts are derived from.
+- Measure the initial objectives before using them for alerts.
 
 ## Architecture Evolution
 

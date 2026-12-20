@@ -19,7 +19,7 @@ flowchart LR
 
 현재 모습입니다.
 
-- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다.
+- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다. Kubernetes 애플리케이션 trace에는 Pod UID와 Deployment 리비전이 기록됩니다. [Dev 배포 리허설](../../runbooks/rollout-dev.md)에서 입력한 집계값으로 판정을 시험할 수 있습니다. 서비스 스크레이프는 Service마다 Pod 하나에 도달하므로 리비전별 SLO를 검증하려면 복제본별 메트릭과 더 긴 보관 기간이 필요합니다.
 - **알림**: 모든 규칙에 심각도가 있습니다. `critical`은 돈이 잘못 움직였거나 모두에게 멈췄다는 뜻이고 사람이 바로 움직입니다. `warning`은 사람의 처리를 기다리는 일이 있다는 뜻입니다. Alertmanager는 알림을 묶고, 다른 알림으로 설명되는 것은 누르고, Slack과 Discord로 보냅니다.
 - **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인, 지급 권한 이관, 복구 뒤의 지급 제어를 다룹니다.
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
@@ -42,7 +42,7 @@ flowchart LR
 | 데이터를 잃은 뒤 복구한다 | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). 지금은 데이터 볼륨을 복사하는 것이 없습니다 |
 | 흐름 id에서 그 로그와 trace로 이어진다 | Planned | [#211](https://github.com/chrysaor/jaypay-rs/issues/211) |
 | 72시간을 넘는 로그 보관 정책이 있다 | Planned | [#145](https://github.com/chrysaor/jaypay-rs/issues/145) |
-| 가용성이나 지연 시간의 목표를 정하고 잰다 | Not Implemented | [부하](../../load.md)는 목표가 없는 기준선입니다. 아직 이슈가 없습니다 |
+| 가용성이나 지연 시간의 목표를 정하고 잰다 | Planned | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | 당번이 있다 | Not Implemented | 관리자가 한 명입니다 |
 
 ## 목표 구조
@@ -51,7 +51,7 @@ flowchart LR
 - 흐름 id에서 그 로그와 trace로 이어지고([#211](https://github.com/chrysaor/jaypay-rs/issues/211)), 모든 로그 호출의 수준을 검토합니다([#144](https://github.com/chrysaor/jaypay-rs/issues/144)).
 - 서비스 사이의 호출에 circuit breaker를 둡니다. [#220](https://github.com/chrysaor/jaypay-rs/issues/220)
 - 릴리스 전에 스택을 느리게, 재시작과 튀는 시계를 섞어 돌려 보는 검사를 둡니다. [#344](https://github.com/chrysaor/jaypay-rs/issues/344)
-- 제안 단계이고 결정되지 않은 것: 가용성과 지연 시간의 목표를 정하고 알림을 거기서 끌어내는 것.
+- 초기 목표를 기준으로 실측한 뒤 알림에 적용합니다.
 
 ## 변화 이력
 

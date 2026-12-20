@@ -27,13 +27,14 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
+.PHONY: rollout-dev help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
@@ -93,6 +94,9 @@ coverage: $(FRONTEND_DEPS)
 
 verify:
 	scripts/verify/verify.sh $(STEPS)
+
+rollout-dev:
+	@python3 scripts/cluster/rollout.py
 
 verify-selftest:
 	scripts/verify/verify-selftest.sh
