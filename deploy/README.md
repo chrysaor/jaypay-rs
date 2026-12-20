@@ -474,6 +474,10 @@ It deletes the ApplicationSets and their Applications, then the namespaces of th
 
 Argo CD runs in the namespace `argocd` in its core form, `core-install.yaml`: the application controller, the ApplicationSet controller, the repo server and Redis, without the API server, the UI, Dex or notifications. Nothing in the local cluster needs them, and `kubectl` reads every Application. The install is not committed. `scripts/verify/verify.sh` pins its version and SHA-256 and downloads it, because the file is 1.9 MB of generated upstream YAML whose diff nobody would review. `deploy/argocd/local` patches it for the local cluster: the repo server mounts the published repository, and Argo CD compares every Application with Git every 20 to 25 seconds instead of every 2 to 3 minutes.
 
+The [developer access example](examples/argocd/argocd-rbac-cm.yaml) is a test fixture for a future API server. Neither Core overlay installs it. The example group can read one development Application. When testing the policy, `make verify STEPS=charts` uses the [Argo CD RBAC CLI](https://argo-cd.readthedocs.io/en/release-3.6/operator-manual/rbac/) in a container without networking or a kubeconfig. The loopback address satisfies client initialization. The test checks the allow and deny results and their exit codes. A command error fails the check. It checks every other development workload for unintended read access. The self-test broadens the action and the application name separately and expects both changes to fail.
+
+Keep actual group assignments and environment access in the private environment repository. Before enabling a UI, test an unmapped staff login, group removal, and direct Kubernetes access separately. The example grants no manual sync. Before considering that grant, set `application.sync.requireOverridePrivilegeForRevisionSync` to `"true"` in the server configuration and verify that a user cannot select a different revision. The offline policy test cannot prove those controls.
+
 `deploy/charts/gitops` renders two objects from `deploy/envs/<env>/gitops.yaml`:
 
 | Key | Meaning |
