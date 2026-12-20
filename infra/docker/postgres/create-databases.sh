@@ -75,8 +75,11 @@ WHERE NOT EXISTS (
   WHERE roleid = 'money_owner'::regrole AND member = 'money_migrator'::regrole
     AND NOT inherit_option AND set_option AND NOT admin_option
 ) \gexec
-SELECT 'GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE'
-WHERE NOT (pg_has_role(current_user, 'money_owner', 'USAGE') AND pg_has_role(current_user, 'money_owner', 'SET')) \gexec
+SELECT 'REVOKE money_owner FROM CURRENT_USER'
+WHERE EXISTS (
+  SELECT FROM pg_auth_members
+  WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND grantor = member
+) \gexec
 SQL
 
 for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypoint-initdb.d/01-databases.sql); do

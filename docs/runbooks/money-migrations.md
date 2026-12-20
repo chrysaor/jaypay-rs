@@ -41,10 +41,19 @@ To run both Jobs again in a cluster, raise `migration.runGeneration` in `deploy/
 
 A Job that completed before the restore does not run again by itself. Raise `migration.runGeneration`, so the bootstrap gives what the restore brought back to `money_owner` and the migration applies what the restored database lacks. Then follow [payout-control-incarnation.md](payout-control-incarnation.md).
 
-## Rollback to 0.20.0
+## Rollback
 
-0.20.0 signs in as `jaypay` and migrates when it starts. It ignores the migrations it does not know, posts entries and completes no new day of the bank balance, because migration `0060` refuses a completion without its evidence: the day stays due, and `BankBalanceComparisonBehind` fires once it waits long enough. The release after catches the day up once. An image of 0.20.0 started with the password of `money_service` exits before it serves.
+A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
 
 ## Who may use the administrator
 
 `jaypay` stays in the Secret for the bootstrap, the Job `databases` and the other seven services, which still sign in with it. Use it on the database `money` only for the steps of this page. A change by hand is made as `money_migrator` after `SET ROLE money_owner`, so its objects belong to the owner.
+
+Where `jaypay` is not a superuser it holds no membership of `money_owner`. The bootstrap grants it one for its run and takes it back at the end, also after a failure, and `create-databases.sh` takes back one that `jaypay` granted itself. To find one left behind:
+
+```sql
+SELECT grantor::regrole, inherit_option, set_option FROM pg_auth_members
+WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND (inherit_option OR set_option);
+```
+
+A row that `jaypay` granted itself is taken back by the next bootstrap, or now by `REVOKE money_owner FROM CURRENT_USER`. A row another role granted is taken back by that role.

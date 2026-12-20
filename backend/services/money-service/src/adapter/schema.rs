@@ -26,6 +26,12 @@ const OWNER_MAY_CREATE_ROLES: &str =
 const DATABASE_OWNED_BY_ANOTHER: &str = "SELECT datdba <> 'money_owner'::regrole \
      FROM pg_database WHERE datname = current_database()";
 const DATABASE_GIVEN: &str = "ALTER DATABASE money OWNER TO money_owner";
+const MAY_NOT_BECOME_THE_OWNER: &str = "SELECT NOT pg_has_role(current_user, 'money_owner', 'SET')";
+const OWNER_LENT: &str = "GRANT money_owner TO CURRENT_USER WITH INHERIT FALSE, SET TRUE";
+const OWNER_LENT_TO_ITSELF: &str = "SELECT EXISTS (SELECT FROM pg_auth_members m \
+     JOIN pg_roles r ON r.oid = m.roleid \
+     WHERE r.rolname = 'money_owner' AND m.member = current_user::regrole AND m.grantor = m.member)";
+const OWNER_GIVEN_BACK: &str = "REVOKE money_owner FROM CURRENT_USER";
 
 const OBJECTS_OF_ANOTHER_OWNER: &str = "\
 WITH found (kind, name, owner, of_an_extension) AS (
@@ -196,9 +202,11 @@ impl Object {
 pub async fn bootstrap(database: &Database) -> Result<(), SchemaFailed> {
     let mut alone = database.acquire().await?.detach();
     let done = bootstrap_alone(&mut alone).await;
+    let given_back = owner_given_back(&mut alone).await;
     let let_go = released(&mut alone).await;
     alone.close().await?;
     done?;
+    given_back?;
     let_go?;
     Ok(())
 }
@@ -233,6 +241,7 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     sqlx::query(WAIT_FOR_A_LOCK_AT_MOST)
         .execute(&mut *alone)
         .await?;
+    owner_lent(alone).await?;
     given_to_the_owner(alone).await?;
     let left: Vec<Object> = sqlx::query_as(OBJECTS_OF_ANOTHER_OWNER)
         .fetch_all(&mut *alone)
@@ -273,6 +282,26 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
         return Err(SchemaFailed::BootstrapNotFinished(left));
     }
     applied(alone, None).await?;
+    Ok(())
+}
+
+async fn owner_lent(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(MAY_NOT_BECOME_THE_OWNER)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(OWNER_LENT).execute(&mut *alone).await?;
+    }
+    Ok(())
+}
+
+async fn owner_given_back(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(OWNER_LENT_TO_ITSELF)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(OWNER_GIVEN_BACK).execute(&mut *alone).await?;
+    }
     Ok(())
 }
 
