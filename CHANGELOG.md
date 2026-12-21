@@ -16,6 +16,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The local rollout check uses revgate 0.7.0 to verify absolute HTTP error ceilings, deadline coverage and strict confidence with synthetic trace and counter data ([#32](https://github.com/chrysaor/jaypay-rs/issues/32))
 
 - `POST /ledger/adjustments` of money-service and its gateway route are removed: an adjustment is asked with `POST /ledger/adjustment-requests` and a `requestId`, as the admin console does since 0.21.0 ([#759](https://github.com/chrysaor/jaypay-rs/issues/759))
+- Wallet migration `0010` fills missing top-up history once. Resolve any conflicting order or copied ownership before retrying the upgrade. Lookups and copy rounds no longer rebuild that history ([#833](https://github.com/chrysaor/jaypay-rs/issues/833))
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 
 ### Fixed

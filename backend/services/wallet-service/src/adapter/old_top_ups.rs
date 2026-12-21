@@ -5,7 +5,6 @@ use sqlx::{PgConnection, PgPool};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use super::history;
 use super::money::{DRAIN_VERSION, Drain, MoneyService, OldTopUp};
 
 const AGAIN_AFTER_A_FAILED_ROUND: Duration = Duration::from_secs(15);
@@ -218,7 +217,6 @@ impl OldTopUps {
     }
 
     async fn turn(&self, every: Duration) -> Result<(), BoxError> {
-        history::keep_those_started_without_a_row(&self.pool, None).await?;
         if self.certified().await? {
             return Ok(());
         }
