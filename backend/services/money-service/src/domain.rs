@@ -5,6 +5,7 @@ use std::{
 
 pub mod checkpoint;
 pub mod repair;
+pub mod statement;
 pub mod steps;
 
 use jaypay_top_up_review::RefundObserved;
