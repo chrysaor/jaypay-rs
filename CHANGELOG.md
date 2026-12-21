@@ -20,9 +20,9 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
-- The settlement site hides payout stop and lift commands when it cannot confirm which service controls the stops ([#832](https://github.com/chrysaor/jaypay-rs/issues/832))
 - Banking-service keeps the committed bank statement revision when an overlapping lookup returns late and counts concurrent rechecks of the same revision once ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - Banking-service checks bank statement identities, booking count and separate credit and debit totals before keeping a revision, so duplicate transactions and missing bookings that cancel out cannot pass on the closing balance alone ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+- The settlement site hides payout stop and lift commands when it cannot confirm which service controls the stops ([#832](https://github.com/chrysaor/jaypay-rs/issues/832))
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
 - Banking-service accepts requests from authenticated money-service instances for the bank statement balance so the ledger comparison can read reconciled days ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
