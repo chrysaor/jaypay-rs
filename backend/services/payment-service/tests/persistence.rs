@@ -646,3 +646,68 @@ async fn an_answer_about_an_earlier_quote_changes_nothing_of_the_quote_that_took
     assert_eq!(recorded, QuoteDiscard::Kept);
     assert_eq!(quote(store.find(id).await.unwrap()), second);
 }
+
+#[tokio::test]
+async fn debit_snapshot_keeps_the_payment_state_at_capture() {
+    use payment_service::domain::debit_check::Controls;
+
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+    let a = claim(&store, "first").await;
+    let b = claim(&store, "second").await;
+    let before = [
+        store.find(a).await.unwrap().unwrap(),
+        store.find(b).await.unwrap().unwrap(),
+    ];
+    let snapshot = store.begin_debit_snapshot(1, 2, 1).await.unwrap();
+    assert!(store.conclude(a, PaymentStatus::Paid).await.unwrap());
+    let c = claim(&store, "third").await;
+
+    let old = snapshot.finish().await.unwrap();
+    assert_eq!(old.controls.boundary.generation, 1);
+    assert_ne!(old.controls.boundary.watermark, 0);
+    assert_eq!(old.payments, before);
+    assert_eq!((old.controls.gross, old.controls.net), (0, 0));
+    let expected = Controls::payments(old.controls.boundary, &before).unwrap();
+    assert_eq!(old.controls.digests, expected.digests);
+
+    assert!(store.begin_debit_snapshot(2, 2, 1).await.is_err());
+    let snapshot = store.begin_debit_snapshot(3, 3, 2).await.unwrap();
+    let new = snapshot.finish().await.unwrap();
+    let after = [
+        store.find(a).await.unwrap().unwrap(),
+        store.find(b).await.unwrap().unwrap(),
+        store.find(c).await.unwrap().unwrap(),
+    ];
+    assert_eq!(new.controls.boundary.generation, 3);
+    assert_eq!(new.payments, after);
+    assert_eq!(new.payments[0].status, PaymentStatus::Paid);
+    assert_eq!((new.controls.gross, new.controls.net), (1000, 970));
+    let expected = Controls::payments(new.controls.boundary, &after).unwrap();
+    assert_eq!(new.controls.digests, expected.digests);
+}
+
+#[tokio::test]
+async fn debit_snapshot_distinguishes_an_empty_table_from_invalid_bounds() {
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+    assert!(store.begin_debit_snapshot(0, 1, 1).await.is_err());
+    assert!(store.begin_debit_snapshot(1, 0, 1).await.is_err());
+    assert!(store.begin_debit_snapshot(1, 1, 0).await.is_err());
+    let snapshot = store.begin_debit_snapshot(1, 1, 1).await.unwrap();
+    let empty = snapshot.finish().await.unwrap();
+    assert!(empty.payments.is_empty());
+    assert!(empty.controls.digests.is_empty());
+    assert_ne!(empty.controls.boundary.watermark, 0);
+    assert_eq!((empty.controls.gross, empty.controls.net), (0, 0));
+}
+
+#[tokio::test]
+async fn debit_snapshot_refuses_a_future_request_instead_of_omitting_it() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    claim(&store, "present").await;
+    claim(&store, "future").await;
+    requested_seconds_ago(&database, "future", -3600.0).await;
+    assert!(store.begin_debit_snapshot(1, 2, 1).await.is_err());
+}
