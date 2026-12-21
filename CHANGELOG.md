@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - Money migration `0067` adds tables for recording cash reconciliation allocations and preventing reuse of bank transactions and ledger postings. Money-service 0.21.x can run on the resulting schema ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+- Operators can check adjacent bank statement revisions for a missing or mismatched prior balance using a read-only query ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 
 ### Changed
 

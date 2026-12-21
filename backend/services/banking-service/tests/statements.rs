@@ -1160,3 +1160,6 @@ async fn the_balance_of_a_corrected_day_is_the_closing_balance_of_the_revision_i
     assert_eq!(balance["closingBalance"], 450, "{balance}");
     assert_eq!(balance["revision"], 2);
 }
+
+#[path = "statements/continuity.rs"]
+mod continuity;
