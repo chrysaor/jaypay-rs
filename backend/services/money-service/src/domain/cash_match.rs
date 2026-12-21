@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use super::statement::{Line, StatementId, Verified};
 
 mod shadow;
-pub use shadow::{Inventory, LedgerDay, Report, shadow};
+pub use shadow::{Inventory, LedgerControls, LedgerDay, Report, shadow};
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct Expected {
     pub movement: String,
     pub account: String,

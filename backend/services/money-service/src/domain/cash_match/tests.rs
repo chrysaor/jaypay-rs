@@ -257,14 +257,16 @@ fn day(postings: &[Expected]) -> LedgerDay<'_> {
         .iter()
         .map(|p| (-i128::from(p.amount)).max(0))
         .sum();
+    let scope = crate::domain::cash_bridge::Scope {
+        account: "settlement",
+        currency: "KRW",
+        day: id().day,
+        cut_off: id().day.with_hms(15, 0, 0).unwrap().assume_utc(),
+        revision: id().revision,
+    };
     LedgerDay {
-        scope: crate::domain::cash_bridge::Scope {
-            account: "settlement",
-            currency: "KRW",
-            day: id().day,
-            cut_off: id().day.with_hms(15, 0, 0).unwrap().assume_utc(),
-            revision: id().revision,
-        },
+        scope,
+        controls: LedgerControls::capture(scope, postings),
         opening: 500,
         closing: i64::try_from(500 + credits - debits).unwrap(),
         count: postings.len(),
@@ -488,7 +490,8 @@ fn a_late_return_and_batch_evidence_resolve_only_their_own_requests() {
             &received,
             Some(LedgerDay {
                 batches: &batches,
-                ..day(&reversed)
+                postings: &reversed,
+                ..day(&postings)
             })
         )
         .unwrap(),
@@ -537,4 +540,81 @@ fn matching_every_request_does_not_hide_an_opening_gap_or_overflow_it() {
     let gap = i128::from(i64::MIN) - 500;
     assert_eq!((report.opening_gap, report.closing_gap), (gap, gap));
     assert!(report.exceptions.is_empty());
+}
+
+#[test]
+fn a_substituted_ledger_identity_cannot_pass_on_request_and_amount_alone() {
+    let book = Book::new(vec![line(10, "pay", 100)], 100, 0);
+    let original = [expected(1, 100)];
+    for change in [
+        |p: &mut Expected| p.line_id = 2,
+        |p: &mut Expected| p.entry_key = "entry-2".into(),
+        |p: &mut Expected| p.movement = "move-2".into(),
+    ] {
+        let mut changed = [expected(1, 100)];
+        change(&mut changed[0]);
+        let ledger = LedgerDay {
+            postings: &changed,
+            ..day(&original)
+        };
+        assert_eq!(
+            shadow(book.inventory(), book.received(), Some(ledger)),
+            Err(Problem::SourceIncomplete)
+        );
+    }
+}
+
+#[test]
+fn unchanged_totals_cannot_hide_reassigned_lines_requests_or_amounts() {
+    let book = Book::new(vec![line(10, "pay", 100), line(11, "other", 100)], 200, 0);
+    let original = [expected(1, 100), posting(2, "other", 100)];
+    for changed in [
+        [
+            Expected {
+                line_id: 2,
+                ..expected(1, 100)
+            },
+            Expected {
+                line_id: 1,
+                ..posting(2, "other", 100)
+            },
+        ],
+        [posting(1, "other", 100), expected(2, 100)],
+        [expected(1, 90), posting(2, "other", 110)],
+    ] {
+        let ledger = LedgerDay {
+            postings: &changed,
+            ..day(&original)
+        };
+        assert_eq!(
+            shadow(book.inventory(), book.received(), Some(ledger)),
+            Err(Problem::SourceIncomplete)
+        );
+    }
+}
+
+#[test]
+fn even_an_empty_ledger_needs_controls_for_the_exact_statement_scope() {
+    let book = Book::new(vec![], 0, 0);
+    use crate::domain::cash_bridge::Scope;
+
+    let current = day(&[]).scope;
+    for alter in [
+        |scope: &mut Scope<'_>| scope.account = "another",
+        |scope: &mut Scope<'_>| scope.currency = "USD",
+        |scope: &mut Scope<'_>| scope.day = scope.day.previous_day().unwrap(),
+        |scope: &mut Scope<'_>| scope.cut_off -= time::Duration::SECOND,
+        |scope: &mut Scope<'_>| scope.revision -= 1,
+    ] {
+        let mut stale = current;
+        alter(&mut stale);
+        let ledger = LedgerDay {
+            controls: LedgerControls::capture(stale, &[]),
+            ..day(&[])
+        };
+        assert_eq!(
+            shadow(book.inventory(), book.received(), Some(ledger)),
+            Err(Problem::SourceIncomplete)
+        );
+    }
 }

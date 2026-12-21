@@ -13,8 +13,31 @@ pub struct Inventory<'a> {
     pub expected: &'a [ExpectedIssue],
 }
 
+pub struct LedgerControls<'a> {
+    scope: Scope<'a>,
+    postings: Vec<Expected>,
+}
+
+impl<'a> LedgerControls<'a> {
+    pub fn capture(scope: Scope<'a>, postings: &[Expected]) -> Self {
+        let mut postings = postings.to_vec();
+        postings.sort_unstable_by_key(|item| item.line_id);
+        Self { scope, postings }
+    }
+
+    fn covers(&self, scope: Scope<'_>, postings: &[Expected]) -> bool {
+        if self.scope != scope || self.postings.len() != postings.len() {
+            return false;
+        }
+        let mut received: Vec<_> = postings.iter().collect();
+        received.sort_unstable_by_key(|item| item.line_id);
+        self.postings.iter().eq(received)
+    }
+}
+
 pub struct LedgerDay<'a> {
     pub scope: Scope<'a>,
+    pub controls: LedgerControls<'a>,
     pub opening: i64,
     pub closing: i64,
     pub count: usize,
@@ -48,6 +71,7 @@ impl LedgerDay<'_> {
             || scope.revision != id.revision
             || Some(scope.cut_off) != cut_off(id.day)
             || self.count != self.postings.len()
+            || !self.controls.covers(scope, self.postings)
         {
             return Err(Problem::SourceIncomplete);
         }
