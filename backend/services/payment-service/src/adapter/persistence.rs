@@ -114,6 +114,10 @@ macro_rules! columns {
     };
 }
 
+mod debit_snapshot;
+
+pub use debit_snapshot::{DebitExport, DebitSnapshot};
+
 macro_rules! close_unfinished {
     () => {
         "coalesce((SELECT last.action = 'CLOSE' FROM review_action last \
