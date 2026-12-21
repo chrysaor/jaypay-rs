@@ -2,6 +2,7 @@ import { fakeRoutes } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { leaveFor } from './leave'
+import { running } from './test/payoutStop'
 import { pendingKey, renderApp, signedInAs, type TestRole } from './test/render'
 
 const endpoints = '/realms/staff/protocol/openid-connect'
@@ -12,11 +13,11 @@ const payoutsRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID
 const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments?size=50'
 const reconciliationRoute = 'GET /api/payment/settlement/merchant-reconciliation'
 
-const noStop = { stopped: false, stoppedAt: null, reason: null, liftedAt: null, liftedBy: null, liftReason: null }
 const schedule = { everySeconds: 3600, changedAt: null, checkedAt: null, dueAt: null }
 
 const answers = {
-  [stopRoute]: { body: noStop },
+  [stopRoute]: { body: running },
+  'GET /api/payment/settlement/payout-stop/merchants?size=50': { body: { stops: [], nextBefore: null } },
   [scheduleRoute]: { body: schedule },
   [scheduleChangesRoute]: { body: { changes: [], nextBefore: null } },
   [payoutsRoute]: { body: { payouts: [], nextBefore: null } },

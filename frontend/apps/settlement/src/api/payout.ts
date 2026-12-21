@@ -252,8 +252,12 @@ export function changeReconcileSchedule({ everySeconds, ...evidence }: Reconcile
   return call('payment', reconcileSchedulePath, reconcileScheduleSchema, { ...postJson(body), method: 'PUT' })
 }
 
+const currentPayoutStopSchema = payoutStopSchema.extend({
+  authority: z.enum(['LEGACY', 'CUTOVER', 'MONEY']),
+})
+
 export function findPayoutStop() {
-  return call('payment', '/settlement/payout-stop', payoutStopSchema)
+  return call('payment', '/settlement/payout-stop', currentPayoutStopSchema)
 }
 
 const merchantPayoutStopsSchema = z.object({ stops: z.array(payoutStopSchema), nextBefore: z.number().nullable() })

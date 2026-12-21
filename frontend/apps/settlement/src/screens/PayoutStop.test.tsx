@@ -1,7 +1,8 @@
-import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { fakeRoutes, jsonBody, type Reply } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
+import { running } from '../test/payoutStop'
 import { renderApp, signedInAs } from '../test/render'
 
 const stopRoute = 'GET /api/payment/settlement/payout-stop'
@@ -10,6 +11,7 @@ const merchantStopsRoute = 'GET /api/payment/settlement/payout-stop/merchants?si
 const liftRoute = 'POST /api/payment/settlement/payout-stop/lift'
 
 const stopped = {
+  authority: 'LEGACY',
   stopId: 1,
   stopped: true,
   stoppedAt: '2026-12-07T01:00:00.000Z',
@@ -20,23 +22,6 @@ const stopped = {
   liftReasonCode: null,
   liftReference: null,
   cause: 'LEDGER_DOES_NOT_RECONCILE',
-  merchantId: null,
-  stoppedBy: null,
-  reasonCode: null,
-  reference: null,
-}
-
-const running = {
-  stopId: null,
-  stopped: false,
-  stoppedAt: null,
-  reason: null,
-  liftedAt: null,
-  liftedBy: null,
-  liftReason: null,
-  liftReasonCode: null,
-  liftReference: null,
-  cause: null,
   merchantId: null,
   stoppedBy: null,
   reasonCode: null,
@@ -61,6 +46,38 @@ const merchantStop = {
 }
 
 describe('the payout stop', () => {
+  test.each([undefined, 'UNKNOWN'])('offers no action for authority %s', async (authority) => {
+    const received = fakeRoutes({
+      ...signedInAs(),
+      [stopRoute]: { body: { ...stopped, authority } },
+      [merchantStopsRoute]: { body: { stops: [merchantStop], nextBefore: null } },
+    })
+    renderApp('/payout-stop')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/authority/)
+    expect(screen.queryAllByRole('button', { name: /^(Lift|Stop)/ })).toHaveLength(0)
+    expect(received.some((request) => request.url.includes('/payout-stop/merchants'))).toBe(false)
+  })
+
+  test('a failed refresh hides the commands from the previous read', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      [stopRoute]: { body: running },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+    })
+    const user = renderApp('/payout-stop')
+    await user.type(await screen.findByLabelText('Reason for stopping every payout'), 'The bank reported fraud')
+    fakeRoutes({
+      [stopPayoutsRoute]: { body: { ...merchantStop, merchantId: null } },
+      [stopRoute]: 'unreachable',
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Stop every payout' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server.')
+    expect(screen.queryAllByRole('button', { name: /^(Lift|Stop)/ })).toHaveLength(0)
+  })
+
   test('a settlement viewer sees since when and why payouts are stopped, and the stopped merchants, without an action', async () => {
     fakeRoutes({
       ...signedInAs('settlement-viewer', ['risk']),
@@ -87,6 +104,7 @@ describe('the payout stop', () => {
       [stopRoute]: {
         body: {
           ...merchantStop,
+          authority: 'LEGACY',
           merchantId: null,
           stopped: false,
           liftedAt: '2026-12-07T04:00:00.000Z',
@@ -380,23 +398,36 @@ describe('the payout stop after the handover to money-service', () => {
     })
   })
 
-  test('a command without an answer is sent again under the same key, and a refused one is not', async () => {
-    const received = fakeRoutes({
+  test('an unanswered command keeps its key through a network failure and an unknown authority', async () => {
+    const valid = { body: { ...underMoney, stopped: false, cause: null, blockId: null, newPayoutsStart: true, control: { ...control, blocks: [] } } }
+    const routes: Record<string, Reply> = {
       ...signedInAs('settlement-manager', ['finance']),
-      [stopRoute]: { body: { ...underMoney, stopped: false, cause: null, blockId: null, newPayoutsStart: true, control: { ...control, blocks: [] } } },
+      [stopRoute]: valid,
       [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
       [stopPayoutsRoute]: {
         status: 503,
         body: { error: 'PAYOUT_CONTROL_NOT_READ', message: 'money-service did not answer about the payout control.' },
       },
-    })
+    }
+    const received = fakeRoutes(routes)
     renderApp('/payout-stop')
     const user = userEvent.setup()
 
     expect(await screen.findByText('Start for every merchant without a block of its own')).toBeInTheDocument()
     expect(screen.getByText('No block of every merchant is open.')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Reason for stopping every payout'), 'The bank reported fraud')
+    routes[stopRoute] = 'unreachable'
     await user.click(screen.getByRole('button', { name: 'Stop every payout' }))
+    expect(await screen.findByText('Could not reach the server.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
+
+    routes[stopRoute] = { body: { ...valid.body, authority: 'UNKNOWN' } }
+    window.dispatchEvent(new Event('visibilitychange'))
+    expect(await screen.findByText(/authority/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
+
+    routes[stopRoute] = valid
+    window.dispatchEvent(new Event('visibilitychange'))
     await user.click(await screen.findByRole('button', { name: 'Send the same command again' }))
 
     const sent = received.filter((request) => `${request.method} ${request.url}` === stopPayoutsRoute).map(jsonBody)
