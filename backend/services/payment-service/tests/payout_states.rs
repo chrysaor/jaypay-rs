@@ -407,6 +407,40 @@ async fn matching_owed_with_a_different_amount_does_not_authorize_a_payout() {
 }
 
 #[tokio::test]
+async fn a_new_payout_without_its_debit_request_id_is_held() {
+    held_for_payout_reply(|reply| {
+        reply.as_object_mut().unwrap().remove("debitRequestId");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_different_payout_entry_is_refused_even_when_the_payment_id_matches() {
+    held_for_payout_reply(|reply| {
+        reply["entryKey"] = json!("payout:999999999999999999");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_earlier_payout_with_no_proved_debit_can_still_be_settled_once() {
+    let service = Payment::start().await;
+    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    service.jaypay.with(|ledger| {
+        ledger.change_payout_reply = Some(|reply| {
+            reply["recorded"] = json!("BEFORE");
+            reply["debitRequestId"] = Value::Null;
+        });
+    });
+
+    service.settle().await;
+    service.settle().await;
+
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
+}
+
+#[tokio::test]
 async fn an_incomplete_payout_reply_holds_the_payment_until_the_ledger_confirms_the_retry() {
     let (service, one) = held_for_payout_reply(|reply| {
         *reply = json!({"paymentId": reply["paymentId"]});

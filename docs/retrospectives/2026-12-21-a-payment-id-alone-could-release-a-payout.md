@@ -10,7 +10,7 @@ A compatibility branch treated an absent `recorded` as acceptance and skipped th
 
 ## Fix
 
-Require `NOW` or `BEFORE` and check both `amount` and `owed` against the request, along with the existing merchant, currency, offset and sent amount checks. The separate confirmation endpoint keeps its own response contract.
+Require `NOW` or `BEFORE` and check both `amount` and `owed` against the request, along with the existing merchant, currency, offset and sent amount checks. Check that the entry belongs to the payment and that a new posting names its debit. Only a historical `BEFORE` reply may lack the debit reference. The separate confirmation endpoint keeps its own response contract.
 
 ## Why the checks missed it
 

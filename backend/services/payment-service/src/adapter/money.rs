@@ -162,12 +162,17 @@ impl PayoutAnswer {
     }
 
     fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
-        if self.recorded.is_none() {
-            return false;
-        }
-        self.debit_request_id
-            .as_deref()
-            .is_none_or(|debit| debit == asked.debit_request_id)
+        let debit_matches = match (self.posted(), self.debit_request_id.as_deref()) {
+            (Some(Posted::Now | Posted::Before), Some(id)) => id == asked.debit_request_id,
+            (Some(Posted::Before), None) => true,
+            _ => false,
+        };
+        debit_matches
+            && self
+                .entry_key
+                .as_deref()
+                .and_then(|key| key.strip_prefix("payout:"))
+                == Some(asked.payment_id)
             && self.merchant_id.as_deref() == Some(asked.merchant_id)
             && self.currency.as_deref() == Some("KRW")
             && self.amount == Some(asked.amount)
