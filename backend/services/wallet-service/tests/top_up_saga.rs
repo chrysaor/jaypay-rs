@@ -390,13 +390,14 @@ impl Stack {
     }
 
     async fn start_with(timing: TopUpTiming) -> Self {
+        Self::on_schema(timing, wallet_service::migrations()).await
+    }
+
+    async fn on_schema(timing: TopUpTiming, migrations: sqlx::migrate::Migrator) -> Self {
         let postgres = Postgres::start().await;
         let metrics = Metrics::default();
         let database = postgres.database(&metrics).await;
-        database
-            .migrate(wallet_service::migrations())
-            .await
-            .unwrap();
+        database.migrate(migrations).await.unwrap();
         let (flow, waiting) = FlowEvents::waiting();
         let world = World::default();
         let membership = serve(
@@ -2867,7 +2868,7 @@ async fn a_running_instance_copies_the_top_ups_money_service_started_by_itself()
     stack.stop().await;
 }
 
-async fn saga_of_an_instance_of_the_release_before(stack: &Stack, request_id: &str, member: &str) {
+async fn saga_without_history(stack: &Stack, request_id: &str, member: &str) {
     let state = serde_json::to_value(wallet_service::adapter::top_up::TopUpState {
         order: order(request_id, member),
         stage: Stage::Recharged,
@@ -2881,74 +2882,133 @@ async fn saga_of_an_instance_of_the_release_before(stack: &Stack, request_id: &s
         .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_instance_lists_a_top_up_an_instance_of_the_release_before_started_after_the_migration()
- {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    let route = stack.running_instance().await;
-    saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
-
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        let list = ids_and_statuses(&listed(&route, &member, "").await);
-        if list == [(request_id.clone(), "SUCCEEDED".to_owned())] {
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "the top-up was not listed: {list:?}"
-        );
-        sleep(Duration::from_millis(50)).await;
-    }
-    stack.stop().await;
+fn migrations_before(version: i64) -> sqlx::migrate::Migrator {
+    let mut before = wallet_service::migrations();
+    before.migrations = before
+        .migrations
+        .iter()
+        .filter(|migration| migration.version < version)
+        .cloned()
+        .collect();
+    before
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_repeat_of_a_top_up_an_instance_of_the_release_before_started_answers_it_and_asks_money_service_nothing()
- {
-    let stack = Stack::start().await;
+async fn before_history_repair() -> Stack {
+    Stack::on_schema(TopUpTiming::default(), migrations_before(10)).await
+}
+
+#[tokio::test]
+async fn history_repair_recovers_the_original_order_once_and_concurrent_retries_do_not_charge() {
+    let stack = before_history_repair().await;
     let (request_id, member) = (new_request_id(), new_member());
-    saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
+    saga_without_history(&stack, &request_id, &member).await;
+    sqlx::query("INSERT INTO top_up (request_id, membership_id, amount, copied_status) VALUES ('copied', '33', 1000, 'SUCCEEDED')")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+
+    let mut writer = stack.pool.begin().await.unwrap();
+    let current = order("during-upgrade", "32");
+    let saga = TopUp::new(stack.settings.timing);
+    assert_eq!(
+        saga.start(&mut writer, current.clone()).await.unwrap(),
+        Begun::Started
+    );
+    let db = stack.postgres.database(&Metrics::default()).await;
+    let (first, second) = tokio::join!(
+        db.migrate(wallet_service::migrations()),
+        db.migrate(wallet_service::migrations())
+    );
+    first.unwrap();
+    second.unwrap();
+    writer.commit().await.unwrap();
+    assert!(matches!(
+        stack.ordered(current).await.unwrap(),
+        Begun::Repeated(_)
+    ));
+    let kept = wallet_service::adapter::history::find(&stack.pool, "during-upgrade")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.member, "32");
+
+    let recovered: (String, i64, bool, Option<String>) = sqlx::query_as(
+        "SELECT membership_id, amount, requested_at = saga.started_at, copied_status \
+         FROM top_up JOIN outlast_saga saga ON saga.id = top_up.request_id AND saga.kind = 'top-up' \
+         WHERE request_id = $1",
+    )
+    .bind(&request_id)
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(recovered, (member.clone(), AMOUNT, true, None));
+    let copied: String =
+        sqlx::query_scalar("SELECT copied_status FROM top_up WHERE request_id = 'copied'")
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    assert_eq!(copied, "SUCCEEDED");
+
     stack
         .world
         .with(|script| script.old_top_ups_unanswered = true);
-
-    let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
-
+    let other = stack.another_instance().await;
+    let change_request = change_body(&request_id, &member);
+    let direct = top_up_body(&request_id, &member);
+    let ((status, repeated), (again, reply)) = tokio::join!(
+        asked(&stack.route, &change_request),
+        posted(&other.route, &direct)
+    );
     assert_eq!(status, StatusCode::OK, "{repeated}");
     assert_eq!(repeated, change(&request_id, 1));
-    let (status, again) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
-    assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(again["status"], "SUCCEEDED", "{again}");
+    assert_eq!(again, StatusCode::OK, "{reply}");
+    assert_eq!(reply["status"], "SUCCEEDED");
     assert_eq!(stack.world.with(|script| script.old_top_ups_asked), 0);
+    assert_eq!(stack.world.with(|script| script.charged), 0);
     assert_eq!(
         ids_and_statuses(&listed_as(&stack.route, &member, "", &[]).await.1),
-        [(request_id.clone(), "SUCCEEDED".to_owned())]
+        [(request_id, "SUCCEEDED".to_owned())]
     );
     stack.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn repeats_at_once_of_a_top_up_an_instance_of_the_release_before_started_all_answer_it() {
+#[tokio::test]
+async fn history_repair_rolls_back_when_a_row_belongs_to_another_order() {
+    let stack = before_history_repair().await;
+    saga_without_history(&stack, "missing", "77").await;
+    saga_without_history(&stack, "different", "77").await;
+    sqlx::query(
+        "INSERT INTO top_up (request_id, membership_id, amount) VALUES ('different', '78', $1)",
+    )
+    .bind(AMOUNT)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let db = stack.postgres.database(&Metrics::default()).await;
+    let failure = db.migrate(wallet_service::migrations()).await.unwrap_err();
+    assert!(failure.to_string().contains("top-up history"), "{failure}");
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT request_id, membership_id FROM top_up")
+            .fetch_all(&stack.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, [("different".into(), "78".into())]);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn history_repair_does_not_run_on_a_lookup_after_the_upgrade() {
     let stack = Stack::start().await;
-    stack
-        .world
-        .with(|script| script.old_top_ups_unanswered = true);
-    for _ in 0..5 {
-        let (request_id, member) = (new_request_id(), new_member());
-        saga_of_an_instance_of_the_release_before(&stack, &request_id, &member).await;
-        let repeats: Vec<_> = (0..16)
-            .map(|_| {
-                let (route, body) = (stack.route.clone(), change_body(&request_id, &member));
-                tokio::spawn(async move { asked(&route, &body).await })
-            })
-            .collect();
-        for repeat in repeats {
-            let (status, answer) = repeat.await.unwrap();
-            assert_eq!(status, StatusCode::OK, "{answer}");
-        }
-    }
+    let (request_id, member) = (new_request_id(), new_member());
+    saga_without_history(&stack, &request_id, &member).await;
+    let (status, _) = asked(&stack.route, &change_body(&request_id, &member)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(stack.world.with(|script| script.old_top_ups_asked), 0);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM top_up")
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
     stack.stop().await;
 }
 
@@ -3083,18 +3143,14 @@ async fn a_list_that_read_an_unsettled_top_up_opens_the_copy_again_so_that_the_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_top_ups_started_before_this_release_are_listed_after_the_migration() {
+async fn the_first_history_migration_lists_earlier_top_ups() {
     let postgres = Postgres::start().await;
     let metrics = Metrics::default();
     let database = postgres.database(&metrics).await;
-    let mut before = wallet_service::migrations();
-    before.migrations = before
-        .migrations
-        .iter()
-        .filter(|migration| migration.version < ADDS_THE_LIST_OF_TOP_UPS)
-        .cloned()
-        .collect();
-    database.migrate(before).await.unwrap();
+    database
+        .migrate(migrations_before(ADDS_THE_LIST_OF_TOP_UPS))
+        .await
+        .unwrap();
     let state = serde_json::to_value(wallet_service::adapter::top_up::TopUpState {
         order: order("before-the-list", "77"),
         stage: Stage::Recharged,
