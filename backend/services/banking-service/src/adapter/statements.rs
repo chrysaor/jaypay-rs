@@ -202,14 +202,26 @@ struct Facts {
 }
 
 impl Facts {
-    fn of(kind: DifferenceKind, row: &EvidenceRow) -> Self {
-        Self {
+    fn of(kind: DifferenceKind, row: &EvidenceRow) -> Result<Self, sqlx::Error> {
+        let bank_amount = if row.bank_amounts.is_empty() {
+            None
+        } else {
+            let total = row
+                .bank_amounts
+                .iter()
+                .copied()
+                .map(i128::from)
+                .sum::<i128>();
+            Some(i64::try_from(total).map_err(|error| sqlx::Error::Encode(error.into()))?)
+        };
+        Ok(Self {
             kind,
             our_status: row.status.clone(),
             our_amount: row.status.as_ref().and(row.our_amount),
-            bank_amount: (!row.bank_amounts.is_empty()).then(|| row.bank_amounts.iter().sum()),
-            bank_lines: i32::try_from(row.bank_amounts.len()).unwrap_or(i32::MAX),
-        }
+            bank_amount,
+            bank_lines: i32::try_from(row.bank_amounts.len())
+                .map_err(|error| sqlx::Error::Encode(error.into()))?,
+        })
     }
 }
 
@@ -425,7 +437,7 @@ async fn note_finding(
         }
         Finding::Differs(kind) => kind,
     };
-    let facts = Facts::of(kind, row);
+    let facts = Facts::of(kind, row)?;
     if let Some(unresolved) = unresolved {
         if unresolved.holds(&facts) {
             tally.count_difference(row);
@@ -565,7 +577,11 @@ impl PgStatements {
         {
             return Ok(false);
         }
-        let revision = latest.map_or(1, |latest| latest + 1);
+        let revision = latest.unwrap_or(0).checked_add(1).ok_or_else(|| {
+            sqlx::Error::Protocol("the statement revision is out of range".to_owned())
+        })?;
+        let line_count = i32::try_from(statement.lines.len())
+            .map_err(|error| sqlx::Error::Encode(error.into()))?;
         sqlx::query(
             "INSERT INTO bank_statement (day, revision, account, opening_balance, closing_balance, line_count) \
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -575,13 +591,13 @@ impl PgStatements {
         .bind(account)
         .bind(statement.opening_balance)
         .bind(statement.closing_balance)
-        .bind(i32::try_from(statement.lines.len()).unwrap_or(i32::MAX))
+        .bind(line_count)
         .execute(&mut **transaction)
         .await?;
         for line in &statement.lines {
             sqlx::query(
                 "INSERT INTO bank_statement_line (day, revision, transaction_number, request_id, amount, booked_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(day)
             .bind(revision)
@@ -1125,5 +1141,29 @@ impl StatementBooks for PgStatements {
         }
         transaction.commit().await.map_err(failed)?;
         Ok(revisions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_total_may_exceed_the_balance_range_before_its_last_booking() {
+        let mut row = EvidenceRow {
+            request_id: "one-request".to_owned(),
+            status: None,
+            our_amount: None,
+            bank_amounts: vec![i64::MAX, 1, -1],
+            window_closed: true,
+            of_the_day: true,
+        };
+        let kind = DifferenceKind::BookedTwiceAtTheBank;
+        let facts = Facts::of(kind, &row).unwrap();
+        assert_eq!(facts.bank_amount, Some(i64::MAX));
+        row.bank_amounts.pop();
+        assert!(Facts::of(kind, &row).is_err());
+        row.bank_amounts = vec![i64::MIN, -1];
+        assert!(Facts::of(kind, &row).is_err());
     }
 }

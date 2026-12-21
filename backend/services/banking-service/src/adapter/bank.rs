@@ -8,7 +8,7 @@ use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
         BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode,
-        Statement, StatementLine,
+        Statement, StatementControls, StatementLine,
     },
 };
 
@@ -289,6 +289,15 @@ impl Bank for PretendBank {
 }
 
 #[derive(FromRow)]
+struct StatementTotals {
+    opening_balance: i64,
+    closing_balance: i64,
+    line_count: i64,
+    credits: String,
+    debits: String,
+}
+
+#[derive(FromRow)]
 struct Booked {
     transaction_number: i64,
     request_id: String,
@@ -347,17 +356,22 @@ impl PretendBank {
         .await
     }
 
-    async fn statement_of(&self, account: &str, day: Date) -> Result<Statement, sqlx::Error> {
+    async fn statement_of(&self, account: &str, day: Date) -> Result<StatementAnswer, sqlx::Error> {
         let mut transaction = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *transaction)
             .await?;
-        let opening_balance: i64 = sqlx::query_scalar(concat!(
-            "SELECT coalesce(sum(",
+        let totals = sqlx::query_as::<_, StatementTotals>(concat!(
+            "SELECT coalesce(sum(movement) FILTER (WHERE NOT on_day), 0)::bigint AS opening_balance, \
+                    coalesce(sum(movement), 0)::bigint AS closing_balance, \
+                    count(*) FILTER (WHERE on_day) AS line_count, \
+                    coalesce(sum(movement) FILTER (WHERE on_day AND movement > 0), 0)::text AS credits, \
+                    coalesce(-sum(movement) FILTER (WHERE on_day AND movement < 0), 0)::text AS debits \
+             FROM (SELECT received_at >= ($2::date::timestamp AT TIME ZONE $3) AS on_day, ",
             signed!(),
-            "), 0)::bigint ",
+            " AS movement ",
             of_the_account!(),
-            " AND received_at < ($2::date::timestamp AT TIME ZONE $3)"
+            " AND received_at < (($2::date + 1)::timestamp AT TIME ZONE $3)) movements"
         ))
         .bind(account)
         .bind(day)
@@ -388,22 +402,32 @@ impl PretendBank {
                 booked_at: line.booked_at,
             })
             .collect();
-        let closing_balance = opening_balance + lines.iter().map(|line| line.amount).sum::<i64>();
-        Ok(Statement {
-            opening_balance,
-            closing_balance,
+        let statement = Statement {
+            opening_balance: totals.opening_balance,
+            closing_balance: totals.closing_balance,
             lines,
-        })
+        };
+        let controls = StatementControls {
+            account: account.to_owned(),
+            day,
+            line_count: totals.line_count,
+            credits: totals
+                .credits
+                .parse::<i128>()
+                .map_err(|error| sqlx::Error::Decode(error.into()))?,
+            debits: totals
+                .debits
+                .parse::<i128>()
+                .map_err(|error| sqlx::Error::Decode(error.into()))?,
+        };
+        Ok(StatementAnswer::Issued(statement, controls))
     }
 }
 
 impl Statements for PretendBank {
     async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
         let answer = match self.issued(account, day).await {
-            Ok(true) => self
-                .statement_of(account, day)
-                .await
-                .map(StatementAnswer::Issued),
+            Ok(true) => self.statement_of(account, day).await,
             Ok(false) => Ok(StatementAnswer::NotIssued),
             Err(failure) => Err(failure),
         };
