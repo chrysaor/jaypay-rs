@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use time::{Date, OffsetDateTime};
 
-use super::CURRENCY;
+use super::{CURRENCY, statement};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Scope<'a> {
@@ -72,6 +72,7 @@ pub fn bridge(
         || scope.account.trim().is_empty()
         || scope.currency != CURRENCY
         || scope.revision <= 0
+        || statement::cut_off(scope.day) != Some(scope.cut_off)
     {
         return Outcome::Incomplete;
     }
