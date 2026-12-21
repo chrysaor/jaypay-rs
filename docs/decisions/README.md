@@ -11,6 +11,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0198](0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md) | The administrator holds the owner of money only for the run of the bootstrap | 0.22.0 | accepted | [#804](https://github.com/chrysaor/jaypay-rs/issues/804) |
 | [0199](0199-ci-runs-the-tests-of-money-service-in-four-shares-balanced-by-measured-time.md) | CI runs the tests of money-service in four shares balanced by measured time | 0.22.0 | accepted | [#797](https://github.com/chrysaor/jaypay-rs/issues/797) |
 | [0200](0200-cash-reconciliation-allocates-each-movement-once.md) | Cash reconciliation allocates each movement once | 0.22.0 | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
+| [0201](0201-cash-matching-checks-the-expected-bank-statements.md) | Cash matching checks the expected bank statements | 0.22.0 | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0202](0202-archive-decisions-by-release.md) | Archive decisions by release | 0.22.0 (unreleased) | accepted | [#825](https://github.com/chrysaor/jaypay-rs/issues/825) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 

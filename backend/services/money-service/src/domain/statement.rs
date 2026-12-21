@@ -3,7 +3,10 @@ use time::{Date, OffsetDateTime, UtcOffset};
 
 use super::CURRENCY;
 
-#[derive(PartialEq, Eq)]
+mod source;
+pub use source::{Anchor, ExpectedIssue, Issued, Verified, verify_chain};
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct StatementId {
     pub account: String,
     pub currency: String,
@@ -11,6 +14,7 @@ pub struct StatementId {
     pub revision: i32,
 }
 
+#[derive(Clone)]
 pub struct Controls {
     pub id: StatementId,
     pub count: usize,
@@ -18,6 +22,7 @@ pub struct Controls {
     pub debits: i128,
 }
 
+#[derive(Clone)]
 pub struct PriorClose {
     pub account: String,
     pub currency: String,
@@ -25,6 +30,7 @@ pub struct PriorClose {
     pub balance: i64,
 }
 
+#[derive(Clone)]
 pub struct Statement {
     pub id: StatementId,
     pub opening: i64,
@@ -32,6 +38,7 @@ pub struct Statement {
     pub lines: Vec<Line>,
 }
 
+#[derive(Clone)]
 pub struct Line {
     pub source: StatementId,
     pub transaction_number: i64,
