@@ -4,6 +4,10 @@ use time::OffsetDateTime;
 
 use super::{Payment, PaymentStatus};
 
+mod controls;
+
+pub use controls::Controls;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Boundary {
     pub cutoff: OffsetDateTime,
@@ -18,6 +22,7 @@ pub struct Page<'a, T> {
 }
 
 pub struct Manifest<'a, T> {
+    pub controls: &'a Controls,
     pub boundary: Boundary,
     pub page_count: usize,
     pub item_count: usize,
@@ -55,7 +60,7 @@ pub struct Report {
 }
 
 impl<T> Manifest<'_, T> {
-    fn items(&self) -> Result<impl Iterator<Item = &T>, Incomplete> {
+    fn items(&self) -> Result<impl Iterator<Item = &T> + Clone, Incomplete> {
         if self.boundary.generation == 0
             || self.boundary.watermark == 0
             || self.page_count == 0
@@ -113,8 +118,15 @@ pub fn compare(
     if ledger.boundary.cutoff != cutoff {
         return Err(Incomplete);
     }
+    let payment_items = payments.items()?;
+    let ledger_items = ledger.items()?;
+    if Controls::payments(payments.boundary, payment_items.clone())? != *payments.controls
+        || Controls::ledger(ledger.boundary, ledger_items.clone())? != *ledger.controls
+    {
+        return Err(Incomplete);
+    }
     let mut entries = BTreeMap::new();
-    for entry in ledger.items()? {
+    for entry in ledger_items {
         if entry.key.trim().is_empty() || entries.insert(entry.key.as_str(), entry).is_some() {
             return Err(Incomplete);
         }
@@ -123,7 +135,7 @@ pub fn compare(
     let mut seen = BTreeSet::new();
     let mut requests = BTreeSet::new();
     let mut orders = BTreeSet::new();
-    for payment in payments.items()? {
+    for payment in payment_items {
         if payment.id <= 0
             || !seen.insert(payment.id)
             || !requests.insert(payment.request.request_id.as_str())

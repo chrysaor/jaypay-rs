@@ -13,8 +13,23 @@ fn boundary(generation: u64) -> Boundary {
 }
 
 fn check(payments: &[Payment], ledger: &[Entry]) -> Result<Report, Incomplete> {
+    controlled(
+        payments,
+        ledger,
+        &Controls::payments(boundary(1), payments)?,
+        &Controls::ledger(boundary(2), ledger)?,
+    )
+}
+
+fn controlled(
+    payments: &[Payment],
+    ledger: &[Entry],
+    source: &Controls,
+    postings: &Controls,
+) -> Result<Report, Incomplete> {
     compare(
         Manifest {
+            controls: source,
             boundary: boundary(1),
             page_count: 1,
             item_count: payments.len(),
@@ -28,6 +43,7 @@ fn check(payments: &[Payment], ledger: &[Entry]) -> Result<Report, Incomplete> {
             boundary: boundary(2),
             page_count: 1,
             item_count: ledger.len(),
+            controls: postings,
             pages: &[Page {
                 boundary: boundary(2),
                 number: 1,
@@ -224,12 +240,14 @@ fn both_sides_need_all_pages_of_their_own_generation_at_one_cutoff() {
         compare(
             Manifest {
                 boundary: boundary(1),
+                controls: &Controls::payments(boundary(1), &payments)?,
                 page_count: 2,
                 item_count: 2,
                 pages,
             },
             Manifest {
                 boundary: ledger_boundary,
+                controls: &Controls::ledger(ledger_boundary, &entries)?,
                 page_count: 1,
                 item_count: 2,
                 pages: &[Page {
@@ -344,6 +362,14 @@ proptest::proptest! {
             proptest::prop_assert_eq!(report.matched, payments.len());
             proptest::prop_assert!(report.pending.is_empty() && report.findings.is_empty());
 
+            let source = Controls::payments(boundary(1), &payments).unwrap();
+            let postings = Controls::ledger(boundary(2), &entries).unwrap();
+            let previous = &payments[..payments.len() - 1];
+            proptest::prop_assert_eq!(
+                controlled(previous, &entries[1..], &source, &postings),
+                Err(Incomplete)
+            );
+
             let extra = "payment-99-decrease".to_owned();
             let original = std::mem::replace(&mut entries[0].key, extra.clone());
             let report = check(&payments, &entries).unwrap();
@@ -353,4 +379,112 @@ proptest::proptest! {
             entries[0].key = original;
         }
     }
+}
+
+#[test]
+fn losing_the_same_debit_on_both_sides_is_incomplete_even_when_the_pages_agree() {
+    let payments = [paid(1, 100), paid(2, 200)];
+    let entries = [entry(1, 100, 3), entry(2, 200, 6)];
+    assert_eq!(check(&payments, &entries).unwrap().matched, 2);
+    let source = Controls::payments(boundary(1), &payments).unwrap();
+    let postings = Controls::ledger(boundary(2), &entries).unwrap();
+    for end in 0..2 {
+        assert_eq!(
+            controlled(&payments[..end], &entries[..end], &source, &postings),
+            Err(Incomplete)
+        );
+    }
+}
+
+#[test]
+fn unchanged_totals_cannot_hide_substituted_identities_or_payloads_in_either_export() {
+    let mut payments = [paid(1, 100)];
+    let mut entries = [entry(1, 100, 3)];
+    let source = Controls::payments(boundary(1), &payments).unwrap();
+    let postings = Controls::ledger(boundary(2), &entries).unwrap();
+    let run = |p: &[Payment], e: &[Entry]| controlled(p, e, &source, &postings);
+    assert_eq!(run(&[paid(2, 100)], &entries), Err(Incomplete));
+    assert_eq!(run(&payments, &[entry(2, 100, 3)]), Err(Incomplete));
+    entries[0].lines.reverse();
+    let report = run(&payments, &entries).unwrap();
+    assert_eq!(report.matched, 1);
+    assert_eq!(run(&payments, &entries).unwrap(), report);
+    payments[0].request.request_id = RequestId::parse("another").unwrap();
+    assert_eq!(run(&payments, &entries), Err(Incomplete));
+    entries[0].lines[1].owner = "9".into();
+    assert_eq!(run(&[paid(1, 100)], &entries), Err(Incomplete));
+}
+
+#[test]
+fn each_export_must_agree_with_its_own_boundary_digests_and_totals() {
+    let payments = [paid(1, 100)];
+    let entries = [entry(1, 100, 3)];
+    for alter in [
+        |c: &mut Controls| c.boundary.generation += 1,
+        |c: &mut Controls| c.boundary.watermark += 1,
+        |c: &mut Controls| c.boundary.cutoff -= time::Duration::SECOND,
+        |c: &mut Controls| c.gross += 1,
+        |c: &mut Controls| c.net -= 1,
+        |c: &mut Controls| c.digests.values_mut().next().unwrap()[0] ^= 1,
+    ] {
+        let mut source = Controls::payments(boundary(1), &payments).unwrap();
+        let mut postings = Controls::ledger(boundary(2), &entries).unwrap();
+        let run = |s: &Controls, p: &Controls| controlled(&payments, &entries, s, p);
+        alter(&mut source);
+        assert_eq!(run(&source, &postings), Err(Incomplete));
+        let source = Controls::payments(boundary(1), &payments).unwrap();
+        alter(&mut postings);
+        assert_eq!(run(&source, &postings), Err(Incomplete));
+    }
+    let wrong_source = Controls::ledger(boundary(1), &[]).unwrap();
+    let wrong_postings = Controls::payments(boundary(2), &[]).unwrap();
+    assert_eq!(
+        controlled(&[], &[], &wrong_source, &wrong_postings),
+        Err(Incomplete)
+    );
+}
+
+#[test]
+fn wide_totals_cover_original_paid_amounts_and_the_posted_krw_lines_independently() {
+    let mut payments = [
+        paid(1, i64::MAX),
+        paid(2, i64::MAX),
+        paid(3, 100),
+        paid(4, 200),
+    ];
+    payments[1].status = PaymentStatus::Settled;
+    payments[1].refunded = Refunded {
+        amount: 100,
+        fee: 3,
+        count: 1,
+    };
+    payments[2].status = PaymentStatus::Requested;
+    payments[2].approved_at = None;
+    payments[3].status = PaymentStatus::Failed;
+    payments[3].approved_at = None;
+    let gross = i128::from(i64::MAX);
+    let fee = gross * 3 / 100;
+    let net = gross - fee;
+    let fee = i64::try_from(fee).unwrap();
+    let mut entries = [
+        entry(1, i64::MAX, fee),
+        entry(2, i64::MAX, fee),
+        entry(3, 100, 3),
+        entry(4, 200, 6),
+    ];
+    for line in &mut entries[3].lines {
+        line.currency = "USD".into();
+    }
+    let source = Controls::payments(boundary(1), &payments).unwrap();
+    let postings = Controls::ledger(boundary(2), &entries).unwrap();
+    assert_eq!((source.gross, source.net), (2 * gross, 2 * net));
+    assert_eq!(
+        (postings.gross, postings.net),
+        (2 * gross + 100, 2 * net + 97)
+    );
+    assert_eq!(source.digests.len(), 4);
+    assert_eq!(postings.digests.len(), 4);
+    let report = controlled(&payments, &entries, &source, &postings).unwrap();
+    assert_eq!(report.matched, 2);
+    assert_eq!(report.findings["payment-4-decrease"], Finding::Unexpected);
 }
