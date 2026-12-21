@@ -118,14 +118,6 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
 
 const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
 
-const CLOSED: &[&str] = &[
-    "durably_deadline",
-    "durably_event",
-    "durably_inbox",
-    "durably_outbox",
-    "durably_saga",
-];
-
 const FUNCTIONS: &[&str] = &[
     "approval_decision_is_kept",
     "bank_balance_comparison_is_kept",
@@ -178,7 +170,6 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            CLOSED,
         ]
         .concat()
         .iter()
