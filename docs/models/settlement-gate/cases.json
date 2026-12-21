@@ -1,5 +1,190 @@
 [
   {
+    "case": "budget_local",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Local",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreCount",
+      "Profile": "Count"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_merchant",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreMerchant",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_merchant_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreCount",
+      "Profile": "MerchantCount"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_expire",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Expire",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "OpenBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_refund",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Refund",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_repeat",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Recharge",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "OneCharge"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_shared",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 3330
+  },
+  {
+    "case": "budget_unapproved",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Zero"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge",
+      "NoGrant"
+    ],
+    "expected": "PASS",
+    "distinct": 2
+  },
+  {
+    "case": "budget_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Count"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 1442
+  },
+  {
+    "case": "budget_merchant_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "MerchantCount"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 3330
+  },
+  {
+    "case": "budget_peer",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoPeerRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "budget_progress",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoProgress"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "budget_currencies",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoIndependentCurrency"
+    ],
+    "expected": "WITNESS"
+  },
+  {
     "case": "shadow_loss",
     "module": "Scope",
     "constants": {
