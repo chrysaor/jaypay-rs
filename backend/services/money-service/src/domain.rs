@@ -6,6 +6,7 @@ use std::{
 pub mod cash_bridge;
 pub mod cash_match;
 pub mod checkpoint;
+pub mod dispatch;
 pub mod payout_budget;
 pub mod repair;
 pub mod statement;

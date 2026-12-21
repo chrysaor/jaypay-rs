@@ -46,6 +46,8 @@ The [payout budget tests](../backend/services/money-service/src/domain/payout_bu
 
 The payout obligation tests distinguish the original payout record from current dispatch evidence. After a stop commits, retrying P1 still returns the existing record as `BEFORE`. A separate inspection in a `READ COMMITTED` transaction holds the shared payout control lock and rejects stale control, a mismatched obligation, a committed stop or a confirmed payout. Only tests call the inspection, which issues and stores no permission. Confirmation uses a separate transaction without that shared lock, so it can still commit after the inspection reads. The result describes the evidence at the time of the check. See the [payout obligation tests](../backend/services/money-service/tests/payout_obligations.rs) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731).
 
+The [dispatch tests](../backend/services/money-service/src/domain/dispatch/tests.rs) check the decision for all 131,072 combinations of evidence and conditions in the [dispatch model](models/settlement-gate/dispatch_policy.py). They replay six observations in all 720 orders. An unanswered attempt allows inquiry only until there is conclusive evidence. Only tests call the decision function. Eligibility for a first or successor attempt grants no permission to send. See [#731](https://github.com/chrysaor/jaypay-rs/issues/731).
+
 ## What the test files share
 
 - The tests of a service are in `backend/services/<service>/tests` and run against PostgreSQL in a container started by Testcontainers. Those of event-flow-service start Kafka the same way.
