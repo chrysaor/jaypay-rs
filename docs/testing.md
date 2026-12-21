@@ -40,7 +40,7 @@ What each fault is answered with, and the test that shows it. The sections below
 
 ## Models
 
-`make verify STEPS=models` checks the models of the settlement gate with TLC: the rules that [decision 0172](decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose pass over every state, and the rules it refused still give their counterexample. [`docs/models/settlement-gate/`](models/settlement-gate/README.md) says what each module models, what each case showed and which test of the code has to reproduce it. A counterexample found later is added to a model before the code is changed.
+`make verify STEPS=models` checks the models of the settlement gate with TLC: the rules that [decision 0172](decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose pass over every state, and the rules it refused still give their counterexample. [`docs/models/settlement-gate/`](models/settlement-gate/README.md) says what each module models, what each case showed and which test of the code has to reproduce it. A counterexample found later is added to a model before the code is changed.
 
 ## What the test files share
 

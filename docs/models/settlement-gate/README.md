@@ -1,6 +1,6 @@
 # Models of the settlement gate
 
-Small models of the rules that [decision 0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose, and of the weaker rules it refused. `make verify STEPS=models` checks them with TLC. A rule that was refused has to keep failing, and a rule that was chosen has to keep passing.
+Small models of the rules that [decision 0172](../../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose, and of the weaker rules it refused. `make verify STEPS=models` checks them with TLC. A rule that was refused has to keep failing, and a rule that was chosen has to keep passing.
 
 The models are not the code. Each action of a model stands for a transaction or a promise of the bank that the code has to name. They hold no proof of the services together and no proof that nothing deadlocks.
 

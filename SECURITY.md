@@ -26,7 +26,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 Long-lived branches are `master`, `develop` and `release/**`.
 
-In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). `scripts/verify/security_workflow.py`, in the `actionlint` step of `make verify`, fails when the gate does not need a job, when a push or the weekly run would not check everything, and when the path filter of `changes` would run a job of the backend for a pull request that changes only `frontend/`, a job of the frontend for one that changes only `backend/`, any job but the analysis of the workflows for one that changes only `.github/workflows/`, or any of them for one that changes only a document. Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
+In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). `scripts/verify/security_workflow.py`, in the `actionlint` step of `make verify`, fails when the gate does not need a job, when a push or the weekly run would not check everything, and when the path filter of `changes` would run a job of the backend for a pull request that changes only `frontend/`, a job of the frontend for one that changes only `backend/`, any job but the analysis of the workflows for one that changes only `.github/workflows/`, or any of them for one that changes only a document. Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
 
 `frontend/.npmrc` sets `ignore-scripts=true`, so `npm ci` and `npm install` run no install script of a package, on a machine, in CI and in the image build, and `min-release-age=5`, so npm resolves no release that is younger than 5 days when it writes the lock file. The wait does not apply to `npm ci`, which installs what the lock file names. A package that needs its script to work is listed in `frontend/npm-packages.json` with the reason, and its script is then run by name where it is needed.
 
@@ -98,7 +98,7 @@ gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<dig
 
 `make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
 
-`make deploy-dev` and `make promote-prod` check the provenance of every digest they write into the environment repository, and write nothing when one has none. The cluster does not check it yet, [#588](https://github.com/chrysaor/jaypay-rs/issues/588). See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
+`make deploy-dev` and `make promote-prod` check the provenance of every digest they write into the environment repository, and write nothing when one has none. The cluster does not check it yet, [#588](https://github.com/chrysaor/jaypay-rs/issues/588). See decision [0133](docs/decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
 
 ## Image findings
 
@@ -125,7 +125,7 @@ Fix a finding by moving to an image that has the fix, the next release of the up
 - ZAP that stops with an error or writes no report fails the scan.
 - The unit tests of `scripts/stack` check the file: every field, a known risk, the sites of the file, a reason, no rule twice.
 
-`build/zap` holds the HTML, JSON and Markdown report of each site and `summary.md`, and the workflow adds the summary to the run. Fix a finding in the gateway, whose route of each site sets the headers of [deploy/README.md](deploy/README.md), or in the site. Accept it only when the finding names no weakness of JayPay, and say in its reason what the scan matched. Decision [0145](docs/decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md).
+`build/zap` holds the HTML, JSON and Markdown report of each site and `summary.md`, and the workflow adds the summary to the run. Fix a finding in the gateway, whose route of each site sets the headers of [deploy/README.md](deploy/README.md), or in the site. Accept it only when the finding names no weakness of JayPay, and say in its reason what the scan matched. Decision [0145](docs/decisions/archive/0.19.0/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md).
 
 The scan reads only what a spider finds without running scripts and without signing in, so the screens behind a sign-in and the API routes are not in it. An active scan and a penetration test are [#30](https://github.com/chrysaor/jaypay-rs/issues/30).
 
@@ -183,7 +183,7 @@ What this does not cover:
 
 ## Service identity
 
-On Kubernetes a service proves its name to the service it calls with a token of its Kubernetes service account, decision [0076](docs/decisions/archive/0051-0100/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). `SERVICE_IDENTITY` chooses the way: `deploy/envs/*/service.yaml` sets `proven` and `infra/docker/compose.yaml` sets `declared`, and a service does not start without one of the two.
+On Kubernetes a service proves its name to the service it calls with a token of its Kubernetes service account, decision [0076](docs/decisions/archive/0.15.0/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). `SERVICE_IDENTITY` chooses the way: `deploy/envs/*/service.yaml` sets `proven` and `infra/docker/compose.yaml` sets `declared`, and a service does not start without one of the two.
 
 - The service chart mounts at `/var/run/jaypay/service-tokens/<service>` a token for each service named by a `SERVICE_*_URL` of the workload, with that service as the audience and a life of 10 minutes, which the kubelet renews. The HTTP client of `jaypay_common` reads the file of the host it calls before every request and sends it in `X-JayPay-Service-Token`. The gateway mounts a token for each service it routes to, and a Lua `EnvoyExtensionPolicy` removes the header a client sends and puts the token of the service in the path `/api/<service>/`.
 - On `proven` the receiver checks the signature with the keys the API server publishes, which it reads with its own token from `/var/run/jaypay/identity`, keeps for 5 minutes and reads again, at most every 10 seconds, for a key it does not know. It checks the issuer, that the audience is itself and that the token has not expired. The caller is the service account of the token, a service of the same namespace or the proxies of the gateway, whose account starts with `gatewayAccount` of the service chart.

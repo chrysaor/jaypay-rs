@@ -63,13 +63,13 @@ flowchart TB
 
 | リリース | 変更 | 記録 |
 | --- | --- | --- |
-| 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
-| 0.12.0 | Terraform の state は S3 に、環境は専用のリポジトリに | [0027](../../decisions/archive/0001-0050/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
-| 0.13.0 | AWS のデータベースは Aurora Serverless v2、すべての場所が PostgreSQL 18 | [0036](../../decisions/archive/0001-0050/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
-| 0.14.0 | External Secrets Operator が Secret を埋め、Terraform がロードバランサーと DNS レコードを管理 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md)、[0041](../../decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
-| 0.14.0 | Terraform のリポジトリがモジュールをバージョンで読む | [0047](../../decisions/archive/0001-0050/0047-the-terraform-repository-reads-the-modules-by-version.md) |
-| 0.16.0 | ゾーンごとに NAT ゲートウェイ | [0102](../../decisions/0102-a-nat-gateway-in-each-zone.md) |
-| 0.17.0 | PostgreSQL が JIT なしで動く | [0120](../../decisions/0120-postgresql-runs-without-jit.md) |
+| 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0.10.0/0016-the-local-cluster-runs-on-kind.md) |
+| 0.12.0 | Terraform の state は S3 に、環境は専用のリポジトリに | [0027](../../decisions/archive/0.12.0/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
+| 0.13.0 | AWS のデータベースは Aurora Serverless v2、すべての場所が PostgreSQL 18 | [0036](../../decisions/archive/0.13.0/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
+| 0.14.0 | External Secrets Operator が Secret を埋め、Terraform がロードバランサーと DNS レコードを管理 | [0040](../../decisions/archive/0.14.0/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md)、[0041](../../decisions/archive/0.14.0/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
+| 0.14.0 | Terraform のリポジトリがモジュールをバージョンで読む | [0047](../../decisions/archive/0.14.0/0047-the-terraform-repository-reads-the-modules-by-version.md) |
+| 0.16.0 | ゾーンごとに NAT ゲートウェイ | [0102](../../decisions/archive/0.16.0/0102-a-nat-gateway-in-each-zone.md) |
+| 0.17.0 | PostgreSQL が JIT なしで動く | [0120](../../decisions/archive/0.17.0/0120-postgresql-runs-without-jit.md) |
 
 ## 次のステップ
 

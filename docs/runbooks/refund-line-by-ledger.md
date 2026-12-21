@@ -1,6 +1,6 @@
 # The ledger decides the side of a refund
 
-A refund is recorded before or after the payout of its payment. An environment starts as `LEGACY`: payment-service chooses the side and money-service records it as asked. This page turns an environment to `LEDGER`, once: money-service then decides under the lock of the debit, and payment-service follows its answer. Decision [0177](../decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md) has the reasons.
+A refund is recorded before or after the payout of its payment. An environment starts as `LEGACY`: payment-service chooses the side and money-service records it as asked. This page turns an environment to `LEDGER`, once: money-service then decides under the lock of the debit, and payment-service follows its answer. Decision [0177](../decisions/archive/0.21.0/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md) has the reasons.
 
 Nothing here turns back. After the activation the environment is `LEDGER` for good, **no binary of 0.20.x of payment-service or money-service is run in it again**, and a recovery goes forward with a later build.
 

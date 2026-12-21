@@ -1,6 +1,6 @@
 # Approval of an action on money
 
-Decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md). An action of staff that moves money without an answer of the bank needs the reference of the evidence at every amount, and more people above an amount. The rules are pure functions of `jaypay_common::approval`, and each service keeps its own requests in `approval_request` and `approval_decision` through `jaypay_common::approval_book`.
+Decision [0077](../decisions/archive/0.15.0/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md). An action of staff that moves money without an answer of the bank needs the reference of the evidence at every amount, and more people above an amount. The rules are pure functions of `jaypay_common::approval`, and each service keeps its own requests in `approval_request` and `approval_decision` through `jaypay_common::approval_book`.
 
 | Service | Route | Action | Amount | Why it is a target |
 | --- | --- | --- | --- | --- |
@@ -23,7 +23,7 @@ Not targets, because the bank answered or no money moves: retry and ask-again, w
 - A remittance closed as not paid without an answer of the bank refunds the sender from `PAID_AHEAD_OF_BANK` and opens a `bank_claim`. The reconciliation answers `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference`, and the gauges `jaypay_ledger_paid_ahead_of_bank` and `jaypay_ledger_bank_claims_difference` show them.
 - The gauges `jaypay_approval_requests{status}` and `jaypay_approval_oldest_age_seconds{status}` drive `ApprovalWaitsLong` and `ApprovalNotCarriedOut`. The admin console lists and decides the requests on the Approvals page.
 
-The approval of a refund of a payment over the limit of its merchant, decision [0073](../decisions/archive/0051-0100/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md), stays apart, see decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md).
+The approval of a refund of a payment over the limit of its merchant, decision [0073](../decisions/archive/0.15.0/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md), stays apart, see decision [0077](../decisions/archive/0.15.0/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md).
 
 ## An adjustment request that does not agree
 

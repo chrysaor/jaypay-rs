@@ -72,7 +72,6 @@ ERROR_CODE = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
 DECISIONS_DIR = os.path.join("docs", "decisions")
 DECISION_RECORD = re.compile(r"\d{4}-.+\.md$")
 DECISIONS_AT_MOST = 100
-DECISIONS_MOVED_AT_ONCE = 50
 ERROR_CODE_FORMS = [
     rf'error:\s*"({ERROR_CODE})"',
     rf'"error":\s*"({ERROR_CODE})"',
@@ -951,15 +950,68 @@ def check_cluster_state(root):
     return problems
 
 
+def check_decision_index(root, folder, records, numbers):
+    problems = []
+    releases = {}
+    for name in records:
+        number = name[:4]
+        path = os.path.join(folder, name)
+        if number in numbers:
+            problems.append(f"{path} repeats the number of {numbers[number]}")
+        numbers[number] = path
+        release = (section(read(os.path.join(root, path)), "## Release") or "").strip()
+        version = release.removesuffix(" (unreleased)") if folder == DECISIONS_DIR else release
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            problems.append(f"{path} needs a release written as X.Y.Z")
+        elif folder != DECISIONS_DIR and folder != os.path.join(DECISIONS_DIR, "archive", release):
+            problems.append(f"{path} belongs in {DECISIONS_DIR}/archive/{release}/")
+        releases[f"[{number}]({name})"] = release
+
+    index = os.path.join(folder, "README.md")
+    path = os.path.join(root, index)
+    if not os.path.isfile(path):
+        return problems + [f"{index} is missing"]
+    for line in read(path).splitlines():
+        line = line.strip()
+        if not re.match(r"^\|\s*\[\d{4}\]", line):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        release = releases.pop(cells[0], None)
+        if release is None:
+            problems.append(f"{index}: {cells[0]} must link to one record in this folder exactly once")
+        elif len(cells) < 3 or cells[2] != release:
+            problems.append(f"{index}: {cells[0]} must list release {release}")
+    problems += [f"{index} has no row for {name}" for name in releases]
+    return problems
+
+
 def check_decisions(root):
-    folder = os.path.join(root, DECISIONS_DIR)
-    records = sorted(name for name in os.listdir(folder) if DECISION_RECORD.match(name)) if os.path.isdir(folder) else []
-    if len(records) <= DECISIONS_AT_MOST:
-        return []
-    oldest = records[:DECISIONS_MOVED_AT_ONCE]
-    archive = f"{DECISIONS_DIR}/archive/{oldest[0][:4]}-{oldest[-1][:4]}"
-    return [f"{DECISIONS_DIR} holds {len(records)} records and may hold {DECISIONS_AT_MOST}: move the {len(oldest)} oldest, {oldest[0][:4]} to {oldest[-1][:4]}, "
-            f"to {archive}/ with git mv, give that folder a README.md with their rows of the index, and change every link to them, see {DECISIONS_DIR}/README.md"]
+    problems, numbers, catalog = [], {}, {}
+    base = os.path.join(root, DECISIONS_DIR)
+    if not os.path.isdir(base):
+        return [f"{DECISIONS_DIR} is missing"]
+    for path, _, files in os.walk(base):
+        folder = os.path.relpath(path, root)
+        records = sorted(name for name in files if DECISION_RECORD.match(name))
+        if folder == DECISIONS_DIR and len(records) > DECISIONS_AT_MOST:
+            return [f"{DECISIONS_DIR} holds {len(records)} records and may hold {DECISIONS_AT_MOST}: "
+                    f"move released records to {DECISIONS_DIR}/archive/X.Y.Z/ by release, move their index rows and update their links, see {DECISIONS_DIR}/README.md"]
+        if records or folder == DECISIONS_DIR or re.fullmatch(r"archive/\d+\.\d+\.\d+", os.path.relpath(path, base)):
+            problems += check_decision_index(root, folder, records, numbers)
+            if folder != DECISIONS_DIR:
+                release = os.path.basename(folder)
+                catalog[f"[{release}](archive/{release}/README.md)"] = str(len(records))
+    index = os.path.join(base, "README.md")
+    if os.path.isfile(index):
+        for line in read(index).splitlines():
+            if not re.match(r"^\s*\|\s*\[\d+\.\d+\.\d+\]", line):
+                continue
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            count = catalog.pop(cells[0], None)
+            if count is None or len(cells) < 3 or cells[2] != count:
+                problems.append(f"{DECISIONS_DIR}/README.md: check the release link and count for {cells[0]}")
+        problems += [f"{DECISIONS_DIR}/README.md needs a release row for {link}" for link in catalog]
+    return problems
 
 
 def report(problems, message):

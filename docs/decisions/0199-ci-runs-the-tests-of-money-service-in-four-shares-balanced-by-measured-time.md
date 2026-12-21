@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0178](0178-ci-runs-the-tests-of-money-service-in-two-halves.md) ran the tests of money-service in two halves cut by a list kept by hand. On the run of `develop` at 18a54448 the second half took 18 minutes and the first 14, the longest jobs of the gate, and every new test binary landed in the first. [#797](https://github.com/chrysaor/jaypay-rs/issues/797) proposed three shares balanced by the measured time of each binary, the way the self-test is cut in shares. On the first run of three shares, on #809, the shares took 14, 14 and 19 minutes against 14 for payment-service: a slower runner made one share 37% longer than measured, and three shares left no room for it.
+Decision [0178](archive/0.21.0/0178-ci-runs-the-tests-of-money-service-in-two-halves.md) ran the tests of money-service in two halves cut by a list kept by hand. On the run of `develop` at 18a54448 the second half took 18 minutes and the first 14, the longest jobs of the gate, and every new test binary landed in the first. [#797](https://github.com/chrysaor/jaypay-rs/issues/797) proposed three shares balanced by the measured time of each binary, the way the self-test is cut in shares. On the first run of three shares, on #809, the shares took 14, 14 and 19 minutes against 14 for payment-service: a slower runner made one share 37% longer than measured, and three shares left no room for it.
 
 ## Options
 
@@ -42,4 +42,4 @@ The owner chose 1 after the run of three shares. 2 leaves about 14 minutes a sha
 ## Links
 
 - [#797](https://github.com/chrysaor/jaypay-rs/issues/797)
-- [0178](0178-ci-runs-the-tests-of-money-service-in-two-halves.md)
+- [0178](archive/0.21.0/0178-ci-runs-the-tests-of-money-service-in-two-halves.md)

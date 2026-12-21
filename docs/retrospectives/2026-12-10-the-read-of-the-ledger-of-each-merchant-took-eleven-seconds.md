@@ -10,7 +10,7 @@ The read counts an entry when the number in its key is at most the payment settl
 
 ## Fix
 
-`ledger_entry.counted_up_to` keeps the number, and the read joins only the lines of the three account types it sums, decision [0122](../decisions/0122-an-entry-keeps-the-number-it-is-counted-up-to.md). The same read took 0.2 seconds with the same answer. In a stack on empty volumes, the build before followed 20 payments a second, failed 367 of 40 a second and skipped three runs of settlement. This build followed 80 a second with a p99 of 0.049 seconds and skipped none.
+`ledger_entry.counted_up_to` keeps the number, and the read joins only the lines of the three account types it sums, decision [0122](../decisions/archive/0.17.0/0122-an-entry-keeps-the-number-it-is-counted-up-to.md). The same read took 0.2 seconds with the same answer. In a stack on empty volumes, the build before followed 20 payments a second, failed 367 of 40 a second and skipped three runs of settlement. This build followed 80 a second with a p99 of 0.049 seconds and skipped none.
 
 ## Why the checks missed it
 
