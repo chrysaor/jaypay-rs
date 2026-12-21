@@ -94,17 +94,26 @@ fn agreeing_on_an_invalid_identity_does_not_make_it_valid() {
     controls.id.currency = "USD".into();
     prior.currency = "USD".into();
     statement.id.currency = "USD".into();
+    for line in &mut statement.lines {
+        line.source.currency = "USD".into();
+    }
     assert!(!complete(&controls, Some(&prior), Some(&statement)));
 
     let (mut controls, mut prior, mut statement) = evidence();
     controls.id.account = " ".into();
     prior.account = " ".into();
     statement.id.account = " ".into();
+    for line in &mut statement.lines {
+        line.source.account = " ".into();
+    }
     assert!(!complete(&controls, Some(&prior), Some(&statement)));
 
     let (mut controls, prior, mut statement) = evidence();
     controls.id.revision = 0;
     statement.id.revision = 0;
+    for line in &mut statement.lines {
+        line.source.revision = 0;
+    }
     assert!(!complete(&controls, Some(&prior), Some(&statement)));
 }
 
