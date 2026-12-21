@@ -243,3 +243,84 @@ async fn a_batch_replay_compares_each_bank_line_even_if_the_total_is_unchanged()
         Recorded::Replay
     );
 }
+
+#[tokio::test]
+async fn a_late_replica_cannot_allocate_a_new_request_from_an_older_statement() {
+    let postgres = Postgres::start().await;
+    let current = postgres.database().await;
+    let late = postgres.database().await;
+    let newer = [posting(current.pool(), "newer", 100).await];
+    let mut older = [posting(late.pool(), "older", 200).await];
+    older[0].request_id = "late".into();
+
+    assert_eq!(record(current.pool(), 2, 2, &newer).await, Recorded::Added);
+    assert_eq!(record(late.pool(), 1, 1, &older).await, Recorded::Conflict);
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM cash_allocation), \
+                (SELECT count(*) FROM cash_allocation_bank), \
+                (SELECT count(*) FROM expected_cash_movement)",
+    )
+    .fetch_one(current.pool())
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 1, 1));
+    assert_eq!(record(late.pool(), 2, 2, &newer).await, Recorded::Replay);
+    assert_eq!(record(late.pool(), 1, 3, &older).await, Recorded::Added);
+}
+
+async fn blocked_by(pool: &PgPool, blocker: i32) -> i32 {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let waiting = sqlx::query_scalar(
+                "SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some(pid) = waiting {
+                return pid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_overlapping_older_statement_waits_for_the_newer_allocation_to_commit() {
+    let postgres = Postgres::start().await;
+    let observer = postgres.database().await;
+    let current = postgres.database().await;
+    let late = postgres.database().await;
+    let newer = [posting(current.pool(), "newer", 100).await];
+    let mut older = [posting(late.pool(), "older", 200).await];
+    older[0].request_id = "late".into();
+    let bucket = newer[0].line_id.rem_euclid(64);
+    assert_ne!(bucket, older[0].line_id.rem_euclid(64));
+    let mut hold = observer.pool().begin().await.unwrap();
+    let blocker = sqlx::query_scalar(
+        "SELECT pg_backend_pid(), pg_advisory_xact_lock(hashtext('cash-posting'), $1::bigint::integer)",
+    )
+    .bind(bucket)
+    .fetch_one(&mut *hold)
+    .await
+    .unwrap();
+
+    let first = record(current.pool(), 2, 2, &newer);
+    tokio::pin!(first);
+    let worker = tokio::select! {
+        result = &mut first => panic!("newer request passed the posting lock: {result:?}"),
+        pid = blocked_by(observer.pool(), blocker) => pid,
+    };
+    let second = record(late.pool(), 1, 1, &older);
+    tokio::pin!(second);
+    tokio::select! {
+        result = &mut second => panic!("older request finished before the newer commit: {result:?}"),
+        _ = blocked_by(observer.pool(), worker) => {}
+    }
+    hold.commit().await.unwrap();
+    assert_eq!(first.await, Recorded::Added);
+    assert_eq!(second.await, Recorded::Conflict);
+}
