@@ -3,6 +3,7 @@
 pub mod bank_statement;
 pub mod banking;
 pub mod kafka;
+pub mod ledger;
 pub mod toxiproxy;
 
 use sqlx::migrate::Migrator;
