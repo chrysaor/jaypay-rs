@@ -2,6 +2,9 @@ use std::collections::HashSet;
 
 use super::statement::{Line, StatementId, Verified};
 
+mod shadow;
+pub use shadow::{Inventory, LedgerDay, Report, shadow};
+
 pub struct Expected {
     pub movement: String,
     pub account: String,
@@ -44,14 +47,25 @@ pub fn match_request<'a>(
         return Err(Problem::SourceIncomplete);
     }
     let statement = verified.ok_or(Problem::SourceIncomplete)?.statement();
-    let id = &statement.id;
-    let mut bank: Vec<_> = statement
+    let bank: Vec<_> = statement
         .lines
         .iter()
         .filter(|line| line.request_id == request)
         .collect();
-    let first = bank.first().ok_or(Problem::Unmatched)?;
-    let direction = first.amount.signum();
+    if bank.is_empty() {
+        return Err(Problem::Unmatched);
+    }
+    validate_postings(expected)?;
+    match_group(
+        &statement.id,
+        request,
+        bank,
+        expected.iter().collect(),
+        batch,
+    )
+}
+
+fn validate_postings(expected: &[Expected]) -> Result<(), Problem> {
     let mut movements = HashSet::new();
     let mut postings = HashSet::new();
     for item in expected {
@@ -65,6 +79,17 @@ pub fn match_request<'a>(
             return Err(Problem::SourceIncomplete);
         }
     }
+    Ok(())
+}
+
+fn match_group<'a>(
+    id: &'a StatementId,
+    request: &'a str,
+    mut bank: Vec<&'a Line>,
+    mut expected: Vec<&'a Expected>,
+    batch: Option<&'a Batch>,
+) -> Result<Allocation<'a>, Problem> {
+    let direction = bank.first().ok_or(Problem::Unmatched)?.amount.signum();
     if expected.is_empty()
         || expected.iter().any(|item| {
             item.request_id != request || item.account != id.account || item.currency != id.currency
@@ -72,7 +97,6 @@ pub fn match_request<'a>(
     {
         return Err(Problem::Unmatched);
     }
-    let mut expected: Vec<_> = expected.iter().collect();
     bank.sort_unstable_by_key(|line| line.transaction_number);
     expected.sort_unstable_by_key(|item| &item.movement);
     if bank.len() > 1 && expected.len() > 1 {
