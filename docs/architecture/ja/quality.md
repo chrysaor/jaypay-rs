@@ -34,7 +34,7 @@ flowchart TB
 | Kafka がレコードを再送するか、読めないレコードを送る | Verified | 二つの読み手の `tests/kafka.rs` |
 | 銀行の障害を混ぜたトラフィックの下のスタック全体 | Partial | `make traffic` がお金を確認します。人が始め、これを実行する workflow はありません |
 | 二つのトランザクションがデッドロックする | Partial | 数えて応答します。money-service の `tests/lock_order.rs` がウォレットと残高行のロックの順序を確認し、それ以外のロックの順序を確認するものはありません |
-| 停止、解除、銀行への二度目の試行の各段階がどの順序でも来る | Partial | `models` ステップがモデル六つの 35 ケースを検査します。[テスト](../../testing.md#models) を見ます。モデルはコードとは別で、コードのテストは [#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で加えます |
+| 停止、解除、銀行への二度目の試行の各段階がどの順序でも来る | Partial | `models` ステップがモデル七つの 49 ケースを検査します。[テスト](../../testing.md#models) を見ます。モデルはコードとは別で、コードのテストは [#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で加えます |
 | スタックを遅くし、再起動と飛ぶ時計を混ぜて動かす | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | サイトがブラウザーで動く | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL がフェイルオーバーするか、ボリュームを失う | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) が訓練を計画しています |
