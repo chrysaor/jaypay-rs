@@ -72,8 +72,16 @@ pub fn complete(
             == Some(i128::from(statement.closing))
 }
 
+fn business_offset() -> Option<UtcOffset> {
+    UtcOffset::from_hms(9, 0, 0).ok()
+}
+
+pub(super) fn cut_off(day: Date) -> Option<OffsetDateTime> {
+    Some(day.next_day()?.midnight().assume_offset(business_offset()?))
+}
+
 fn totals(lines: &[Line], id: &StatementId) -> Option<(i128, i128)> {
-    let seoul = UtcOffset::from_hms(9, 0, 0).ok()?;
+    let seoul = business_offset()?;
     let mut numbers = HashSet::new();
     let (mut credits, mut debits) = (0_i128, 0_i128);
     for line in lines {
