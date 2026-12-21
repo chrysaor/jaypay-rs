@@ -10,8 +10,8 @@ use crate::domain::{
     ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
     DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
     RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
-    Statement, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
-    last_due_day, refund_request_id,
+    Statement, StatementControls, StatementRevision, StatementRun, TransferStatus, Voiding,
+    charge_request_id, judge, last_due_day, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -640,7 +640,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatementAnswer {
-    Issued(Statement),
+    Issued(Statement, StatementControls),
     NotIssued,
     NoAnswer,
 }
@@ -853,10 +853,12 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             .await
             .unwrap_or(StatementAnswer::NoAnswer);
             match answer {
-                StatementAnswer::Issued(statement) if statement.adds_up() => {
+                StatementAnswer::Issued(statement, controls)
+                    if statement.verified_by(&controls, &self.account, day) =>
+                {
                     Fetched::Issued(statement)
                 }
-                StatementAnswer::Issued(statement) => {
+                StatementAnswer::Issued(statement, _) => {
                     error!(
                         day = %day,
                         opening_balance = statement.opening_balance,

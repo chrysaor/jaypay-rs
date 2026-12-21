@@ -1,3 +1,5 @@
+#[path = "statements/controls.rs"]
+mod controls;
 mod support;
 
 use std::sync::Arc;
@@ -266,11 +268,18 @@ async fn the_pretend_bank_issues_the_statement_of_a_closed_day_with_its_balances
     let received = books.received_on(day, 200).await;
     let bank = PretendBank::new(books.database.clone());
 
-    let StatementAnswer::Issued(statement) = bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await
+    let StatementAnswer::Issued(statement, controls) =
+        bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await
     else {
         panic!("the pretend bank issued no statement of a closed day");
     };
 
+    assert_eq!(controls.account, COMPANY_BANK_ACCOUNT_NUMBER);
+    assert_eq!(controls.day, day);
+    assert_eq!(controls.line_count, 2);
+    assert_eq!(controls.credits, 200);
+    assert_eq!(controls.debits, 300);
+    assert!(statement.verified_by(&controls, COMPANY_BANK_ACCOUNT_NUMBER, day));
     assert_eq!(statement.opening_balance, 1000);
     assert_eq!(statement.closing_balance, 900);
     assert_eq!(
