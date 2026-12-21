@@ -1,0 +1,233 @@
+use crate::support::Postgres;
+use money_service::{
+    adapter::cash_allocation::{Recorded, allocate},
+    domain::{
+        cash_match::{Batch, Expected, match_request},
+        statement::{Controls, Line, PriorClose, Statement, StatementId},
+    },
+};
+use sqlx::PgPool;
+use time::{Date, Month};
+
+async fn posting(pool: &PgPool, key: &str, amount: i64) -> Expected {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, '2026-01-01T00:00Z')",
+    )
+    .bind(key)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let lines: Vec<(String, i64)> = sqlx::query_as(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ($1, 'BANK', '', $2::bigint), ($1, 'WALLET', '7', -$2::bigint) \
+         RETURNING account_type, line_id",
+    )
+    .bind(key)
+    .bind(amount)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    Expected {
+        movement: format!("movement-{key}"),
+        account: "settlement".into(),
+        currency: "KRW".into(),
+        request_id: "payment".into(),
+        line_id: lines.iter().find(|(kind, _)| kind == "BANK").unwrap().1,
+        entry_key: key.into(),
+        amount,
+    }
+}
+
+async fn record(pool: &PgPool, number: i64, revision: i32, expected: &[Expected]) -> Recorded {
+    let amount: i64 = expected.iter().map(|item| item.amount).sum();
+    record_lines(pool, &[(number, amount)], revision, expected).await
+}
+
+async fn record_lines(
+    pool: &PgPool,
+    lines: &[(i64, i64)],
+    revision: i32,
+    expected: &[Expected],
+) -> Recorded {
+    let day = Date::from_calendar_date(2026, Month::January, 1).unwrap();
+    let id = || StatementId {
+        account: "settlement".into(),
+        currency: "KRW".into(),
+        day,
+        revision,
+    };
+    let request = &expected[0].request_id;
+    let amount: i64 = lines.iter().map(|(_, amount)| amount).sum();
+    let controls = Controls {
+        id: id(),
+        count: lines.len(),
+        credits: i128::from(amount).max(0),
+        debits: (-i128::from(amount)).max(0),
+    };
+    let prior = PriorClose {
+        account: id().account,
+        currency: id().currency,
+        day: day.previous_day().unwrap(),
+        balance: 0,
+    };
+    let statement = Statement {
+        id: id(),
+        opening: 0,
+        closing: amount,
+        lines: lines
+            .iter()
+            .map(|&(transaction_number, amount)| Line {
+                source: id(),
+                transaction_number,
+                request_id: request.clone(),
+                amount,
+                booked_at: day.midnight().assume_utc(),
+            })
+            .collect(),
+    };
+    let batch = (expected.len() > 1 || lines.len() > 1).then(|| Batch {
+        id: format!("batch-{request}"),
+        transactions: lines.iter().map(|&(number, _)| number).collect(),
+        movements: expected.iter().map(|item| item.movement.clone()).collect(),
+    });
+    let allocation = match_request(
+        &controls,
+        Some(&prior),
+        Some(&statement),
+        request,
+        expected,
+        batch.as_ref(),
+    )
+    .unwrap();
+    allocate(pool, &allocation).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_repeated_allocation_is_recorded_once_and_a_revision_cannot_spend_the_line_again() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let pool = database.pool();
+    let one = [posting(pool, "one", 100).await];
+    let answers = tokio::join!(record(pool, 1, 1, &one), record(pool, 1, 1, &one));
+    assert!(matches!(
+        answers,
+        (Recorded::Added, Recorded::Replay) | (Recorded::Replay, Recorded::Added)
+    ));
+    assert_eq!(record(pool, 1, 2, &one).await, Recorded::Conflict);
+    let mut other = [posting(pool, "other", -100).await];
+    assert_eq!(record(pool, 1, 1, &other).await, Recorded::Conflict);
+    other[0].request_id = "return".into();
+    assert_eq!(record(pool, 1, 2, &other).await, Recorded::Conflict);
+    assert_eq!(record(pool, 2, 2, &other).await, Recorded::Added);
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::Replay);
+}
+
+#[tokio::test]
+async fn two_independent_requests_cannot_take_the_same_bank_posting() {
+    let postgres = Postgres::start().await;
+    let a = postgres.database().await;
+    let b = postgres.database().await;
+    let original = [posting(a.pool(), "shared", 700).await];
+    let other = [Expected {
+        movement: "other".into(),
+        request_id: "other".into(),
+        line_id: original[0].line_id,
+        entry_key: "shared".into(),
+        account: "settlement".into(),
+        currency: "KRW".into(),
+        amount: 700,
+    }];
+    let answers = tokio::join!(
+        record(a.pool(), 1, 1, &original),
+        record(b.pool(), 2, 1, &other)
+    );
+    assert!(matches!(
+        answers,
+        (Recorded::Added, Recorded::Conflict) | (Recorded::Conflict, Recorded::Added)
+    ));
+}
+
+#[tokio::test]
+async fn losing_the_last_member_of_a_batch_releases_the_first_and_its_bank_transaction() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let pool = database.pool();
+    let mut batch = [
+        posting(pool, "first", 100).await,
+        posting(pool, "last", 200).await,
+    ];
+    batch[1].request_id = "prior".into();
+    assert_eq!(record(pool, 1, 1, &batch[1..]).await, Recorded::Added);
+    batch[1].request_id = "payment".into();
+    assert_eq!(record(pool, 2, 1, &batch).await, Recorded::Conflict);
+    batch[1] = posting(pool, "replacement", 200).await;
+    assert_eq!(record(pool, 2, 1, &batch).await, Recorded::Added);
+    batch.reverse();
+    assert_eq!(record(pool, 2, 1, &batch).await, Recorded::Replay);
+}
+
+#[tokio::test]
+async fn an_expected_movement_must_match_the_actual_bank_line_before_it_can_be_consumed() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let pool = database.pool();
+    let mut one = [posting(pool, "entry", 100).await];
+    let bank = one[0].line_id;
+    one[0].line_id = i64::MAX;
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::PostingMismatch);
+    one[0].line_id = sqlx::query_scalar(
+        "SELECT line_id FROM ledger_line WHERE entry_key = 'entry' AND account_type = 'WALLET'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    one[0].amount = -100;
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::PostingMismatch);
+    one[0].line_id = bank;
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::PostingMismatch);
+    one[0].amount = 100;
+    one[0].entry_key = "another".into();
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::PostingMismatch);
+    one[0].entry_key = "entry".into();
+    assert_eq!(record(pool, 1, 1, &one).await, Recorded::Added);
+}
+
+#[tokio::test]
+async fn a_different_posting_cannot_consume_a_movement_again() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let pool = database.pool();
+    let first = [posting(pool, "one", 100).await];
+    let mut next = [posting(pool, "two", 100).await];
+    next[0].request_id = "different".into();
+    next[0].movement.clone_from(&first[0].movement);
+    assert_eq!(record(pool, 1, 1, &first).await, Recorded::Added);
+    assert_eq!(record(pool, 2, 1, &next).await, Recorded::Conflict);
+    next[0].movement = "other-movement".into();
+    assert_eq!(record(pool, 2, 1, &next).await, Recorded::Added);
+}
+
+#[tokio::test]
+async fn a_batch_replay_compares_each_bank_line_even_if_the_total_is_unchanged() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let pool = database.pool();
+    let one = [posting(pool, "one", -300).await];
+    let original = [(10, -100), (11, -200)];
+    assert_eq!(
+        record_lines(pool, &original, 1, &one).await,
+        Recorded::Added
+    );
+    for changed in [[(10, -101), (11, -199)], [(10, -100), (12, -200)]] {
+        assert_eq!(
+            record_lines(pool, &changed, 1, &one).await,
+            Recorded::Conflict
+        );
+    }
+    assert_eq!(
+        record_lines(pool, &[(11, -200), (10, -100)], 1, &one).await,
+        Recorded::Replay
+    );
+}

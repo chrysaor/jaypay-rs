@@ -55,6 +55,7 @@ flowchart LR
 ## 目標アーキテクチャ
 
 - 元帳は記録したものを事実として発行し、コマンドの結果をその識別子で答えます。[#359](https://github.com/chrysaor/jaypay-rs/issues/359)
+- money-service は銀行取引を予定された資金移動と元帳行に結び付ける不変の割当記録を保存できます。割当処理はテストで検証します。 [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - projection runner が位置一つ、lease、停止のない再構築でイベントを追い([#219](https://github.com/chrysaor/jaypay-rs/issues/219))、会員は自分のお金を動かしたすべてをその読み取りモデルの一覧で見ます([#218](https://github.com/chrysaor/jaypay-rs/issues/218))。
 - 元帳が発行した id と、各読み手が反映した id を比べる検査を置きます。[#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 提案の段階で、決まっていないもの: メッセージを outbox の worker が運ぶか、change data capture が運ぶか。[#417](https://github.com/chrysaor/jaypay-rs/issues/417)

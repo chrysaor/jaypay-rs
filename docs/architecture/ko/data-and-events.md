@@ -55,6 +55,7 @@ flowchart LR
 ## 목표 구조
 
 - 원장은 기록한 것을 사실로 발행하고, 명령의 결과를 그 식별자로 답합니다. [#359](https://github.com/chrysaor/jaypay-rs/issues/359)
+- money-service는 은행 거래를 예상 자금 이동과 원장 행에 연결하는 불변 배분 기록을 저장할 수 있습니다. 배분 경로는 테스트에서 검증합니다. [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
 - 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 제안 단계이고 결정되지 않은 것: 메시지를 outbox worker가 나를지 change data capture가 나를지. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
