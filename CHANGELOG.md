@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- Money migration `0067` adds tables for recording cash reconciliation allocations and preventing reuse of bank transactions and ledger postings. Money-service 0.21.x can run on the resulting schema ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+
 ### Changed
 
 - `POST /ledger/adjustments` of money-service and its gateway route are removed: an adjustment is asked with `POST /ledger/adjustment-requests` and a `requestId`, as the admin console does since 0.21.0 ([#759](https://github.com/chrysaor/jaypay-rs/issues/759))

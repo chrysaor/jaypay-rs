@@ -138,3 +138,4 @@ This table holds the recent records. The older ones are in [archive/0001-0050](a
 | [0197](0197-dev-payment-pods-have-a-separate-metrics-job.md) | Dev payment Pods have a separate metrics job | 0.21.0 | open | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | [0198](0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md) | The administrator holds the owner of money only for the run of the bootstrap | 0.22.0 | accepted | [#804](https://github.com/chrysaor/jaypay-rs/issues/804) |
 | [0199](0199-ci-runs-the-tests-of-money-service-in-four-shares-balanced-by-measured-time.md) | CI runs the tests of money-service in four shares balanced by measured time | 0.22.0 | accepted | [#797](https://github.com/chrysaor/jaypay-rs/issues/797) |
+| [0200](0200-cash-reconciliation-allocates-each-movement-once.md) | Cash reconciliation allocates each movement once | 0.22.0 | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |

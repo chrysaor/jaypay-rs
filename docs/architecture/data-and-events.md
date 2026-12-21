@@ -55,6 +55,7 @@ Current.
 ## Target Architecture
 
 - The ledger publishes each posting as a fact and answers the result of a command by its identity, [#359](https://github.com/chrysaor/jaypay-rs/issues/359).
+- Money-service can store immutable cash allocations that tie bank transactions to expected movements and ledger lines. The allocation path is exercised in tests. [0200](../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - A projection runner follows the events with one position, a lease and a rebuild without downtime, [#219](https://github.com/chrysaor/jaypay-rs/issues/219), and a member reads one list of everything that moved their money from it, [#218](https://github.com/chrysaor/jaypay-rs/issues/218).
 - A check compares the ids the ledger published with the ids each reader applied, [#453](https://github.com/chrysaor/jaypay-rs/issues/453).
 - Proposed, not decided: whether the outbox worker or change data capture carries the messages, [#417](https://github.com/chrysaor/jaypay-rs/issues/417).
