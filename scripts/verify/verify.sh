@@ -294,12 +294,12 @@ step_backend() {
   fi
   linted=("${scope[@]}")
   for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
-  local crates=("${scope[@]}") half=() targets
-  if [ -n "${VERIFY_BACKEND_HALF:-}" ]; then
-    targets=$(python3 scripts/verify/backend_halves.py . "$VERIFY_BACKEND_HALF" $packages) || return
-    read -ra half <<<"$targets"
-    echo "backend tests: the $VERIFY_BACKEND_HALF half of $packages"
-    scope+=("${half[@]}")
+  local crates=("${scope[@]}") share=() targets
+  if [ -n "${VERIFY_BACKEND_SHARE:-}" ]; then
+    targets=$(python3 scripts/verify/backend_shares.py . "$VERIFY_BACKEND_SHARE" $packages) || return
+    read -ra share <<<"$targets"
+    echo "backend tests: the share $VERIFY_BACKEND_SHARE of $packages"
+    scope+=("${share[@]}")
   fi
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
@@ -308,7 +308,7 @@ step_backend() {
     (cd backend && cargo fmt --all --check && cargo clippy --locked "${linted[@]}" --all-targets -- -D warnings) || return
   fi
   (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}") || return
-  if [ "${VERIFY_BACKEND_HALF:-}" = first ]; then
+  if [ -n "${VERIFY_BACKEND_SHARE:-}" ] && [ "${VERIFY_BACKEND_SHARE%%/*}" = 1 ]; then
     (cd backend && cargo test --locked "${crates[@]}" --doc)
   fi
 }

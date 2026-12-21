@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0199](0199-ci-runs-the-tests-of-money-service-in-four-shares-balanced-by-measured-time.md)
 
 ## Context
 
