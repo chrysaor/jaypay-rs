@@ -20,6 +20,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Banking-service checks bank statement identities, booking count and separate credit and debit totals before keeping a revision, so duplicate transactions and missing bookings that cancel out cannot pass on the closing balance alone ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
+- Banking-service accepts requests from authenticated money-service instances for the bank statement balance so the ledger comparison can read reconciled days ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+
 ### Security
 
 - On a PostgreSQL whose administrator is not a superuser, the administrator no longer holds the owner of the database `money`: `create-databases.sh` no longer grants the membership, and `money-service bootstrap` grants it for its own run only and takes back the one 0.21.0 granted, so 0.20.x is no rollback target there ([#804](https://github.com/chrysaor/jaypay-rs/issues/804))
