@@ -14,6 +14,9 @@ pub enum Recorded {
 
 pub async fn allocate(pool: &PgPool, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
     let outcome = record(&mut tx, group).await?;
     if outcome == Recorded::Added {
         tx.commit().await?;
@@ -34,6 +37,16 @@ fn posting_locks(lines: impl IntoIterator<Item = i64>) -> Vec<i64> {
 
 async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
     let id = group.id;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
+         hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))",
+    )
+    .bind(&id.account)
+    .bind(&id.currency)
+    .bind(id.day)
+    .execute(&mut *db)
+    .await?;
+
     let added = sqlx::query(
         "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, batch_id) \
          VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
@@ -52,6 +65,20 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
         } else {
             Recorded::Conflict
         });
+    }
+
+    let superseded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM cash_allocation WHERE account = $1 AND currency = $2 \
+         AND statement_day = $3 AND revision > $4)",
+    )
+    .bind(&id.account)
+    .bind(&id.currency)
+    .bind(id.day)
+    .bind(id.revision)
+    .fetch_one(&mut *db)
+    .await?;
+    if superseded {
+        return Ok(Recorded::Conflict);
     }
 
     for line in &group.bank {
