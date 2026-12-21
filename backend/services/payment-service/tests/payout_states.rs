@@ -373,16 +373,56 @@ async fn a_payout_the_ledger_answers_with_other_facts_than_were_asked_is_held_an
     assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
 }
 
-#[tokio::test]
-async fn a_payout_answered_as_the_release_before_answered_it_is_sent_as_before() {
+async fn held_for_payout_reply(change: fn(&mut Value)) -> (Payment, i64) {
     let service = Payment::start().await;
     let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = true);
+        .with(|ledger| ledger.change_payout_reply = Some(change));
 
     service.settle().await;
 
+    assert!(service.jaypay.asked_ids().is_empty());
+    assert_eq!(
+        reason_of(&service, one).await.as_deref(),
+        Some("LEDGER_REFUSED")
+    );
+    (service, one)
+}
+
+#[tokio::test]
+async fn matching_amounts_without_a_recorded_outcome_do_not_authorize_a_payout() {
+    held_for_payout_reply(|reply| {
+        reply.as_object_mut().unwrap().remove("recorded");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn matching_owed_with_a_different_amount_does_not_authorize_a_payout() {
+    held_for_payout_reply(|reply| {
+        reply["amount"] = json!(reply["owed"].as_i64().unwrap() + 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_incomplete_payout_reply_holds_the_payment_until_the_ledger_confirms_the_retry() {
+    let (service, one) = held_for_payout_reply(|reply| {
+        *reply = json!({"paymentId": reply["paymentId"]});
+    })
+    .await;
+    service
+        .jaypay
+        .with(|ledger| ledger.change_payout_reply = None);
+    let (status, settled) = act(
+        &service,
+        &format!("/settlement/unpaid-payments/{one}/settle-again"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{settled}");
+    assert_eq!(settled["paymentStatus"], "SETTLED", "{settled}");
+    service.settle().await;
     assert_eq!(reason_of(&service, one).await, None);
     assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
 }

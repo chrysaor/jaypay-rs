@@ -163,13 +163,14 @@ impl PayoutAnswer {
 
     fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
         if self.recorded.is_none() {
-            return true;
+            return false;
         }
         self.debit_request_id
             .as_deref()
             .is_none_or(|debit| debit == asked.debit_request_id)
             && self.merchant_id.as_deref() == Some(asked.merchant_id)
             && self.currency.as_deref() == Some("KRW")
+            && self.amount == Some(asked.amount)
             && self.owed == Some(asked.amount)
             && self.offset == Some(asked.offset)
             && self.sent == Some(asked.amount - asked.offset)

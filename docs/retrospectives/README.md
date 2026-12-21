@@ -72,3 +72,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-21 | [A balanced bank statement could contain a duplicate transaction](2026-12-21-a-balanced-bank-statement-could-contain-a-duplicate-transaction.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | 2026-12-21 | [A late bank answer could replace a committed statement](2026-12-21-a-late-bank-answer-could-replace-a-committed-statement.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | 2026-12-21 | [An agreed cash cutoff could miss the statement day](2026-12-21-an-agreed-cash-cutoff-could-miss-the-statement-day.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
+| 2026-12-21 | [A payment ID alone could release a payout](2026-12-21-a-payment-id-alone-could-release-a-payout.md) | [#830](https://github.com/chrysaor/jaypay-rs/issues/830) |

@@ -2164,14 +2164,13 @@ async fn a_refusal_of_the_ledger_that_says_nothing_was_recorded_refuses_the_refu
 }
 
 #[tokio::test]
-async fn a_ledger_of_the_release_before_is_asked_again_on_the_route_of_the_ledger_and_never_with_the_side_this_service_chose()
- {
+async fn when_the_refund_decision_route_returns_404_only_that_route_is_retried() {
     let service = Payment::start().await;
     the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = true);
+        .with(|ledger| ledger.refund_decision_missing = true);
 
     let (status, refund) = refunded(
         &paid,
@@ -2181,15 +2180,15 @@ async fn a_ledger_of_the_release_before_is_asked_again_on_the_route_of_the_ledge
     .await;
     service.sweep_refunds().await;
     let refund_id = refund["refundId"].as_i64().unwrap();
-    let while_old = status_of_refund(&service, refund_id).await;
+    let while_missing = status_of_refund(&service, refund_id).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = false);
+        .with(|ledger| ledger.refund_decision_missing = false);
     service.sweep_refunds().await;
 
     assert_eq!(status, StatusCode::CREATED, "{refund}");
     assert!(refund["ledgerDefectAt"].is_null(), "{refund}");
-    assert_eq!(while_old, "REQUESTED");
+    assert_eq!(while_missing, "REQUESTED");
     assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
     assert_eq!(
         service.jaypay.with(|ledger| ledger.refund_routes.clone()),
