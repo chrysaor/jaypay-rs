@@ -1,7 +1,6 @@
 {
   "money-service": {
-    "account_balance_recount": 15,
-    "account_balances": 13,
+    "account_balances": 20,
     "adjustment_requests": 39,
     "answers": 14,
     "approvals": 43,
