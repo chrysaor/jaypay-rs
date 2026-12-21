@@ -34,7 +34,7 @@ flowchart TB
 | Kafka가 레코드를 다시 보내거나 읽을 수 없는 레코드를 보낸다 | Verified | 두 독자의 `tests/kafka.rs` |
 | 은행 장애를 섞은 트래픽 아래의 전체 스택 | Partial | `make traffic`이 돈을 확인합니다. 사람이 시작하고, 이를 돌리는 workflow는 없습니다 |
 | 두 트랜잭션이 교착한다 | Partial | 세고 응답합니다. money-service의 `tests/lock_order.rs`가 지갑과 잔액 행의 잠금 순서를 확인하고, 그 밖의 잠금 순서를 확인하는 것은 없습니다 |
-| 정지, 해제, 은행으로의 두 번째 시도의 단계가 어떤 순서로든 온다 | Partial | `models` 단계가 모델 여섯 개의 사례 35개를 검사합니다. [테스트](../../testing.md#models)를 봅니다. 모델은 코드와 따로이고, 코드의 테스트는 [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 더합니다 |
+| 정지, 해제, 은행으로의 두 번째 시도의 단계가 어떤 순서로든 온다 | Partial | `models` 단계가 모델 일곱 개의 사례 49개를 검사합니다. [테스트](../../testing.md#models)를 봅니다. 모델은 코드와 따로이고, 코드의 테스트는 [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 더합니다 |
 | 스택을 느리게, 재시작과 튀는 시계를 섞어 돌린다 | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | 사이트가 브라우저에서 동작한다 | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL이 장애 조치되거나 볼륨을 잃는다 | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)이 훈련을 계획합니다 |
