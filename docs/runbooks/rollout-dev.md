@@ -28,6 +28,36 @@ EOF
 
 The example gives PASS. Change the candidate to 199 requests for HOLD, three errors for STOP or one financial error for STOP even with one payment. Only PASS returns success. Read the printed verdict to distinguish the other two because make returns the same failure code for both.
 
+## Check evidence for one stage
+
+Use `make rollout-dev-stage` to check an evidence window against a separately prepared Dev stage plan. Record the plan from the intended rollout and running artifacts. Keep its run ID, stage ID, activation time in Unix seconds and ordered baseline and candidate revision and digest pairs separate from the observed report. Use a new stage ID for each traffic change and for a new stage after rollback.
+
+The command reads one JSON object with `expected` and `observed`. The observed envelope carries its own run and stage IDs and the same report used by `make rollout-dev`. The IDs and artifact pairs must match, and the report window must begin at or after stage activation. A mismatch or stale window yields HOLD. A reported financial error takes precedence and yields STOP. A retry of the same stage and evidence gives the same result while the window is fresh.
+
+```sh
+python3 - <<'PY' | make rollout-dev-stage
+import json
+import time
+
+end = int(time.time())
+start = end - 180
+baseline = {"revision": "6d5f7c8b9d", "digest": "sha256:" + "a" * 64}
+candidate = {"revision": "7d5f7c8b9d", "digest": "sha256:" + "b" * 64}
+counts = dict(requests=200, errors=2, payments=100,
+              decisions=99, timely=95, financial_errors=0)
+stage = dict(run_id="synthetic-1", stage="canary-1")
+policy = dict(environment="dev", policy="dev-v1")
+expected = dict(**stage, **policy, stage_started_at=start,
+                baseline=baseline, candidate=candidate)
+report = dict(**policy, start=start, end=end, reconciled=True,
+              baseline=dict(**baseline, **counts),
+              candidate=dict(**candidate, **counts))
+print(json.dumps(dict(expected=expected, observed=dict(**stage, report=report))))
+PY
+```
+
+The synthetic example yields PASS. Set `stage_started_at=start + 1` to simulate evidence that overlaps a previous stage and yields HOLD. The check depends on a trusted stage plan and reports a verdict without storing decisions or changing traffic.
+
 ## Prepare evidence
 
 For each stage observe both revisions concurrently for at least 180 seconds. Use Unix seconds for start and end. This rehearsal accepts a report for 60 seconds after the end. Use different Pod template hashes and image digests. Check them against the workload and the running image before preparing the report. A local tag by itself cannot identify an image.

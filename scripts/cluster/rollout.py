@@ -24,13 +24,22 @@ def complete(side):
     )
 
 
+def financial_error(report):
+    if not isinstance(report, dict):
+        return False
+    for key in ("baseline", "candidate"):
+        side = report.get(key)
+        if isinstance(side, dict) and count(side.get("financial_errors")) and side["financial_errors"]:
+            return True
+    return False
+
+
 def judge(report, now):
     if not isinstance(report, dict):
         return "HOLD"
+    if financial_error(report):
+        return "STOP"
     sides = [report.get(key) for key in ("baseline", "candidate")]
-    for side in sides:
-        if isinstance(side, dict) and count(side.get("financial_errors")) and side["financial_errors"]:
-            return "STOP"
     if set(report) != {"environment", "policy", "start", "end", "reconciled", "baseline", "candidate"}:
         return "HOLD"
     if report["environment"] != "dev" or report["policy"] != "dev-v1" or report["reconciled"] is not True:
@@ -50,6 +59,34 @@ def judge(report, now):
     return "PASS"
 
 
+def judge_stage(expected, observed, now):
+    if not isinstance(observed, dict):
+        return "HOLD"
+    report = observed.get("report")
+    if financial_error(report):
+        return "STOP"
+    if not isinstance(report, dict) or set(observed) != {"run_id", "stage", "report"}:
+        return "HOLD"
+    if not isinstance(expected, dict) or set(expected) != {
+        "environment", "policy", "run_id", "stage", "stage_started_at", "baseline", "candidate"
+    }:
+        return "HOLD"
+    if expected["environment"] != "dev" or expected["policy"] != "dev-v1":
+        return "HOLD"
+    for key in ("run_id", "stage"):
+        value = expected[key]
+        if not isinstance(value, str) or not value.strip() or value != observed[key]:
+            return "HOLD"
+    started = expected["stage_started_at"]
+    if not count(started) or not count(report.get("start")) or report["start"] < started:
+        return "HOLD"
+    for key in ("baseline", "candidate"):
+        side = report.get(key)
+        if not isinstance(side, dict) or expected[key] != {field: side.get(field) for field in ("revision", "digest")}:
+            return "HOLD"
+    return judge(report, now)
+
+
 def unique_fields(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -57,10 +94,17 @@ def unique_fields(pairs):
     return result
 
 
-def main():
+def main(stage=False):
     try:
         report = json.load(sys.stdin, object_pairs_hook=unique_fields)
-        decision = judge(report, int(time.time()))
+        now = int(time.time())
+        if stage and isinstance(report, dict):
+            expected = report.get("expected") if set(report) == {"expected", "observed"} else None
+            decision = judge_stage(expected, report.get("observed"), now)
+        elif stage:
+            decision = "HOLD"
+        else:
+            decision = judge(report, now)
     except (ValueError, RecursionError):
         decision = "HOLD"
     print(f"Dev rehearsal only: {decision}")
@@ -68,4 +112,6 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] not in ([], ["--stage"]):
+        sys.exit(2)
+    sys.exit(main(stage=bool(sys.argv[1:])))
