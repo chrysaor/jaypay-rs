@@ -54,24 +54,24 @@ Current. The generated pictures of every call, topic and store are in the [syste
 
 ## Target Architecture
 
-Decided in [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow. It is the centre of [the target we build toward](README.md#the-target-we-build-toward).
+Decided in [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow. It is the centre of [the target we build toward](README.md#the-target-we-build-toward).
 
 - money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
 - One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
 - A hold sets money aside before it is captured or released, [#358](https://github.com/chrysaor/jaypay-rs/issues/358).
-- money-service permits a payout at its entry in the ledger and again at the permission to send, banking-service sends only on that permission, and a payout the bank did not answer for is not sent again, [0172](../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md).
+- money-service permits a payout at its entry in the ledger and again at the permission to send, banking-service sends only on that permission, and a payout the bank did not answer for is not sent again, [0172](../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md).
 - Proposed, not decided: what leaves payment-service, [#483](https://github.com/chrysaor/jaypay-rs/issues/483), and one reporting service in place of the two read services, [#25](https://github.com/chrysaor/jaypay-rs/issues/25).
 
 ## Architecture Evolution
 
 | Release | Change | Record |
 | --- | --- | --- |
-| 0.10.0 | Every service runs from the Rust images, without Axon Server or DynamoDB Local | [0015](../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
-| 0.10.0 | The steps of a saga call other services over HTTP | [0010](../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
-| 0.14.0 | A merchant takes a payment through a checkout session and an API key | [0044](../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
-| 0.17.0 | A service works on 64 requests at once and refuses the rest | [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.10.0 | Every service runs from the Rust images, without Axon Server or DynamoDB Local | [0015](../decisions/archive/0.10.0/0015-the-stack-runs-every-service-from-the-rust-images.md) |
+| 0.10.0 | The steps of a saga call other services over HTTP | [0010](../decisions/archive/0.10.0/0010-saga-steps-call-other-services-over-http.md) |
+| 0.14.0 | A merchant takes a payment through a checkout session and an API key | [0044](../decisions/archive/0.14.0/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
+| 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.17.0 | A service works on 64 requests at once and refuses the rest | [0125](../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## Next Steps
 

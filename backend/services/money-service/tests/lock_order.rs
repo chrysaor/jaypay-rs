@@ -3,12 +3,10 @@ mod support;
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use std::time::{Duration, Instant};
-use support::{Money, Postgres, concurrently, new_member, new_request_id, payment_body};
+use support::ledger::{LOCK_WAIT, backend_pid, until_waiting, waiting_money};
+use support::{Money, concurrently, new_member, new_request_id, payment_body};
 use tokio::task::JoinHandle;
 
-const LOCK_WAIT: Duration = Duration::from_secs(30);
-const SEEN_WITHIN: Duration = Duration::from_secs(10);
 const STAFF: &str = "operator-kim";
 const CALLER: &str = "payment-service";
 const LOCK_NOT_GIVEN: &str = "55P03";
@@ -19,10 +17,6 @@ const BALANCE_ROW: &str = "SELECT 1 FROM account_balance \
      WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1 AND currency = 'KRW' FOR UPDATE";
 const BALANCE_ROW_NOW: &str = "SELECT 1 FROM account_balance \
      WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1 AND currency = 'KRW' FOR UPDATE NOWAIT";
-
-async fn waiting_money() -> Money {
-    Money::start_waiting_for_locks_on(Postgres::start().await, LOCK_WAIT).await
-}
 
 struct Paid {
     payment_id: String,
@@ -73,10 +67,7 @@ impl Holder {
             .await
             .unwrap();
         assert_eq!(rows.len(), 1, "{sql} for {bound}");
-        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut connection)
-            .await
-            .unwrap();
+        let pid = backend_pid(&mut connection).await;
         Self { connection, pid }
     }
 
@@ -85,31 +76,6 @@ impl Holder {
             .execute(&mut self.connection)
             .await
             .unwrap();
-    }
-}
-
-async fn waiting(money: &Money) -> Vec<(i32, Vec<i32>)> {
-    sqlx::query_as(
-        "SELECT pid, pg_blocking_pids(pid) FROM pg_stat_activity \
-         WHERE cardinality(pg_blocking_pids(pid)) > 0 ORDER BY pid",
-    )
-    .fetch_all(money.database.pool())
-    .await
-    .unwrap()
-}
-
-async fn until_waiting(money: &Money, count: usize, on: i32) -> Vec<(i32, Vec<i32>)> {
-    let deadline = Instant::now() + SEEN_WITHIN;
-    loop {
-        let waiting = waiting(money).await;
-        if waiting.len() >= count && waiting.iter().any(|(_, blockers)| blockers.contains(&on)) {
-            return waiting;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{count} transactions, one behind {on}, were not seen waiting: {waiting:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

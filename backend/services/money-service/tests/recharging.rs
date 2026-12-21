@@ -1,12 +1,11 @@
 mod support;
 
-use std::time::Duration;
-
 use money_service::{
     application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up, need_review},
     domain::ChangeStatus,
 };
 use serde_json::Value;
+use support::ledger::{backend_pid, until_waiting, waiting_money};
 use support::{Money, new_member, new_request_id};
 
 const HOLD_REFUSED_CHARGE: TopUpStep = TopUpStep::Hold(Held::RefusedCharge);
@@ -176,13 +175,14 @@ async fn the_ledger_takes_a_top_up_it_never_saw_only_from_a_command_that_fits_a_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_commands_for_a_top_up_the_ledger_never_saw_wait_for_each_other_and_agree() {
-    let money = Money::start().await;
+    let money = waiting_money().await;
     let member = new_member();
     let request_id = format!("recharge-{}", new_request_id());
     let command = TopUpCommand::new(TopUpStep::Credit, &request_id, &member, 700);
 
     let mut first = money.database.pool().begin().await.unwrap();
     let answered_first = carry_top_up(&mut *first, &command).await.unwrap();
+    let holder = backend_pid(&mut first).await;
     let pool = money.database.pool().clone();
     let second = tokio::spawn(async move {
         let mut transaction = pool.begin().await.unwrap();
@@ -190,12 +190,10 @@ async fn two_commands_for_a_top_up_the_ledger_never_saw_wait_for_each_other_and_
         transaction.commit().await.unwrap();
         answer
     });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let waited = !second.is_finished();
+    until_waiting(&money, 1, holder).await;
     first.commit().await.unwrap();
     let answered_second = second.await.unwrap();
 
-    assert!(waited);
     assert_eq!(
         statuses(&[answered_first, answered_second]),
         [

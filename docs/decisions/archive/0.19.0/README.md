@@ -1,0 +1,29 @@
+# Rust decisions for 0.19.0
+
+[All decisions](../../README.md#archive) · [Release notes](../../../../CHANGELOG.md#0190---2026-12-13)
+
+| # | Decision | Release | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| [0130](0130-the-security-jobs-run-by-what-changed-behind-one-gate.md) | The security jobs run by what changed, behind one gate | 0.19.0 | accepted | [#489](https://github.com/chrysaor/jaypay-rs/issues/489) |
+| [0131](0131-npm-runs-no-install-script-and-waits-for-a-new-release.md) | npm runs no install script and waits for a new release | 0.19.0 | accepted | [#490](https://github.com/chrysaor/jaypay-rs/issues/490) |
+| [0132](0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) | Security notices go to two channels and hold counts and links | 0.19.0 | accepted | [#491](https://github.com/chrysaor/jaypay-rs/issues/491) |
+| [0133](0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) | An image carries its provenance and two SBOMs, and a tag checks the provenance | 0.19.0 | accepted | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| [0134](0134-the-architecture-is-eight-views-of-five-sections-in-three-languages.md) | The architecture is eight views of five sections, in three languages | 0.19.0 | accepted | [#513](https://github.com/chrysaor/jaypay-rs/issues/513) |
+| [0135](0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) | The self-test runs in four jobs, and not for a line of the changelog alone | 0.19.0 | accepted | [#515](https://github.com/chrysaor/jaypay-rs/issues/515) |
+| [0136](0136-a-pull-request-carries-the-labels-of-its-issue-and-a-workflow-labels-it-by-its-files.md) | A pull request carries the labels of its issue, and a workflow labels it by its files | 0.19.0 | accepted | [#517](https://github.com/chrysaor/jaypay-rs/issues/517) |
+| [0137](0137-a-workflow-closes-the-issue-a-merged-pull-request-names.md) | A workflow closes the issue a merged pull request names | 0.19.0 | accepted | [#523](https://github.com/chrysaor/jaypay-rs/issues/523) |
+| [0138](0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) | The code of the ledger checks an entry before it is recorded, and no function or trigger of the database does | 0.19.0 | accepted | [#357](https://github.com/chrysaor/jaypay-rs/issues/357) |
+| [0139](0139-banking-service-has-no-registration-of-a-bank-account-that-skips-the-checks.md) | banking-service has no registration of a bank account that skips the checks | 0.19.0 | accepted | [#543](https://github.com/chrysaor/jaypay-rs/issues/543) |
+| [0140](0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md) | A hold sets money of a wallet aside and names where its capture goes | 0.19.0 | accepted | [#358](https://github.com/chrysaor/jaypay-rs/issues/358) |
+| [0141](0141-an-entry-that-cannot-be-posted-has-its-own-error-and-a-row.md) | An entry that cannot be posted has its own error and a row | 0.19.0 | accepted | [#546](https://github.com/chrysaor/jaypay-rs/issues/546) |
+| [0142](0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) | A hold on what a merchant is owed is released or expires and is never captured | 0.19.0 | accepted | [#358](https://github.com/chrysaor/jaypay-rs/issues/358) |
+| [0143](0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) | Each posted entry of the ledger is told as one fact through the outbox | 0.19.0 | accepted | [#359](https://github.com/chrysaor/jaypay-rs/issues/359) |
+| [0144](0144-a-resource-seen-outside-gets-a-uuid-v7-public-id-and-keeps-its-bigint-key-inside.md) | A resource seen outside gets a UUID v7 public id and keeps its bigint key inside | 0.19.0 | accepted | [#557](https://github.com/chrysaor/jaypay-rs/issues/557) |
+| [0145](0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) | The ZAP baseline scan fails on every finding it does not accept with a reason | 0.19.0 | accepted | [#493](https://github.com/chrysaor/jaypay-rs/issues/493) |
+| [0146](0146-a-payout-keeps-the-fee-it-was-checked-against-outside-its-fingerprint.md) | A payout keeps the fee it was checked against, outside its fingerprint | 0.19.0 | accepted | [#359](https://github.com/chrysaor/jaypay-rs/issues/359) |
+| [0147](0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md) | The top-up saga moves to a new wallet-service that calls the ledger under the identity of the top-up | 0.19.0 | accepted | [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| [0148](0148-the-hold-and-the-release-of-a-top-up-take-a-key-no-request-id-can-have.md) | The hold and the release of a top-up take a key no request id can have | 0.19.0 | accepted | [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
+| [0149](0149-the-local-cluster-runs-the-environment-local-only.md) | The local cluster runs the environment local only | 0.19.0 | accepted | [#574](https://github.com/chrysaor/jaypay-rs/issues/574) |
+| [0150](0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md) | A caller voids a change the ledger cannot post and stops sending it again | 0.19.0 | accepted | [#546](https://github.com/chrysaor/jaypay-rs/issues/546) |
+| [0151](0151-ci-runs-the-whole-gate-on-every-pull-request-and-an-agent-runs-the-affected-scope.md) | CI runs the whole gate on every pull request, and an agent runs the affected scope | 0.19.0 | accepted | [#584](https://github.com/chrysaor/jaypay-rs/issues/584) |
+| [0152](0152-the-gate-checks-the-path-filter-of-the-security-workflow-against-pull-requests-of-one-part.md) | The gate checks the path filter of the security workflow against pull requests of one part | 0.19.0 | accepted | [#489](https://github.com/chrysaor/jaypay-rs/issues/489) |

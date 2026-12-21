@@ -1,4 +1,5 @@
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
+use std::collections::HashSet;
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 pub use jaypay_common::bank_ids::{LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX};
 
@@ -690,14 +691,53 @@ pub struct Statement {
     pub lines: Vec<StatementLine>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementControls {
+    pub account: String,
+    pub day: Date,
+    pub line_count: i64,
+    pub credits: i128,
+    pub debits: i128,
+}
+
 impl Statement {
+    fn balanced_totals(&self) -> Option<(i128, i128)> {
+        let mut numbers = HashSet::new();
+        let (mut credits, mut debits) = (0_i128, 0_i128);
+        for line in &self.lines {
+            if line.transaction_number <= 0 || !numbers.insert(line.transaction_number) {
+                return None;
+            }
+            let amount = i128::from(line.amount);
+            if amount > 0 {
+                credits = credits.checked_add(amount)?;
+            } else {
+                debits = debits.checked_sub(amount)?;
+            }
+        }
+        let closing = i128::from(self.opening_balance)
+            .checked_add(credits)?
+            .checked_sub(debits)?;
+        (closing == i128::from(self.closing_balance)).then_some((credits, debits))
+    }
+
     pub fn adds_up(&self) -> bool {
-        self.lines
-            .iter()
-            .try_fold(self.opening_balance, |balance, line| {
-                balance.checked_add(line.amount)
+        self.balanced_totals().is_some()
+    }
+
+    pub fn verified_by(&self, controls: &StatementControls, account: &str, day: Date) -> bool {
+        let Ok(seoul) = UtcOffset::from_hms(9, 0, 0) else {
+            return false;
+        };
+        controls.account == account
+            && controls.day == day
+            && usize::try_from(controls.line_count) == Ok(self.lines.len())
+            && self.lines.iter().all(|line| {
+                line.booked_at
+                    .checked_to_offset(seoul)
+                    .is_some_and(|local| local.date() == day)
             })
-            == Some(self.closing_balance)
+            && self.balanced_totals() == Some((controls.credits, controls.debits))
     }
 
     pub fn same_as(&self, other: &Statement) -> bool {
@@ -1208,9 +1248,9 @@ mod tests {
         );
     }
 
-    fn line(amount: i64) -> StatementLine {
+    fn line(transaction_number: i64, amount: i64) -> StatementLine {
         StatementLine {
-            transaction_number: 1,
+            transaction_number,
             request_id: "r-1".to_owned(),
             amount,
             booked_at: OffsetDateTime::UNIX_EPOCH,
@@ -1226,9 +1266,9 @@ mod tests {
         };
 
         assert!(statement(1000, vec![]).adds_up());
-        assert!(statement(700, vec![line(200), line(-500)]).adds_up());
-        assert!(!statement(800, vec![line(200), line(-500)]).adds_up());
-        assert!(!statement(0, vec![line(i64::MAX)]).adds_up());
+        assert!(statement(700, vec![line(1, 200), line(2, -500)]).adds_up());
+        assert!(!statement(800, vec![line(1, 200), line(2, -500)]).adds_up());
+        assert!(!statement(0, vec![line(1, i64::MAX)]).adds_up());
     }
 
     fn at(day: &str, hour: u8, minute: u8) -> PrimitiveDateTime {

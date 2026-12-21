@@ -10,7 +10,7 @@ The query of the comparison looked for the second entry of each remittance in a 
 
 ## Fix
 
-The comparison keeps its sums and reads the lines recorded since, runs under a statement timeout of 30 seconds, and a day it could not read is `LEDGER_NOT_READ` and is tried again, decision [0121](../decisions/0121-the-comparison-of-the-bank-balance-keeps-its-sums-and-reads-what-came-since.md).
+The comparison keeps its sums and reads the lines recorded since, runs under a statement timeout of 30 seconds, and a day it could not read is `LEDGER_NOT_READ` and is tried again, decision [0121](../decisions/archive/0.17.0/0121-the-comparison-of-the-bank-balance-keeps-its-sums-and-reads-what-came-since.md).
 
 ## Why the checks missed it
 

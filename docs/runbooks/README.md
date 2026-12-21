@@ -11,10 +11,11 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [payout-authority-cutover.md](payout-authority-cutover.md) | The stops of the payouts are handed over to money-service, once in each environment, `PayoutAuthorityInHandoverTooLong` |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
-| [revgate.md](revgate.md) | Check the Collector and ClickHouse with synthetic traces before comparing two revisions |
+| [revgate.md](revgate.md) | Check revision comparisons with synthetic traces and counter snapshots |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
 | [bank-balance-checkpoint.md](bank-balance-checkpoint.md) | The checkpoint of the bank balance is not trusted or its repair does not move, `BankBalanceCheckpointMismatch`, `BankBalanceCheckpointRepairStuck`, `BankBalanceCheckpointReadsDiffer`, `BankBalanceCheckpointRebuildWaits`, `BankBalanceRecountStuck`, `BankBalanceCheckpointVerificationOwed` |
+| [statement-continuity.md](statement-continuity.md) | Compare the opening balance of a saved statement with the previous day's close |
 | [money-migrations.md](money-migrations.md) | money-service does not start, its bootstrap or its migration did not end, or its database was restored |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [payout-obligation-unproven.md](payout-obligation-unproven.md) | A payout has no proved obligation, `PayoutObligationUnproven`, a refund the ledger cannot place, `RefundLineUnproven`, or a refund was recorded on the other side of the payout, `RefundLineAskedOtherwise` |

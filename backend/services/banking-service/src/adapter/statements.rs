@@ -1,7 +1,7 @@
 use jaypay_common::{database::Database, metrics::Gauge};
 use sqlx::{FromRow, Postgres, Transaction};
 use time::{Date, OffsetDateTime, PrimitiveDateTime};
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     NAME,
@@ -202,14 +202,26 @@ struct Facts {
 }
 
 impl Facts {
-    fn of(kind: DifferenceKind, row: &EvidenceRow) -> Self {
-        Self {
+    fn of(kind: DifferenceKind, row: &EvidenceRow) -> Result<Self, sqlx::Error> {
+        let bank_amount = if row.bank_amounts.is_empty() {
+            None
+        } else {
+            let total = row
+                .bank_amounts
+                .iter()
+                .copied()
+                .map(i128::from)
+                .sum::<i128>();
+            Some(i64::try_from(total).map_err(|error| sqlx::Error::Encode(error.into()))?)
+        };
+        Ok(Self {
             kind,
             our_status: row.status.clone(),
             our_amount: row.status.as_ref().and(row.our_amount),
-            bank_amount: (!row.bank_amounts.is_empty()).then(|| row.bank_amounts.iter().sum()),
-            bank_lines: i32::try_from(row.bank_amounts.len()).unwrap_or(i32::MAX),
-        }
+            bank_amount,
+            bank_lines: i32::try_from(row.bank_amounts.len())
+                .map_err(|error| sqlx::Error::Encode(error.into()))?,
+        })
     }
 }
 
@@ -425,7 +437,7 @@ async fn note_finding(
         }
         Finding::Differs(kind) => kind,
     };
-    let facts = Facts::of(kind, row);
+    let facts = Facts::of(kind, row)?;
     if let Some(unresolved) = unresolved {
         if unresolved.holds(&facts) {
             tally.count_difference(row);
@@ -547,11 +559,32 @@ impl PgStatements {
         }))
     }
 
+    async fn same_as_kept(
+        transaction: &mut Transaction<'_, Postgres>,
+        day: Date,
+        revision: i32,
+        statement: &Statement,
+        competing: bool,
+    ) -> Result<bool, sqlx::Error> {
+        let same = Self::kept_revision(transaction, day, revision)
+            .await?
+            .is_some_and(|kept| kept.same_as(statement));
+        if competing && !same {
+            warn!(
+                %day,
+                revision,
+                "Concurrent bank answers differ. Check the saved revision against the bank"
+            );
+        }
+        Ok(same)
+    }
+
     async fn keep_statement(
         transaction: &mut Transaction<'_, Postgres>,
         day: Date,
         account: &str,
         statement: &Statement,
+        recheck: bool,
     ) -> Result<bool, sqlx::Error> {
         let latest: Option<i32> =
             sqlx::query_scalar("SELECT max(revision) FROM bank_statement WHERE day = $1")
@@ -559,13 +592,16 @@ impl PgStatements {
                 .fetch_one(&mut **transaction)
                 .await?;
         if let Some(latest) = latest
-            && Self::kept_revision(transaction, day, latest)
-                .await?
-                .is_some_and(|kept| kept.same_as(statement))
+            && (Self::same_as_kept(transaction, day, latest, statement, !recheck).await?
+                || !recheck)
         {
             return Ok(false);
         }
-        let revision = latest.map_or(1, |latest| latest + 1);
+        let revision = latest.unwrap_or(0).checked_add(1).ok_or_else(|| {
+            sqlx::Error::Protocol("the statement revision is out of range".to_owned())
+        })?;
+        let line_count = i32::try_from(statement.lines.len())
+            .map_err(|error| sqlx::Error::Encode(error.into()))?;
         sqlx::query(
             "INSERT INTO bank_statement (day, revision, account, opening_balance, closing_balance, line_count) \
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -575,13 +611,13 @@ impl PgStatements {
         .bind(account)
         .bind(statement.opening_balance)
         .bind(statement.closing_balance)
-        .bind(i32::try_from(statement.lines.len()).unwrap_or(i32::MAX))
+        .bind(line_count)
         .execute(&mut **transaction)
         .await?;
         for line in &statement.lines {
             sqlx::query(
                 "INSERT INTO bank_statement_line (day, revision, transaction_number, request_id, amount, booked_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+                 VALUES ($1, $2, $3, $4, $5, $6)",
             )
             .bind(day)
             .bind(revision)
@@ -728,15 +764,26 @@ impl StatementBooks for PgStatements {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        if asked == Asked::BySchedule {
-            let reconciled: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM bank_statement_run WHERE day = $1 AND reconciled_at IS NOT NULL)",
+        let recheck = matches!(asked, Asked::ToRecheck { .. });
+        if asked != Asked::ByAPerson {
+            let expected = match asked {
+                Asked::ToRecheck { revision, rechecks } => Some((revision, rechecks)),
+                _ => None,
+            };
+            let current: Option<(i32, i32)> = sqlx::query_as(
+                "SELECT revision, rechecks FROM bank_statement_run \
+                 WHERE day = $1 AND reconciled_at IS NOT NULL FOR UPDATE",
             )
             .bind(day)
-            .fetch_one(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(failed)?;
-            if reconciled {
+            if current != expected {
+                if let (Some((revision, _)), Fetched::Issued(statement)) = (current, &fetched) {
+                    Self::same_as_kept(&mut transaction, day, revision, statement, true)
+                        .await
+                        .map_err(failed)?;
+                }
                 return Ok(None);
             }
         }
@@ -758,10 +805,11 @@ impl StatementBooks for PgStatements {
                 }
             }
             Fetched::Issued(statement) => {
-                let new_revision = Self::keep_statement(&mut transaction, day, account, statement)
-                    .await
-                    .map_err(failed)?;
-                if asked == Asked::ToRecheck && !new_revision {
+                let new_revision =
+                    Self::keep_statement(&mut transaction, day, account, statement, recheck)
+                        .await
+                        .map_err(failed)?;
+                if recheck && !new_revision {
                     Self::rechecked(&mut transaction, day, None).await?;
                     transaction.commit().await.map_err(failed)?;
                     return Ok(None);
@@ -777,7 +825,7 @@ impl StatementBooks for PgStatements {
                 .map_err(failed)?;
         let reconciling = Reconciling {
             revision,
-            corrected: asked == Asked::ToRecheck,
+            corrected: recheck,
         };
         let mut tally = Tally::default();
         for row in self
@@ -807,7 +855,7 @@ impl StatementBooks for PgStatements {
         } else {
             RunOutcome::Matched
         };
-        let run = if asked == Asked::ToRecheck {
+        let run = if recheck {
             Self::rechecked(&mut transaction, day, Some((outcome, &tally, revision))).await?
         } else {
             Self::upsert_run(&mut transaction, day, outcome, &tally, Some(revision)).await?
@@ -1081,9 +1129,13 @@ impl StatementBooks for PgStatements {
         Ok(row.map(BankBalance::from))
     }
 
-    async fn days_to_recheck(&self, last_due: Date, days: u32) -> Result<Vec<Date>, StoreFailed> {
-        sqlx::query_scalar(
-            "SELECT day FROM bank_statement_run \
+    async fn days_to_recheck(
+        &self,
+        last_due: Date,
+        days: u32,
+    ) -> Result<Vec<(Date, i32, i32)>, StoreFailed> {
+        sqlx::query_as(
+            "SELECT day, revision, rechecks FROM bank_statement_run \
              WHERE reconciled_at IS NOT NULL AND $2 > 0 \
                AND day BETWEEN $1::date - $2 AND $1::date \
                AND coalesce(last_rechecked_at, reconciled_at) \
@@ -1125,5 +1177,29 @@ impl StatementBooks for PgStatements {
         }
         transaction.commit().await.map_err(failed)?;
         Ok(revisions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_total_may_exceed_the_balance_range_before_its_last_booking() {
+        let mut row = EvidenceRow {
+            request_id: "one-request".to_owned(),
+            status: None,
+            our_amount: None,
+            bank_amounts: vec![i64::MAX, 1, -1],
+            window_closed: true,
+            of_the_day: true,
+        };
+        let kind = DifferenceKind::BookedTwiceAtTheBank;
+        let facts = Facts::of(kind, &row).unwrap();
+        assert_eq!(facts.bank_amount, Some(i64::MAX));
+        row.bank_amounts.pop();
+        assert!(Facts::of(kind, &row).is_err());
+        row.bank_amounts = vec![i64::MIN, -1];
+        assert!(Facts::of(kind, &row).is_err());
     }
 }

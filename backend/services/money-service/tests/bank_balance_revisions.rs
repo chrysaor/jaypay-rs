@@ -1740,3 +1740,6 @@ async fn a_recount_waits_for_an_incarnation_being_replaced_and_writes_nothing() 
     assert_eq!(recounting.await.unwrap().unwrap(), RecountRun::NothingOwed);
     assert_eq!(books.bases(D1).await.len(), 1);
 }
+
+#[path = "bank_balance_revisions/cash_allocation.rs"]
+mod cash_allocation;

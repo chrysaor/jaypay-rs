@@ -17,7 +17,7 @@ infra/terraform/
   AGENTS.md         the rules for an agent that changes a module
 ```
 
-This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private Terraform repository, chrysaor/jaypay-rs-infra, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/archive/0001-0050/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/archive/0001-0050/0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md).
+This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private Terraform repository, chrysaor/jaypay-rs-infra, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/archive/0.12.0/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/archive/0.14.0/0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md).
 
 `examples/environment` configures the AWS provider and the backend and creates the network, the cluster, the database, the secrets and the sites. The examples name the region Tokyo, `ap-northeast-1`.
 
@@ -25,7 +25,7 @@ This repository holds modules and examples only. They name no account, and the b
 
 `make verify STEPS=terraform` runs `fmt -check` on the whole directory and `init -backend=false`, `validate` and `test` on every module and every example, from the official image. The tests of a module run against a mocked provider. CI runs the same step.
 
-The step also fails when a variable or an output of a module has no `description`, and when the table of inputs and outputs in the `README.md` of a module differs from what `terraform-docs` writes from the code. `make terraform-docs` writes the tables again, between the marks `BEGIN_TF_DOCS` and `END_TF_DOCS`. Change a description in `variables.tf` or `outputs.tf`, never in the table. See decision [0103](../../docs/decisions/0103-terraform-docs-writes-the-inputs-and-outputs-of-each-module.md).
+The step also fails when a variable or an output of a module has no `description`, and when the table of inputs and outputs in the `README.md` of a module differs from what `terraform-docs` writes from the code. `make terraform-docs` writes the tables again, between the marks `BEGIN_TF_DOCS` and `END_TF_DOCS`. Change a description in `variables.tf` or `outputs.tf`, never in the table. See decision [0103](../../docs/decisions/archive/0.16.0/0103-terraform-docs-writes-the-inputs-and-outputs-of-each-module.md).
 
 ## The modules
 
@@ -67,7 +67,7 @@ After `destroy` the state bucket is left, and five KMS keys for the 7 days in wh
 
 In the Terraform repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/archive/0001-0050/0047-the-terraform-repository-reads-the-modules-by-version.md):
+1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/archive/0.14.0/0047-the-terraform-repository-reads-the-modules-by-version.md):
 
    ```hcl
    source = "git::https://github.com/chrysaor/jaypay-rs.git//infra/terraform/modules/state-bucket?ref=vX.Y.Z"

@@ -35,14 +35,14 @@ flowchart LR
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
 | CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` がすべてのステップで `make verify` を呼び、開発者のマシンは同じ target を影響を受ける crate のバックエンドテストで実行します |
-| gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | リリースは検査を通ったその候補である | Implemented | `scripts/release/release_candidate.py` とそのテスト。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
-| イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付きます。証明のない候補はタグが、証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
-| イメージが中身の一覧を持つ | Implemented | プラットフォームごとに一覧二種類(CycloneDX と SPDX)を digest への証明として付けます。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
-| 有効な証明のないイメージをクラスターが拒否する | Implemented | AWS の環境では Kyverno が拒否し、ローカルクラスターでは警告します。[0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)。AWS ではまだ動いていません |
-| 規則に反した pod をクラスターが拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリの digest の隣に拒否を書き、ローカルクラスターは警告します。[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |
+| イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付きます。証明のない候補はタグが、証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
+| イメージが中身の一覧を持つ | Implemented | プラットフォームごとに一覧二種類(CycloneDX と SPDX)を digest への証明として付けます。[0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
+| 有効な証明のないイメージをクラスターが拒否する | Implemented | AWS の環境では Kyverno が拒否し、ローカルクラスターでは警告します。[0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)。AWS ではまだ動いていません |
+| 規則に反した pod をクラスターが拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリの digest の隣に拒否を書き、ローカルクラスターは警告します。[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |
 | デプロイを戻す | Implemented | [デプロイの案内](../../../deploy/README.md#gitops)の手順。実際に行った記録はここにありません |
-| スキーマの変更がそれを必要とする pod より先に実行される | Partial | money-service のみ: `service` チャートの Job 二つが sync wave で Deployment より先に実行され、pod は自分が作られた基準でないスキーマでは起動しない、[0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md)。まだこれを sync したクラスターはない |
+| スキーマの変更がそれを必要とする pod より先に実行される | Partial | money-service のみ: `service` チャートの Job 二つが sync wave で Deployment より先に実行され、pod は自分が作られた基準でないスキーマでは起動しない、[0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md)。まだこれを sync したクラスターはない |
 | 候補が人手なしで `dev` に上がる | Not Implemented | 人が `make deploy-dev` を実行し、pull request を開きます |
 | 反映の後でデプロイを確認する | Partial | `make k8s-smoke` があり、人が実行します |
 | 一部のトラフィックへ先に出し、自分で止まる | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -59,17 +59,17 @@ flowchart LR
 
 | リリース | 変更 | 記録 |
 | --- | --- | --- |
-| 0.10.0 | Dockerfile 一つがすべてのサービスを distroless 上の静的バイナリとしてビルド | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
-| 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
-| 0.14.0 | 環境は local、dev、staging、prod で、候補がチャートをバージョンで公開 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md)、[0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
-| 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
-| 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
-| 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.10.0 | Dockerfile 一つがすべてのサービスを distroless 上の静的バイナリとしてビルド | [0002](../../decisions/archive/0.10.0/0002-one-dockerfile-for-every-rust-service.md) |
+| 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0.10.0/0016-the-local-cluster-runs-on-kind.md) |
+| 0.14.0 | 環境は local、dev、staging、prod で、候補がチャートをバージョンで公開 | [0043](../../decisions/archive/0.14.0/0043-the-environments-are-local-dev-staging-and-prod.md)、[0045](../../decisions/archive/0.14.0/0045-a-release-candidate-publishes-its-charts-by-version.md) |
+| 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/archive/0.15.0/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | 同じ push の検査結果を利用し、スキャン済みの amd64 イメージで smoke 試験を実行します | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
-| 0.21.0 (unreleased) | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.21.0 (unreleased) | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 次のステップ
 

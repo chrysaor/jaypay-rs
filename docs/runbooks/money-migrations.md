@@ -1,6 +1,6 @@
 # Migrations of money-service
 
-money-service does not change its schema. Two steps run once before it, and it refuses to start when they did not end or when it signs in with more than it may hold. Decisions [0194](../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md) and [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) say why.
+money-service does not change its schema. Two steps run once before it, and it refuses to start when they did not end or when it signs in with more than it may hold. Decisions [0194](../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md) and [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) say why.
 
 | Step | Signs in as | What it does | Compose | Cluster |
 | --- | --- | --- | --- | --- |

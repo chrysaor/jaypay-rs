@@ -63,13 +63,13 @@ Current.
 
 | Release | Change | Record |
 | --- | --- | --- |
-| 0.10.0 | The local cluster runs on kind | [0016](../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
-| 0.12.0 | Terraform state lives in S3, and the environments in their own repository | [0027](../decisions/archive/0001-0050/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
-| 0.13.0 | The databases on AWS run on Aurora Serverless v2, and everything runs PostgreSQL 18 | [0036](../decisions/archive/0001-0050/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
-| 0.14.0 | External Secrets Operator fills the Secrets, and Terraform owns the load balancer and the DNS records | [0040](../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0041](../decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
-| 0.14.0 | The Terraform repository reads the modules by version | [0047](../decisions/archive/0001-0050/0047-the-terraform-repository-reads-the-modules-by-version.md) |
-| 0.16.0 | A NAT gateway in each zone | [0102](../decisions/0102-a-nat-gateway-in-each-zone.md) |
-| 0.17.0 | PostgreSQL runs without JIT | [0120](../decisions/0120-postgresql-runs-without-jit.md) |
+| 0.10.0 | The local cluster runs on kind | [0016](../decisions/archive/0.10.0/0016-the-local-cluster-runs-on-kind.md) |
+| 0.12.0 | Terraform state lives in S3, and the environments in their own repository | [0027](../decisions/archive/0.12.0/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
+| 0.13.0 | The databases on AWS run on Aurora Serverless v2, and everything runs PostgreSQL 18 | [0036](../decisions/archive/0.13.0/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
+| 0.14.0 | External Secrets Operator fills the Secrets, and Terraform owns the load balancer and the DNS records | [0040](../decisions/archive/0.14.0/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0041](../decisions/archive/0.14.0/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
+| 0.14.0 | The Terraform repository reads the modules by version | [0047](../decisions/archive/0.14.0/0047-the-terraform-repository-reads-the-modules-by-version.md) |
+| 0.16.0 | A NAT gateway in each zone | [0102](../decisions/archive/0.16.0/0102-a-nat-gateway-in-each-zone.md) |
+| 0.17.0 | PostgreSQL runs without JIT | [0120](../decisions/archive/0.17.0/0120-postgresql-runs-without-jit.md) |
 
 ## Next Steps
 
