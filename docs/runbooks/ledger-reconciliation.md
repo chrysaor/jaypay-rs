@@ -1,6 +1,6 @@
 # Reconciliation of the ledger
 
-money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decisions [0163](../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) and [0164](../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
+money-service keeps every reconciliation of the ledger as a run, see [flow-states.md](../flow-states.md#reconciliation-of-the-ledger) and decisions [0163](../decisions/archive/0.20.0/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) and [0164](../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md). This page says what to do when the runs stop completing or stop being claimed. When a run completes with `MISMATCH`, follow the alert that names the broken number in [alerts.md](../alerts.md).
 
 ## Read the runs
 

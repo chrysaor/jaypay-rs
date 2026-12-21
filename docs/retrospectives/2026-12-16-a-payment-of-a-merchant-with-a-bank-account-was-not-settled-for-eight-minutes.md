@@ -17,11 +17,11 @@ What was ruled out: a payout whose attempt the bank keeps processing is asked ab
 
 The 72 seconds are the sum of the calls of one run, each below its timeout: the reconciliation of the ledger, a read of the ledger for each page of merchants, a lookup for each merchant and a record, a transfer and a confirmation for each payout, on a PostgreSQL whose cache was cold after the start. This is read from the code, not measured.
 
-The memory check counted the cache of the files PostgreSQL read, which a volume with weeks of data fills and the kernel takes back, decision [0167](../decisions/0167-the-memory-check-of-postgresql-in-the-smoke-leaves-out-the-cache-of-its-files.md).
+The memory check counted the cache of the files PostgreSQL read, which a volume with weeks of data fills and the kernel takes back, decision [0167](../decisions/archive/0.20.0/0167-the-memory-check-of-postgresql-in-the-smoke-leaves-out-the-cache-of-its-files.md).
 
 ## Fix
 
-Only 404 is no account. Any other answer and no answer leave the payments of that merchant `PAID` and unheld for the next run, the run logs a warning that names the merchant and goes on with the next merchant. The start of a payout takes the lock of the merchant with `pg_try_advisory_xact_lock` and leaves the payment to the next run when another run holds it, decision [0166](../decisions/0166-a-settlement-run-skips-a-merchant-whose-account-is-not-answered-and-goes-on.md). Each run is counted in `jaypay_settlement_runs_total` by how it ended, and a run the store ended logs an `ERROR`. `make smoke` writes the logs of every container to `build/stack-logs/smoke-<UTC time>` when it fails, before anything can take the stack down.
+Only 404 is no account. Any other answer and no answer leave the payments of that merchant `PAID` and unheld for the next run, the run logs a warning that names the merchant and goes on with the next merchant. The start of a payout takes the lock of the merchant with `pg_try_advisory_xact_lock` and leaves the payment to the next run when another run holds it, decision [0166](../decisions/archive/0.20.0/0166-a-settlement-run-skips-a-merchant-whose-account-is-not-answered-and-goes-on.md). Each run is counted in `jaypay_settlement_runs_total` by how it ended, and a run the store ended logs an `ERROR`. `make smoke` writes the logs of every container to `build/stack-logs/smoke-<UTC time>` when it fails, before anything can take the stack down.
 
 ## Why the checks missed it
 

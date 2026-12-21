@@ -54,24 +54,24 @@ flowchart LR
 
 ## 목표 구조
 
-[0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다. [개발의 목표 구조](README.md#개발의-목표-구조)의 중심입니다.
+[0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다. [개발의 목표 구조](README.md#개발의-목표-구조)의 중심입니다.
 
 - money-service는 원장 서비스가 되고, 충전 saga는 지갑 서비스로 옮깁니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 원장에 쓰는 길은 서비스의 기록 함수 하나뿐이고, 이 함수는 검사를 거친 항목만 받습니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold가 돈을 확정하거나 풀기 전에 따로 잡아 둡니다. [#358](https://github.com/chrysaor/jaypay-rs/issues/358)
-- money-service는 원장의 지급 기록에서 한 번, 송신 허가에서 다시 한 번 지급을 허가합니다. banking-service는 그 허가가 있을 때만 보내고, 은행이 답하지 않은 지급은 다시 보내지 않습니다. [0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
+- money-service는 원장의 지급 기록에서 한 번, 송신 허가에서 다시 한 번 지급을 허가합니다. banking-service는 그 허가가 있을 때만 보내고, 은행이 답하지 않은 지급은 다시 보내지 않습니다. [0172](../../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
 - 제안 단계이고 결정되지 않은 것: payment-service에서 무엇을 떼어낼지([#483](https://github.com/chrysaor/jaypay-rs/issues/483)), 읽기 서비스 둘을 보고 서비스 하나로 합칠지([#25](https://github.com/chrysaor/jaypay-rs/issues/25)).
 
 ## 변화 이력
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | 모든 서비스가 Rust 이미지로 돌고, Axon Server와 DynamoDB Local이 없어짐 | [0015](../../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
-| 0.10.0 | saga의 단계가 다른 서비스를 HTTP로 부름 | [0010](../../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
-| 0.14.0 | 가맹점이 checkout session과 API 키로 결제를 받음 | [0044](../../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | 정산이 자기 사이트에서 돌아감 | [0075](../../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service가 원장이 되고, 분개장이 기준이 됨 | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
-| 0.17.0 | 서비스가 동시에 64개 요청만 처리하고 나머지는 거절함 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.10.0 | 모든 서비스가 Rust 이미지로 돌고, Axon Server와 DynamoDB Local이 없어짐 | [0015](../../decisions/archive/0.10.0/0015-the-stack-runs-every-service-from-the-rust-images.md) |
+| 0.10.0 | saga의 단계가 다른 서비스를 HTTP로 부름 | [0010](../../decisions/archive/0.10.0/0010-saga-steps-call-other-services-over-http.md) |
+| 0.14.0 | 가맹점이 checkout session과 API 키로 결제를 받음 | [0044](../../decisions/archive/0.14.0/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
+| 0.15.0 | 정산이 자기 사이트에서 돌아감 | [0075](../../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service가 원장이 되고, 분개장이 기준이 됨 | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.17.0 | 서비스가 동시에 64개 요청만 처리하고 나머지는 거절함 | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## 다음 단계
 

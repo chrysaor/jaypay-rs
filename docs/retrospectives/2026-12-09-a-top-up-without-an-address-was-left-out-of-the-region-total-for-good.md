@@ -10,7 +10,7 @@ The reader asked membership-service for the address of the member, asked again e
 
 ## Fix
 
-The top-up is written to `recharge_waiting_for_address` with the reason, a worker asks again and adds it in the transaction that marks the row, a staff member can close a row with a reason, and a list, a gauge and the alert `RechargeWaitsForAddress` show what waits, decision [0104](../decisions/0104-a-top-up-without-an-address-waits-in-a-table-of-money-query-service.md).
+The top-up is written to `recharge_waiting_for_address` with the reason, a worker asks again and adds it in the transaction that marks the row, a staff member can close a row with a reason, and a list, a gauge and the alert `RechargeWaitsForAddress` show what waits, decision [0104](../decisions/archive/0.16.0/0104-a-top-up-without-an-address-waits-in-a-table-of-money-query-service.md).
 
 ## Why the checks missed it
 

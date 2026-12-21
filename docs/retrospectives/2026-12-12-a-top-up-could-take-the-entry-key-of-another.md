@@ -10,7 +10,7 @@ The second local review of the follow-up of [#567](https://github.com/chrysaor/j
 
 ## Fix
 
-Decision [0148](../decisions/0148-the-hold-and-the-release-of-a-top-up-take-a-key-no-request-id-can-have.md), over two releases.
+Decision [0148](../decisions/archive/0.19.0/0148-the-hold-and-the-release-of-a-top-up-take-a-key-no-request-id-can-have.md), over two releases.
 
 - Every posting of a change, a refund, a top-up or a claim compares the stored entry with its own when its key is taken. When they differ it moves nothing, leaves a row in `entry_not_posted` with the reason `KEY_OF_ANOTHER_ENTRY` and logs an `ERROR`.
 - A top-up counts as released only when the entry under its release key, `{requestId}-released` or `released:{requestId}`, has the lines of its release.

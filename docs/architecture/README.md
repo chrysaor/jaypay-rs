@@ -29,7 +29,7 @@ The views are written in English here, in Korean in [ko/](ko/README.md) and in J
 
 ## The target we build toward
 
-On 2026-12-09 the owner set the target of JayPay: an event-driven financial platform with the ledger at its centre. Its review led to decisions [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) to [0119](../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md), on top of [0087](../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md). Development builds toward it: a new design and a new issue follow it, and a choice that departs from it says why in its issue or its decision record. The Target Architecture of each view holds the part of it that the view covers, and its Assessment says how far the code is.
+On 2026-12-09 the owner set the target of JayPay: an event-driven financial platform with the ledger at its centre. Its review led to decisions [0116](../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) to [0119](../decisions/archive/0.17.0/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md), on top of [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md). Development builds toward it: a new design and a new issue follow it, and a choice that departs from it says why in its issue or its decision record. The Target Architecture of each view holds the part of it that the view covers, and its Assessment says how far the code is.
 
 ```mermaid
 flowchart LR
@@ -67,7 +67,7 @@ Target, not current.
 
 ## How a large change is validated
 
-Each large step toward the target is checked before it stays. A large change, which is a new feature that a user or an operator sees as a whole, a new service or component, or a change of what a Target Architecture section describes, goes through three steps, decided in [0155](../decisions/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md):
+Each large step toward the target is checked before it stays. A large change, which is a new feature that a user or an operator sees as a whole, a new service or component, or a change of what a Target Architecture section describes, goes through three steps, decided in [0155](../decisions/archive/0.20.0/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md):
 
 - **1. Built as meant**: it does what its issue asked, shown by its tests and a run.
 - **2. Worth releasing**: it is measured against what it replaces or against the aim, and it is decided whether it goes out.

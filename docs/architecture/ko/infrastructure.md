@@ -63,13 +63,13 @@ flowchart TB
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
-| 0.12.0 | Terraform state는 S3에, 환경은 자기 저장소에 | [0027](../../decisions/archive/0001-0050/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
-| 0.13.0 | AWS의 데이터베이스는 Aurora Serverless v2, 모든 곳이 PostgreSQL 18 | [0036](../../decisions/archive/0001-0050/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
-| 0.14.0 | External Secrets Operator가 Secret을 채우고, Terraform이 로드 밸런서와 DNS 레코드를 관리 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0041](../../decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
-| 0.14.0 | Terraform 저장소가 모듈을 버전으로 읽음 | [0047](../../decisions/archive/0001-0050/0047-the-terraform-repository-reads-the-modules-by-version.md) |
-| 0.16.0 | 영역마다 NAT 게이트웨이 | [0102](../../decisions/0102-a-nat-gateway-in-each-zone.md) |
-| 0.17.0 | PostgreSQL이 JIT 없이 돎 | [0120](../../decisions/0120-postgresql-runs-without-jit.md) |
+| 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0.10.0/0016-the-local-cluster-runs-on-kind.md) |
+| 0.12.0 | Terraform state는 S3에, 환경은 자기 저장소에 | [0027](../../decisions/archive/0.12.0/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) |
+| 0.13.0 | AWS의 데이터베이스는 Aurora Serverless v2, 모든 곳이 PostgreSQL 18 | [0036](../../decisions/archive/0.13.0/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) |
+| 0.14.0 | External Secrets Operator가 Secret을 채우고, Terraform이 로드 밸런서와 DNS 레코드를 관리 | [0040](../../decisions/archive/0.14.0/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0041](../../decisions/archive/0.14.0/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) |
+| 0.14.0 | Terraform 저장소가 모듈을 버전으로 읽음 | [0047](../../decisions/archive/0.14.0/0047-the-terraform-repository-reads-the-modules-by-version.md) |
+| 0.16.0 | 영역마다 NAT 게이트웨이 | [0102](../../decisions/archive/0.16.0/0102-a-nat-gateway-in-each-zone.md) |
+| 0.17.0 | PostgreSQL이 JIT 없이 돎 | [0120](../../decisions/archive/0.17.0/0120-postgresql-runs-without-jit.md) |
 
 ## 다음 단계
 

@@ -57,13 +57,13 @@ flowchart LR
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | stdout의 JSON 로그, OTLP trace, 컨테이너 로그 파일을 읽는 Collector | [0003](../../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md), [0004](../../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
-| 0.12.0 | readiness는 PostgreSQL을 따르고 liveness는 따르지 않음 | [0026](../../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
-| 0.12.0 | 운영을 뺀 모든 환경에서 트래픽 생성기가 돎 | [0031](../../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
-| 0.17.0 | 서비스가 동시에 64개 요청을 처리하고, 문장은 길어야 10초 실행 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
+| 0.10.0 | stdout의 JSON 로그, OTLP trace, 컨테이너 로그 파일을 읽는 Collector | [0003](../../decisions/archive/0.10.0/0003-logs-on-stdout-traces-over-otlp.md), [0004](../../decisions/archive/0.10.0/0004-collector-reads-the-stdout-of-rust-services.md) |
+| 0.12.0 | readiness는 PostgreSQL을 따르고 liveness는 따르지 않음 | [0026](../../decisions/archive/0.12.0/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
+| 0.12.0 | 운영을 뺀 모든 환경에서 트래픽 생성기가 돎 | [0031](../../decisions/archive/0.12.0/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
+| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/archive/0.14.0/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/archive/0.15.0/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/archive/0.15.0/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/archive/0.15.0/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.17.0 | 서비스가 동시에 64개 요청을 처리하고, 문장은 길어야 10초 실행 | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../../decisions/archive/0.17.0/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## 다음 단계
 
