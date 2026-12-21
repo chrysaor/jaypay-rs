@@ -324,3 +324,33 @@ fn an_approval_timestamp_is_not_a_failed_or_pending_payment() {
     legacy.approved_at = None;
     assert_eq!(check(&[legacy], &[entry(1, 100, 3)]).unwrap().matched, 1);
 }
+
+proptest::proptest! {
+    #[test]
+    fn every_prefix_balances_and_a_replaced_key_always_leaves_two_findings(
+        amounts in proptest::collection::vec((1_i64..=i64::MAX, 0_i64..=10_000), 1..=16)
+    ) {
+        let mut payments = Vec::new();
+        let mut entries = Vec::new();
+        for (amount, rate) in amounts {
+            let id = i64::try_from(payments.len()).unwrap() + 1;
+            let mut payment = paid(id, amount);
+            payment.fee_rate = FeeRate::new(rate).unwrap();
+            payment.charge = payment.fee_rate.charge(payment.request.price);
+            payments.push(payment);
+            let fee = i64::try_from(i128::from(amount) * i128::from(rate) / 10_000).unwrap();
+            entries.insert(0, entry(id, amount, fee));
+            let report = check(&payments, &entries).unwrap();
+            proptest::prop_assert_eq!(report.matched, payments.len());
+            proptest::prop_assert!(report.pending.is_empty() && report.findings.is_empty());
+
+            let extra = "payment-99-decrease".to_owned();
+            let original = std::mem::replace(&mut entries[0].key, extra.clone());
+            let report = check(&payments, &entries).unwrap();
+            proptest::prop_assert_eq!(report.matched, payments.len() - 1);
+            let expected = [(original.clone(), Finding::Missing), (extra, Finding::Unexpected)];
+            proptest::prop_assert_eq!(report.findings, expected.into());
+            entries[0].key = original;
+        }
+    }
+}
