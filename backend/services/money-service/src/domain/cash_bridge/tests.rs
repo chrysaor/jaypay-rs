@@ -207,3 +207,43 @@ fn an_exception_cannot_hide_malformed_evidence_in_either_order() {
         assert_eq!(compare(0, 0, &items), Outcome::Incomplete);
     }
 }
+
+#[test]
+fn equal_cutoffs_must_still_end_the_statement_day() {
+    for drift in [-Duration::NANOSECOND, Duration::NANOSECOND, Duration::DAY] {
+        let mut end = closing(0);
+        end.scope.cut_off += drift;
+        assert_eq!(bridge(Some(end), Some(end), Some(&[])), Outcome::Incomplete);
+    }
+}
+
+#[test]
+fn the_last_representable_day_has_no_following_seoul_midnight() {
+    let mut end = closing(0);
+    end.scope.day = Date::MAX;
+    end.scope.cut_off = Date::MAX.with_hms(15, 0, 0).unwrap().assume_utc();
+    assert_eq!(bridge(Some(end), Some(end), Some(&[])), Outcome::Incomplete);
+}
+
+#[test]
+fn the_same_midnight_in_seoul_and_utc_closes_leap_day_and_year_end() {
+    let seoul = time::UtcOffset::from_hms(9, 0, 0).unwrap();
+    for day in [
+        Date::from_calendar_date(2024, Month::February, 29).unwrap(),
+        Date::from_calendar_date(2025, Month::December, 31).unwrap(),
+    ] {
+        let mut ledger = closing(0);
+        ledger.scope.day = day;
+        ledger.scope.cut_off = day.with_hms(15, 0, 0).unwrap().assume_utc();
+        let mut bank = ledger;
+        bank.scope.cut_off = day.next_day().unwrap().midnight().assume_offset(seoul);
+        assert_eq!(
+            bridge(Some(ledger), Some(bank), Some(&[])),
+            Outcome::Balanced {
+                ledger_only: 0,
+                bank_only: 0,
+                overdue: 0,
+            }
+        );
+    }
+}
