@@ -3,6 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+pub mod cash_bridge;
 pub mod checkpoint;
 pub mod repair;
 pub mod steps;
