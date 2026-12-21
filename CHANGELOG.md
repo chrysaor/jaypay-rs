@@ -22,6 +22,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- Payment-service holds a payout when the ledger returns only the payment ID, omits the recording status or gives inconsistent amounts. It sends nothing to the bank on that reply ([#830](https://github.com/chrysaor/jaypay-rs/issues/830))
 - Banking-service keeps the committed bank statement revision when an overlapping lookup returns late and counts concurrent rechecks of the same revision once ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - Banking-service checks bank statement identities, booking count and separate credit and debit totals before keeping a revision, so duplicate transactions and missing bookings that cancel out cannot pass on the closing balance alone ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - The settlement site hides payout stop and lift commands when it cannot confirm which service controls the stops ([#832](https://github.com/chrysaor/jaypay-rs/issues/832))

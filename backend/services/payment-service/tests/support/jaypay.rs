@@ -45,7 +45,8 @@ pub struct Ledger {
     pub ledger_refusing_with: HashMap<String, String>,
     pub payouts_not_postable: HashSet<String>,
     pub records_lost: i32,
-    pub ledger_of_the_release_before: bool,
+    pub change_payout_reply: Option<fn(&mut Value)>,
+    pub refund_decision_missing: bool,
     pub owed_recorded_over_the_asked: i64,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
@@ -491,23 +492,22 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         let kept = ledger.recorded_payouts[&payment_id].clone();
         let owed = kept["amount"].as_i64().unwrap() + ledger.owed_recorded_over_the_asked;
         let offset = kept["offset"].as_i64().unwrap_or(0);
-        let fact = if ledger.ledger_of_the_release_before {
-            json!({"paymentId": payment_id})
-        } else {
-            json!({
-                "paymentId": payment_id,
-                "merchantId": kept["merchantId"],
-                "amount": owed,
-                "recorded": if before { "BEFORE" } else { "NOW" },
-                "debitRequestId": kept["debitRequestId"],
-                "entryKey": format!("payout:{payment_id}"),
-                "currency": "KRW",
-                "owed": owed,
-                "offset": offset,
-                "sent": owed - offset,
-                "controlRevision": null,
-            })
-        };
+        let mut fact = json!({
+            "paymentId": payment_id,
+            "merchantId": kept["merchantId"],
+            "amount": owed,
+            "recorded": if before { "BEFORE" } else { "NOW" },
+            "debitRequestId": kept["debitRequestId"],
+            "entryKey": format!("payout:{payment_id}"),
+            "currency": "KRW",
+            "owed": owed,
+            "offset": offset,
+            "sent": owed - offset,
+            "controlRevision": null,
+        });
+        if let Some(change) = ledger.change_payout_reply {
+            change(&mut fact);
+        }
         (
             respond(200, fact.to_string()),
             ledger.settled_elsewhere.remove(&payment_id),
@@ -625,7 +625,7 @@ async fn record_refund_as_asked(State(jaypay): State<JayPay>, body: Bytes) -> Re
 }
 
 async fn record_refund_decided(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    if jaypay.with(|ledger| ledger.ledger_of_the_release_before) {
+    if jaypay.with(|ledger| ledger.refund_decision_missing) {
         jaypay.with(|ledger| {
             ledger
                 .refund_routes
