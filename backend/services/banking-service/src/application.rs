@@ -660,7 +660,7 @@ pub enum Fetched {
 pub enum Asked {
     BySchedule,
     ByAPerson,
-    ToRecheck,
+    ToRecheck { revision: i32, rechecks: i32 },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -730,7 +730,7 @@ pub trait StatementBooks: Send + Sync {
         &self,
         last_due: Date,
         days: u32,
-    ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Vec<(Date, i32, i32)>, StoreFailed>> + Send;
 
     fn revisions(
         &self,
@@ -825,12 +825,13 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 runs.push(run);
             }
         }
-        for day in self
+        for (day, revision, rechecks) in self
             .store
             .days_to_recheck(last_due, self.schedule.recheck_days)
             .await?
         {
-            if let Some(run) = self.reconcile_day(day, Asked::ToRecheck).await? {
+            let asked = Asked::ToRecheck { revision, rechecks };
+            if let Some(run) = self.reconcile_day(day, asked).await? {
                 runs.push(run);
             }
         }
@@ -843,7 +844,8 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         day: Date,
         asked: Asked,
     ) -> Result<Option<StatementRun>, StoreFailed> {
-        let fetched = if asked != Asked::ToRecheck && self.store.has_statement(day).await? {
+        let recheck = matches!(asked, Asked::ToRecheck { .. });
+        let fetched = if !recheck && self.store.has_statement(day).await? {
             Fetched::Kept
         } else {
             let answer = timeout(
@@ -872,9 +874,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 StatementAnswer::NoAnswer => Fetched::Missing(RunOutcome::BankDidNotAnswer),
             }
         };
-        if asked == Asked::ToRecheck
-            && let Fetched::Missing(outcome) = fetched
-        {
+        if recheck && let Fetched::Missing(outcome) = fetched {
             warn!(day = %day, outcome = outcome.name(), "The bank gave no statement to check a reconciled day again, so it is asked again later");
             return Ok(None);
         }

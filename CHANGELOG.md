@@ -17,6 +17,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- Banking-service keeps the committed bank statement revision when an overlapping lookup returns late and counts concurrent rechecks of the same revision once ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - Banking-service checks bank statement identities, booking count and separate credit and debit totals before keeping a revision, so duplicate transactions and missing bookings that cancel out cannot pass on the closing balance alone ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
