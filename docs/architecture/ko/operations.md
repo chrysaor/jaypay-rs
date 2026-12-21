@@ -19,7 +19,7 @@ flowchart LR
 
 현재 모습입니다.
 
-- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다. Kubernetes 애플리케이션 trace에는 Pod UID와 Deployment 리비전이 기록됩니다. [Dev 배포 리허설](../../runbooks/rollout-dev.md)에서 입력한 집계값으로 판정을 시험할 수 있습니다. Dev 결제 수집 작업은 준비된 Pod를 IP로 수집하고 리허설용 HTTP 5xx 버짓 소진율을 기록합니다. 리비전별 SLO 검증에는 신뢰할 수 있는 리비전 매핑, 누락 없는 메트릭, 더 긴 보관 기간이 필요합니다.
+- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다. Kubernetes 애플리케이션 trace에는 Pod UID와 Deployment 리비전이 기록됩니다. [Dev 배포 리허설](../../runbooks/rollout-dev.md)에서 입력한 집계값으로 판정을 시험할 수 있습니다. Dev 결제 수집 작업은 준비된 Pod를 IP로 수집하고 리허설용 HTTP 5xx 버짓 소진율을 기록합니다. 리비전별 SLO 검증에는 신뢰할 수 있는 리비전 매핑, 누락 없는 메트릭, 더 긴 보관 기간이 필요합니다. [결제 에러 버짓 보고서](../../runbooks/payment-budget.md)는 입력한 일별 집계로 오프라인에서 두 목표의 잔여 예산을 계산합니다.
 - **알림**: 모든 규칙에 심각도가 있습니다. `critical`은 돈이 잘못 움직였거나 모두에게 멈췄다는 뜻이고 사람이 바로 움직입니다. `warning`은 사람의 처리를 기다리는 일이 있다는 뜻입니다. Alertmanager는 알림을 묶고, 다른 알림으로 설명되는 것은 누르고, Slack과 Discord로 보냅니다.
 - **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인, 지급 권한 이관, 복구 뒤의 지급 제어를 다룹니다.
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
