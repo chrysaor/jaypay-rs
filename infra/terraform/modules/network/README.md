@@ -7,7 +7,7 @@ A VPC over two to four availability zones with public and private subnets and a 
 A VPC, `10.0.0.0/16` unless `cidr` says otherwise, over the availability zones in `zones`:
 
 - a public and a private subnet in each zone, each a sixteenth of the network, the public ones from the lower half and the private ones from the upper half
-- one internet gateway, and in each zone a NAT gateway with its address in the public subnet and a route table for the private subnet, so a private subnet leaves through the gateway of its own zone. A zone that fails takes only its own way out, see decision [0102](../../../../docs/decisions/0102-a-nat-gateway-in-each-zone.md)
+- one internet gateway, and in each zone a NAT gateway with its address in the public subnet and a route table for the private subnet, so a private subnet leaves through the gateway of its own zone. A zone that fails takes only its own way out, see decision [0102](../../../../docs/decisions/archive/0.16.0/0102-a-nat-gateway-in-each-zone.md)
 - no subnet gives an instance a public address
 - the default security group without a rule
 - a flow log of all traffic in a log group of the module, `/aws/vpc/<name>/flow`, kept for `log_retention_days`, 7, and encrypted with a KMS key that only CloudWatch Logs uses for that group. The role `<name>-flow-log` writes it

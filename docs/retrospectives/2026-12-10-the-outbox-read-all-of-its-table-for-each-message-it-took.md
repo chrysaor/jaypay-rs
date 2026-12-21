@@ -12,7 +12,7 @@ Whether a run fell behind depended on the moment the table was analyzed, which i
 
 ## Fix
 
-`outlast` 0.3.0: the sender turns off sequential scans, bitmap scans, sorts, hash joins and merge joins for its own transactions, so the claim uses the indexes whatever the statistics say. It also sends 16 messages at once and writes them in one transaction, decision [0124](../decisions/0124-one-sender-carries-sixteen-steps-of-a-top-up-at-once.md). 320 top-ups a second were followed in three stepped runs of three.
+`outlast` 0.3.0: the sender turns off sequential scans, bitmap scans, sorts, hash joins and merge joins for its own transactions, so the claim uses the indexes whatever the statistics say. It also sends 16 messages at once and writes them in one transaction, decision [0124](../decisions/archive/0.17.0/0124-one-sender-carries-sixteen-steps-of-a-top-up-at-once.md). 320 top-ups a second were followed in three stepped runs of three.
 
 ## Why the checks missed it
 

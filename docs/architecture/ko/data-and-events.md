@@ -25,9 +25,9 @@ flowchart LR
 - **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
 - **스키마**: 변경은 앞으로만 가고, 이전 릴리스가 새 릴리스가 남긴 스키마에서 돌아야 합니다. 규칙은 모두 서비스 코드에 있고 트리거는 없습니다.
 - **누가 바꿨는가**: 사람이 한 변경은 그 변경의 트랜잭션 안에서 사람, 사유, 증거와 함께 저장됩니다.
-- **지급 중지**: 새 지급을 시작할지 어느 서비스가 정하는지는 payment-service의 한 행이 말하고, 그 상태는 payment-service에서 멈춤을 거쳐 money-service로 앞으로만 갑니다. 이관 뒤에는 money-service가 제어 행 하나와 원인마다 차단 하나를 갖고, 새 지급 전표는 모두 자기 트랜잭션에서 그 제어 행을 읽습니다. [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md)와 [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)를 보세요. 환경은 따로 결정해 이관하기 전까지 payment-service에 남습니다.
-- **지급의 견적**: payment-service는 지급의 견적마다 세대와 수수료를 보관하고, 원장의 답은 요청한 세대에 대해서만 받아들입니다. 그래서 앞선 견적에 대한 답은 아무것도 바꾸지 않고, 원장이 기록됐다고 답하지 않은 견적으로는 송금을 요청하지 않습니다. [0176](../../decisions/0176-a-payout-is-asked-by-the-generation-of-its-quote.md)을 보세요.
-- **환불의 쪽**: 환불이 그 결제의 지급 전인지 후인지는, 환경을 한 번 전환한 뒤에는 money-service가 debit의 잠금 아래에서 판정하고 payment-service는 그 답을 따릅니다. 환불마다 처음 보낸 방식과 쪽을 행에 남기며, 환경은 payment-service가 고르던 방식에서 원장 판정으로 한 번만 바뀌고 되돌아가지 않습니다. [0177](../../decisions/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md)을 봅니다.
+- **지급 중지**: 새 지급을 시작할지 어느 서비스가 정하는지는 payment-service의 한 행이 말하고, 그 상태는 payment-service에서 멈춤을 거쳐 money-service로 앞으로만 갑니다. 이관 뒤에는 money-service가 제어 행 하나와 원인마다 차단 하나를 갖고, 새 지급 전표는 모두 자기 트랜잭션에서 그 제어 행을 읽습니다. [0174](../../decisions/archive/0.21.0/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md)와 [0175](../../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md)를 보세요. 환경은 따로 결정해 이관하기 전까지 payment-service에 남습니다.
+- **지급의 견적**: payment-service는 지급의 견적마다 세대와 수수료를 보관하고, 원장의 답은 요청한 세대에 대해서만 받아들입니다. 그래서 앞선 견적에 대한 답은 아무것도 바꾸지 않고, 원장이 기록됐다고 답하지 않은 견적으로는 송금을 요청하지 않습니다. [0176](../../decisions/archive/0.21.0/0176-a-payout-is-asked-by-the-generation-of-its-quote.md)을 보세요.
+- **환불의 쪽**: 환불이 그 결제의 지급 전인지 후인지는, 환경을 한 번 전환한 뒤에는 money-service가 debit의 잠금 아래에서 판정하고 payment-service는 그 답을 따릅니다. 환불마다 처음 보낸 방식과 쪽을 행에 남기며, 환경은 payment-service가 고르던 방식에서 원장 판정으로 한 번만 바뀌고 되돌아가지 않습니다. [0177](../../decisions/archive/0.21.0/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md)을 봅니다.
 - **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
 
 ## 평가
@@ -39,22 +39,23 @@ flowchart LR
 | 장부와 원장이 어긋난 가맹점만 지급이 멈춘다 | Verified | payment-service의 `tests/merchant_reconciliation.rs`와 `tests/settlement.rs` |
 | inbox는 브로커가 레코드를 보관하는 기간보다 오래 메시지를 기억한다 | Verified | 브로커에 보관 기간이 없거나 그 기간이 더 짧지 않으면 gate가 실패합니다 |
 | 이벤트 스키마가 발행자가 쓰는 내용과 맞는다 | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, 그리고 `docs` 단계의 `scripts/verify/events.py` |
-| 매분 모든 인스턴스를 통틀어 한 번의 실행이 원장을 대사하고, 끝나지 않은 실행은 통과하지 않는다 | Verified | money-service의 `tests/reconciliation_runs.rs`, [0163](../../decisions/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
-| 지급 중지와 새 지급 전표는 한 행으로 순서가 정해지고, 차단은 그 원인이 허용하는 방법으로만 풀린다 | Verified | money-service의 `tests/payout_control.rs`와 `tests/reconciliation_runs.rs`, [0174](../../decisions/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) |
-| 중지는 그 사이에 새 지급이 시작되지 않은 채 money-service로 넘어가고, 두 번째 시도는 첫 시도가 남긴 것을 찾는다 | Verified | payment-service의 `tests/payout_authority.rs`와 `tests/payout_handover.rs`, money-service는 자기 데이터베이스에서 실행, [0175](../../decisions/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). 아직 이관한 환경은 없습니다 |
-| 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
-| 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0051-0100/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 매분 모든 인스턴스를 통틀어 한 번의 실행이 원장을 대사하고, 끝나지 않은 실행은 통과하지 않는다 | Verified | money-service의 `tests/reconciliation_runs.rs`, [0163](../../decisions/archive/0.20.0/0163-a-reconciliation-of-the-ledger-is-a-kept-run-that-one-instance-claims-for-each-minute.md) |
+| 지급 중지와 새 지급 전표는 한 행으로 순서가 정해지고, 차단은 그 원인이 허용하는 방법으로만 풀린다 | Verified | money-service의 `tests/payout_control.rs`와 `tests/reconciliation_runs.rs`, [0174](../../decisions/archive/0.21.0/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) |
+| 중지는 그 사이에 새 지급이 시작되지 않은 채 money-service로 넘어가고, 두 번째 시도는 첫 시도가 남긴 것을 찾는다 | Verified | payment-service의 `tests/payout_authority.rs`와 `tests/payout_handover.rs`, money-service는 자기 데이터베이스에서 실행, [0175](../../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). 아직 이관한 환경은 없습니다 |
+| 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
+| 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0.15.0/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
-| money-service는 자신이 만들어진 마이그레이션 위에서만 서비스한다 | Verified | money-service의 `tests/start_checks.rs`, [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| money-service는 자신이 만들어진 마이그레이션 위에서만 서비스한다 | Verified | money-service의 `tests/start_checks.rs`, [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 이전 릴리스가 새 스키마에서 돈다 | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes)의 규칙입니다. 이전 이미지를 새 스키마에서 띄워 보는 검사는 없습니다 |
 | 원장의 답과 분개의 사실 중 무엇이 먼저 오든 충전은 한 번만 진행되고, 같은 사실이 다시 와도 아무것도 바꾸지 않는다 | Verified | PostgreSQL에서 도는 wallet-service의 `tests/top_up_saga.rs`, 레코드는 money-service가 쓰는 타입으로 만든다 |
-| 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
+| 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | 데이터베이스를 특정 시점으로 복구한다 | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). 지금은 데이터 볼륨을 복사하는 것이 없습니다. [클러스터 상태](../../cluster-state.md#gaps) 참고 |
 
 ## 목표 구조
 
 - 원장은 기록한 것을 사실로 발행하고, 명령의 결과를 그 식별자로 답합니다. [#359](https://github.com/chrysaor/jaypay-rs/issues/359)
+- money-service는 은행 거래를 예상 자금 이동과 원장 행에 연결하는 불변 배분 기록을 저장할 수 있습니다. 배분 경로는 테스트에서 검증합니다. [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
 - 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 제안 단계이고 결정되지 않은 것: 메시지를 outbox worker가 나를지 change data capture가 나를지. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
@@ -63,16 +64,16 @@ flowchart LR
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | 입금된 충전이 outbox를 거쳐 적어도 한 번 Kafka에 닿고, 독자는 inbox로 한 번만 셈 | [0013](../../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md), [0014](../../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
-| 0.13.0 | 상태를 이벤트로 저장하고, 이벤트 저장소는 PostgreSQL 위에 직접 만듦 | [0034](../../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
-| 0.16.0 | 원장의 분개장이 기준이 됨 | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
-| 0.16.0 | 버전이 있는 봉투 하나, 파일로 둔 스키마, 따로 세워 두는 레코드, 보관 기간 검사 | [0108](../../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md), [0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md), [0106](../../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md), [0107](../../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
-| 0.17.0 | 서비스의 독자들이 Kafka consumer group이 됨 | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
-| 0.17.0 | 금융 명령의 식별자와 결과를 기록이 남아 있는 동안 보관함 | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
-| 0.18.0 | 원장에 보낸 명령에 지문이 붙고, 가맹점의 잔액 행을 코드가 관리함 | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
-| 0.19.0 | 원장의 코드가 항목을 기록하기 전에 검사함 | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
-| 0.19.0 | hold가 지갑의 돈을 따로 잡아 두고, 차감은 그 돈을 건드리지 않음 | [0140](../../decisions/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
-| 0.19.0 | 원장이 기록한 분개마다 outbox로 사실 하나를 알림 | [0143](../../decisions/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
+| 0.10.0 | 입금된 충전이 outbox를 거쳐 적어도 한 번 Kafka에 닿고, 독자는 inbox로 한 번만 셈 | [0013](../../decisions/archive/0.10.0/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md), [0014](../../decisions/archive/0.10.0/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
+| 0.13.0 | 상태를 이벤트로 저장하고, 이벤트 저장소는 PostgreSQL 위에 직접 만듦 | [0034](../../decisions/archive/0.13.0/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
+| 0.16.0 | 원장의 분개장이 기준이 됨 | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | 버전이 있는 봉투 하나, 파일로 둔 스키마, 따로 세워 두는 레코드, 보관 기간 검사 | [0108](../../decisions/archive/0.16.0/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md), [0109](../../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md), [0106](../../decisions/archive/0.16.0/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md), [0107](../../decisions/archive/0.16.0/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
+| 0.17.0 | 서비스의 독자들이 Kafka consumer group이 됨 | [0114](../../decisions/archive/0.17.0/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
+| 0.17.0 | 금융 명령의 식별자와 결과를 기록이 남아 있는 동안 보관함 | [0118](../../decisions/archive/0.17.0/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
+| 0.18.0 | 원장에 보낸 명령에 지문이 붙고, 가맹점의 잔액 행을 코드가 관리함 | [0128](../../decisions/archive/0.18.0/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../../decisions/archive/0.18.0/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+| 0.19.0 | 원장의 코드가 항목을 기록하기 전에 검사함 | [0138](../../decisions/archive/0.19.0/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
+| 0.19.0 | hold가 지갑의 돈을 따로 잡아 두고, 차감은 그 돈을 건드리지 않음 | [0140](../../decisions/archive/0.19.0/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/archive/0.19.0/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
+| 0.19.0 | 원장이 기록한 분개마다 outbox로 사실 하나를 알림 | [0143](../../decisions/archive/0.19.0/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
 
 ## 다음 단계
 

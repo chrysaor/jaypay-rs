@@ -548,7 +548,7 @@ async fn migrating_again_or_from_several_instances_at_once_changes_nothing() {
     assert_eq!(
         scalar::<i64>(
             &first,
-            "SELECT count(*) FROM pg_class WHERE relname IN ('flyway_schema_history', 'token_entry', 'domain_event_entry_seq')"
+            "SELECT count(*) FROM pg_class WHERE relname IN ('flyway_schema_history', 'token_entry', 'domain_event_entry_seq', 'durably_outbox')"
         )
         .await,
         0

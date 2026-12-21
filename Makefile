@@ -34,6 +34,7 @@ help:
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
@@ -61,7 +62,7 @@ help:
 	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
-	@echo "make check-revgate             compare synthetic traces with revgate 0.6.0 in local Docker"
+	@echo "make check-revgate             compare synthetic traces and metrics with revgate 0.7.0 in local Docker"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-oidc-check            check two test identities against local Argo CD and Keycloak"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
@@ -95,6 +96,10 @@ coverage: $(FRONTEND_DEPS)
 
 verify:
 	scripts/verify/verify.sh $(STEPS)
+
+.PHONY: payment-budget
+payment-budget:
+	@python3 scripts/cluster/payment_budget.py
 
 rollout-dev:
 	@python3 scripts/cluster/rollout.py

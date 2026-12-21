@@ -158,45 +158,26 @@ pub async fn opened(
     Ok(opened.rows_affected() == 1)
 }
 
-pub async fn keep_those_started_without_a_row(
-    pool: &PgPool,
-    only: Option<&str>,
-) -> Result<u64, sqlx::Error> {
-    let kept = sqlx::query(
-        "INSERT INTO top_up (request_id, membership_id, amount, requested_at) \
-         SELECT saga.id, saga.state -> 'order' ->> 'member', (saga.state -> 'order' ->> 'amount')::bigint, saga.started_at \
-         FROM outlast_saga saga \
-         WHERE saga.kind = $1 AND ($2::text IS NULL OR saga.id = $2) \
-         AND NOT EXISTS (SELECT 1 FROM top_up WHERE top_up.request_id = saga.id) \
-         ON CONFLICT (request_id) DO NOTHING",
-    )
-    .bind(TopUp::KIND)
-    .bind(only)
-    .execute(pool)
-    .await?;
-    Ok(kept.rows_affected())
-}
-
 pub async fn find(pool: &PgPool, request_id: &str) -> Result<Option<Known>, BoxError> {
-    if let Some(known) = stored(pool, request_id).await? {
-        return Ok(Some(known));
-    }
-    keep_those_started_without_a_row(pool, Some(request_id)).await?;
-    stored(pool, request_id).await
-}
+    use sqlx::Row as _;
 
-async fn stored(pool: &PgPool, request_id: &str) -> Result<Option<Known>, BoxError> {
-    sqlx::query_as::<_, Row>(
-        "SELECT top_up.request_id, top_up.membership_id, top_up.amount, top_up.requested_at, top_up.copied_status, saga.state \
-         FROM top_up LEFT JOIN outlast_saga saga ON saga.kind = $1 AND saga.id = top_up.request_id \
-         WHERE top_up.request_id = $2",
+    let found = sqlx::query(
+        "SELECT history.request_id, history.membership_id, history.amount, history.requested_at, history.copied_status, saga.state \
+         FROM (SELECT * FROM top_up WHERE request_id = $2) history \
+         FULL JOIN (SELECT id, state FROM outlast_saga WHERE kind = $1 AND id = $2) saga \
+         ON saga.id = history.request_id",
     )
     .bind(TopUp::KIND)
     .bind(request_id)
     .fetch_optional(pool)
-    .await?
-    .map(Row::known)
-    .transpose()
+    .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if found.try_get::<Option<&str>, _>("request_id")?.is_none() {
+        return Err("a wallet top-up has no history row".into());
+    }
+    Row::from_row(&found)?.known().map(Some)
 }
 
 pub async fn of_member(

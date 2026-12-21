@@ -341,7 +341,19 @@ async fn a_process_that_stopped_while_it_held_a_part_is_taken_over_and_no_notice
             .await
             .expect("Kafka did not take the notices of the process that stops");
         let third = recharging.credit(&member, 300).await;
-        sleep(Duration::from_millis(400)).await;
+        let name = part.name_of(NOTICES);
+        timeout(KAFKA_ANSWERS_WITHIN, async {
+            while status(recharging.money.database.pool(), &name)
+                .await
+                .unwrap()
+                .unwrap()
+                .held
+            {
+                sleep(ASK_AGAIN_AFTER).await;
+            }
+        })
+        .await
+        .expect("the stopped runner still holds the part");
         recharging.read_to_the_end(&broker).await;
         held.notify_one();
         third

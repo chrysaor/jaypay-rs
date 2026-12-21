@@ -21,6 +21,9 @@ const INSERT_ONLY: &[&str] = &[
     "bank_balance_late_entry_check",
     "bank_balance_observation",
     "bank_balance_sum_verification",
+    "cash_allocation",
+    "cash_allocation_bank",
+    "expected_cash_movement",
     "ledger_adjustment",
     "ledger_adjustment_request",
     "ledger_fact",
@@ -115,14 +118,6 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
 
 const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
 
-const CLOSED: &[&str] = &[
-    "durably_deadline",
-    "durably_event",
-    "durably_inbox",
-    "durably_outbox",
-    "durably_saga",
-];
-
 const FUNCTIONS: &[&str] = &[
     "approval_decision_is_kept",
     "bank_balance_comparison_is_kept",
@@ -175,7 +170,6 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            CLOSED,
         ]
         .concat()
         .iter()

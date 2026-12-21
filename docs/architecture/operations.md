@@ -19,7 +19,7 @@ flowchart LR
 
 Current.
 
-- **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request. Kubernetes application traces carry the pod UID and Deployment revision. Use the [Dev rollout rehearsal](../runbooks/rollout-dev.md) to exercise the decision with supplied counts. The Dev payment job scrapes ready Pods by IP and records HTTP 5xx burn rates for rehearsal. Revision-level SLO evidence still needs a trusted revision mapping, complete metrics and longer retention.
+- **Signals**: JSON logs and traces in ClickHouse for 72 hours, metrics in Prometheus for 3 days. A log line carries the trace id of its request. Kubernetes application traces carry the pod UID and Deployment revision. Use the [Dev rollout rehearsal](../runbooks/rollout-dev.md) to exercise the decision with supplied counts. The Dev payment job scrapes ready Pods by IP and records HTTP 5xx burn rates for rehearsal. Revision-level SLO evidence still needs a trusted revision mapping, complete metrics and longer retention. The [payment budget report](../runbooks/payment-budget.md) evaluates supplied daily counts offline.
 - **Alerts**: every rule has a severity. `critical` means money moved wrongly or stopped for everyone and a person acts now, `warning` means work waits for a person. Alertmanager groups, holds back what another alert explains, and delivers to Slack and Discord.
 - **Work that waits for a person**: every flow that does not end by itself has a state, a list on a page and an action that stores who acted, why and with which proof. The [runbooks](../runbooks/README.md) cover settlement, the payout stop, the reconciliation of the ledger, the reconciliation of a merchant, refund controls, approval by amount, the handover of the payout authority and a payout control after a recovery.
 - **Health**: readiness follows PostgreSQL and liveness does not, so a database that stops takes a pod out of traffic without a restart.
@@ -57,13 +57,13 @@ Current.
 
 | Release | Change | Record |
 | --- | --- | --- |
-| 0.10.0 | JSON logs on stdout, traces over OTLP, and the Collector reads the container log files | [0003](../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md), [0004](../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
-| 0.12.0 | Readiness follows PostgreSQL and liveness does not | [0026](../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
-| 0.12.0 | A traffic generator runs in every environment but production | [0031](../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | A worker outlives a panic and counts it | [0059](../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | Alerts reach Slack and Discord through Alertmanager, by severity | [0081](../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | A pool of ten connections, and one second for a lock | [0098](../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
-| 0.17.0 | A service works on 64 requests at once, and a statement runs for ten seconds at most | [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
+| 0.10.0 | JSON logs on stdout, traces over OTLP, and the Collector reads the container log files | [0003](../decisions/archive/0.10.0/0003-logs-on-stdout-traces-over-otlp.md), [0004](../decisions/archive/0.10.0/0004-collector-reads-the-stdout-of-rust-services.md) |
+| 0.12.0 | Readiness follows PostgreSQL and liveness does not | [0026](../decisions/archive/0.12.0/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
+| 0.12.0 | A traffic generator runs in every environment but production | [0031](../decisions/archive/0.12.0/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
+| 0.14.0 | A worker outlives a panic and counts it | [0059](../decisions/archive/0.14.0/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | Alerts reach Slack and Discord through Alertmanager, by severity | [0081](../decisions/archive/0.15.0/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | A pool of ten connections, and one second for a lock | [0098](../decisions/archive/0.15.0/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../decisions/archive/0.15.0/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.17.0 | A service works on 64 requests at once, and a statement runs for ten seconds at most | [0125](../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../decisions/archive/0.17.0/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## Next Steps
 
