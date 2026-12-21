@@ -1,0 +1,17 @@
+export const running = {
+  authority: 'LEGACY',
+  stopId: null,
+  stopped: false,
+  stoppedAt: null,
+  reason: null,
+  liftedAt: null,
+  liftedBy: null,
+  liftReason: null,
+  liftReasonCode: null,
+  liftReference: null,
+  cause: null,
+  merchantId: null,
+  stoppedBy: null,
+  reasonCode: null,
+  reference: null,
+}

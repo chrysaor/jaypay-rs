@@ -5,7 +5,7 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createContext, useContext, useState } from 'react'
+import { Activity, createContext, useContext, useState } from 'react'
 import {
   findMerchantPayoutStops,
   findPayoutStop,
@@ -493,7 +493,6 @@ export function PayoutStop() {
     queryFn: findPayoutStop,
     refetchInterval: (query) => (query.state.data?.authority === 'MONEY' ? controlReadEveryMs : false),
   })
-  const authority = stop.data?.authority ?? 'LEGACY'
   return (
     <>
       <h1>Payout stop</h1>
@@ -503,15 +502,11 @@ export function PayoutStop() {
         that does not reconcile stops by itself. Each stop is recorded with when, why and by whom.
       </p>
       <ErrorNotice error={stop.error} />
-      {stop.data && authority === 'LEGACY' ? <UnderThisService stop={stop.data} /> : null}
-      {stop.data && authority === 'CUTOVER' ? <InHandover stop={stop.data} /> : null}
-      {stop.data && authority === 'MONEY' ? <UnderMoney stop={stop.data} /> : null}
-      {stop.data && !['LEGACY', 'CUTOVER', 'MONEY'].includes(authority) ? (
-        <p className="notice notice-error" role="alert">
-          This page does not know the authority {authority} over the stops of the payouts, so it shows no state and
-          offers no action.
-        </p>
-      ) : null}
+      <Activity mode={stop.isError ? 'hidden' : 'visible'}>
+        {stop.data?.authority === 'LEGACY' ? <UnderThisService stop={stop.data} /> : null}
+        {stop.data?.authority === 'CUTOVER' ? <InHandover stop={stop.data} /> : null}
+        {stop.data?.authority === 'MONEY' ? <UnderMoney stop={stop.data} /> : null}
+      </Activity>
     </>
   )
 }

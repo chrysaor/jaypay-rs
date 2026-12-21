@@ -70,5 +70,6 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-21 | [Banking-service refused the ledger's bank balance lookup](2026-12-21-banking-service-refused-the-ledgers-bank-balance-lookup.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | 2026-12-21 | [A test of adjustments counted a revision that a reconciliation run raised](2026-12-21-a-test-of-adjustments-counted-a-revision-that-a-reconciliation-run-raised.md) | [#800](https://github.com/chrysaor/jaypay-rs/issues/800) |
 | 2026-12-21 | [A balanced bank statement could contain a duplicate transaction](2026-12-21-a-balanced-bank-statement-could-contain-a-duplicate-transaction.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
+| 2026-12-21 | [The settlement site assumed who controlled payout stops](2026-12-21-the-settlement-site-assumed-who-controlled-payout-stops.md) | [#832](https://github.com/chrysaor/jaypay-rs/issues/832) |
 | 2026-12-21 | [A late bank answer could replace a committed statement](2026-12-21-a-late-bank-answer-could-replace-a-committed-statement.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | 2026-12-21 | [An agreed cash cutoff could miss the statement day](2026-12-21-an-agreed-cash-cutoff-could-miss-the-statement-day.md) | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
