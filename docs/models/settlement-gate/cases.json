@@ -544,5 +544,76 @@
       "NoRefundBeforeThePayout"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "replayed_grant_after_loss",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "ReplayAfterLoss"
+    },
+    "invariants": [
+      "NoReplayedGrant"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "dispatch_ignores_stop",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "IgnoreStop"
+    },
+    "invariants": [
+      "NoCommitUnderStop"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "dispatch_once",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "OneCommit",
+      "NoCommitUnderStop",
+      "NoReplayedGrant",
+      "OnlyFirstAnswer",
+      "OneSend"
+    ],
+    "expected": "PASS",
+    "distinct": 51
+  },
+  {
+    "case": "dispatch_send_possible",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoOrdinarySend"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "dispatch_inquiry_after_loss",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoInquiryAfterLoss"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "dispatch_late_answer",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoLateSend"
+    ],
+    "expected": "WITNESS"
   }
 ]
