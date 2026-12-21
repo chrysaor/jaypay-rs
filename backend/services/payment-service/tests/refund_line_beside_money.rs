@@ -334,6 +334,74 @@ fn after_the_payout() -> Sides {
     }
 }
 
+#[tokio::test]
+async fn payment_reproduces_the_ledger_controls_and_detects_a_swapped_merchant_or_owner() {
+    use payment_service::domain::debit_check::{Boundary, Controls, Entry, Line};
+
+    let beside = Beside::start().await;
+    let paid = beside.paid().await;
+    let snapshot = money_service::adapter::debit_snapshot::capture(&beside.money, 1, 100)
+        .await
+        .unwrap();
+    let expected = snapshot.controls;
+    let boundary = Boundary {
+        generation: snapshot.generation,
+        watermark: snapshot.watermark,
+        cutoff: snapshot.cutoff,
+    };
+    assert_eq!(snapshot.debits.len(), 1);
+    let debit = snapshot.debits.into_iter().next().unwrap();
+    let mut entry = Entry {
+        key: debit.key,
+        merchant: debit.merchant,
+        lines: debit
+            .lines
+            .into_iter()
+            .map(|line| Line {
+                account: line.account_type,
+                owner: line.account_owner,
+                currency: line.currency,
+                amount: line.amount,
+            })
+            .collect(),
+    };
+    assert_eq!(entry.merchant, paid.merchant);
+    let original = Controls::ledger(boundary, [&entry]).unwrap();
+    assert_eq!(original.boundary.generation, expected.generation);
+    assert_eq!(original.boundary.watermark, expected.watermark);
+    assert_eq!(original.boundary.cutoff, expected.cutoff);
+    assert_eq!(original.digests, expected.digests);
+    assert_eq!(
+        (original.gross, original.net),
+        (expected.gross, expected.net)
+    );
+    assert_eq!(original.gross, i128::from(PRICE));
+    assert_eq!(original.net, i128::from(PRICE - FEE));
+
+    let detects = |changed: &Entry| {
+        let controls = Controls::ledger(boundary, [changed]).unwrap();
+        assert_eq!(
+            (controls.gross, controls.net),
+            (expected.gross, expected.net)
+        );
+        assert_ne!(controls.digests, expected.digests);
+    };
+    fn wallet_owner(entry: &mut Entry) -> &mut String {
+        &mut entry
+            .lines
+            .iter_mut()
+            .find(|line| line.account == "WALLET")
+            .unwrap()
+            .owner
+    }
+    entry.merchant = wallet_owner(&mut entry).clone();
+    detects(&entry);
+    *wallet_owner(&mut entry) = paid.merchant.clone();
+    detects(&entry);
+    entry.merchant = paid.merchant;
+    detects(&entry);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refund_and_a_payout_of_one_payment_asked_at_once_agree_in_both_databases() {
     let beside = Arc::new(Beside::start().await);
