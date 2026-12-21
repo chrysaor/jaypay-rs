@@ -1,6 +1,6 @@
 mod support;
 
-use money_service::adapter::debit_snapshot::capture;
+use money_service::adapter::debit_snapshot::{begin, capture};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -431,13 +431,10 @@ async fn debit_snapshot_skips_refusals_voids_and_unrelated_movements() {
     money
         .applied("/money/decrease", &new_request_id(), &payer, 50)
         .await;
-    assert!(
-        capture(&money.database, 1, 10)
-            .await
-            .unwrap()
-            .debits
-            .is_empty()
-    );
+    let read = capture(&money.database, 1, 10).await.unwrap();
+    assert!(read.debits.is_empty());
+    assert!(read.controls.digests.is_empty());
+    assert_eq!((read.controls.gross, read.controls.net), (0, 0));
 }
 
 #[tokio::test]
@@ -471,4 +468,89 @@ async fn debit_snapshot_distinguishes_a_captured_hold_from_a_payment_with_the_sa
     let read = capture(&money.database, 1, 1).await.unwrap();
     assert_eq!(read.debits.len(), 1);
     assert_eq!(read.debits[0].key, debit);
+}
+
+#[tokio::test]
+async fn debit_snapshot_keeps_the_inventory_when_another_payment_arrives_between_reads() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5000).await;
+    let merchant = new_member();
+    let db = &money.database;
+    for (key, fee) in [("payment-11-decrease", "300"), ("payment-12-decrease", "0")] {
+        let body = payment_body(key, &payer, &merchant, 300, fee);
+        assert_eq!(
+            sent(&money, "/money/decrease", &body).await.0,
+            StatusCode::OK
+        );
+    }
+    assert!(begin(db, 1, 3, 0).await.is_err());
+    let before = capture(db, 1, 2).await.unwrap();
+    let reader = begin(db, 2, 2, 1).await.unwrap();
+    let body = payment_body("payment-13-decrease", &payer, &merchant, 300, "9");
+    for _ in 0..2 {
+        assert_eq!(
+            sent(&money, "/money/decrease", &body).await.0,
+            StatusCode::OK
+        );
+    }
+    let read = reader.finish().await.unwrap();
+    let controls = &read.controls;
+    assert_eq!(controls.generation, 2);
+    assert_eq!(controls.watermark, read.watermark);
+    assert_eq!(controls.cutoff, read.cutoff);
+    assert_eq!(controls.digests, before.controls.digests);
+    assert_eq!((controls.gross, controls.net), (600, 300));
+    let keys = ["payment-11-decrease", "payment-12-decrease"];
+    assert_eq!(
+        read.debits
+            .iter()
+            .map(|d| d.key.as_str())
+            .collect::<Vec<_>>(),
+        keys
+    );
+    assert_eq!(
+        controls
+            .digests
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        keys
+    );
+    assert_ne!(controls.digests[keys[0]], controls.digests[keys[1]]);
+    assert!(begin(db, 3, 2, 1).await.is_err());
+    drop(begin(db, 4, 3, 1).await.unwrap());
+    let fresh = capture(db, 5, 3).await.unwrap();
+    assert_eq!(fresh.debits.len(), 3);
+    assert_eq!(fresh.controls.digests.len(), 3);
+    assert!(fresh.controls.digests.contains_key("payment-13-decrease"));
+    assert_eq!((fresh.controls.gross, fresh.controls.net), (900, 591));
+    assert_eq!(money.balance_of(&payer).await, 4100);
+}
+
+#[tokio::test]
+async fn debit_snapshot_refuses_a_page_that_omits_a_verified_payment() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5000).await;
+    let key = "payment-1-decrease";
+    let body = payment_body(key, &payer, &new_member(), 300, "9");
+    assert_eq!(
+        sent(&money, "/money/decrease", &body).await.0,
+        StatusCode::OK
+    );
+    sqlx::query("ALTER TABLE outlast_event ALTER COLUMN position SET MINVALUE 0 RESTART WITH 0")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    let position: i64 = sqlx::query_scalar(
+        "UPDATE outlast_event SET position = DEFAULT WHERE stream_kind = 'wallet' \
+         AND event_type = 'wallet-paid' AND payload->>'requestId' = $1 RETURNING position",
+    )
+    .bind(key)
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap();
+    assert_eq!(position, 0);
+    let reader = begin(&money.database, 1, 1, 1).await.unwrap();
+    assert!(reader.finish().await.is_err());
+    assert_eq!(money.balance_of(&payer).await, 4700);
 }
