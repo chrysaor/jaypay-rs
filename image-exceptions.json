@@ -524,20 +524,7 @@
     {
       "image": "prom/prometheus",
       "severity": "HIGH",
-      "reason": "prom/prometheus v3.16.0 is the newest Prometheus release and no later 3.x tag exists, so the Go module of its binary stays until upstream publishes a release.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-03-01",
-      "findings": [
-        {
-          "id": "CVE-2026-78661",
-          "package": "golang.org/x/net"
-        }
-      ]
-    },
-    {
-      "image": "prom/prometheus",
-      "severity": "HIGH",
-      "reason": "prometheus v3.16.0 is built with Go 1.27.4, and v3.17.0, the newest release, carries the same findings. Go 1.27.5 and golang.org/x/net 0.64.0 fix these findings, CVE-2026-97050 among them since the database of 2026-12-17, and no release of it built with them exists on 2026-12-17, so they stay until upstream publishes one.",
+      "reason": "Prometheus v3.17.0 ships Go 1.27.4 and golang.org/x/net 0.63.0. These findings remain until upstream publishes a build with the fixes in Go 1.27.5 and golang.org/x/net 0.64.0.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/704",
       "expires": "2027-01-31",
       "findings": [
@@ -546,15 +533,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -662,19 +641,6 @@
         {
           "id": "CVE-2026-97031",
           "package": "stdlib"
-        }
-      ]
-    },
-    {
-      "image": "quay.io/keycloak/keycloak",
-      "severity": "HIGH",
-      "reason": "quay.io/keycloak/keycloak 26.8.2 is the newest Keycloak 26 release, so the packages of its image stay until upstream publishes a release.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-03-01",
-      "findings": [
-        {
-          "id": "CVE-2026-102554",
-          "package": "com.google.guava:guava"
         }
       ]
     },
@@ -845,27 +811,6 @@
         {
           "id": "CVE-2026-97050",
           "package": "stdlib"
-        }
-      ]
-    },
-    {
-      "image": "quay.io/keycloak/keycloak",
-      "severity": "HIGH",
-      "reason": "quay.io/keycloak/keycloak 26.8.2 is the newest Keycloak 26 release, and its newest build still ships glibc 2.34-290.el9_9, so it stays until upstream rebuilds it with 2.34-290.el9_9.2.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/479",
-      "expires": "2027-01-31",
-      "findings": [
-        {
-          "id": "CVE-2026-136270",
-          "package": "glibc"
-        },
-        {
-          "id": "CVE-2026-136270",
-          "package": "glibc-common"
-        },
-        {
-          "id": "CVE-2026-136270",
-          "package": "glibc-langpack-en"
         }
       ]
     },
