@@ -1,5 +1,10 @@
 mod support;
 
+use money_service::{
+    adapter::payout_control::{Control, DispatchEvidence, inspect_dispatch},
+    domain::PayoutObligation,
+};
+
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, concurrently, generated, new_member};
@@ -718,5 +723,175 @@ async fn a_recorded_payout_asked_again_gets_no_obligation_under_the_debit_of_ano
             )
             .await,
         1
+    );
+}
+
+fn binding(paid: &Paid) -> PayoutObligation {
+    PayoutObligation::asked(&paid.payment_id, &paid.debit, &paid.merchant, PRICE, 0)
+}
+
+async fn control(money: &Money) -> Control {
+    sqlx::query_as("SELECT incarnation, revision FROM payout_control")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+async fn evidence(money: &Money, seen: Control, binding: &PayoutObligation) -> DispatchEvidence {
+    let mut tx = money.database.begin().await.unwrap();
+    let result = inspect_dispatch(&mut tx, seen, binding).await.unwrap();
+    tx.rollback().await.unwrap();
+    result
+}
+
+async fn exclusive_control_available(money: &Money) -> bool {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('payout_control'))")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_evidence_under_a_stop_cannot_be_the_original_payout_record() {
+    let money = enforcing().await;
+    let paid = paid(&money).await;
+    assert_eq!(payout(&money, &paid, PRICE).await.0, StatusCode::OK);
+    let seen = control(&money).await;
+    let asked = binding(&paid);
+    let mut tx = money.database.begin().await.unwrap();
+    assert_eq!(
+        inspect_dispatch(&mut tx, seen, &asked).await.unwrap(),
+        DispatchEvidence::Matches
+    );
+    assert!(!exclusive_control_available(&money).await);
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        evidence(&money, seen, &asked).await,
+        DispatchEvidence::Matches
+    );
+    stop_every_payout(&money).await;
+    let (status, again) = payout(&money, &paid, PRICE).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["recorded"], "BEFORE");
+    assert_eq!(
+        evidence(&money, seen, &asked).await,
+        DispatchEvidence::StaleControl
+    );
+    assert_eq!(
+        evidence(&money, control(&money).await, &asked).await,
+        DispatchEvidence::Blocked
+    );
+    assert_eq!(entries_of(&money, &paid).await, 1);
+    assert_eq!(obligations_of(&money, &paid).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_evidence_requires_the_current_control_and_the_exact_unconfirmed_obligation() {
+    let money = enforcing().await;
+    let paid = paid(&money).await;
+    let asked = binding(&paid);
+    let seen = control(&money).await;
+    assert_eq!(
+        evidence(&money, seen, &asked).await,
+        DispatchEvidence::Unproven
+    );
+    assert_eq!(payout(&money, &paid, PRICE).await.0, StatusCode::OK);
+    let wrong = Control {
+        incarnation: uuid::Uuid::new_v4(),
+        ..seen
+    };
+    assert_eq!(
+        evidence(&money, wrong, &asked).await,
+        DispatchEvidence::StaleControl
+    );
+    for change in [
+        |p: &mut PayoutObligation| p.payment_id = new_member(),
+        |p: &mut PayoutObligation| p.debit_request_id = new_member(),
+        |p: &mut PayoutObligation| p.entry_key = new_member(),
+        |p: &mut PayoutObligation| p.merchant_id = new_member(),
+        |p: &mut PayoutObligation| p.owed += 1,
+        |p: &mut PayoutObligation| p.offset += 1,
+        |p: &mut PayoutObligation| p.control_revision = Some(0),
+    ] {
+        let mut other = asked.clone();
+        change(&mut other);
+        assert_eq!(
+            evidence(&money, seen, &other).await,
+            DispatchEvidence::Unproven
+        );
+    }
+    assert_eq!(
+        evidence(&money, seen, &asked).await,
+        DispatchEvidence::Matches
+    );
+    let mut stale = money.database.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *stale)
+        .await
+        .unwrap();
+    let before: Control = sqlx::query_as("SELECT incarnation, revision FROM payout_control")
+        .fetch_one(&mut *stale)
+        .await
+        .unwrap();
+    let (status, response) = money
+        .post_json(
+            "/ledger/payouts/confirm",
+            &json!({"paymentId": paid.payment_id}).to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(
+        inspect_dispatch(&mut stale, before, &asked).await.unwrap(),
+        DispatchEvidence::Unproven
+    );
+    stale.rollback().await.unwrap();
+    assert_eq!(
+        evidence(&money, control(&money).await, &asked).await,
+        DispatchEvidence::Unproven
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_evidence_does_not_accept_an_obligation_from_before_enforcement() {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+    assert_eq!(payout(&money, &paid, PRICE).await.0, StatusCode::OK);
+    assert_eq!(
+        evidence(&money, control(&money).await, &binding(&paid)).await,
+        DispatchEvidence::Unproven
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_evidence_refuses_a_payout_fully_offset_against_a_refund() {
+    let money = enforcing().await;
+    let first = paid(&money).await;
+    assert_eq!(payout(&money, &first, PRICE).await.0, StatusCode::OK);
+    let (status, response) = money
+        .post_json(
+            "/ledger/refunds",
+            &json!({
+                "paymentId": first.payment_id, "refundId": new_member(),
+                "debitRequestId": first.debit, "payerId": first.payer,
+                "merchantId": first.merchant, "amount": PRICE, "fee": 0, "afterPayout": true
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let next = paid_by(&money, &first.merchant, PRICE).await;
+    let (status, recorded) = money.post_json("/ledger/payouts", &json!({
+        "paymentId": next.payment_id, "debitRequestId": next.debit, "merchantId": next.merchant,
+        "amount": PRICE, "offset": PRICE
+    }).to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(recorded["sent"], 0);
+    let asked = PayoutObligation {
+        offset: PRICE,
+        ..binding(&next)
+    };
+    assert_eq!(
+        evidence(&money, control(&money).await, &asked).await,
+        DispatchEvidence::Unproven
     );
 }

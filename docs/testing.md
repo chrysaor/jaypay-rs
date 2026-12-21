@@ -42,6 +42,8 @@ What each fault is answered with, and the test that shows it. The sections below
 
 `make verify STEPS=models` checks the models of the settlement gate with TLC: the rules that [decision 0172](decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose pass over every state, and the rules it refused still give their counterexample. [`docs/models/settlement-gate/`](models/settlement-gate/README.md) says what each module models, what each case showed and which test of the code has to reproduce it. A counterexample found later is added to a model before the code is changed.
 
+The payout obligation tests distinguish the original payout record from current dispatch evidence. After a stop commits, retrying P1 still returns the existing record as `BEFORE`. A separate inspection in a `READ COMMITTED` transaction holds the shared payout control lock and rejects stale control, a mismatched obligation, a committed stop or a confirmed payout. Only tests call the inspection, which issues and stores no permission. Confirmation uses a separate transaction without that shared lock, so it can still commit after the inspection reads. The result describes the evidence at the time of the check. See the [payout obligation tests](../backend/services/money-service/tests/payout_obligations.rs) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731).
+
 ## What the test files share
 
 - The tests of a service are in `backend/services/<service>/tests` and run against PostgreSQL in a container started by Testcontainers. Those of event-flow-service start Kafka the same way.

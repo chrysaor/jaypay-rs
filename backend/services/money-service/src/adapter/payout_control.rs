@@ -76,19 +76,27 @@ async fn held(
     lock: Lock,
     wait: Duration,
 ) -> Result<Held, sqlx::Error> {
+    let row = lock_row(connection, lock, wait).await;
+    if not_given(&row) {
+        return Ok(Held::NotGiven);
+    }
+    Ok(row?.map_or(Held::NoRow, Held::Row))
+}
+
+async fn lock_row(
+    connection: &mut PgConnection,
+    lock: Lock,
+    wait: Duration,
+) -> Result<Option<Control>, sqlx::Error> {
     let asked = Instant::now();
     let wait = wait.max(Duration::from_millis(1));
     wait_at_most(connection, wait).await?;
-    let queued = sqlx::query(match lock {
+    sqlx::query(match lock {
         Lock::Shared => "SELECT pg_advisory_xact_lock_shared(hashtext('payout_control'))",
         Lock::Exclusive => "SELECT pg_advisory_xact_lock(hashtext('payout_control'))",
     })
     .execute(&mut *connection)
-    .await;
-    if not_given(&queued) {
-        return Ok(Held::NotGiven);
-    }
-    queued?;
+    .await?;
     let left = wait
         .saturating_sub(asked.elapsed())
         .max(Duration::from_millis(1));
@@ -98,15 +106,11 @@ async fn held(
         Lock::Exclusive => "SELECT incarnation, revision FROM payout_control FOR UPDATE",
     })
     .fetch_optional(&mut *connection)
-    .await;
-    if not_given(&row) {
-        return Ok(Held::NotGiven);
-    }
-    let row = row?;
+    .await?;
     sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
         .execute(&mut *connection)
         .await?;
-    Ok(row.map_or(Held::NoRow, Held::Row))
+    Ok(row)
 }
 
 async fn wait_at_most(connection: &mut PgConnection, wait: Duration) -> Result<(), sqlx::Error> {
@@ -187,6 +191,67 @@ pub async fn gate_until_the_commit(
     };
     GATES.answered(gate, waited);
     Ok(gate)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchEvidence {
+    Matches,
+    StaleControl,
+    Blocked,
+    Unproven,
+}
+
+pub async fn inspect_dispatch(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    seen: Control,
+    binding: &crate::domain::PayoutObligation,
+) -> Result<DispatchEvidence, sqlx::Error> {
+    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut **tx)
+        .await?;
+    if isolation != "read committed" {
+        return Ok(DispatchEvidence::Unproven);
+    }
+    let Some(control) = lock_row(tx, Lock::Shared, WAIT_OF_A_PAYOUT).await? else {
+        return Ok(DispatchEvidence::Unproven);
+    };
+    if seen != control {
+        return Ok(DispatchEvidence::StaleControl);
+    }
+    let Ok(payment_id) = binding.payment_id.parse::<i64>() else {
+        return Ok(DispatchEvidence::Unproven);
+    };
+    if payment_id.to_string() != binding.payment_id {
+        return Ok(DispatchEvidence::Unproven);
+    }
+    let merchant: Option<String> = sqlx::query_scalar(
+        "SELECT merchant_id::text FROM payout_obligation \
+         WHERE payment_id = $1 AND debit_request_id = $2 AND entry_key = $3 \
+           AND owed = $4 AND offset_kept = $5 AND sent > 0 AND sent = owed - offset_kept \
+           AND currency = 'KRW' AND provenance = 'LIVE' AND control_incarnation = $6 \
+           AND control_revision BETWEEN 1 AND $7 \
+           AND ($8::bigint IS NULL OR control_revision = $8) \
+           AND NOT EXISTS (SELECT 1 FROM ledger_entry \
+                           WHERE entry_key = 'confirmed:' || payout_obligation.entry_key)",
+    )
+    .bind(payment_id)
+    .bind(&binding.debit_request_id)
+    .bind(&binding.entry_key)
+    .bind(binding.owed)
+    .bind(binding.offset)
+    .bind(control.incarnation)
+    .bind(control.revision)
+    .bind(binding.control_revision)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(merchant) = merchant.filter(|id| id == &binding.merchant_id) else {
+        return Ok(DispatchEvidence::Unproven);
+    };
+    Ok(match gate_read(tx, &merchant).await? {
+        PayoutGate::Open => DispatchEvidence::Matches,
+        PayoutGate::Blocked(_) | PayoutGate::NotEnforced => DispatchEvidence::Blocked,
+        PayoutGate::NotRead => DispatchEvidence::Unproven,
+    })
 }
 
 async fn gate_read(
