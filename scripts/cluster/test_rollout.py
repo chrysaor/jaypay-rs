@@ -85,3 +85,79 @@ class Rollout(unittest.TestCase):
                     patch("sys.stdout", new_callable=StringIO) as output, patch("time.time", return_value=1000):
                 self.assertEqual(rollout.main(), status)
                 self.assertIn(verdict, output.getvalue())
+
+
+class Stage(unittest.TestCase):
+    def setUp(self):
+        self.expected = dict(environment="dev", policy="dev-v1", run_id="run-3",
+                             stage="canary-1", stage_started_at=820,
+                             baseline=dict(revision="6d5f7c8b9d", digest="sha256:" + "a" * 64),
+                             candidate=dict(revision="7d5f7c8b9d", digest="sha256:" + "b" * 64))
+        self.observed = dict(run_id="run-3", stage="canary-1", report=report())
+
+    def test_prior_window_does_not_pass_for_a_new_stage(self):
+        original = deepcopy((self.expected, self.observed))
+        for now in (1000, 1000, 1060):
+            self.assertEqual(rollout.judge_stage(self.expected, self.observed, now), "PASS")
+        self.assertEqual((self.expected, self.observed), original)
+        self.assertEqual(rollout.judge_stage(self.expected, self.observed, 1061), "HOLD")
+        self.assertEqual(rollout.judge(self.observed["report"], 1001), "PASS")
+        for change in (dict(stage="canary-2"), dict(run_id="run-4"),
+                       dict(stage_started_at=821), dict(stage_started_at=1001)):
+            with self.subTest(change=change):
+                self.assertEqual(rollout.judge_stage(self.expected | change, self.observed, 1001), "HOLD")
+
+    def test_each_role_requires_the_expected_revision_and_digest(self):
+        for role in ("baseline", "candidate"):
+            for change in (dict(revision="other"), dict(digest="sha256:" + "c" * 64)):
+                observed = deepcopy(self.observed)
+                observed["report"][role].update(change)
+                with self.subTest(role=role, change=change):
+                    self.assertEqual(rollout.judge_stage(self.expected, observed, 1000), "HOLD")
+            for identity in (None, [], {}, self.expected[role] | dict(extra=0)):
+                plan = self.expected | {role: identity}
+                self.assertEqual(rollout.judge_stage(plan, self.observed, 1000), "HOLD")
+        swapped = self.expected | dict(baseline=self.expected["candidate"], candidate=self.expected["baseline"])
+        self.assertEqual(rollout.judge_stage(swapped, self.observed, 1000), "HOLD")
+
+    def test_malformed_or_unbound_evidence_holds(self):
+        for change in (dict(environment="prod"), dict(policy="dev-v2"), dict(extra=0),
+                       *(dict(stage_started_at=x) for x in (True, -1, "820", None, 820.0))):
+            self.assertEqual(rollout.judge_stage(self.expected | change, self.observed, 1000), "HOLD")
+        for key in ("stage", "run_id"):
+            for value in ("", "  ", 1, True, None, []):
+                self.assertEqual(rollout.judge_stage(self.expected | {key: value},
+                                                     self.observed | {key: value}, 1000), "HOLD")
+        for side in (self.expected, self.observed):
+            for key in side:
+                plan, actual = deepcopy((self.expected, self.observed))
+                del (plan if side is self.expected else actual)[key]
+                self.assertEqual(rollout.judge_stage(plan, actual, 1000), "HOLD")
+        for bad in (None, [], 1, "bad"):
+            self.assertEqual(rollout.judge_stage(bad, self.observed, 1000), "HOLD")
+            self.assertEqual(rollout.judge_stage(self.expected, bad, 1000), "HOLD")
+            self.assertEqual(rollout.judge_stage(self.expected, self.observed | dict(report=bad), 1000), "HOLD")
+        self.assertEqual(rollout.judge_stage(self.expected, self.observed | dict(extra=0), 1000), "HOLD")
+
+    def test_financial_harm_always_stops_but_ordinary_thresholds_need_a_matching_stage(self):
+        for role in ("baseline", "candidate"):
+            current = deepcopy(self.observed)
+            previous = current | dict(stage="earlier")
+            evidence = current["report"]
+            evidence[role]["errors"] = 3
+            self.assertEqual(rollout.judge_stage(self.expected, current, 1000), "STOP")
+            self.assertEqual(rollout.judge_stage(self.expected, previous, 1000), "HOLD")
+            evidence[role]["financial_errors"] = 1
+            self.assertEqual(rollout.judge_stage(self.expected, previous, 1061), "STOP")
+
+    def test_stage_command_rejects_duplicate_fields_and_plain_reports(self):
+        valid = json.dumps(dict(expected=self.expected, observed=self.observed))
+        duplicate = valid.replace('"stage":', '"stage": "older", "stage":', 1)
+        harm = valid.replace('"financial_errors": 0', '"financial_errors": 1')
+        for raw, status, verdict in ((valid, 0, "PASS"), (valid[:-1], 2, "HOLD"),
+                                     (duplicate, 2, "HOLD"), (json.dumps(report()), 2, "HOLD"),
+                                     (harm, 1, "STOP")):
+            with self.subTest(verdict=verdict), patch("sys.stdin", StringIO(raw)), \
+                    patch("sys.stdout", new_callable=StringIO) as output, patch("time.time", return_value=1000):
+                self.assertEqual(rollout.main(stage=True), status)
+                self.assertIn(verdict, output.getvalue())
