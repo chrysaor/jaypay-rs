@@ -669,12 +669,27 @@ async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -
         if asked.offset < 0 || asked.offset > asked.amount {
             return refused(StatusCode::BAD_REQUEST, "INVALID_OFFSET");
         }
+        let before = books.recorded.contains_key(&payment);
         let recorded = books.record(&payment, asked);
         if books.recording == Answering::LosesTheAnswer {
             return unavailable();
         }
         if recorded {
-            Json(json!({ "paymentId": payment })).into_response()
+            let kept = &books.recorded[&payment];
+            Json(json!({
+                "paymentId": payment,
+                "recorded": if before { "BEFORE" } else { "NOW" },
+                "entryKey": format!("payout:{payment}"),
+                "debitRequestId": kept.debit,
+                "merchantId": kept.merchant,
+                "currency": "KRW",
+                "amount": kept.amount,
+                "owed": kept.amount,
+                "offset": kept.offset,
+                "sent": kept.amount - kept.offset,
+                "controlRevision": null,
+            }))
+            .into_response()
         } else {
             refused(StatusCode::CONFLICT, "PAYOUT_RECORDED_OTHERWISE")
         }

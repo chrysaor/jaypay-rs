@@ -18,7 +18,7 @@ The old fixture expected a bank request on a payment ID alone. It also used the 
 
 ## What changed so it is caught next time
 
-Independent fixtures exercise incomplete payout evidence and a missing refund route. Payout tests check that the bank sees no request on a bad reply and exactly one after a valid retry.
+The order-of-events simulator now answers from the posting it kept, including on a retry after a lost reply. Independent fixtures exercise incomplete payout evidence and a missing refund route. Payout tests check that the bank sees no request on a bad reply and exactly one after a valid retry.
 
 ## What an operator does with a cluster that ran the code
 
