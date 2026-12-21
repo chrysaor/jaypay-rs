@@ -3,7 +3,10 @@ use money_service::{
     adapter::cash_allocation::{Recorded, allocate},
     domain::{
         cash_match::{Batch, Expected, match_request},
-        statement::{Controls, Line, PriorClose, Statement, StatementId},
+        statement::{
+            Anchor, Controls, ExpectedIssue, Issued, Line, PriorClose, Statement, StatementId,
+            verify_chain,
+        },
     },
 };
 use sqlx::PgPool;
@@ -92,15 +95,24 @@ async fn record_lines(
         transactions: lines.iter().map(|&(number, _)| number).collect(),
         movements: expected.iter().map(|item| item.movement.clone()).collect(),
     });
-    let allocation = match_request(
-        &controls,
-        Some(&prior),
-        Some(&statement),
-        request,
-        expected,
-        batch.as_ref(),
-    )
-    .unwrap();
+    let anchor = Anchor {
+        source: "bank".into(),
+        reference: "prior-close".into(),
+        close: prior,
+    };
+    let issued = [Issued {
+        source: "bank".into(),
+        document: format!("statement-{revision}"),
+        controls,
+        statement,
+    }];
+    let expected_issue = ExpectedIssue {
+        id: id(),
+        document: format!("statement-{revision}"),
+        digest: issued[0].digest(),
+    };
+    let verified = verify_chain("bank", &id(), Some(&anchor), &[expected_issue], &issued);
+    let allocation = match_request(verified, request, expected, batch.as_ref()).unwrap();
     allocate(pool, &allocation).await.unwrap()
 }
 

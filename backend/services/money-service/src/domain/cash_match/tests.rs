@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::statement::{Controls, Line, PriorClose, Statement, StatementId};
+use crate::domain::statement::{
+    Anchor, Controls, ExpectedIssue, Issued, PriorClose, Statement, verify_chain,
+};
 use time::{Date, Month};
 
 fn id() -> StatementId {
@@ -42,25 +44,21 @@ fn batch(transactions: &[i64], movements: &[i64]) -> Batch {
 }
 
 struct Book {
-    controls: Controls,
-    prior: PriorClose,
-    statement: Statement,
+    anchor: Anchor,
+    expected: ExpectedIssue,
+    issued: Issued,
 }
 
 impl Book {
     fn new(lines: Vec<Line>, credits: i64, debits: i64) -> Self {
-        Self {
+        let issued = Issued {
+            source: "bank".into(),
+            document: "statement-2".into(),
             controls: Controls {
                 id: id(),
                 count: lines.len(),
                 credits: credits.into(),
                 debits: debits.into(),
-            },
-            prior: PriorClose {
-                account: id().account,
-                currency: id().currency,
-                day: id().day.previous_day().unwrap(),
-                balance: 500,
             },
             statement: Statement {
                 id: id(),
@@ -68,20 +66,55 @@ impl Book {
                 closing: 500 + credits - debits,
                 lines,
             },
+        };
+        Self {
+            anchor: Anchor {
+                source: "bank".into(),
+                reference: "prior-close".into(),
+                close: PriorClose {
+                    account: id().account,
+                    currency: id().currency,
+                    day: id().day.previous_day().unwrap(),
+                    balance: 500,
+                },
+            },
+            expected: ExpectedIssue {
+                id: id(),
+                document: "statement-2".into(),
+                digest: issued.digest(),
+            },
+            issued,
         }
     }
 
-    fn problem(&self, candidates: &[Expected], batch: Option<&Batch>) -> Option<Problem> {
-        match_request(
-            &self.controls,
-            Some(&self.prior),
-            Some(&self.statement),
-            "pay",
-            candidates,
-            batch,
+    fn verified(&self) -> Option<Verified<'_>> {
+        verify_chain(
+            "bank",
+            &id(),
+            Some(&self.anchor),
+            std::slice::from_ref(&self.expected),
+            std::slice::from_ref(&self.issued),
         )
-        .err()
     }
+
+    fn problem(&self, candidates: &[Expected], batch: Option<&Batch>) -> Option<Problem> {
+        match_request(self.verified(), "pay", candidates, batch).err()
+    }
+}
+
+#[test]
+fn a_matching_amount_cannot_replace_missing_source_evidence() {
+    let candidates = [expected(1, 300)];
+    assert_eq!(
+        match_request(None, "pay", &candidates, None).err(),
+        Some(Problem::SourceIncomplete)
+    );
+    let mut book = Book::new(vec![line(10, "other", 300)], 300, 0);
+    book.issued.statement.lines[0].request_id = "pay".into();
+    assert_eq!(
+        book.problem(&candidates, None),
+        Some(Problem::SourceIncomplete)
+    );
 }
 
 #[test]
@@ -95,17 +128,7 @@ fn a_return_is_a_separate_movement_and_a_late_posting_can_be_matched_on_replay()
     assert_eq!(book.problem(&[expected(1, -300)], None), None);
     let mut returned = expected(2, 300);
     returned.request_id = "return".into();
-    assert!(
-        match_request(
-            &book.controls,
-            Some(&book.prior),
-            Some(&book.statement),
-            "return",
-            &[returned],
-            None
-        )
-        .is_ok()
-    );
+    assert!(match_request(book.verified(), "return", &[returned], None).is_ok());
 }
 
 #[test]
@@ -136,13 +159,15 @@ fn the_same_amount_cannot_substitute_for_the_right_identity() {
 #[test]
 fn a_stale_or_duplicate_line_invalidates_the_whole_statement() {
     let mut book = Book::new(vec![line(10, "pay", 300), line(11, "other", 100)], 400, 0);
-    book.statement.lines[1].source.revision = 1;
+    book.issued.statement.lines[1].source.revision = 1;
+    book.expected.digest = book.issued.digest();
     assert_eq!(
         book.problem(&[expected(1, 300)], None),
         Some(Problem::SourceIncomplete)
     );
-    book.statement.lines[1].source.revision = 2;
-    book.statement.lines[1].transaction_number = 10;
+    book.issued.statement.lines[1].source.revision = 2;
+    book.issued.statement.lines[1].transaction_number = 10;
+    book.expected.digest = book.issued.digest();
     assert_eq!(
         book.problem(&[expected(1, 300)], None),
         Some(Problem::SourceIncomplete)

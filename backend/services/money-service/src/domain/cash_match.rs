@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use super::statement::{Controls, Line, PriorClose, Statement, StatementId, complete};
+use super::statement::{Line, StatementId, Verified};
 
 pub struct Expected {
     pub movement: String,
@@ -35,17 +35,15 @@ pub enum Problem {
 }
 
 pub fn match_request<'a>(
-    controls: &Controls,
-    prior: Option<&PriorClose>,
-    statement: Option<&'a Statement>,
+    verified: Option<Verified<'a>>,
     request: &'a str,
     expected: &'a [Expected],
     batch: Option<&'a Batch>,
 ) -> Result<Allocation<'a>, Problem> {
-    if !complete(controls, prior, statement) || request.trim().is_empty() {
+    if request.trim().is_empty() {
         return Err(Problem::SourceIncomplete);
     }
-    let statement = statement.ok_or(Problem::SourceIncomplete)?;
+    let statement = verified.ok_or(Problem::SourceIncomplete)?.statement();
     let id = &statement.id;
     let mut bank: Vec<_> = statement
         .lines
