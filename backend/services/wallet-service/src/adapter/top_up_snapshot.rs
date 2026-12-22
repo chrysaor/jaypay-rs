@@ -1,14 +1,8 @@
-use jaypay_top_up_review::Resolution;
 use outlast::{outbox::BoxError, saga::Saga};
-use serde_json::Value;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
-use super::{
-    reviews::{ASK_AGAIN, resolution_named},
-    top_up::{TopUp as TopUpSaga, TopUpState},
-    top_up_evidence::{ReviewTrail, standing},
-};
+use super::{top_up::TopUp as TopUpSaga, top_up_reads::Row};
 use crate::domain::top_up_check::{Boundary, Controls, TopUp};
 
 pub struct TopUpSnapshot {
@@ -22,55 +16,6 @@ pub struct TopUpExport {
     pub controls: Controls,
     pub top_ups: Vec<TopUp>,
     pub copied: i64,
-}
-
-#[derive(FromRow)]
-struct Row {
-    request_id: String,
-    membership_id: String,
-    amount: i64,
-    requested_at: OffsetDateTime,
-    state: Option<Value>,
-    pending: Option<String>,
-    settled: Vec<String>,
-}
-
-impl Row {
-    fn top_up(self) -> Result<TopUp, BoxError> {
-        let id = self.request_id;
-        let state = self
-            .state
-            .ok_or_else(|| format!("the top-up {id} has neither a saga nor a copied status"))?;
-        let TopUpState { order, stage } = serde_json::from_value(state)?;
-        if (&order.request_id, &order.member, order.amount)
-            != (&id, &self.membership_id, self.amount)
-        {
-            return Err(format!("the top-up {id} differs from the order of its saga").into());
-        }
-        let resolution = |name: &str| {
-            resolution_named(name)
-                .ok_or_else(|| format!("the review of the top-up {id} names {name}"))
-        };
-        let settling = match self.pending.as_deref() {
-            Some(ASK_AGAIN) => Some(Resolution::Refunded),
-            Some(name) => Some(resolution(name)?),
-            None => None,
-        };
-        let settled = match self.settled.as_slice() {
-            [] => None,
-            [name] => Some(resolution(name)?),
-            _ => return Err(format!("the review of the top-up {id} was settled twice").into()),
-        };
-        let standing = standing(&stage, ReviewTrail { settling, settled })
-            .map_err(|_| format!("the review of the top-up {id} contradicts its saga"))?;
-        Ok(TopUp {
-            request_id: id,
-            member: self.membership_id,
-            amount: self.amount,
-            standing,
-            requested_at: self.requested_at,
-        })
-    }
 }
 
 async fn read(
@@ -94,7 +39,7 @@ async fn read(
     .fetch_all(&mut **transaction)
     .await?
     .into_iter()
-    .map(Row::top_up)
+    .map(|row| row.top_up().map_err(BoxError::from))
     .collect()
 }
 

@@ -2,22 +2,23 @@ use super::*;
 
 const POSTINGS: [Posting; 3] = [Posting::Hold, Posting::Release, Posting::Credit];
 
-const STANDINGS: [Standing; 15] = [
+const STANDINGS: [Standing; 16] = [
     Standing::NothingAsked,
     Standing::Crediting,
-    Standing::Holding,
-    Standing::Held,
+    Standing::HoldingARefusedCharge,
+    Standing::HoldingARefund,
+    Standing::HeldForARefund,
     Standing::Releasing,
-    Standing::InReview,
-    Standing::Settling(Resolution::Charged),
-    Standing::Settling(Resolution::Refunded),
+    Standing::InReview(Hold::RefusedCharge),
+    Standing::Settling(Hold::RefusedCharge, Resolution::Charged),
+    Standing::Settling(Hold::RefusedCharge, Resolution::Refunded),
     Standing::Credited,
     Standing::CreditedAfterReview,
     Standing::Failed,
     Standing::RolledBack,
     Standing::RefundedAfterReview,
-    Standing::Refused { held: false },
-    Standing::Refused { held: true },
+    Standing::Refused(Asked::Credit),
+    Standing::Refused(Asked::Release(Hold::RefusedCharge)),
 ];
 
 fn boundary(generation: u64) -> Boundary {
@@ -150,22 +151,25 @@ fn every_set_of_postings_is_judged_by_where_the_top_up_stands() {
     for (standing, expected) in [
         (Standing::NothingAsked, nothing),
         (Standing::Failed, nothing),
-        (Standing::Refused { held: false }, nothing),
+        (Standing::Refused(Asked::Credit), nothing),
         (
             Standing::Crediting,
             [ok, extra, extra, extra, ok, extra, extra, extra],
         ),
         (
-            Standing::Holding,
+            Standing::HoldingARefund,
             [ok, ok, extra, extra, extra, extra, extra, extra],
         ),
-        (Standing::Held, held),
-        (Standing::InReview, held),
-        (Standing::Refused { held: true }, held),
+        (Standing::HeldForARefund, held),
+        (Standing::InReview(Hold::RefusedCharge), held),
+        (Standing::Refused(Asked::Release(Hold::RefusedCharge)), held),
         (Standing::Releasing, maybe_released),
-        (Standing::Settling(Resolution::Refunded), maybe_released),
         (
-            Standing::Settling(Resolution::Charged),
+            Standing::Settling(Hold::RefusedCharge, Resolution::Refunded),
+            maybe_released,
+        ),
+        (
+            Standing::Settling(Hold::RefusedCharge, Resolution::Charged),
             [missing, ok, missing, missing, missing, missing, missing, ok],
         ),
         (
@@ -192,6 +196,7 @@ fn every_set_of_postings_is_judged_by_where_the_top_up_stands() {
 fn a_top_up_is_matched_open_or_refused_and_only_one_of_them() {
     for standing in STANDINGS {
         let ledger: Vec<Entry> = standing.allowed()[0]
+            .postings()
             .iter()
             .map(|posting| posted("r-1", 7000, *posting))
             .collect();
@@ -204,7 +209,7 @@ fn a_top_up_is_matched_open_or_refused_and_only_one_of_them() {
         assert!(report.findings.is_empty(), "{standing:?}");
         assert_eq!(
             report.refused.len(),
-            usize::from(matches!(standing, Standing::Refused { .. })),
+            usize::from(matches!(standing, Standing::Refused(_))),
             "{standing:?}"
         );
     }
@@ -318,14 +323,14 @@ fn a_hold_of_the_release_before_counts_once() {
     before.key = "r-1-held".to_owned();
     assert_eq!(
         finding(
-            top_up("r-1", 7000, Standing::InReview),
+            top_up("r-1", 7000, Standing::InReview(Hold::RefusedCharge)),
             std::slice::from_ref(&before)
         ),
         None
     );
     assert_eq!(
         finding(
-            top_up("r-1", 7000, Standing::InReview),
+            top_up("r-1", 7000, Standing::InReview(Hold::RefusedCharge)),
             &[before, posted("r-1", 7000, Posting::Hold)]
         ),
         Some(Finding::Mismatch)
@@ -336,7 +341,7 @@ fn a_hold_of_the_release_before_counts_once() {
 fn an_id_that_reads_like_the_key_of_a_hold_is_still_the_credit_of_its_own_top_up() {
     let report = check(
         &[
-            top_up("r-1", 7000, Standing::InReview),
+            top_up("r-1", 7000, Standing::InReview(Hold::RefusedCharge)),
             top_up("r-1-held", 7000, Standing::Credited),
         ],
         &[

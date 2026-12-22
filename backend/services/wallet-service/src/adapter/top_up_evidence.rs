@@ -1,10 +1,11 @@
 use jaypay_top_up_review::Resolution;
 
 use super::{
-    ledger::LedgerStep,
+    ledger::{Held, LedgerStep},
+    reviews::held_for,
     top_up::{Review, Stage},
 };
-use crate::domain::top_up_check::Standing;
+use crate::domain::top_up_check::{Asked, Hold, Standing};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReviewTrail {
@@ -15,37 +16,61 @@ pub struct ReviewTrail {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Contradiction;
 
+fn hold(held: Held) -> Hold {
+    match held {
+        Held::RefusedCharge => Hold::RefusedCharge,
+        Held::RefundUnconfirmed => Hold::RefundUnconfirmed,
+    }
+}
+
+fn asked(step: LedgerStep) -> Asked {
+    match step {
+        LedgerStep::Credit => Asked::Credit,
+        LedgerStep::Void => Asked::Void,
+        LedgerStep::Hold(held) => Asked::Hold(hold(held)),
+        LedgerStep::Release(held) => Asked::Release(hold(held)),
+    }
+}
+
 pub fn standing(stage: &Stage, review: ReviewTrail) -> Result<Standing, Contradiction> {
     use Stage as S;
     match (stage, review.settling, review.settled) {
-        (S::ReviewNeeded { .. }, None, None) => Ok(Standing::InReview),
-        (S::ReviewNeeded { .. }, Some(resolution), None) => Ok(Standing::Settling(resolution)),
+        (S::ReviewNeeded { reason, .. }, None, None) => {
+            Ok(Standing::InReview(hold(held_for(*reason))))
+        }
+        (S::ReviewNeeded { reason, .. }, Some(resolution), None) => {
+            Ok(Standing::Settling(hold(held_for(*reason)), resolution))
+        }
         (S::Recharged, None, Some(Resolution::Charged)) => Ok(Standing::CreditedAfterReview),
         (S::RolledBack, None, Some(Resolution::Refunded)) => Ok(Standing::RefundedAfterReview),
         (_, Some(_), _) | (_, _, Some(_)) => Err(Contradiction),
         (stage, None, None) => Ok(match stage {
-            S::CheckingMembership
-            | S::CheckingAccount
-            | S::Charging
-            | S::AskingAboutCharge
-            | S::Voiding(_)
-            | S::VoidingBeforeRollback
-            | S::RollingBack { .. } => Standing::NothingAsked,
+            S::CheckingMembership | S::CheckingAccount | S::Charging | S::AskingAboutCharge => {
+                Standing::NothingAsked
+            }
+            S::Voiding(_) | S::VoidingBeforeRollback => Standing::Voiding,
+            S::RollingBack { .. } => Standing::RollingBack,
             S::Crediting => Standing::Crediting,
+            S::HoldingForReview {
+                reason: Review::ChargeRefusedButMoved,
+                ..
+            } => Standing::HoldingARefusedCharge,
+            S::HoldingToAsk
+            | S::HoldingForReview {
+                reason: Review::RefundRefused,
+                ..
+            } => Standing::HoldingARefund,
             S::Asking { .. }
             | S::HoldingForReview {
                 reason: Review::RefundUnconfirmed,
                 ..
-            } => Standing::Held,
-            S::HoldingToAsk | S::HoldingForReview { .. } => Standing::Holding,
+            } => Standing::HeldForARefund,
             S::Releasing => Standing::Releasing,
-            S::ReviewNeeded { .. } => Standing::InReview,
+            S::ReviewNeeded { reason, .. } => Standing::InReview(hold(held_for(*reason))),
             S::Recharged => Standing::Credited,
             S::Failed(_) => Standing::Failed,
             S::RolledBack => Standing::RolledBack,
-            S::LedgerRefused { step, .. } => Standing::Refused {
-                held: matches!(step, LedgerStep::Release(_)),
-            },
+            S::LedgerRefused { step, .. } => Standing::Refused(asked(*step)),
         }),
     }
 }
@@ -53,7 +78,7 @@ pub fn standing(stage: &Stage, review: ReviewTrail) -> Result<Standing, Contradi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{ledger::Held, top_up::Failure};
+    use crate::adapter::top_up::Failure;
 
     const NOT_REVIEWED: ReviewTrail = ReviewTrail {
         settling: None,
@@ -61,9 +86,13 @@ mod tests {
     };
 
     fn in_review() -> Stage {
+        in_review_for(Review::RefundRefused)
+    }
+
+    fn in_review_for(reason: Review) -> Stage {
         Stage::ReviewNeeded {
             attempts: 1,
-            reason: Review::RefundRefused,
+            reason,
         }
     }
 
@@ -88,38 +117,57 @@ mod tests {
             (Stage::CheckingAccount, Standing::NothingAsked),
             (Stage::Charging, Standing::NothingAsked),
             (Stage::AskingAboutCharge, Standing::NothingAsked),
-            (
-                Stage::Voiding(Failure::ChargeRefused),
-                Standing::NothingAsked,
-            ),
-            (Stage::VoidingBeforeRollback, Standing::NothingAsked),
-            (Stage::RollingBack { sent: 1 }, Standing::NothingAsked),
+            (Stage::Voiding(Failure::ChargeRefused), Standing::Voiding),
+            (Stage::VoidingBeforeRollback, Standing::Voiding),
+            (Stage::RollingBack { sent: 1 }, Standing::RollingBack),
             (Stage::Crediting, Standing::Crediting),
-            (Stage::HoldingToAsk, Standing::Holding),
+            (Stage::HoldingToAsk, Standing::HoldingARefund),
             (
                 holding_for(Review::ChargeRefusedButMoved),
-                Standing::Holding,
+                Standing::HoldingARefusedCharge,
             ),
-            (holding_for(Review::RefundRefused), Standing::Holding),
-            (holding_for(Review::RefundUnconfirmed), Standing::Held),
-            (Stage::Asking { asked: 2 }, Standing::Held),
+            (holding_for(Review::RefundRefused), Standing::HoldingARefund),
+            (
+                holding_for(Review::RefundUnconfirmed),
+                Standing::HeldForARefund,
+            ),
+            (Stage::Asking { asked: 2 }, Standing::HeldForARefund),
             (Stage::Releasing, Standing::Releasing),
-            (in_review(), Standing::InReview),
+            (
+                in_review_for(Review::ChargeRefusedButMoved),
+                Standing::InReview(Hold::RefusedCharge),
+            ),
+            (
+                in_review_for(Review::RefundRefused),
+                Standing::InReview(Hold::RefundUnconfirmed),
+            ),
+            (
+                in_review_for(Review::RefundUnconfirmed),
+                Standing::InReview(Hold::RefundUnconfirmed),
+            ),
             (Stage::Recharged, Standing::Credited),
             (Stage::Failed(Failure::DeadlinePassed), Standing::Failed),
             (Stage::RolledBack, Standing::RolledBack),
             (
                 refused(LedgerStep::Credit),
-                Standing::Refused { held: false },
+                Standing::Refused(Asked::Credit),
             ),
-            (refused(LedgerStep::Void), Standing::Refused { held: false }),
+            (refused(LedgerStep::Void), Standing::Refused(Asked::Void)),
             (
                 refused(LedgerStep::Hold(Held::RefusedCharge)),
-                Standing::Refused { held: false },
+                Standing::Refused(Asked::Hold(Hold::RefusedCharge)),
+            ),
+            (
+                refused(LedgerStep::Hold(Held::RefundUnconfirmed)),
+                Standing::Refused(Asked::Hold(Hold::RefundUnconfirmed)),
+            ),
+            (
+                refused(LedgerStep::Release(Held::RefusedCharge)),
+                Standing::Refused(Asked::Release(Hold::RefusedCharge)),
             ),
             (
                 refused(LedgerStep::Release(Held::RefundUnconfirmed)),
-                Standing::Refused { held: true },
+                Standing::Refused(Asked::Release(Hold::RefundUnconfirmed)),
             ),
         ] {
             assert_eq!(standing(&stage, NOT_REVIEWED), Ok(expected), "{stage:?}");
@@ -131,16 +179,22 @@ mod tests {
         use Resolution::{Charged, Refunded};
         for (stage, settling, settled, expected) in [
             (
+                in_review_for(Review::ChargeRefusedButMoved),
+                Some(Refunded),
+                None,
+                Ok(Standing::Settling(Hold::RefusedCharge, Refunded)),
+            ),
+            (
                 in_review(),
                 Some(Charged),
                 None,
-                Ok(Standing::Settling(Charged)),
+                Ok(Standing::Settling(Hold::RefundUnconfirmed, Charged)),
             ),
             (
                 in_review(),
                 Some(Refunded),
                 None,
-                Ok(Standing::Settling(Refunded)),
+                Ok(Standing::Settling(Hold::RefundUnconfirmed, Refunded)),
             ),
             (
                 Stage::Recharged,

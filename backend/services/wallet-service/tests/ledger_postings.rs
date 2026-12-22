@@ -1,7 +1,7 @@
 use money_service::domain::Entry as Journal;
 use time::OffsetDateTime;
 use wallet_service::domain::top_up_check::{
-    Boundary, Controls, Entry, Line, Manifest, Page, Standing, TopUp, compare,
+    Boundary, Controls, Entry, Hold, Line, Manifest, Page, Standing, TopUp, compare,
 };
 
 const ID: &str = "r-1";
@@ -83,7 +83,10 @@ fn the_entries_money_service_builds_are_the_ones_wallet_service_expects() {
         ),
     ] {
         assert!(matches(Standing::Credited, &[credit()]));
-        assert!(matches(Standing::InReview, std::slice::from_ref(&held)));
+        assert!(matches(
+            Standing::InReview(Hold::RefusedCharge),
+            std::slice::from_ref(&held)
+        ));
         assert!(matches(
             Standing::RefundedAfterReview,
             &[held.clone(), released.clone()]
