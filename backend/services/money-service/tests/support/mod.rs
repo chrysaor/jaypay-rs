@@ -193,6 +193,18 @@ impl Postgres {
             .unwrap()
     }
 
+    pub async fn banking_database(&self) -> Database {
+        let (server, _) = self.owner_url.rsplit_once('/').unwrap();
+        let database = Database::connect(&format!("{server}/banking"), None, &Metrics::default())
+            .await
+            .unwrap();
+        database
+            .migrate(banking_service::adapter::persistence::migrations())
+            .await
+            .unwrap();
+        database
+    }
+
     pub async fn database(&self) -> Database {
         self.signed_in_as(SERVICE).await
     }
