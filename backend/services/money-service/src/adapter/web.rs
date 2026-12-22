@@ -4622,15 +4622,19 @@ async fn top_up_entries_after(
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        top_up_caller(&headers, "GET /ledger/top-up-entries")?;
+        let caller = top_up_caller(&headers, "GET /ledger/top-up-entries")?;
         let Some((after, size)) = legacy_top_ups_asked(&pairs) else {
             return Err(Refused::Answered(Box::new(
                 INVALID_PAGE.answer(StatusCode::BAD_REQUEST),
             )));
         };
-        let read =
-            top_up_entries::entries_after(top_ups.money.store().pool(), after.as_deref(), size)
-                .await?;
+        let read = top_up_entries::entries_after(
+            top_ups.money.store().pool(),
+            caller,
+            after.as_deref(),
+            size,
+        )
+        .await?;
         Ok(TopUpEntriesPage {
             entries: read.entries.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,

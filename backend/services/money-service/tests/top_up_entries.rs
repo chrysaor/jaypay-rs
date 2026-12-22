@@ -214,6 +214,10 @@ async fn records_that_disagree_are_told_for_that_top_up_alone() {
             "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
         ),
         (
+            "UPDATE ledger_command SET entry_keys = ARRAY[NULL]::text[] WHERE business_id = $1",
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
+        ),
+        (
             "UPDATE ledger_command SET result = 'FAILED' WHERE business_id = $1",
             "UPDATE ledger_command SET result = 'SUCCEEDED' WHERE business_id = $1",
         ),
@@ -401,9 +405,18 @@ async fn an_id_of_another_flow_disagrees_and_shows_none_of_its_entries() {
     )
     .await;
 
-    for id in [&old, &payment] {
+    let of_another = credited(&money).await;
+    owner_runs(
+        &money,
+        "UPDATE ledger_top_up_opened SET opened_by = 'another' WHERE request_id = $1",
+        &of_another,
+    )
+    .await;
+
+    for id in [&old, &payment, &of_another] {
         assert_eq!(record(&money, id).await, kept("DISAGREES", &[]));
     }
+    assert_eq!(walked(&money, 10).await, (found(&[]), 2));
 }
 
 #[tokio::test]

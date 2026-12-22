@@ -181,6 +181,8 @@ const ENTRIES_AFTER: &str = concat!(
     adjusted!("named.entry_key"),
     " OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
           AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
+      OR EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id \
+          AND opened.opened_by <> $3) \
       OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
           AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
           AND change.change_type = 'INCREASE'))) AS of_another_flow, ",
@@ -227,7 +229,7 @@ struct RecordRow {
     fingerprint: Option<String>,
     fingerprint_version: Option<i16>,
     result: Option<String>,
-    entry_keys: Option<Vec<String>>,
+    entry_keys: Option<Vec<Option<String>>>,
     refunds_another: bool,
     run_by_a_saga: bool,
 }
@@ -305,9 +307,9 @@ impl RecordRow {
             && entry_keys.len() == entries.len()
             && entry_keys
                 .iter()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>()
-                == keys
+                .map(Option::as_deref)
+                .collect::<Option<BTreeSet<_>>>()
+                == Some(keys)
             && Command::top_up(&self.request_id, &member, amount).is(&Recorded {
                 fingerprint,
                 fingerprint_version,
@@ -379,12 +381,14 @@ pub async fn records_of(
 
 pub async fn entries_after(
     pool: &PgPool,
+    caller: &str,
     after: Option<&str>,
     size: i64,
 ) -> Result<EntriesRead, StoreFailed> {
     let walked: Vec<WalkedRow> = sqlx::query_as(ENTRIES_AFTER)
         .bind(after)
         .bind(size)
+        .bind(caller)
         .fetch_all(pool)
         .await
         .map_err(failed)?;
