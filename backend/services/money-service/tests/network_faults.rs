@@ -6,7 +6,7 @@ use std::{
 };
 
 use banking_service::{
-    adapter::{bank::PretendBank, persistence::migrations},
+    adapter::bank::PretendBank,
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
@@ -103,7 +103,7 @@ impl Stack {
 
     async fn start_with(request_timeout: Duration) -> Self {
         let postgres = Postgres::start().await;
-        let banking = database_of_banking_service(&postgres).await;
+        let banking = postgres.banking_database().await;
         let members = Members::default();
         let membership = members.start().await;
         let bank = RecordingBank::over(banking.clone());
@@ -356,15 +356,6 @@ impl Stack {
             sleep(Duration::from_millis(20)).await;
         }
     }
-}
-
-async fn database_of_banking_service(postgres: &Postgres) -> Database {
-    let (server, _) = postgres.owner_url.rsplit_once('/').unwrap();
-    let database = Database::connect(&format!("{server}/banking"), None, &Metrics::default())
-        .await
-        .unwrap();
-    database.migrate(migrations()).await.unwrap();
-    database
 }
 
 fn failed_for_the_first_time(sent: &Sent) -> bool {

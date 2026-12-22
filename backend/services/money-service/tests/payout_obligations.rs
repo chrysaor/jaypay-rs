@@ -1,3 +1,5 @@
+#[path = "payout_obligations/bank_binding.rs"]
+mod bank_binding;
 mod support;
 
 use money_service::{
@@ -1119,13 +1121,7 @@ async fn reservation_only_charges_the_amount_after_offsets() {
     assert_eq!(recorded_usage(&money).await, (1, PRICE / 2));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn reservation_commit_failure_keeps_the_budget_and_identity_available() {
-    let money = enforcing().await;
-    let asked = posted(&money, &new_member()).await;
-    let seen = control(&money).await;
-    approve_limit(&money, None, 1).await;
-    approve_limit(&money, Some(&asked.merchant_id), 1).await;
+async fn fail_reservation_commit(money: &Money) {
     sqlx::raw_sql(
         "CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ \
         BEGIN RAISE EXCEPTION 'reservation commit failed'; END; $$; \
@@ -1135,6 +1131,16 @@ async fn reservation_commit_failure_keeps_the_budget_and_identity_available() {
     .execute(money.owner.pool())
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_commit_failure_keeps_the_budget_and_identity_available() {
+    let money = enforcing().await;
+    let asked = posted(&money, &new_member()).await;
+    let seen = control(&money).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&asked.merchant_id), 1).await;
+    fail_reservation_commit(&money).await;
     let key = new_member();
     let request = || reserve(&money.database, seen, &asked, &key);
     let error = request().await.unwrap_err();
