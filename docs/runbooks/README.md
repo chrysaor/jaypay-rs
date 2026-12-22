@@ -9,6 +9,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |
 | [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
 | [payout-authority-cutover.md](payout-authority-cutover.md) | The stops of the payouts are handed over to money-service, once in each environment, `PayoutAuthorityInHandoverTooLong` |
+| [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
 | [revgate.md](revgate.md) | Check revision comparisons with synthetic traces and counter snapshots |
