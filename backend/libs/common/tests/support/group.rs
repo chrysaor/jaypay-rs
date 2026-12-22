@@ -4,7 +4,7 @@ use rdkafka::{
     ClientConfig, Offset, TopicPartitionList,
     admin::{AdminClient, AdminOptions},
     client::DefaultClientContext,
-    consumer::{BaseConsumer, Consumer as _},
+    consumer::{BaseConsumer, CommitMode, Consumer as _},
 };
 
 #[allow(dead_code)]
@@ -56,6 +56,32 @@ pub async fn commits(broker: &str, group: &str, topic: &str, expected: &[(i32, i
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("The group committed {found:?} and not {expected:?}");
+}
+
+#[allow(dead_code)]
+pub async fn commit(broker: &str, group: &str, topic: &str, partition: i32, next: i64) {
+    let mut answered = String::new();
+    for _ in 0..30 {
+        let (at, by, of) = (broker.to_owned(), group.to_owned(), topic.to_owned());
+        let result = tokio::task::spawn_blocking(move || {
+            let committing: BaseConsumer = ClientConfig::new()
+                .set("bootstrap.servers", at)
+                .set("group.id", by)
+                .create()?;
+            let mut offsets = TopicPartitionList::new();
+            offsets.add_partition_offset(&of, partition, Offset::Offset(next))?;
+            committing.committed_offsets(offsets.clone(), Duration::from_secs(10))?;
+            committing.commit(&offsets, CommitMode::Sync)
+        })
+        .await
+        .unwrap();
+        match result {
+            Ok(()) => return,
+            Err(failure) => answered = format!("{failure:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("Kafka did not take the offset {next} of the group {group}: {answered}");
 }
 
 #[allow(dead_code)]

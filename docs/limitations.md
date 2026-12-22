@@ -158,7 +158,10 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A record is handled at least once. When a partition moves to another instance, or an instance stops before its last commit, the records since the last commit of at most a second before are handled again. The step table and the inbox keep it correct.
 - When a new member joins the group, the readers of the partitions that move are stopped in the middle of a record, and the new owner handles that record again.
 - The services still write to Kafka with the client `rskafka`, so a service that reads and writes carries two Kafka clients.
-- A consumer group that has no offset committed in Kafka, and no row in `kafka_consumer_offset` that a release before left, reads the whole topic from its start. Each step it already holds stays as it was.
+- A consumer group that has no offset committed in Kafka reads each partition from the earliest record Kafka still holds. Each step it already holds stays as it was. A record Kafka removed before it was read cannot be read again: its flow shows fewer steps, and its top-up is missing from the region total. The reader tells that Kafka removed records, but not whether an earlier reader had taken them.
+- A partition that lost its offset and holds no record any more raises `KafkaRecordsRemovedUnread` again at each start, until a record arrives and the group commits an offset.
+- A parked record that a staff member closed is handed to its handler again when its partition is read from the earliest record, and is applied if the handler takes it then.
+- A database restored to a time before the offsets of its group does not show in the reader, which goes on at the offset. The records between the two are missing from that database until the group reads them again.
 - The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image.
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.
 - A parked record is listed as text, so a value that is not UTF-8 shows replacement characters. The row holds the bytes.
