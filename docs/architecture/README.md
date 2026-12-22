@@ -73,7 +73,7 @@ Each large step toward the target is checked before it stays. A large change, wh
 - **2. Worth releasing**: it is measured against what it replaces or against the aim, and it is decided whether it goes out.
 - **3. Dropped when not**: when it is not worth releasing, it is closed and another way is looked for. The issue records what was learned.
 
-When the owner asks for a feature, the agent that builds it says whether it counts as a large change, and the owner corrects that when it is wrong. The pull request describes the three steps, and the owner reads them and confirms the merge. Without that confirmation it stays open.
+When the owner asks for a feature, the agent that builds it says whether it counts as a large change, and the owner corrects that when it is wrong. The owner confirms the design of a large change before its code is written. The pull request describes the three steps, and the owner reads them and confirms the merge. Without that confirmation it stays open.
 
 ## The five sections of a view
 

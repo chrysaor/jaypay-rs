@@ -9,7 +9,7 @@ One maintainer develops JayPay with coding agents. The agents follow the rules i
 - Every change starts from an issue. An agent branches from `develop`, writes the failing test first, and opens a pull request that names the issue.
 - `make verify` is the one gate, and CI runs every step of it on every pull request. Work is done once every step passed in CI. An agent runs the affected scope before a push and leaves the whole gate to CI, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs).
 - On every push to `develop` and to a release branch, CI also starts the Compose stack and runs `make smoke`, and `release.yml` publishes images only after that smoke passed.
-- An agent merges its pull request into `develop` once CI passes. Merging into `master` and tagging a release need the maintainer's confirmation every time.
+- An agent chooses how to do the work and merges its pull request into `develop` once CI passes and the review is answered. A large change needs the maintainer's confirmation of its design before the code and of the result before the merge. Merging into `master` and tagging a release need the maintainer's confirmation every time.
 - A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `develop` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records from before this repository are in the [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
 
 ## Commands and layout
@@ -70,7 +70,7 @@ Nobody pushes to `master` or `develop` directly; every change goes through a PR.
 
 Who merges:
 
-- Into `develop`: an agent merges once CI passes.
+- Into `develop`: an agent merges once CI passes and the review is answered. A [large change](docs/architecture/README.md#how-a-large-change-is-validated) waits for the confirmation of the owner.
 - Dependabot PRs into `develop`: patch and minor updates merge by themselves once the required checks pass. Major updates wait for a person.
 - Into `master`, and every `vX.Y.Z` tag: an agent acts only after the owner confirms explicitly in the conversation. Without that, nobody merges into `master` or tags.
 
@@ -79,11 +79,11 @@ Who merges:
 1. Open an issue, or pick one. A new issue gets at least one label (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`) and the milestone of the release it targets.
 2. `gh issue develop <issue> --name feature/<issue>-<short-name> --base develop`, which makes the branch and shows it on the issue, then `git fetch` and `git switch feature/<issue>-<short-name>`
 3. Write a failing test, then make it pass.
-4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the records of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
+4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in [this format](docs/decisions/README.md#format). A bug that reached `develop`, that `make verify` missed or that took more than one attempt adds a retrospective to `docs/retrospectives/`.
 5. Run the affected scope, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs). `make verify` prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
 6. Open a PR against `develop` as a draft with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
-7. Once every check passes, mark the PR ready, which starts the Codex review, answer the review and merge.
-8. `.github/workflows/closed-issues.yml` closes the issue the PR names with `Closes #<issue>`, `Fixes #<issue>` or `Resolves #<issue>` and says in a comment which PR closed it, because GitHub closes an issue only for a PR into `master`. A PR that is one of several for an issue says `Part of #<issue>`, which closes nothing. Closed means that the code is merged, and the milestone says which release holds it.
+7. Once every check passes, mark the PR ready, which starts the Codex review, and answer the review. Merge with `gh pr checks <pr> --watch && gh pr merge <pr> --merge`, so that a failed check stops the merge. Once the PR reads `MERGED`, delete its branch and its worktree.
+8. `.github/workflows/closed-issues.yml` closes the issue the PR names with `Closes #<issue>`, `Fixes #<issue>` or `Resolves #<issue>` and says in a comment which PR closed it, because GitHub closes an issue only for a PR into `master`. A PR that is one of several for an issue says `Part of #<issue>`, which closes nothing. Close the issue yourself when it stayed open, as after a PR from a fork. Close a PR that another one replaces, and delete its branch. Closed means that the code is merged, and the milestone says which release holds it.
 
 ## Schema changes
 
@@ -197,7 +197,8 @@ CI runs every step on every pull request, the backend tests in seven jobs, whate
 
 - the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
 - a new test five times when it waits on a processor, Kafka, a scheduler or polling;
-- `CHANGELOG_BASE=origin/develop make verify STEPS=changelog`.
+- `CHANGELOG_BASE=origin/develop make verify STEPS=changelog`;
+- `make verify-selftest` after adding a service under `backend/services`, or changing `scripts/` or a file that `scripts/verify/verify-selftest.sh` plants an error in. CI runs it in four jobs, each with a share of the cases, on every push to `develop` and to a release branch, and on a pull request that changes a file outside `backend/` and `frontend/` other than `CHANGELOG.md`, or one of the files in them that `.github/workflows/ci.yml` lists under `selftest_inside`.
 
 Then open the pull request as a draft, which CI checks and Codex does not review, and work on something else while CI runs. When a check fails, reproduce the step or the test that failed locally, fix it, run that part again, or everything when the fix is wide, and push. Once every check passes, mark the pull request ready. See [decision 0151](docs/decisions/archive/0.19.0/0151-ci-runs-the-whole-gate-on-every-pull-request-and-an-agent-runs-the-affected-scope.md).
 
@@ -283,4 +284,4 @@ After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json
 
 ## Decision records
 
-A record of a decision is added in the PR that makes it. Its Release section names the release it goes into, `X.Y.Z (unreleased)` while it is only on `develop`.
+A record of a decision is added in the PR that makes it. A decision picks one of the options an issue names, adds or removes a component, or changes a rule. Record only reasons that the issue, the PR or the owner gave. Its Release section names the release it goes into, `X.Y.Z (unreleased)` while it is only on `develop`.
