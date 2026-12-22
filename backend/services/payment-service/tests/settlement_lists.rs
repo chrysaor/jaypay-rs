@@ -181,8 +181,7 @@ async fn the_keys_of_a_merchant_page_newest_first_and_without_a_page_are_the_lis
 }
 
 #[tokio::test]
-async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_that_money_service_answers()
- {
+async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_and_page_newest_first() {
     let service = Payment::start().await;
     for merchant in [Some("30"), Some("10"), None, Some("20")] {
         let (status, answer) = service
@@ -201,10 +200,13 @@ async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_that_
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
-    let paged = listed(&service, "/settlement/payout-stop/merchants?size=50").await;
-    let bare = listed(&service, "/settlement/payout-stop/merchants").await;
-
-    assert_eq!(paged["stops"], bare);
+    let list = "/settlement/payout-stop/merchants";
+    pages_newest_first_by(&service, list, "stops", "blockId").await;
+    let bare = listed(&service, list).await;
+    let mut every = ids(&bare, "blockId");
+    every.sort_unstable_by(|one, other| other.cmp(one));
+    let paged = listed(&service, &format!("{list}?size=50")).await;
+    assert_eq!(ids(&paged["stops"], "blockId"), every);
     let mut merchants: Vec<&str> = bare
         .as_array()
         .unwrap()

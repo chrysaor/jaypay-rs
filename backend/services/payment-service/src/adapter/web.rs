@@ -3070,23 +3070,35 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
     let asked = Asked(asked);
+    let page = match (!asked.sends_no_page()).then(|| asked.page()).transpose() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
     match web.payments.payout_control_now().await {
         Ok(ControlNow::Money(Some(control))) => {
-            let stops: Vec<_> = control
+            let blocks: Vec<_> = control
                 .blocks
                 .iter()
                 .filter(|block| !block.of_every_merchant())
-                .map(PayoutStopDetail::of_a_block)
                 .collect();
-            return if asked.sends_no_page() {
-                Json(stops).into_response()
-            } else {
-                Json(PayoutStopList {
-                    stops,
-                    next_before: None,
-                })
-                .into_response()
+            let Some(page) = page else {
+                return Json(
+                    blocks
+                        .into_iter()
+                        .map(PayoutStopDetail::of_a_block)
+                        .collect::<Vec<_>>(),
+                )
+                .into_response();
             };
+            let Listed { items, next_before } = page.of_every(blocks, |block| block.block_id);
+            return Json(PayoutStopList {
+                stops: items
+                    .into_iter()
+                    .map(PayoutStopDetail::of_a_block)
+                    .collect(),
+                next_before,
+            })
+            .into_response();
         }
         Ok(ControlNow::Money(None)) => {
             return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE);
@@ -3094,7 +3106,7 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
         Ok(ControlNow::Legacy | ControlNow::Cutover) => {}
         Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
-    if asked.sends_no_page() {
+    let Some(page) = page else {
         return match web.payments.merchant_payout_stops().await {
             Ok(stops) => Json(
                 stops
@@ -3105,10 +3117,6 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
             .into_response(),
             Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
         };
-    }
-    let page = match asked.page() {
-        Ok(page) => page,
-        Err(rejection) => return rejection.into_response(),
     };
     match web.payments.merchant_payout_stop_page(page).await {
         Ok(Listed { items, next_before }) => Json(PayoutStopList {
