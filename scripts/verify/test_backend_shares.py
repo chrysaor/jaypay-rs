@@ -117,6 +117,38 @@ class BackendTimingsTest(unittest.TestCase):
         ]
     )
 
+    OVERLAP = [
+        "2026-12-22T04:42:22.5968857Z Running unittests src/main.rs",
+        "2026-12-22T04:42:22.5970032Z Running tests/bank_balance.rs",
+        "2026-12-22T04:42:22.5976382Z test result: ok. 0 passed; finished in 0.00s",
+        "2026-12-22T04:48:40.2670000Z test result: ok. 187 passed; finished in 377.66s",
+    ]
+
+    def test_a_late_unit_result_does_not_time_the_first_integration_binary(self):
+        self.assertEqual(backend_shares.measured("\n".join(self.OVERLAP)), {"bank_balance": 378})
+
+    def test_a_truncated_run_does_not_give_a_binary_the_previous_result(self):
+        self.assertEqual(backend_shares.measured("\n".join(self.OVERLAP[:-1])), {})
+
+    def test_a_late_integration_result_and_doc_tests_keep_their_positions(self):
+        lines = [
+            "2026-12-22T04:42:22Z Running tests/first.rs",
+            "2026-12-22T04:42:30Z Running tests/second.rs",
+            "2026-12-22T04:42:30Z test result: ok. 1 passed; finished in 8.02s",
+            "2026-12-22T04:42:31Z Doc-tests one",
+            "2026-12-22T04:42:31Z test result: ok. 2 passed; finished in 0.98s",
+            "2026-12-22T04:42:31Z test result: ok. 0 passed; finished in 0.00s",
+        ]
+        self.assertEqual(backend_shares.measured("\n".join(lines)), {"first": 8, "second": 1})
+
+    def test_a_fast_binary_can_still_take_zero_seconds(self):
+        log = "\n".join([self.OVERLAP[1], self.OVERLAP[2]])
+        self.assertEqual(backend_shares.measured(log), {"bank_balance": 0})
+
+    def test_an_incomplete_duration_among_full_results_keeps_the_old_times(self):
+        log = "\n".join(self.OVERLAP).replace("finished in 0.00s", "")
+        self.assertEqual(backend_shares.measured(log), {})
+
     def test_the_time_of_each_binary_is_read_from_the_log_of_a_job(self):
         self.assertEqual(backend_shares.measured(self.LOG), {"slow": 61, "quick": 10})
 
