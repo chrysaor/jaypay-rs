@@ -509,6 +509,12 @@ groups:
         expr: max by (namespace, service) (jaypay_kafka_parked_records) > 0
         annotations:
           summary: '{{ $value }} Kafka records of {{ $labels.service }} are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console'
+      - alert: KafkaRecordsRemovedUnread
+        labels:
+          severity: warning
+        expr: max by (namespace, service, group, topic, partition) (kafka_consumer_starts_after_removed_records_total{job="jaypay"}) > 0
+        annotations:
+          summary: 'Kafka removed records of partition {{ $labels.partition }} of {{ $labels.topic }} that the group {{ $labels.group }} of {{ $labels.service }} has no proof of having read, and its reader went on at the earliest record left. Read the warning of the reader for the offsets'
       - alert: KafkaGroupReadsNoPartition
         labels:
           severity: critical
