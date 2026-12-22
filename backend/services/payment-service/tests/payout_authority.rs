@@ -147,7 +147,7 @@ impl Suspended {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_send_that_was_permitted_before_the_pause_keeps_the_handover_from_being_drained_until_it_returned()
  {
-    let service = Arc::new(Payment::start().await);
+    let service = Arc::new(Payment::before_the_handover().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_TRANSFER).await;
 
@@ -172,7 +172,7 @@ async fn a_send_that_was_permitted_before_the_pause_keeps_the_handover_from_bein
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_that_wakes_after_the_pause_without_a_permit_sends_nothing_to_the_bank() {
-    let service = Arc::new(Payment::start().await);
+    let service = Arc::new(Payment::before_the_handover().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
 
@@ -188,7 +188,7 @@ async fn a_worker_that_wakes_after_the_pause_without_a_permit_sends_nothing_to_t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_that_wakes_after_the_pause_without_a_permit_records_nothing_in_the_ledger() {
-    let service = Arc::new(Payment::start().await);
+    let service = Arc::new(Payment::before_the_handover().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_RECORD).await;
 
@@ -202,7 +202,7 @@ async fn a_worker_that_wakes_after_the_pause_without_a_permit_records_nothing_in
 
 #[tokio::test]
 async fn a_run_during_the_pause_starts_nothing_and_still_asks_the_bank_and_confirms_what_it_paid() {
-    let service = Payment::start().await;
+    let service = Payment::before_the_handover().await;
     let merchant = merchant(&service);
     let sent = service.paid(&merchant, 9700).await;
     service
@@ -227,7 +227,7 @@ async fn a_run_during_the_pause_starts_nothing_and_still_asks_the_bank_and_confi
 
 #[tokio::test]
 async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
-    let service = Payment::start().await;
+    let service = Payment::before_the_handover().await;
     let one = service.paid(&merchant(&service), 9700).await;
     service.jaypay.with(|ledger| {
         ledger.refused_accounts.insert(ACCOUNT.1.to_owned());
@@ -264,7 +264,7 @@ async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
 
 #[tokio::test]
 async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_after_it() {
-    let service = Payment::start().await;
+    let service = Payment::before_the_handover().await;
     let merchant = merchant(&service);
     assert_eq!(stop(&service, None).await.0, StatusCode::OK);
     assert_eq!(stop(&service, Some(&merchant)).await.0, StatusCode::OK);
@@ -339,7 +339,7 @@ async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_a
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_for_the_ledger_that_wakes_after_the_pause_is_not_written_and_one_before_it_is_frozen()
  {
-    let service = Arc::new(Payment::start().await);
+    let service = Arc::new(Payment::before_the_handover().await);
     service.paid(&merchant(&service), 9700).await;
     service.jaypay.reconciliation_answers(
         200,
@@ -355,7 +355,7 @@ async fn a_stop_for_the_ledger_that_wakes_after_the_pause_is_not_written_and_one
     assert_eq!(service.count("SELECT count(*) FROM payout_stop").await, 0);
     assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
 
-    let other = Payment::start().await;
+    let other = Payment::before_the_handover().await;
     other.paid(&merchant(&other), 9700).await;
     other.jaypay.reconciliation_answers(
         200,
@@ -369,7 +369,7 @@ async fn a_stop_for_the_ledger_that_wakes_after_the_pause_is_not_written_and_one
 
 #[tokio::test]
 async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
-    let service = Payment::start().await;
+    let service = Payment::before_the_handover().await;
     assert_eq!(stop(&service, None).await.0, StatusCode::OK);
     let body = reasoned(json!({"environment": "test", "evidence": {"instances": 1}}));
 
@@ -435,7 +435,7 @@ async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
 #[tokio::test]
 async fn a_pause_under_a_name_money_would_refuse_is_refused_and_only_an_admin_reads_the_authority()
 {
-    let service = Payment::start().await;
+    let service = Payment::before_the_handover().await;
 
     let (status, refused) = as_staff(
         &service,

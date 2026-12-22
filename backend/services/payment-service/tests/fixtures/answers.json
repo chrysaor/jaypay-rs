@@ -113,18 +113,42 @@
   {
     "ask": "GET /settlement/payout-stop",
     "body": {
-      "authority": "LEGACY",
+      "authority": "MONEY",
+      "blockId": 1,
       "cause": "LEDGER_DOES_NOT_RECONCILE",
+      "control": {
+        "blocks": [
+          {
+            "blockId": 1,
+            "cause": "LEDGER",
+            "merchantId": null,
+            "openedAt": "{time}",
+            "reason": null,
+            "reasonCode": null,
+            "reference": null,
+            "scope": "GLOBAL",
+            "staff": null
+          }
+        ],
+        "evidenceMaxAgeSeconds": 300,
+        "evidenceReadAt": "{time}",
+        "incarnation": "{incarnation}",
+        "read": true,
+        "revision": 3,
+        "runsPastTheirDeadline": 0
+      },
       "liftReason": null,
       "liftReasonCode": null,
       "liftReference": null,
       "liftedAt": null,
       "liftedBy": null,
       "merchantId": null,
-      "reason": "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 3",
+      "newPayoutsHeldBy": "BLOCK",
+      "newPayoutsStart": false,
+      "reason": null,
       "reasonCode": null,
       "reference": null,
-      "stopId": 1,
+      "stopId": null,
       "stopped": true,
       "stoppedAt": "{time}",
       "stoppedBy": null

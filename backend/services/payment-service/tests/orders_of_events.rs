@@ -40,7 +40,11 @@ use proptest::{
 use proptest_state_machine::ReferenceStateMachine;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Postgres, TEST_SWEEP, payment as payment_body, serve, test_policy, url};
+use support::{
+    Postgres, TEST_SWEEP,
+    money::{BALANCED, Money},
+    payment as payment_body, serve, test_policy, url,
+};
 use tokio::{runtime::Runtime, sync::watch, task::JoinError, time::timeout};
 use uuid::Uuid;
 
@@ -305,21 +309,18 @@ impl Books {
         }
     }
 
-    fn refund(&mut self, key: &str, asked: Refunded) -> Result<(), &'static str> {
+    fn refund(&mut self, key: &str, asked: Refunded) -> Result<bool, &'static str> {
         if let Some(first) = self.refunds.get(key) {
-            if *first == asked {
-                return Ok(());
+            let same = Refunded {
+                after_payout: first.after_payout,
+                ..asked.clone()
+            };
+            if *first == same {
+                return Ok(first.after_payout);
             }
             self.refund_complaints
                 .push(format!("{key} was asked as {asked:?} after {first:?}"));
             return Err("REFUND_RECORDED_OTHERWISE");
-        }
-        if !asked.after_payout && self.recorded.contains_key(&asked.payment) {
-            self.refund_complaints.push(format!(
-                "{key} was asked after the payout of payment {} was recorded",
-                asked.payment
-            ));
-            return Err("PAYOUT_RECORDED");
         }
         let Some(debit) = self
             .debits
@@ -354,8 +355,15 @@ impl Books {
             return Err("REFUND_OVER_THE_PAYMENT");
         }
         *self.balances.entry(asked.payer.clone()).or_default() += asked.amount;
-        self.refunds.insert(key.to_owned(), asked);
-        Ok(())
+        let after_payout = self.recorded.contains_key(&asked.payment);
+        self.refunds.insert(
+            key.to_owned(),
+            Refunded {
+                after_payout,
+                ..asked
+            },
+        );
+        Ok(after_payout)
     }
 
     fn refunded_to(&self, payment: i64) -> (i64, i64) {
@@ -472,18 +480,26 @@ struct Gate {
 struct World {
     books: Arc<Mutex<Books>>,
     gate: watch::Sender<Gate>,
-}
-
-impl Default for World {
-    fn default() -> Self {
-        Self {
-            books: Arc::default(),
-            gate: watch::Sender::new(Gate::default()),
-        }
-    }
+    money: Arc<Money>,
 }
 
 impl World {
+    fn beside(money: Arc<Money>) -> Self {
+        Self {
+            books: Arc::default(),
+            gate: watch::Sender::new(Gate::default()),
+            money,
+        }
+    }
+
+    async fn the_payout_control_follows_the_ledger(&self) {
+        match self.with(|books| books.reconciling) {
+            Reconciling::Balanced => self.money.the_ledger_is(true).await,
+            Reconciling::Off => self.money.the_ledger_is(false).await,
+            Reconciling::DoesNotAnswer => {}
+        }
+    }
+
     async fn start(&self) -> jaypay_common::http_client::Url {
         url(serve(
             Router::new()
@@ -494,7 +510,7 @@ impl World {
                 .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
                 .route("/ledger/bank-claims/recover", post(recover_claim))
                 .route("/ledger/staff-alone-actions", post(acted_alone))
-                .route("/ledger/refunds", post(record_refund))
+                .route("/ledger/refund-decisions", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
@@ -505,7 +521,8 @@ impl World {
                     "/banking/firmbanking/close-as-not-paid",
                     post(close_as_not_paid),
                 )
-                .with_state(self.clone()),
+                .with_state(self.clone())
+                .merge(self.money.routes()),
         )
         .await)
     }
@@ -745,7 +762,7 @@ async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -
         merchant: text(&request["merchantId"]),
         amount: request["amount"].as_i64().unwrap_or_default(),
         fee: request["fee"].as_i64().unwrap_or_default(),
-        after_payout: request["afterPayout"] == true,
+        after_payout: false,
     };
     world.with(|books| {
         if books.refunding == Answering::DoesNotAnswer {
@@ -756,12 +773,13 @@ async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -
             return unavailable();
         }
         match recorded {
-            Ok(()) => Json(json!({
+            Ok(after_payout) => Json(json!({
                 "paymentId": payment,
                 "refundId": refund,
                 "entryKey": key,
                 "amount": asked.amount,
                 "fee": asked.fee,
+                "afterPayout": after_payout,
             }))
             .into_response(),
             Err(error) => refused(StatusCode::CONFLICT, error),
@@ -775,6 +793,10 @@ async fn reconciliation(State(world): State<World>) -> Response {
         Reconciling::Off => 5,
         Reconciling::DoesNotAnswer => return unavailable(),
     };
+    world.the_payout_control_follows_the_ledger().await;
+    if difference != 0 {
+        world.money.reconciles().await;
+    }
     Json(json!({
         "difference": difference,
         "unbalancedEntries": 0,
@@ -1559,15 +1581,17 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
 
 impl Stack {
     async fn start() -> Self {
-        let world = World::default();
+        let postgres = Postgres::start().await;
+        let control = Arc::new(Money::beside(&postgres, BALANCED).await);
+        let world = World::beside(control.clone());
         let neighbour = world.start().await;
         let money = neighbour.clone();
-        let postgres = Postgres::start().await;
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
+        control.takes_the_stops_over_from(&database).await;
         let (flow, steps) = FlowEvents::waiting();
         let payments = Arc::new(
             payment_service::payments(
@@ -1621,6 +1645,7 @@ impl Stack {
         .await
         .unwrap();
         self.world.opens_again(opening);
+        self.world.money.stops_nothing().await;
         let mut steps = self.steps.lock().unwrap();
         while steps.try_recv().is_ok() {}
     }
@@ -1816,10 +1841,18 @@ impl Stack {
     }
 
     async fn lifts_the_stop(&self) -> StatusCode {
+        self.world.the_payout_control_follows_the_ledger().await;
+        let lift = self
+            .world
+            .money
+            .naming_the_block(
+                json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }),
+            )
+            .await;
         self.client
             .post(format!("{}/settlement/payout-stop/lift", self.service))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }))
+            .json(&lift)
             .send()
             .await
             .unwrap()
@@ -1892,10 +1925,7 @@ impl Stack {
     }
 
     async fn stopped(&self) -> bool {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_stop WHERE lifted_at IS NULL)")
-            .fetch_one(self.pool())
-            .await
-            .unwrap()
+        !self.world.money.open_blocks().await.is_empty()
     }
 
     async fn before(&self) -> Before {

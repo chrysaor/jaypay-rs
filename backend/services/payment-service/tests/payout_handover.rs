@@ -1,16 +1,8 @@
 mod support;
 
-use std::{
-    sync::{Arc, Barrier},
-    time::Duration,
-};
+use std::sync::{Arc, Barrier};
 
-use jaypay_common::{approval::Tiers, database::Database, http_client::Url, metrics::Metrics};
-use money_service::{
-    DEADLINE_ATTEMPTS, Settings,
-    adapter::web::{payout_control_routes, payout_ledger_lift_routes},
-    application::ReconciliationTiming,
-};
+use axum::Router;
 use payment_service::failpoints::{
     HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
     SETTLEMENT_BEFORE_PERMIT_TO_SEND, SETTLEMENT_BEFORE_TRANSFER,
@@ -22,85 +14,28 @@ use payment_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::Row;
-use support::{Payment, Postgres, test_policy};
+use support::{
+    Payment, Postgres,
+    money::{BALANCED, EMPTY, LOPSIDED, Money},
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const ADMIN: &str = "admin-kim";
 const MANAGER: &str = "manager-kim";
-const NOWHERE: &str = "http://127.0.0.1:9";
-const AN_HOUR: Duration = Duration::from_secs(60 * 60);
-
-const BALANCED: &str = "\
-INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('balanced', now()); \
-INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES \
-  ('balanced', 'BANK', '', 1, 'KRW'), ('balanced', 'FEE_REVENUE', '', -1, 'KRW')";
-
-const LOPSIDED: &str = "\
-INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('lopsided', now()); \
-INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES \
-  ('lopsided', 'BANK', '', 1, 'KRW')";
 
 struct Handover {
     service: Arc<Payment>,
-    money: Database,
+    money: Arc<Money>,
 }
 
 impl Handover {
     async fn beside_money_holding(ledger: &'static str) -> Self {
         let postgres = Postgres::start().await;
-        sqlx::raw_sql("CREATE DATABASE money")
-            .execute(postgres.database().await.pool())
-            .await
-            .unwrap();
-        let url = postgres.url.replace("/payment", "/money");
-        let money = Database::connect(&url, None, &Metrics::default())
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE ROLE money_service NOLOGIN")
-            .execute(money.pool())
-            .await
-            .unwrap();
-        money
-            .migrate(money_service::adapter::persistence::migrations())
-            .await
-            .unwrap();
-        sqlx::raw_sql(ledger).execute(money.pool()).await.unwrap();
-        let settings = Settings {
-            membership: Url::parse(NOWHERE).unwrap(),
-            banking: Url::parse(NOWHERE).unwrap(),
-            request_timeout: Duration::from_secs(1),
-            recharge: Default::default(),
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
-            approval_waits_at_most: Duration::from_secs(7 * 24 * 60 * 60),
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        let timing = ReconciliationTiming {
-            every: AN_HOUR,
-            scheduled_budget: Duration::from_secs(5),
-            on_demand_budget: Duration::from_secs(5),
-            abandoned_after: Duration::from_millis(200),
-            asked: money_service::application::AskedReads {
-                spacing: Duration::ZERO,
-                ..money_service::ASKED_RECONCILIATIONS
-            },
-        };
-        let reconciliations = Arc::new(money_service::reconciliations(
-            &money,
-            &settings,
-            &Metrics::default(),
-            "beside-payment",
-            2,
-            timing,
-        ));
-        let routes = payout_control_routes(money.pool().clone())
-            .merge(payout_ledger_lift_routes(reconciliations));
+        let money = Arc::new(Money::beside(&postgres, ledger).await);
+        let service = Payment::before_the_handover_beside(postgres, money.routes()).await;
         Self {
-            service: Arc::new(Payment::start_beside(postgres, test_policy(), routes).await),
+            service: Arc::new(service),
             money,
         }
     }
@@ -187,10 +122,7 @@ impl Handover {
     }
 
     async fn in_money(&self, sql: &'static str) -> i64 {
-        sqlx::query_scalar(sql)
-            .fetch_one(self.money.pool())
-            .await
-            .unwrap()
+        self.money.scalar(sql).await
     }
 
     async fn changes(&self) -> Vec<String> {
@@ -198,6 +130,65 @@ impl Handover {
             .fetch_all(self.service.database.pool())
             .await
             .unwrap()
+    }
+}
+
+fn shape(kept: &Value) -> Value {
+    match kept {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(field, kept)| (field.clone(), shape(kept)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(items) => items.iter().map(shape).collect(),
+        Value::String(text) if text.starts_with("payment-handover-") => json!("a handover key"),
+        Value::String(text) if OffsetDateTime::parse(text, &Rfc3339).is_ok() => json!("an instant"),
+        Value::String(text) if uuid::Uuid::parse_str(text).is_ok() => json!("a uuid"),
+        Value::String(text) if text.starts_with("admin-") => json!("an admin"),
+        kept => kept.clone(),
+    }
+}
+
+async fn left_by_a_handover(payment: &Payment, money: &Money) -> Vec<(&'static str, Value)> {
+    let mut left = Vec::new();
+    for (pool, table, order) in [
+        (payment.database.pool(), "payout_authority", "1"),
+        (
+            payment.database.pool(),
+            "payout_authority_change",
+            "change_id",
+        ),
+        (payment.database.pool(), "payout_handover_receipt", "1"),
+        (payment.database.pool(), "payout_stop", "1"),
+        (money.database.pool(), "payout_control", "1"),
+        (money.database.pool(), "payout_control_activation", "1"),
+        (money.database.pool(), "payout_control_command", "1"),
+        (money.database.pool(), "payout_block", "1"),
+    ] {
+        let rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce(jsonb_agg(to_jsonb(kept)), '[]') FROM (SELECT * FROM {table} ORDER BY {order}) kept"
+        )))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        left.push((table, shape(&rows)));
+    }
+    left
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_state_the_other_tests_start_from_is_the_one_a_handover_without_stops_leaves() {
+    let handover = Handover::beside_money_holding(BALANCED).await;
+    handover.paused().await;
+    let (status, activation) = handover.activation(false).await;
+    assert_eq!(status, StatusCode::OK, "{activation}");
+    let started = Payment::start().await;
+
+    let after_a_handover = left_by_a_handover(&handover.service, &handover.money).await;
+    let at_the_start = left_by_a_handover(&started, started.money()).await;
+
+    for (one, other) in at_the_start.iter().zip(&after_a_handover) {
+        assert_eq!(one, other);
     }
 }
 
@@ -230,7 +221,7 @@ async fn a_handover_imports_each_frozen_stop_under_its_own_key_and_ends_with_mon
     let keys: Vec<String> = sqlx::query_scalar(
         "SELECT command_key FROM payout_control_command WHERE command_key LIKE 'payment-stop-%' ORDER BY 1",
     )
-    .fetch_all(handover.money.pool())
+    .fetch_all(handover.money.database.pool())
     .await
     .unwrap();
     let mut expected = vec![
@@ -385,7 +376,7 @@ async fn a_handover_that_died_after_the_import_sends_the_same_keys_again_and_ope
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_empty_ledger_ends_the_handover_only_when_the_admin_accepts_it_and_a_refusal_is_kept() {
-    let handover = Handover::beside_money_holding("SELECT 1").await;
+    let handover = Handover::beside_money_holding(EMPTY).await;
     handover.stopped_by_staff(None).await;
     handover.paused().await;
 
@@ -439,7 +430,7 @@ async fn an_imported_block_that_was_closed_in_money_before_the_end_is_open_again
         "UPDATE payout_block SET closed_at = now(), closed_revision = last_observed_revision + 1, \
          closed_incarnation = opened_incarnation",
     )
-    .execute(handover.money.pool())
+    .execute(handover.money.database.pool())
     .await
     .unwrap();
 
@@ -623,7 +614,7 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
          VALUES ('SCHEDULED', now(), 3, 'late', 'RUNNING', now() - interval '2 minutes', \
            now() - interval '1 minute')",
     )
-    .execute(handover.money.pool())
+    .execute(handover.money.database.pool())
     .await
     .unwrap();
 
@@ -634,7 +625,7 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
     assert_eq!(handover.payouts().await, 0);
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
-        .execute(handover.money.pool())
+        .execute(handover.money.database.pool())
         .await
         .unwrap();
     handover.run().await;
@@ -807,10 +798,10 @@ async fn a_permit_the_bank_knows_nothing_of_is_retired_only_by_an_admin_who_name
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_money_service_without_the_routes_of_the_handover_leaves_the_authority_paused() {
-    let service = Payment::start().await;
+    let postgres = Postgres::start().await;
     let handover = Handover {
-        money: service.database.clone(),
-        service: Arc::new(service),
+        money: Arc::new(Money::beside(&postgres, BALANCED).await),
+        service: Arc::new(Payment::before_the_handover_beside(postgres, Router::new()).await),
     };
     handover.paused().await;
 
@@ -1093,7 +1084,7 @@ async fn after_the_handover_a_stop_of_one_merchant_is_one_command_and_holds_only
     assert_eq!(unpaid, json!([]));
 
     let history: Vec<(i64, String, Option<String>)> = sqlx::query(closed_blocks_of_the_runbook())
-        .fetch_all(handover.money.pool())
+        .fetch_all(handover.money.database.pool())
         .await
         .unwrap()
         .iter()
@@ -1126,7 +1117,7 @@ async fn after_the_handover_a_control_that_is_not_the_one_activated_starts_nothi
     handover.service.paid(&handover.merchant(), 9700).await;
     handover.handed_over().await;
     sqlx::raw_sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
-        .execute(handover.money.pool())
+        .execute(handover.money.database.pool())
         .await
         .unwrap();
 
@@ -1174,12 +1165,12 @@ async fn a_control_of_money_restored_under_a_new_incarnation_decides_again_once_
         .unwrap()
         .to_owned();
     sqlx::raw_sql(INCARNATION_OF_MONEY_REPLACED)
-        .execute(handover.money.pool())
+        .execute(handover.money.database.pool())
         .await
         .unwrap();
     assert_eq!(handover.run().await, SettlementRun::ControlUnread);
     let restored: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
-        .fetch_one(handover.money.pool())
+        .fetch_one(handover.money.database.pool())
         .await
         .unwrap();
 
@@ -1261,7 +1252,7 @@ async fn after_the_handover_the_read_names_what_keeps_new_payouts_from_starting_
          VALUES ('SCHEDULED', now(), 3, 'late', 'RUNNING', now() - interval '2 minutes', \
            now() - interval '1 minute')",
     )
-    .execute(handover.money.pool())
+    .execute(handover.money.database.pool())
     .await
     .unwrap();
     let late = handover.stop_now().await;
@@ -1271,7 +1262,7 @@ async fn after_the_handover_the_read_names_what_keeps_new_payouts_from_starting_
     assert_eq!(late["control"]["runsPastTheirDeadline"], 1);
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
-        .execute(handover.money.pool())
+        .execute(handover.money.database.pool())
         .await
         .unwrap();
     sqlx::query(
@@ -1280,7 +1271,7 @@ async fn after_the_handover_the_read_names_what_keeps_new_payouts_from_starting_
            ended_at = ended_at - interval '1 hour' \
          WHERE outcome = 'COMPLETED'",
     )
-    .execute(handover.money.pool())
+    .execute(handover.money.database.pool())
     .await
     .unwrap();
     let old = handover.stop_now().await;

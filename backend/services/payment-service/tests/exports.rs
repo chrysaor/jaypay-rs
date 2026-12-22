@@ -224,6 +224,24 @@ async fn change_schedule(service: &Payment, seconds: i64, reason: &str) {
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
+async fn stop_payouts_of(service: &Payment, merchant: &str) {
+    let (status, answer) = service
+        .send(
+            service
+                .client()
+                .post(format!("{}/settlement/payout-stop", service.service))
+                .header("x-jaypay-staff", "manager-kim")
+                .json(&service.naming_the_stop(json!({
+                    "merchantId": merchant,
+                    "reasonCode": "OTHER",
+                    "reason": "The merchant is under review",
+                    "reference": "CASE-37",
+                }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
 async fn every_list_has_a_row(service: &Payment) -> String {
     service.jaypay.with(|ledger| ledger.next_member = 1_000_000);
     let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
@@ -234,21 +252,7 @@ async fn every_list_has_a_row(service: &Payment) -> String {
         .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
     service.settle().await;
     change_schedule(service, 600, "The month end needs it sooner").await;
-    let (status, answer) = service
-        .send(
-            service
-                .client()
-                .post(format!("{}/settlement/payout-stop", service.service))
-                .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({
-                    "merchantId": merchant,
-                    "reasonCode": "OTHER",
-                    "reason": "The merchant is under review",
-                    "reference": "CASE-37",
-                })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
+    stop_payouts_of(service, &merchant).await;
     execute(
         service,
         &format!(
@@ -762,6 +766,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
             ),
         )
         .await;
+        stop_payouts_of(&service, &merchant).await;
         payments.push(payment);
     }
     let metrics = Metrics::default();

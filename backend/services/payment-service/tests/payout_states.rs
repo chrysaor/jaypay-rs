@@ -839,20 +839,23 @@ async fn stop_payouts(service: &Payment) {
                 .client()
                 .post(format!("{}/settlement/payout-stop", service.service))
                 .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-728"})),
+                .json(&service.naming_the_stop(json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-728"}))),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 async fn lift_the_stop(service: &Payment) {
+    let lift = service
+        .naming_the_block(json!({"reasonCode": "OTHER", "reason": "The payouts were looked at", "reference": "CASE-728"}))
+        .await;
     let (status, answer) = service
         .send(
             service
                 .client()
                 .post(format!("{}/settlement/payout-stop/lift", service.service))
                 .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({"reasonCode": "OTHER", "reason": "The payouts were looked at", "reference": "CASE-728"})),
+                .json(&lift),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
