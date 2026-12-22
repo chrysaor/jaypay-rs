@@ -1,0 +1,86 @@
+use jaypay_common::database::Database;
+
+use crate::domain::well_formed_request_id;
+
+pub struct Attempt<'a> {
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub amount: i64,
+    pub currency: &'a str,
+    pub attempt_key: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Recorded,
+    InquireOnly,
+    Refused,
+}
+
+pub async fn record(database: &Database, attempt: &Attempt<'_>) -> Result<Outcome, sqlx::Error> {
+    if attempt.payment_id <= 0
+        || attempt.merchant_id <= 0
+        || attempt.account_id <= 0
+        || attempt.amount <= 0
+        || attempt.currency != "KRW"
+        || !well_formed_request_id(attempt.attempt_key)
+    {
+        return Ok(Outcome::Refused);
+    }
+
+    let member = attempt.merchant_id.to_string();
+    let mut tx = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
+        .bind(&member)
+        .execute(&mut *tx)
+        .await?;
+    let inserted = sqlx::query(
+        "INSERT INTO payout_attempt (payment_id, attempt_key, merchant_id, account_id, amount, currency) \
+         SELECT $1, $2, $3, $4, $5, $6 FROM ( \
+             SELECT registered_bank_account_id, linked_status_is_valid, bank_name, bank_account_number \
+             FROM registered_bank_account WHERE membership_id = $7 \
+             ORDER BY registered_bank_account_id DESC LIMIT 1 \
+         ) latest WHERE registered_bank_account_id = $4 AND linked_status_is_valid \
+           AND bank_name ~ '[^[:space:]]' AND bank_account_number ~ '[^[:space:]]' \
+           AND registered_bank_account_id = (SELECT account_after FROM bank_account_change \
+               WHERE membership_id = $7 ORDER BY change_id DESC LIMIT 1) \
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .bind(&member)
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 1 {
+        tx.commit().await?;
+        return Ok(Outcome::Recorded);
+    }
+
+    let same: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_attempt WHERE payment_id = $1 AND attempt_key = $2 \
+         AND merchant_id = $3 AND account_id = $4 AND amount = $5 AND currency = $6)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.rollback().await?;
+    Ok(if same {
+        Outcome::InquireOnly
+    } else {
+        Outcome::Refused
+    })
+}
