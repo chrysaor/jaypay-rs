@@ -13,6 +13,7 @@ pub mod reviews;
 pub mod staff_routes;
 pub mod top_up;
 pub mod top_up_evidence;
+pub mod top_up_snapshot;
 pub mod web;
 
 #[derive(Debug)]
