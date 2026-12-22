@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -32,7 +32,7 @@ Every reader takes a record again without a second effect for as long as Kafka c
 
 ## Decision
 
-Option 2, which differs from the proposal in the issue: the reader alerts and does not hold. Reading from the earliest record applies no effect twice in any of the three readers. A hold would not bring a removed record back, would keep the records behind it waiting while they approach the end of their own retention, and needs the durable record of option 3. The owner has not confirmed this choice yet.
+Option 2, which differs from the proposal in the issue: the reader alerts and does not hold. Reading from the earliest record applies no effect twice in any of the three readers. A hold would not bring a removed record back, would keep the records behind it waiting while they approach the end of their own retention, and needs the durable record of option 3. The owner confirmed this choice on 2026-12-23.
 
 The reader asks Kafka for the offset of the group and the earliest record when it starts a partition.
 

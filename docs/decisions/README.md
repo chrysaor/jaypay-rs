@@ -17,7 +17,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0204](0204-banking-keeps-the-first-payout-attempt.md) | Banking keeps the first payout attempt | 0.22.0 | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | [0205](0205-the-rules-for-agents-state-the-outcome-and-the-limits.md) | The rules for agents state the outcome and the limits | 0.22.0 (unreleased) | accepted | [#867](https://github.com/chrysaor/jaypay-rs/issues/867) |
 | [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) | Recover a prepared payout without repeating permission to send | 0.22.0 (unreleased) | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731), [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
-| [0207](0207-a-reader-without-an-offset-starts-at-the-earliest-record-and-tells-what-kafka-removed.md) | A reader without an offset starts at the earliest record and tells what Kafka removed | 0.22.0 (unreleased) | proposed | [#837](https://github.com/chrysaor/jaypay-rs/issues/837) |
+| [0207](0207-a-reader-without-an-offset-starts-at-the-earliest-record-and-tells-what-kafka-removed.md) | A reader without an offset starts at the earliest record and tells what Kafka removed | 0.22.0 (unreleased) | accepted | [#837](https://github.com/chrysaor/jaypay-rs/issues/837) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
