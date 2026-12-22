@@ -1591,7 +1591,6 @@ impl Stack {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        control.takes_the_stops_over_from(&database).await;
         let (flow, steps) = FlowEvents::waiting();
         let payments = Arc::new(
             payment_service::payments(
@@ -1608,6 +1607,7 @@ impl Stack {
             )
             .unwrap(),
         );
+        control.is_adopted_by(&payments, &database).await;
         let (router, _) =
             support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
         let app = App::with_database(router, metrics, database.clone());

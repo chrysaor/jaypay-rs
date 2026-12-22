@@ -5,19 +5,17 @@ use jaypay_common::{approval::Tiers, database::Database, http_client::Url, metri
 use money_service::{
     ASKED_RECONCILIATIONS, DEADLINE_ATTEMPTS, Reconciliations, Settings,
     adapter::web::{payout_control_routes, payout_ledger_lift_routes},
-    application::{AskedReads, Ended, Freshness, ReconciliationTiming},
-    domain::{ControlResult, HandoverOf, RunOutcome},
+    application::{AskedReads, Freshness, ReconciliationTiming},
 };
-use payment_service::domain::digest_of_the_stops;
+use payment_service::{Payments, domain::PayoutAuthorityState};
 use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
 use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
 use super::Postgres;
 
 pub const NOWHERE: &str = "http://127.0.0.1:9";
-pub const HANDED_OVER_BY: &str = "admin-of-the-handover";
-pub const EVIDENCE_MAX_AGE_SECONDS: i32 = 300;
 const AN_HOUR: Duration = Duration::from_secs(60 * 60);
 const RUN_ENDS_WITHIN: Duration = Duration::from_secs(20);
 
@@ -38,6 +36,13 @@ DELETE FROM ledger_line WHERE entry_key = 'lopsided'; \
 DELETE FROM ledger_entry WHERE entry_key = 'lopsided'";
 
 const NO_BLOCK: i64 = 0;
+const THE_RELEASE_BEFORE: i64 = 69;
+const USED_BY_THE_RELEASE_BEFORE: &str = "\
+INSERT INTO ledger_reconciliation_run \
+  (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \
+VALUES ('ON_DEMAND', 3, 'of the release before', 'FAILED', 'INCOMPLETE', \
+  now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', \
+  'The release before ran it')";
 
 pub struct Money {
     pub database: Database,
@@ -64,6 +69,18 @@ pub fn settings(membership: Url) -> Settings {
 
 impl Money {
     pub async fn beside(postgres: &Postgres, ledger: &'static str) -> Self {
+        Self::beside_after(postgres, ledger, None).await
+    }
+
+    pub async fn used_before_the_handover(postgres: &Postgres, ledger: &'static str) -> Self {
+        Self::beside_after(postgres, ledger, Some(USED_BY_THE_RELEASE_BEFORE)).await
+    }
+
+    async fn beside_after(
+        postgres: &Postgres,
+        ledger: &'static str,
+        used_by_the_release_before: Option<&'static str>,
+    ) -> Self {
         sqlx::raw_sql("CREATE DATABASE money")
             .execute(postgres.database().await.pool())
             .await
@@ -76,6 +93,14 @@ impl Money {
             .execute(database.pool())
             .await
             .unwrap();
+        if let Some(used) = used_by_the_release_before {
+            let mut alone = PgConnection::connect(&url).await.unwrap();
+            money_service::adapter::persistence::migrations()
+                .run_to(THE_RELEASE_BEFORE, &mut alone)
+                .await
+                .unwrap();
+            sqlx::raw_sql(used).execute(&mut alone).await.unwrap();
+        }
         database
             .migrate(money_service::adapter::persistence::migrations())
             .await
@@ -188,80 +213,17 @@ impl Money {
         body
     }
 
-    pub async fn takes_the_stops_over_from(&self, payment: &Database) {
-        let cutover = Uuid::new_v4();
-        let digest = digest_of_the_stops(&[]);
-        let (run_id, ended) = self
-            .reconciliations
-            .read_for_a_handover(&HandoverOf {
-                cutover_id: cutover,
-                source_digest: digest.clone(),
-            })
-            .await
-            .unwrap();
-        assert!(
-            matches!(
-                ended,
-                Ended::Kept(
-                    RunOutcome::Completed,
-                    ControlResult::Pass | ControlResult::NotApplicable
-                )
+    pub async fn is_adopted_by(&self, payments: &Payments, payment: &Database) {
+        self.reconciles().await;
+        let authority = payments.authority_after_its_first_control().await.unwrap();
+        assert_eq!(
+            (
+                authority.state,
+                authority.activation.map(|kept| kept.run_id)
             ),
-            "{ended:?}"
+            (PayoutAuthorityState::Money, Some(0)),
+            "the payout control of a new database was not adopted"
         );
-        let activation: Value = sqlx::query_scalar(
-            "WITH enforced AS ( \
-               UPDATE payout_control SET revision = revision + 1, changed_at = now(), \
-                 enforced_since = now(), evidence_max_age_seconds = $5 \
-               RETURNING incarnation, revision) \
-             INSERT INTO payout_control_activation \
-               (activation_key, cutover_id, source_digest, environment, incarnation, activation_revision, \
-                run_id, evidence_max_age_seconds, staff, reason_code, reason, reference, covered, preflight, \
-                activated_at) \
-             SELECT 'payment-handover-' || $1::text, $1, $2, 'test', enforced.incarnation, enforced.revision, $3, $5, \
-               $4, 'OTHER', 'The stops of the payouts move to money-service', 'CHANGE-729', '[]', \
-               '{\"callersOfTheOldRoutes\": 0}', now() FROM enforced \
-             RETURNING jsonb_build_object( \
-               'activationKey', activation_key, 'cutoverId', cutover_id, 'sourceDigest', source_digest, \
-               'environment', environment, 'incarnation', incarnation, \
-               'activationRevision', activation_revision, 'runId', run_id, \
-               'evidenceMaxAgeSeconds', evidence_max_age_seconds, \
-               'activatedAt', to_char(activated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))",
-        )
-        .bind(cutover)
-        .bind(&digest)
-        .bind(run_id)
-        .bind(HANDED_OVER_BY)
-        .bind(EVIDENCE_MAX_AGE_SECONDS)
-        .fetch_one(self.database.pool())
-        .await
-        .unwrap();
-        sqlx::query(
-            "WITH handed_over AS ( \
-               UPDATE payout_authority SET state = 'MONEY', cutover_id = $1, source = '[]', \
-                 source_digest = $2, environment = 'test', paused_at = now(), paused_by = $3, \
-                 pause_reason_code = 'OTHER', pause_reason = 'The stops of the payouts move to money-service', \
-                 pause_reference = 'CHANGE-729', evidence = '{\"instances\": 1}', activation = $4, \
-                 finalized_at = now(), finalized_by = $3 \
-               RETURNING *), \
-             reasoned AS ( \
-               SELECT handed_over.*, jsonb_build_object('reasonCode', pause_reason_code, \
-                 'reason', pause_reason, 'reference', pause_reference, 'sourceDigest', source_digest) AS why \
-               FROM handed_over) \
-             INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
-             SELECT cutover_id, 'PAUSED', paused_by, why || jsonb_build_object( \
-                 'stops', source, 'environment', environment, 'evidence', evidence) FROM reasoned \
-             UNION ALL \
-             SELECT cutover_id, 'FINALIZED', finalized_by, why || jsonb_build_object( \
-                 'activation', activation, 'receipts', '[]'::jsonb) FROM reasoned",
-        )
-        .bind(cutover)
-        .bind(&digest)
-        .bind(HANDED_OVER_BY)
-        .bind(&activation)
-        .execute(payment.pool())
-        .await
-        .unwrap();
         sqlx::query("UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()")
             .execute(payment.pool())
             .await

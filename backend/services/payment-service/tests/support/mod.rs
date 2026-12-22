@@ -234,6 +234,23 @@ pub fn staffed_router_reading(
     )
 }
 
+const A_PAYOUT_OF_BEFORE_THE_HANDOVER: &str = "\
+INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor, closed_at, closed_as) \
+VALUES ('BANK_SEND', 0, 'settlement-of-before-the-handover', 'of-before-the-handover', now(), 'RETURNED')";
+
+enum Begins {
+    WithTheFirstControlAdopted,
+    AfterPayoutsOfBeforeTheHandover,
+    AsItsDatabaseIs,
+}
+
+pub async fn decided_payouts_before_the_handover(database: &Database) {
+    sqlx::raw_sql(A_PAYOUT_OF_BEFORE_THE_HANDOVER)
+        .execute(database.pool())
+        .await
+        .unwrap();
+}
+
 pub struct Payment {
     pub service: String,
     pub management: String,
@@ -295,12 +312,50 @@ impl Payment {
         Self::start_among(postgres, test_policy(), jaypay, all_at(url), None).await
     }
 
+    pub async fn as_its_database_is_beside(
+        postgres: Postgres,
+        money: Arc<Money>,
+        control_answers: bool,
+    ) -> Self {
+        let jaypay = JayPay::default();
+        let routes = if control_answers {
+            money.routes()
+        } else {
+            Router::new()
+        };
+        let url = jaypay.start_beside(routes).await;
+        Self::started(
+            postgres,
+            test_policy(),
+            jaypay,
+            all_at(url),
+            Some(money),
+            Begins::AsItsDatabaseIs,
+        )
+        .await
+    }
+
     pub async fn start_among(
         postgres: Postgres,
         policy: Policy,
         jaypay: JayPay,
         neighbours: Neighbours,
         money: Option<Arc<Money>>,
+    ) -> Self {
+        let begins = match money {
+            Some(_) => Begins::WithTheFirstControlAdopted,
+            None => Begins::AfterPayoutsOfBeforeTheHandover,
+        };
+        Self::started(postgres, policy, jaypay, neighbours, money, begins).await
+    }
+
+    async fn started(
+        postgres: Postgres,
+        policy: Policy,
+        jaypay: JayPay,
+        neighbours: Neighbours,
+        money: Option<Arc<Money>>,
+        begins: Begins,
     ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
@@ -309,7 +364,6 @@ impl Payment {
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
         if let Some(money) = &money {
-            money.takes_the_stops_over_from(&database).await;
             jaypay.keeps_the_payout_control_in(money.clone());
         }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
@@ -324,6 +378,17 @@ impl Payment {
             )
             .unwrap(),
         );
+        match begins {
+            Begins::WithTheFirstControlAdopted => {
+                Self::money_of(&money)
+                    .is_adopted_by(&payments, &database)
+                    .await
+            }
+            Begins::AfterPayoutsOfBeforeTheHandover => {
+                decided_payouts_before_the_handover(&database).await
+            }
+            Begins::AsItsDatabaseIs => {}
+        }
         let gauges = payment_service::SettlementGauges::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
@@ -479,6 +544,10 @@ impl Payment {
 
     pub fn money(&self) -> &Money {
         self.money.as_deref().unwrap()
+    }
+
+    fn money_of(money: &Option<Arc<Money>>) -> &Money {
+        money.as_deref().unwrap()
     }
 
     pub async fn naming_the_block(&self, body: Value) -> Value {

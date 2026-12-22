@@ -4051,6 +4051,13 @@ pub struct PayoutAuthorityNow {
     pub state: PayoutAuthorityState,
     pub cutover: Option<Cutover>,
     pub activation: Option<Activation>,
+    pub decided_a_payout: bool,
+}
+
+impl PayoutAuthorityNow {
+    pub fn awaits_its_first_control(&self) -> bool {
+        self.state == PayoutAuthorityState::Legacy && !self.decided_a_payout
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4197,9 +4204,49 @@ impl NewPayoutsHeldBy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAdoptedFor {
+    NotEnforced,
+    EnforcedByAHandover,
+    NoAgeOfItsEvidence,
+}
+
+impl NotAdoptedFor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotEnforced => "NOT_ENFORCED",
+            Self::EnforcedByAHandover => "ENFORCED_BY_A_HANDOVER",
+            Self::NoAgeOfItsEvidence => "NO_AGE_OF_ITS_EVIDENCE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstControl {
+    pub incarnation: String,
+    pub revision: i64,
+    pub evidence_max_age_seconds: i32,
+}
+
 impl MoneyControl {
     pub fn in_force(&self, activation: &Activation) -> bool {
         self.enforced && self.incarnation == activation.incarnation
+    }
+
+    pub fn of_a_new_database(&self) -> Result<FirstControl, NotAdoptedFor> {
+        if !self.enforced {
+            return Err(NotAdoptedFor::NotEnforced);
+        }
+        if self.activation.is_some() {
+            return Err(NotAdoptedFor::EnforcedByAHandover);
+        }
+        Ok(FirstControl {
+            incarnation: self.incarnation.clone(),
+            revision: self.revision,
+            evidence_max_age_seconds: self
+                .evidence_max_age_seconds
+                .ok_or(NotAdoptedFor::NoAgeOfItsEvidence)?,
+        })
     }
 
     pub fn stops_every_merchant(&self) -> bool {

@@ -4,6 +4,8 @@
 
 This page is also where `PayoutAuthorityWithoutEnforcement` and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` lead.
 
+A database that nobody used needs none of this at its start: money-service enforces its control from the migration, and payment-service adopts the first incarnation by itself, once, see decision [0210](../decisions/0210-a-new-database-starts-with-the-payout-control-enforced-and-payment-service-adopts-it-once.md). Its `activation` has `runId` 0 and a key that starts with `payment-first-control-`, and `payout_authority_change` holds one `INCARNATION_ADOPTED` by `payment-service` with `from` null. A second incarnation is never adopted by itself, so the steps below are the same for it.
+
 Two people do it: the owner of money-service changes its database, and a settlement manager confirms the stops. No step here starts a payout before the last one.
 
 ## What holds the payouts meanwhile
@@ -66,6 +68,16 @@ A settlement manager writes each stop that step 3 noted, with the reference of t
 - The Payout stop page reads the control and lists the blocks that are meant to be open.
 - `jaypay_payout_control_enforced` is 1, `jaypay_settlement_payout_authority{state="MONEY"}` is 1, and `PayoutAuthorityWithoutEnforcement`, `SettlementPayoutsStopped` and `PayoutEvidenceGettingOld` end.
 - The next settlement run pays out what no block holds.
+
+## A database of payment-service that adopted nothing
+
+payment-service logs at `ERROR` that it never decided a payout and that the control it read is not adopted, and starts nothing, see [the states of the authority](../flow-states.md#settlement-and-payout).
+
+- `NOT_ENFORCED`: money-service was used before the handover and its control was never enforced. Hand the stops over by [the handover](payout-authority-cutover.md). It starts from this state, with no stop to import.
+- `ENFORCED_BY_A_HANDOVER`: money-service was handed over by another database of payment-service, so this one was made new or restored from before its first payout. Restore the database of payment-service that was handed over. Nothing adopts the control into an empty database, by a request or by itself.
+- No reason and a `WARN` that money-service did not answer: check that money-service answers `GET /ledger/payout-control`. The next read adopts it.
+
+Do not deploy payment-service 0.21.x on a new database before `jaypay_settlement_payout_authority{state="MONEY"}` is 1: it pays by the path of before the handover, and after its first payout nothing adopts the control.
 
 ## What is not covered
 

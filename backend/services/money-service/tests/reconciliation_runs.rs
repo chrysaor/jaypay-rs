@@ -92,10 +92,20 @@ struct Bare {
     database: Database,
 }
 
+const AT_ITS_BIRTH: i64 = 2;
+
 impl Bare {
     async fn start() -> Self {
+        Self::on(Postgres::start).await
+    }
+
+    async fn used_before_the_handover() -> Self {
+        Self::on(Postgres::start_used_before_the_handover).await
+    }
+
+    async fn on<Started: Future<Output = Postgres>>(start: fn() -> Started) -> Self {
         let warnings = WarningsOnFailure::default();
-        let postgres = Postgres::start().await;
+        let postgres = start().await;
         let database = postgres.database().await;
         Self {
             _warnings: warnings,
@@ -1321,18 +1331,28 @@ async fn a_mismatch_opens_the_block_of_the_ledger_and_the_next_one_is_an_observa
     assert_eq!(
         bare.block_events().await,
         [
-            ("LEDGER".to_owned(), "OPENED".to_owned(), first.run_id, 2),
-            ("LEDGER".to_owned(), "OBSERVED".to_owned(), second.run_id, 3),
+            (
+                "LEDGER".to_owned(),
+                "OPENED".to_owned(),
+                first.run_id,
+                AT_ITS_BIRTH + 1
+            ),
+            (
+                "LEDGER".to_owned(),
+                "OBSERVED".to_owned(),
+                second.run_id,
+                AT_ITS_BIRTH + 2
+            ),
         ]
     );
-    assert_eq!(bare.revision().await, 3);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 2);
     let observed: Vec<Option<i64>> = sqlx::query_scalar(
         "SELECT observed_revision FROM ledger_reconciliation_run ORDER BY run_id",
     )
     .fetch_all(bare.database.pool())
     .await
     .unwrap();
-    assert_eq!(observed, [Some(1), Some(2)]);
+    assert_eq!(observed, [Some(AT_ITS_BIRTH), Some(AT_ITS_BIRTH + 1)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1349,7 +1369,7 @@ async fn a_clean_run_changes_nothing_of_the_control() {
     );
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
     assert_eq!(bare.block_events().await, []);
-    assert_eq!(bare.revision().await, 1);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1361,7 +1381,7 @@ async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_
     let asked = store.start(Duration::from_secs(5), None).await.unwrap();
     store.not_read(&asked, &unread()).await.unwrap();
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
-    assert_eq!(bare.revision().await, 1);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 
     let scheduled = store
         .claim_slot(AN_HOUR, Duration::from_secs(5))
@@ -1379,7 +1399,7 @@ async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_
             "EVIDENCE_GAP".to_owned(),
             "OPENED".to_owned(),
             scheduled.run_id,
-            2
+            AT_ITS_BIRTH + 1
         )]
     );
 }
@@ -1400,7 +1420,7 @@ async fn a_complete_read_taken_after_an_evidence_gap_closes_it_and_one_taken_bef
 
     store.finish(&before, &read_before).await.unwrap();
     assert_eq!(bare.open_blocks().await, ["EVIDENCE_GAP"]);
-    assert_eq!(bare.revision().await, 2);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 1);
 
     let after = store.start(Duration::from_secs(5), None).await.unwrap();
     let read_after = store.read(&after).await.unwrap();
@@ -1417,7 +1437,7 @@ async fn a_complete_read_taken_after_an_evidence_gap_closes_it_and_one_taken_bef
             "EVIDENCE_GAP".to_owned(),
             "CLOSED".to_owned(),
             after.run_id,
-            3
+            AT_ITS_BIRTH + 2
         )
     );
 }
@@ -1439,16 +1459,21 @@ async fn a_mismatch_closes_an_evidence_gap_only_together_with_the_block_of_the_l
     store.finish(&asked, &read).await.unwrap();
 
     assert_eq!(bare.open_blocks().await, ["LEDGER"]);
-    assert_eq!(bare.revision().await, 3);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 2);
     assert_eq!(
         bare.block_events().await[1..],
         [
-            ("LEDGER".to_owned(), "OPENED".to_owned(), asked.run_id, 3),
+            (
+                "LEDGER".to_owned(),
+                "OPENED".to_owned(),
+                asked.run_id,
+                AT_ITS_BIRTH + 2
+            ),
             (
                 "EVIDENCE_GAP".to_owned(),
                 "CLOSED".to_owned(),
                 asked.run_id,
-                3
+                AT_ITS_BIRTH + 2
             ),
         ]
     );
@@ -1479,7 +1504,7 @@ async fn a_clean_run_never_closes_the_block_of_the_ledger() {
         Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
     );
     assert_eq!(bare.open_blocks().await, ["LEDGER"]);
-    assert_eq!(bare.revision().await, 2);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1531,10 +1556,10 @@ async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_ad
             "EVIDENCE_GAP".to_owned(),
             "OPENED".to_owned(),
             claim.run_id,
-            2
+            AT_ITS_BIRTH + 1
         )]
     );
-    assert_eq!(bare.revision().await, 2);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1561,7 +1586,7 @@ async fn a_result_that_waits_for_the_control_past_its_deadline_is_not_kept_and_o
     );
     assert_eq!(bare.run(claim.run_id).await.0, "TIMED_OUT");
     assert_eq!(bare.open_blocks().await, [] as [String; 0]);
-    assert_eq!(bare.revision().await, 1);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 }
 
 impl Bare {
@@ -1594,7 +1619,7 @@ impl Bare {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_gate_of_a_payout_is_not_enforced_until_the_control_says_since_when() {
-    let bare = Bare::start().await;
+    let bare = Bare::used_before_the_handover().await;
 
     assert_eq!(bare.gate().await, PayoutGate::NotEnforced);
     bare.enforce(60).await;
@@ -1835,7 +1860,7 @@ async fn a_lift_by_reconciliation_closes_the_named_block_once_the_ledger_passes_
     assert_eq!(status, StatusCode::OK, "{lifted}");
     assert_eq!(lifted["outcome"], "LIFTED");
     assert_eq!(lifted["cause"], "LEDGER");
-    assert_eq!(lifted["revision"], 3);
+    assert_eq!(lifted["revision"], AT_ITS_BIRTH + 2);
     assert_eq!(lifted["runId"], 2);
     assert_eq!(lifting.bare.open_blocks().await, [] as [String; 0]);
     let runs = lifting.runs().await;
@@ -1843,7 +1868,7 @@ async fn a_lift_by_reconciliation_closes_the_named_block_once_the_ledger_passes_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again, lifted);
     assert_eq!(lifting.runs().await, runs);
-    assert_eq!(lifting.bare.revision().await, 3);
+    assert_eq!(lifting.bare.revision().await, AT_ITS_BIRTH + 2);
     let (status, other) = lifting.lift_as(block, "lift-1", "park").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(other["error"], "COMMAND_KEY_REUSED");
@@ -2127,7 +2152,7 @@ async fn the_metrics_show_the_open_blocks_the_age_of_the_evidence_and_how_a_lift
         text.contains("jaypay_payout_ledger_lifts_total{outcome=\"MISMATCH_FOUND\"} 1"),
         "{text}"
     );
-    assert_eq!(value(&text, "jaypay_payout_control_enforced"), Some(0.0));
+    assert_eq!(value(&text, "jaypay_payout_control_enforced"), Some(1.0));
     assert_eq!(
         value(&text, "jaypay_payout_runs_past_their_deadline"),
         Some(0.0)
@@ -2157,9 +2182,14 @@ async fn a_result_kept_twice_is_one_observation_of_the_block_of_the_ledger() {
     assert!(again.is_err());
     assert_eq!(
         bare.block_events().await,
-        [("LEDGER".to_owned(), "OPENED".to_owned(), claim.run_id, 2)]
+        [(
+            "LEDGER".to_owned(),
+            "OPENED".to_owned(),
+            claim.run_id,
+            AT_ITS_BIRTH + 1
+        )]
     );
-    assert_eq!(bare.revision().await, 2);
+    assert_eq!(bare.revision().await, AT_ITS_BIRTH + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

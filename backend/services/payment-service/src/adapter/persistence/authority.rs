@@ -3,10 +3,10 @@ use sqlx::{PgConnection, Row};
 
 use super::{PgStore, failed, unreadable};
 use crate::{
-    application::{Finalized, Pause, Paused, PayoutAuthority, PermitClosed, StoreFailed},
+    application::{Adopted, Finalized, Pause, Paused, PayoutAuthority, PermitClosed, StoreFailed},
     domain::{
-        Activation, ControlBlock, ControlReceipt, Cutover, FrozenStop, MoneyControl, OpenPermit,
-        PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason, StopCause,
+        Activation, ControlBlock, ControlReceipt, Cutover, FirstControl, FrozenStop, MoneyControl,
+        OpenPermit, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason, StopCause,
         digest_of_the_stops,
     },
 };
@@ -111,7 +111,19 @@ struct KeptReceipt<'a> {
 }
 
 const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
-     paused_at, paused_by, held_by, activation::text AS activation FROM payout_authority";
+     paused_at, paused_by, held_by, activation::text AS activation, \
+     EXISTS (SELECT 1 FROM payout_stop) OR EXISTS (SELECT 1 FROM payout_effect_permit) \
+       OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM payout) \
+       AS decided_a_payout \
+     FROM payout_authority";
+
+const ADOPTED_BY: &str = "payment-service";
+const ENVIRONMENT_OF_A_FIRST_CONTROL: &str = "new-database";
+const REASON_OF_A_FIRST_CONTROL: &str =
+    "The payout control that money-service enforces since its database was made is adopted";
+const RUN_OF_NO_HANDOVER: i64 = 0;
+const INSTANT_OF_THE_TRANSACTION: &str =
+    "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')";
 
 async fn changed(
     connection: &mut PgConnection,
@@ -143,6 +155,12 @@ pub(super) enum Held {
     Alone,
 }
 
+pub(super) async fn awaits_its_first_control(
+    connection: &mut PgConnection,
+) -> Result<bool, StoreFailed> {
+    Ok(authority_now(connection).await?.awaits_its_first_control())
+}
+
 pub(super) async fn state_held(
     connection: &mut PgConnection,
     held: Held,
@@ -164,6 +182,7 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
         .map_err(failed)?;
     let state: String = row.try_get("state").map_err(failed)?;
     let state = PayoutAuthorityState::parse(&state).ok_or_else(|| unreadable("state"))?;
+    let decided_a_payout = row.try_get("decided_a_payout").map_err(failed)?;
     let activation = row
         .try_get::<Option<String>, _>("activation")
         .map_err(failed)?
@@ -181,6 +200,7 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
             state,
             cutover: None,
             activation,
+            decided_a_payout,
         });
     };
     let source: String = row.try_get("source").map_err(failed)?;
@@ -192,6 +212,7 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
     Ok(PayoutAuthorityNow {
         state,
         activation,
+        decided_a_payout,
         cutover: Some(Cutover {
             id,
             source,
@@ -237,6 +258,62 @@ impl PayoutAuthority for PgStore {
         let now = authority_now(&mut connection).await?;
         self.unpaid.report_authority(now.state);
         Ok(now)
+    }
+
+    async fn adopt(&self, control: &FirstControl) -> Result<Adopted, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        state_held(&mut transaction, Held::Alone).await?;
+        if !awaits_its_first_control(&mut transaction).await? {
+            return Ok(Adopted::NotAwaited);
+        }
+        let cutover_id = uuid::Uuid::now_v7();
+        let activation = Activation {
+            activation_key: format!("payment-first-control-{cutover_id}"),
+            cutover_id,
+            source_digest: digest_of_the_stops(&[]),
+            environment: ENVIRONMENT_OF_A_FIRST_CONTROL.to_owned(),
+            incarnation: control.incarnation.clone(),
+            activation_revision: control.revision,
+            run_id: RUN_OF_NO_HANDOVER,
+            evidence_max_age_seconds: control.evidence_max_age_seconds,
+            activated_at: sqlx::query_scalar(INSTANT_OF_THE_TRANSACTION)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?,
+        };
+        let kept = serde_json::to_string(&KeptActivation::of(&activation))
+            .map_err(|_| unreadable("activation"))?;
+        sqlx::query(
+            "UPDATE payout_authority SET state = 'MONEY', cutover_id = $1, source = '[]', \
+               source_digest = $2, environment = $3, paused_at = now(), paused_by = $4, \
+               pause_reason_code = 'OTHER', pause_reason = $5, activation = $6::jsonb, \
+               finalized_at = now(), finalized_by = $4",
+        )
+        .bind(cutover_id)
+        .bind(&activation.source_digest)
+        .bind(&activation.environment)
+        .bind(ADOPTED_BY)
+        .bind(REASON_OF_A_FIRST_CONTROL)
+        .bind(&kept)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+             VALUES ($1, 'INCARNATION_ADOPTED', $2, jsonb_build_object( \
+               'from', NULL::text, 'to', $3::text, 'reason', $4::text, 'activation', $5::jsonb))",
+        )
+        .bind(cutover_id)
+        .bind(ADOPTED_BY)
+        .bind(&activation.incarnation)
+        .bind(REASON_OF_A_FIRST_CONTROL)
+        .bind(&kept)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        self.unpaid.report_authority(PayoutAuthorityState::Money);
+        Ok(Adopted::Now(activation))
     }
 
     async fn permit(

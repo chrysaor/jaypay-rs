@@ -541,6 +541,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
+    payments
+        .authority_after_its_first_control()
+        .await
+        .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
     turn_refund_line(
         &payments,
         refund_line_by_ledger_from_env()?,

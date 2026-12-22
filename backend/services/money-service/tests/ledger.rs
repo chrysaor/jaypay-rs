@@ -45,6 +45,8 @@ async fn change_since(money: &Money, before: &Value) -> Changes {
         .collect()
 }
 
+const REVISION_OF_THE_CONTROL_OF_A_NEW_DATABASE: i64 = 2;
+
 fn fact(payment_id: &str, debit: &str, merchant: &str, owed: i64, recorded: &str) -> Value {
     json!({
         "paymentId": payment_id,
@@ -57,7 +59,7 @@ fn fact(payment_id: &str, debit: &str, merchant: &str, owed: i64, recorded: &str
         "owed": owed,
         "offset": 0,
         "sent": owed,
-        "controlRevision": null,
+        "controlRevision": REVISION_OF_THE_CONTROL_OF_A_NEW_DATABASE,
     })
 }
 
@@ -651,6 +653,7 @@ async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_answered
 
     let mut without_a_proved_debit = fact(&payment_id, &debit, &merchant, 2910, "BEFORE");
     without_a_proved_debit["debitRequestId"] = Value::Null;
+    without_a_proved_debit["controlRevision"] = Value::Null;
     assert_eq!(recorded, without_a_proved_debit);
     assert_eq!(
         money

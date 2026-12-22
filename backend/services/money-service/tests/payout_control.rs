@@ -51,7 +51,7 @@ fn payout_of(money: &Money, paid: &Paid, fee: i64) -> reqwest::RequestBuilder {
 }
 
 async fn enforcing() -> Money {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let (status, read) = money.get("/ledger/reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{read}");
     sqlx::query(
@@ -852,7 +852,7 @@ async fn a_service_that_does_not_pay_merchants_out_neither_reads_nor_commands_th
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let paid = paid(&money).await;
 
     let stopped = stop(&money, &generated(12), None).await;
