@@ -84,17 +84,30 @@ def stamp(line):
 
 
 def measured(log):
-    times, running, since = {}, None, None
+    starts, durations = [], []
+    elapsed, running, since = {}, None, None
     for line in log.splitlines():
         at = stamp(line)
         if at is None:
             continue
         started = re.search(r"Running (?:tests/(\S+)\.rs|unittests )", line)
-        if started or "Doc-tests" in line or "test result:" in line:
-            if running:
-                times[running] = round(at - since)
-            running, since = (started.group(1), at) if started else (None, None)
-    return times
+        result = "test result:" in line
+        if not (started or "Doc-tests" in line or result):
+            continue
+        if running:
+            elapsed[running] = round(at - since)
+        if result:
+            duration = re.search(r"finished in (\d+(?:\.\d+)?)s", line)
+            durations.append(round(float(duration.group(1))) if duration else None)
+            running = None
+        else:
+            running, since = (started.group(1) if started else None), at
+            starts.append(running)
+    if any(seconds is not None for seconds in durations):
+        if len(starts) != len(durations) or None in durations:
+            return {}
+        return {name: seconds for name, seconds in zip(starts, durations) if name}
+    return elapsed
 
 
 def measure(root, crate, logs):
