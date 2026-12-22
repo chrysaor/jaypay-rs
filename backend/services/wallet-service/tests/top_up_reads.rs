@@ -127,6 +127,7 @@ impl Stack {
             approval_waits_at_most: Duration::from_secs(3600),
             compare_the_handover_every: Duration::from_secs(3600),
             confirm_a_difference_after: Duration::ZERO,
+            ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let client = HttpClient::new(NAME, Metrics::default(), REQUEST_TIMEOUT).unwrap();
         let reviews = Arc::new(Reviews::new(

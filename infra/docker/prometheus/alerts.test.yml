@@ -806,6 +806,123 @@ tests:
         alertname: WalletTopUpWaitsForAPerson
         exp_alerts: []
 
+  - name: findings of the passes over the top-ups of wallet-service and the ledger raise the alert until none is open
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_findings{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpsDifferFromTheLedger
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WalletTopUpsDifferFromTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: wallet-service
+            exp_annotations:
+              summary: 2 findings of the passes that check the top-ups of wallet-service against the ledger are open, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and top_up_ledger_finding of the database wallet names each with what both sides showed
+      - eval_time: 18m
+        alertname: WalletTopUpsDifferFromTheLedger
+        exp_alerts: []
+
+  - name: a last whole pass over the top-ups and the ledger older than 2 hours raises the alert until a pass ends whole
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_checked_timestamp_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '-7100+60x10 -6500x20 1860+60x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+      - eval_time: 33m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+
+  - name: a time of the last whole pass that stops moving raises the alert 2 hours later
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_checked_timestamp_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x10 600x135'
+    alert_rule_test:
+      - eval_time: 129m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 137m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+
+  - name: no wallet-service reporting its last whole pass raises the alert after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_checked_timestamp_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x5 stale'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+
+  - name: a wallet-service that never had a pass reports 0 and raises the alert after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_checked_timestamp_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '-1000000x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+
+  - name: a top-up of wallet-service that runs too long for ten minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_ups_running_too_long{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: WalletTopUpRunsTooLong
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: WalletTopUpRunsTooLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: 1 top-ups of wallet-service have not ended after the longest wait their saga plans for and the hour between two passes, so every pass counts them as in progress, and outlast_saga of the database wallet names them
+
   - name: answers of the bank that conflict about a refund at wallet-service raise the alert
     interval: 1m
     input_series:
@@ -1413,6 +1530,30 @@ tests:
               summary: 1 Kafka records of money-query-service are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console
       - eval_time: 18m
         alertname: KafkaRecordParked
+        exp_alerts: []
+
+  - name: a Kafka reader that started after records Kafka removed raises the alert until it restarts
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_starts_after_removed_records_total{instance="money-query-service-a:9080", job="jaypay", service="money-query-service", group="money-query-service", topic="jaypay.wallet.recharged", partition="1"}'
+        values: '_x4 1x10 stale'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KafkaRecordsRemovedUnread
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: KafkaRecordsRemovedUnread
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-query-service
+              group: money-query-service
+              topic: jaypay.wallet.recharged
+              partition: "1"
+            exp_annotations:
+              summary: Kafka removed records of partition 1 of jaypay.wallet.recharged that the group money-query-service of money-query-service has no proof of having read, and its reader went on at the earliest record left. Read the warning of the reader for the offsets
+      - eval_time: 18m
+        alertname: KafkaRecordsRemovedUnread
         exp_alerts: []
 
   - name: a Kafka group whose members read no partition raises the alert

@@ -284,6 +284,7 @@ impl Stack {
             approval_waits_at_most: AN_HOUR,
             compare_the_handover_every: AN_HOUR,
             confirm_a_difference_after: Duration::ZERO,
+            ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let pool = database.pool().clone();
         let (flow, _waiting) = FlowEvents::waiting();

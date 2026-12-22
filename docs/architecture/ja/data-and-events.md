@@ -49,6 +49,7 @@ flowchart LR
 | money-service は自分が作られたマイグレーションの上でのみサービスする | Verified | money-service の `tests/start_checks.rs`、[0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 前のリリースが新しいスキーマで動く | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes) の規則です。前のイメージを新しいスキーマで起動してみる検査はありません |
 | 元帳の応答と仕訳の事実のどちらが先に来ても、チャージは一度だけ進み、同じ事実が再び来ても何も変えない | Verified | PostgreSQL で動く wallet-service の `tests/top_up_saga.rs`。レコードは money-service が書く型で作る |
+| wallet-service のチャージごとに元帳が持つ記録と比べ、仕訳帳のチャージの仕訳ごとにチャージと比べる。一巡は毎時始まり、複数のインスタンスが引き継ぐ | Partial | PostgreSQL と money-service の経路を相手に動く wallet-service の `tests/ledger_pass.rs`。一巡には共通の基準時点がなく、元帳の復元は watermark が戻ったときだけ気づきます。[制限](../../limitations.md#wallet-service)を参照。[0208](../../decisions/0208-a-top-up-is-compared-with-the-ledger-only-when-it-did-not-move-between-two-reads.md) と [0209](../../decisions/0209-a-pass-over-the-top-ups-goes-on-across-instances-and-a-finding-is-cleared-only-when-seen-mended.md) で決定。[#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | 元帳が発行したイベントを読み手が漏れなく反映した | Planned | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) で決定。[#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | データベースを特定の時点へ復元する | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)。今はデータボリュームを複製するものがありません。[クラスターの状態](../../cluster-state.md#gaps)を参照 |
 

@@ -87,7 +87,6 @@ fn seen(standing: Standing) -> Seen {
             member: MEMBER.to_owned(),
             amount: AMOUNT,
             standing,
-            requested_at: OffsetDateTime::UNIX_EPOCH,
         },
         mark: Mark {
             version: 5,
@@ -509,6 +508,56 @@ fn a_hold_under_the_key_of_the_release_before_is_the_same_hold() {
         unmoved(Standing::InReview(RefusedCharge), &Records::Agrees(hold)),
         Verdict::Agrees(Progress::Settled)
     );
+}
+
+#[test]
+fn an_entry_is_told_by_its_key_and_by_its_lines_in_either_order() {
+    let credit = || answer(TopUpResult::Succeeded, &[Posting::Credit]);
+    let mut turned = credit();
+    turned.entries[0].lines.reverse();
+    assert_eq!(
+        unmoved(Standing::Credited, &Records::Agrees(turned)),
+        Verdict::Agrees(Progress::Settled)
+    );
+    let mut backwards = credit();
+    for line in &mut backwards.entries[0].lines {
+        line.amount *= -1;
+    }
+    assert_eq!(
+        finding(unmoved(Standing::Credited, &Records::Agrees(backwards))),
+        Some(Finding::Mismatch)
+    );
+    let named_like_a_hold = "r-1-held";
+    let mut own = seen(Standing::Credited);
+    own.top_up.request_id = named_like_a_hold.to_owned();
+    let mut kept = credit();
+    kept.entries[0].key = named_like_a_hold.to_owned();
+    kept.entries[0].request_id = named_like_a_hold.to_owned();
+    let look = Look::Read(own);
+    assert_eq!(
+        judge(&look, &Records::Agrees(kept), Some(&look)),
+        Verdict::Agrees(Progress::Settled)
+    );
+}
+
+#[test]
+fn what_was_not_compared_and_an_entry_alone_say_why_and_fit_their_columns() {
+    let moved = Found::moved_between_the_two_looks();
+    let alone = Found::not_answered_for(&"é".repeat(LONGEST_LEDGER_EVIDENCE));
+    assert_eq!(
+        (moved.finding, alone.finding),
+        (Finding::NotCompared, Finding::NotCompared)
+    );
+    assert_ne!(moved.wallet_service, alone.wallet_service);
+    assert!(alone.ledger.starts_with("answers for other top-ups"));
+    assert_eq!(alone.ledger.chars().count(), LONGEST_LEDGER_EVIDENCE);
+
+    let posted: Vec<Entry> = vec![posted(Posting::Credit, AMOUNT); 200];
+    let entries: Vec<&Entry> = posted.iter().collect();
+    let orphan = Found::entries_without_a_top_up(&entries);
+    assert_eq!(orphan.finding, Finding::EntryWithoutATopUp);
+    assert!(orphan.ledger.starts_with("entries r-1 [BANK \"\" 7000 KRW"));
+    assert_eq!(orphan.ledger.chars().count(), LONGEST_LEDGER_EVIDENCE);
 }
 
 #[test]

@@ -81,6 +81,7 @@ pub struct Metrics {
     partitions_read: Family<Subscribed, Gauge>,
     loop_turned: Family<Subscribed, Gauge<f64, AtomicU64>>,
     parked: Family<Partition, Counter>,
+    started_after_removed_records: Family<Partition, Counter>,
     produced: Family<Topic, Counter>,
     dropped: Family<Reason, Counter>,
     refused_callers: Family<Reason, Counter>,
@@ -156,6 +157,7 @@ impl Default for Metrics {
         let partitions_read = Family::<Subscribed, Gauge>::default();
         let loop_turned = Family::<Subscribed, Gauge<f64, AtomicU64>>::default();
         let parked = Family::<Partition, Counter>::default();
+        let started_after_removed_records = Family::<Partition, Counter>::default();
         let produced = Family::<Topic, Counter>::default();
         let dropped = Family::<Reason, Counter>::default();
         let refused_callers = Family::<Reason, Counter>::default();
@@ -202,6 +204,11 @@ impl Default for Metrics {
             "kafka_consumer_records_parked",
             "Records of a Kafka partition this service parked because their handler does not take them",
             parked.clone(),
+        );
+        registry.register(
+            "kafka_consumer_starts_after_removed_records",
+            "Times this service started to read a Kafka partition after Kafka had removed records its group has no proof of having read",
+            started_after_removed_records.clone(),
         );
         registry.register(
             "kafka_producer_records_sent",
@@ -262,6 +269,7 @@ impl Default for Metrics {
             partitions_read,
             loop_turned,
             parked,
+            started_after_removed_records,
             produced,
             dropped,
             refused_callers,
@@ -337,6 +345,12 @@ impl Metrics {
 
     pub(crate) fn parked(&self, group: &str, topic: &str, partition: i32) {
         self.parked
+            .get_or_create(&of(group, topic, partition))
+            .inc();
+    }
+
+    pub(crate) fn started_after_removed_records(&self, group: &str, topic: &str, partition: i32) {
+        self.started_after_removed_records
             .get_or_create(&of(group, topic, partition))
             .inc();
     }

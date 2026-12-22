@@ -25,10 +25,6 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
     "18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df";
-pub const OFFSETS_TABLE: &str = "CREATE TABLE kafka_consumer_offset (consumer_group varchar(255) NOT NULL, \
-     topic varchar(255) NOT NULL, kafka_partition integer NOT NULL, next_offset bigint NOT NULL, \
-     PRIMARY KEY (consumer_group, topic, kafka_partition))";
-
 pub const PARKED_TABLE: &str = include_str!(
     "../../../../services/money-query-service/migrations/0007_kafka_parked_record.sql"
 );
@@ -88,10 +84,6 @@ pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
     let database = Database::connect(&url, None, &Metrics::default())
         .await
         .unwrap();
-    sqlx::query(OFFSETS_TABLE)
-        .execute(database.pool())
-        .await
-        .unwrap();
     sqlx::raw_sql(PARKED_TABLE)
         .execute(database.pool())
         .await
@@ -147,6 +139,17 @@ pub async fn produce_with(
         .unwrap();
 }
 
+pub async fn remove_before(broker: &str, topic: &str, partition: i32, offset: i64) {
+    client(broker)
+        .await
+        .partition_client(topic, partition, UnknownTopicHandling::Retry)
+        .await
+        .unwrap()
+        .delete_records(offset, 5_000)
+        .await
+        .unwrap();
+}
+
 pub async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..600 {
         if done() {
@@ -177,4 +180,4 @@ const PORTS: u32 = 12768;
 
 mod group;
 #[allow(unused_imports)]
-pub use group::{commits, committed};
+pub use group::{commit, commits, committed, forgets};

@@ -92,7 +92,19 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     }
     read_through(&kafka, 13).await;
     consumer.stop();
+    let read = support::group::committed(&kafka.from_host, event_flow_service::GROUP, TOPIC).await;
     support::group::forgets(&kafka.from_host, event_flow_service::GROUP).await;
+    events.publish(step(&ids[0], "RECEIVER_CREDITED"));
+    for (partition, next) in read {
+        sqlx::query("INSERT INTO kafka_consumer_offset VALUES ($1, $2, $3, $4)")
+            .bind(event_flow_service::GROUP)
+            .bind(TOPIC)
+            .bind(partition)
+            .bind(next + 1)
+            .execute(flows.database.pool())
+            .await
+            .unwrap();
+    }
 
     let again = event_flow_service::consume(
         &kafka.from_host,
@@ -100,7 +112,6 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
         &Metrics::default(),
         flows.flows.clone(),
     );
-    events.publish(step(&ids[0], "RECEIVER_CREDITED"));
     let finished = timeline_with(&flows, &ids[0], 3).await;
     read_through(&kafka, 14).await;
     again.stop();
@@ -114,10 +125,4 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     }
     assert_eq!(flows.rows("SELECT count(*) FROM flow_step").await, 13);
     assert_eq!(flows.rows("SELECT count(*) FROM flow").await, 6);
-    assert_eq!(
-        flows
-            .rows("SELECT count(*) FROM kafka_consumer_offset")
-            .await,
-        0
-    );
 }
