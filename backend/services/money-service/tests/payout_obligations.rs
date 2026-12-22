@@ -1,6 +1,8 @@
 #[path = "payout_obligations/bank_binding.rs"]
 mod bank_binding;
 mod support;
+#[path = "payout_obligations/verification.rs"]
+mod verification;
 
 use money_service::{
     adapter::payout_control::{Control, DispatchEvidence, inspect_dispatch},

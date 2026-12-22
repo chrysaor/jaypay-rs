@@ -84,7 +84,7 @@ impl Action {
     }
 }
 
-fn held_for(reason: Review) -> Held {
+pub(super) fn held_for(reason: Review) -> Held {
     match reason {
         Review::ChargeRefusedButMoved => Held::RefusedCharge,
         Review::RefundRefused | Review::RefundUnconfirmed => Held::RefundUnconfirmed,
