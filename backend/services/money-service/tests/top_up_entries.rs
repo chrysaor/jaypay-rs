@@ -2,19 +2,22 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use money_service::{
-    adapter::top_up_entries::{NotTaken, Snapshot, begin},
-    application::{TopUpCommand, TopUpStep, carry_top_up},
-};
+use money_service::application::{TopUpCommand, TopUpStep, carry_top_up};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, new_member, new_request_id};
 
 const CALLER: &str = "wallet-service";
 const AMOUNT: i64 = 3_000;
+const RECORDS: &str = "/ledger/top-up-records";
 
-async fn posted(money: &Money, header: (&str, &str), path: &str, body: Value) -> Value {
-    let (status, answer) = money
+async fn posted(
+    money: &Money,
+    header: (&str, &str),
+    path: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    money
         .send(
             money
                 .client()
@@ -23,12 +26,7 @@ async fn posted(money: &Money, header: (&str, &str), path: &str, body: Value) ->
                 .header(header.0, header.1)
                 .body(body.to_string()),
         )
-        .await;
-    assert!(
-        status == StatusCode::OK || status == StatusCode::CREATED,
-        "{answer}"
-    );
-    answer
+        .await
 }
 
 async fn step(money: &Money, id: &str, member: &str, step: &str, held: Option<&str>) {
@@ -36,13 +34,9 @@ async fn step(money: &Money, id: &str, member: &str, step: &str, held: Option<&s
     if let Some(held) = held {
         body["held"] = json!(held);
     }
-    posted(
-        money,
-        ("x-jaypay-service", CALLER),
-        &format!("/ledger/top-ups/{id}/{step}"),
-        body,
-    )
-    .await;
+    let path = format!("/ledger/top-ups/{id}/{step}");
+    let (status, answer) = posted(money, ("x-jaypay-service", CALLER), &path, &body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 async fn credited(money: &Money) -> String {
@@ -51,20 +45,87 @@ async fn credited(money: &Money) -> String {
     id
 }
 
-async fn taken(money: &Money, page_size: u32) -> Snapshot {
-    begin(&money.database, CALLER, 1, 100, page_size)
-        .await
-        .unwrap()
-        .finish()
-        .await
-        .unwrap()
+async fn credited_by_money_service(money: &Money) -> String {
+    let id = new_request_id();
+    let mut transaction = money.database.begin().await.unwrap();
+    carry_top_up(
+        &mut *transaction,
+        &TopUpCommand::new(TopUpStep::Credit, &id, &new_member(), AMOUNT),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    id
 }
 
-async fn refused(money: &Money) -> NotTaken {
-    match begin(&money.database, CALLER, 1, 100, 10).await {
-        Ok(_) => panic!("the snapshot was taken"),
-        Err(refusal) => refusal,
+async fn records(money: &Money, ids: &[&str]) -> Vec<Value> {
+    let (status, answer) = posted(
+        money,
+        ("x-jaypay-service", CALLER),
+        RECORDS,
+        &json!({"requestIds": ids}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer["topUps"].as_array().unwrap().clone()
+}
+
+async fn record(money: &Money, id: &str) -> (String, BTreeSet<String>) {
+    let found = records(money, &[id]).await;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["requestId"], id);
+    (
+        found[0]["records"].as_str().unwrap().to_owned(),
+        found[0]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["entryKey"].as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+
+fn kept(records: &str, keys: &[&str]) -> (String, BTreeSet<String>) {
+    (
+        records.to_owned(),
+        keys.iter().map(|key| (*key).to_owned()).collect(),
+    )
+}
+
+async fn page(money: &Money, query: &str) -> (StatusCode, Value) {
+    money
+        .send(
+            money
+                .client()
+                .get(format!("{}/ledger/top-up-entries{query}", money.service))
+                .header("x-jaypay-service", CALLER),
+        )
+        .await
+}
+
+async fn walked(money: &Money, size: usize) -> (BTreeSet<(String, String)>, u64) {
+    let (mut found, mut of_another_flow) = (BTreeSet::new(), 0);
+    let mut query = format!("?size={size}");
+    loop {
+        let (status, answer) = page(money, &query).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        for entry in answer["entries"].as_array().unwrap() {
+            let text = |field: &str| entry[field].as_str().unwrap().to_owned();
+            assert!(found.insert((text("requestId"), text("entryKey"))));
+        }
+        of_another_flow += answer["ofAnotherFlow"].as_u64().unwrap();
+        match answer["next"].as_str() {
+            Some(next) => query = format!("?size={size}&after={next}"),
+            None => return (found, of_another_flow),
+        }
     }
+}
+
+fn found(pairs: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    pairs
+        .iter()
+        .map(|(id, key)| ((*id).to_owned(), (*key).to_owned()))
+        .collect()
 }
 
 async fn owner_runs(money: &Money, sql: &'static str, bound: &str) {
@@ -74,191 +135,6 @@ async fn owner_runs(money: &Money, sql: &'static str, bound: &str) {
         .await
         .unwrap();
     assert!(changed.rows_affected() > 0, "{sql}");
-}
-
-fn keys(snapshot: &Snapshot) -> BTreeSet<(&str, &str)> {
-    snapshot
-        .entries
-        .iter()
-        .map(|entry| (entry.request_id.as_str(), entry.key.as_str()))
-        .collect()
-}
-
-#[tokio::test]
-async fn every_entry_of_a_top_up_is_read_under_its_id_as_it_stood_at_the_start() {
-    let money = Money::start().await;
-    let direct = credited(&money).await;
-    let (refunded, member) = (new_request_id(), new_member());
-    step(&money, &refunded, &member, "void", None).await;
-    step(
-        &money,
-        &refunded,
-        &member,
-        "hold",
-        Some("REFUND_UNCONFIRMED"),
-    )
-    .await;
-    let voided = new_request_id();
-    step(&money, &voided, &new_member(), "void", None).await;
-
-    let reader = begin(&money.database, CALLER, 1, 100, 1).await.unwrap();
-    step(
-        &money,
-        &refunded,
-        &member,
-        "release",
-        Some("REFUND_UNCONFIRMED"),
-    )
-    .await;
-    credited(&money).await;
-    let before = reader.finish().await.unwrap();
-
-    let hold = format!("held:{refunded}");
-    let release = format!("released:{refunded}");
-    assert_eq!(
-        keys(&before),
-        BTreeSet::from([(direct.as_str(), direct.as_str()), (&refunded, &hold)])
-    );
-    assert_eq!(
-        (before.controls.credited, before.controls.held),
-        (i128::from(AMOUNT), i128::from(AMOUNT))
-    );
-
-    let after = taken(&money, 2).await;
-    assert!(keys(&after).contains(&(refunded.as_str(), release.as_str())));
-    assert_eq!(after.entries.len(), 4);
-    assert_eq!(
-        (after.controls.credited, after.controls.held),
-        (i128::from(2 * AMOUNT), 0)
-    );
-    assert_eq!(after.left_out, 0);
-}
-
-#[tokio::test]
-async fn an_entry_of_another_flow_is_counted_and_one_of_no_flow_is_read() {
-    let money = Money::start().await;
-    let ours = credited(&money).await;
-    let old = new_request_id();
-    let mut transaction = money.database.begin().await.unwrap();
-    carry_top_up(
-        &mut *transaction,
-        &TopUpCommand::new(TopUpStep::Credit, &old, &new_member(), AMOUNT),
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    let adjusted = posted(
-        &money,
-        ("x-jaypay-staff", "operator-kim"),
-        "/ledger/adjustment-requests",
-        json!({
-            "requestId": new_request_id(),
-            "lines": [
-                {"accountType": "BANK", "accountOwner": "", "amount": 100},
-                {"accountType": "WALLET", "accountOwner": new_member(), "amount": -100},
-            ],
-            "incident": "INC-8",
-            "reasonCode": "SYSTEM_FAULT",
-            "reason": "The credit was missing",
-            "reference": "ticket 8",
-        }),
-    )
-    .await;
-    let adjustment = adjusted["entryKey"].as_str().unwrap();
-
-    let read = taken(&money, 10).await;
-    assert_eq!(
-        keys(&read),
-        BTreeSet::from([(ours.as_str(), ours.as_str())])
-    );
-    assert_eq!(read.left_out, 2);
-
-    owner_runs(
-        &money,
-        "UPDATE ledger_command SET entry_keys = ARRAY['other'] WHERE scope = 'ADJUSTMENT' AND business_id = $1",
-        adjustment,
-    )
-    .await;
-    owner_runs(
-        &money,
-        "DELETE FROM ledger_command WHERE scope = 'CHANGE' AND business_id = $1",
-        &old,
-    )
-    .await;
-    owner_runs(
-        &money,
-        "DELETE FROM wallet_change WHERE request_id = $1",
-        &old,
-    )
-    .await;
-
-    let read = taken(&money, 10).await;
-    assert_eq!(
-        keys(&read),
-        BTreeSet::from([
-            (ours.as_str(), ours.as_str()),
-            (&old, &old),
-            (adjustment, adjustment),
-        ])
-    );
-    assert_eq!(read.left_out, 0);
-}
-
-#[tokio::test]
-async fn records_of_a_top_up_that_disagree_refuse_the_snapshot_and_name_it() {
-    let money = Money::start().await;
-    let id = credited(&money).await;
-    for (breaks, mends) in [
-        (
-            "UPDATE ledger_command SET entry_keys = '{}' WHERE business_id = $1",
-            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
-        ),
-        (
-            "UPDATE ledger_command SET result = 'FAILED' WHERE business_id = $1",
-            "UPDATE ledger_command SET result = 'SUCCEEDED' WHERE business_id = $1",
-        ),
-        (
-            "UPDATE ledger_command SET operation = 'CREDIT' WHERE business_id = $1",
-            "UPDATE ledger_command SET operation = 'TOP_UP' WHERE business_id = $1",
-        ),
-        (
-            "UPDATE wallet_change SET amount = amount + 1 WHERE request_id = $1",
-            "UPDATE wallet_change SET amount = amount - 1 WHERE request_id = $1",
-        ),
-        (
-            "UPDATE ledger_top_up_opened SET opened_by = 'another' WHERE request_id = $1",
-            "UPDATE ledger_top_up_opened SET opened_by = 'wallet-service' WHERE request_id = $1",
-        ),
-        (
-            "UPDATE wallet_change SET amount = -9223372036854775808 WHERE request_id = $1",
-            "UPDATE wallet_change SET amount = 3000 WHERE request_id = $1",
-        ),
-        (
-            "UPDATE wallet_change SET refunded_request_id = 'another' WHERE request_id = $1",
-            "UPDATE wallet_change SET refunded_request_id = NULL WHERE request_id = $1",
-        ),
-        (
-            "UPDATE ledger_command SET entry_keys = ARRAY[business_id, business_id] WHERE business_id = $1",
-            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
-        ),
-        (
-            "INSERT INTO outlast_saga (kind, id, state, version) VALUES ('recharge', $1, '{}', 1)",
-            "DELETE FROM outlast_saga WHERE id = $1",
-        ),
-    ] {
-        owner_runs(&money, breaks, &id).await;
-        let refusal = begin(&money.database, CALLER, 1, 100, 10).await.err();
-        assert_eq!(refusal, Some(NotTaken::TopUp(id.clone())), "{breaks}");
-        owner_runs(&money, mends, &id).await;
-        assert_eq!(taken(&money, 10).await.entries.len(), 1, "{mends}");
-    }
-    owner_runs(
-        &money,
-        "DELETE FROM ledger_command WHERE business_id = $1",
-        &id,
-    )
-    .await;
-    assert_eq!(refused(&money).await, NotTaken::TopUp(id));
 }
 
 async fn journal(money: &Money, key: &str, debited: (&str, &str), credited: (&str, &str)) {
@@ -284,19 +160,231 @@ async fn journal(money: &Money, key: &str, debited: (&str, &str), credited: (&st
 }
 
 #[tokio::test]
-async fn an_opening_balance_is_left_out_only_under_the_key_of_its_wallet() {
+async fn the_records_of_a_top_up_carry_each_entry_the_ledger_posted_for_it() {
     let money = Money::start().await;
-    journal(&money, "opening:7", ("BANK", ""), ("WALLET", "7")).await;
-    journal(&money, "opening:8", ("BANK", ""), ("WALLET", "9")).await;
+    let direct = credited(&money).await;
+    let (refunded, member) = (new_request_id(), new_member());
+    let (hold, release) = (format!("held:{refunded}"), format!("released:{refunded}"));
+    let unconfirmed = Some("REFUND_UNCONFIRMED");
 
-    let read = taken(&money, 10).await;
+    step(&money, &refunded, &member, "void", None).await;
+    assert_eq!(record(&money, &refunded).await, kept("AGREES", &[]));
+    step(&money, &refunded, &member, "hold", unconfirmed).await;
+    assert_eq!(record(&money, &refunded).await, kept("AGREES", &[&hold]));
+    step(&money, &refunded, &member, "release", unconfirmed).await;
+    assert_eq!(
+        record(&money, &refunded).await,
+        kept("AGREES", &[&hold, &release])
+    );
 
-    assert_eq!(keys(&read), BTreeSet::from([("opening:8", "opening:8")]));
-    assert_eq!(read.left_out, 1);
+    let (reviewed, refused) = (new_request_id(), Some("REFUSED_CHARGE"));
+    step(&money, &reviewed, &member, "hold", refused).await;
+    step(&money, &reviewed, &member, "credit", refused).await;
+    let unknown = new_request_id();
+    let answers = records(&money, &[&unknown, &direct, &reviewed]).await;
+    let of = |id: &str| {
+        answers
+            .iter()
+            .find(|top_up| top_up["requestId"] == id)
+            .unwrap()
+    };
+    assert_eq!(answers.len(), 3);
+    assert_eq!(of(&unknown)["records"], "NOTHING");
+    assert_eq!(of(&reviewed)["records"], "AGREES");
+    assert_eq!(of(&reviewed)["entries"].as_array().unwrap().len(), 3);
+    let credit = &of(&direct)["entries"][0];
+    assert_eq!(credit["requestId"], direct.as_str());
+    assert_eq!(credit["lines"][0]["accountType"], "BANK");
+    assert_eq!(credit["lines"][0]["amount"], AMOUNT);
+    assert_eq!(credit["lines"][1]["accountType"], "WALLET");
+    assert_eq!(credit["lines"][1]["currency"], "KRW");
 }
 
 #[tokio::test]
-async fn a_hold_of_the_release_before_is_no_entry_of_the_top_up_its_key_reads_as() {
+async fn records_that_disagree_are_told_for_that_top_up_alone() {
+    let money = Money::start().await;
+    let (id, other) = (credited(&money).await, credited(&money).await);
+    for (breaks, mends) in [
+        (
+            "UPDATE ledger_command SET entry_keys = '{}' WHERE business_id = $1",
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
+        ),
+        (
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id, business_id] WHERE business_id = $1",
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
+        ),
+        (
+            "UPDATE ledger_command SET result = 'FAILED' WHERE business_id = $1",
+            "UPDATE ledger_command SET result = 'SUCCEEDED' WHERE business_id = $1",
+        ),
+        (
+            "UPDATE ledger_command SET operation = 'CREDIT' WHERE business_id = $1",
+            "UPDATE ledger_command SET operation = 'TOP_UP' WHERE business_id = $1",
+        ),
+        (
+            "UPDATE wallet_change SET amount = amount + 1 WHERE request_id = $1",
+            "UPDATE wallet_change SET amount = amount - 1 WHERE request_id = $1",
+        ),
+        (
+            "UPDATE wallet_change SET amount = -9223372036854775808 WHERE request_id = $1",
+            "UPDATE wallet_change SET amount = 3000 WHERE request_id = $1",
+        ),
+        (
+            "UPDATE wallet_change SET refunded_request_id = 'another' WHERE request_id = $1",
+            "UPDATE wallet_change SET refunded_request_id = NULL WHERE request_id = $1",
+        ),
+        (
+            "UPDATE ledger_top_up_opened SET opened_by = 'another' WHERE request_id = $1",
+            "UPDATE ledger_top_up_opened SET opened_by = 'wallet-service' WHERE request_id = $1",
+        ),
+        (
+            "DELETE FROM ledger_top_up_opened WHERE request_id = $1",
+            "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, 'wallet-service')",
+        ),
+        (
+            "INSERT INTO outlast_saga (kind, id, state, version) VALUES ('recharge', $1, '{}', 1)",
+            "DELETE FROM outlast_saga WHERE id = $1",
+        ),
+    ] {
+        owner_runs(&money, breaks, &id).await;
+        assert_eq!(
+            record(&money, &id).await,
+            kept("DISAGREES", &[&id]),
+            "{breaks}"
+        );
+        assert_eq!(record(&money, &other).await, kept("AGREES", &[&other]));
+        owner_runs(&money, mends, &id).await;
+        assert_eq!(record(&money, &id).await, kept("AGREES", &[&id]), "{mends}");
+    }
+    owner_runs(
+        &money,
+        "DELETE FROM ledger_command WHERE business_id = $1",
+        &id,
+    )
+    .await;
+    assert_eq!(record(&money, &id).await, kept("DISAGREES", &[&id]));
+}
+
+#[tokio::test]
+async fn a_result_that_its_entries_do_not_carry_disagrees() {
+    let money = Money::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    let results = async |allowed: &[&str]| {
+        for result in [
+            "FAILED",
+            "SUCCEEDED",
+            "ROLLBACK_UNCONFIRMED",
+            "CHARGE_REFUSED_BUT_MOVED",
+            "PENDING",
+            allowed[0],
+        ] {
+            for sql in [
+                "UPDATE wallet_change SET status = $2 WHERE request_id = $1",
+                "UPDATE ledger_command SET result = $2 WHERE business_id = $1",
+            ] {
+                sqlx::query(sql)
+                    .bind(&id)
+                    .bind(result)
+                    .execute(money.owner.pool())
+                    .await
+                    .unwrap();
+            }
+            let expected = if allowed.contains(&result) {
+                "AGREES"
+            } else {
+                "DISAGREES"
+            };
+            assert_eq!(
+                record(&money, &id).await.0,
+                expected,
+                "{result} of {allowed:?}"
+            );
+        }
+    };
+    let held = Some("REFUND_UNCONFIRMED");
+    step(&money, &id, &member, "void", None).await;
+    results(&["FAILED"]).await;
+    step(&money, &id, &member, "hold", held).await;
+    results(&["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]).await;
+    step(&money, &id, &member, "release", held).await;
+    results(&["FAILED"]).await;
+}
+
+#[tokio::test]
+async fn the_walk_finds_an_entry_of_no_flow_and_counts_one_of_another() {
+    let money = Money::start().await;
+    let ours = credited(&money).await;
+    let old = credited_by_money_service(&money).await;
+    let (status, adjusted) = posted(
+        &money,
+        ("x-jaypay-staff", "operator-kim"),
+        "/ledger/adjustment-requests",
+        &json!({
+            "requestId": new_request_id(),
+            "lines": [
+                {"accountType": "BANK", "accountOwner": "", "amount": 100},
+                {"accountType": "WALLET", "accountOwner": new_member(), "amount": -100},
+            ],
+            "incident": "INC-8",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "The credit was missing",
+            "reference": "ticket 8",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{adjusted}");
+    let adjustment = adjusted["entryKey"].as_str().unwrap();
+    journal(&money, "opening:7", ("BANK", ""), ("WALLET", "7")).await;
+    journal(&money, "payout:1", ("MERCHANT_PAYABLES", "9"), ("BANK", "")).await;
+
+    for size in [1, 2, 1000] {
+        assert_eq!(walked(&money, size).await, (found(&[(&ours, &ours)]), 3));
+    }
+
+    owner_runs(
+        &money,
+        "UPDATE ledger_command SET entry_keys = ARRAY['other'] WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+        adjustment,
+    )
+    .await;
+    owner_runs(
+        &money,
+        "DELETE FROM wallet_change WHERE request_id = $1",
+        &old,
+    )
+    .await;
+    journal(&money, "opening:8", ("BANK", ""), ("WALLET", "9")).await;
+    let orphan = new_request_id();
+    let orphan_hold = format!("held:{orphan}");
+    journal(
+        &money,
+        &orphan_hold,
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", &orphan),
+    )
+    .await;
+
+    assert_eq!(
+        walked(&money, 2).await,
+        (
+            found(&[
+                (&ours, &ours),
+                (&old, &old),
+                (adjustment, adjustment),
+                ("opening:8", "opening:8"),
+                (&orphan, &orphan_hold),
+            ]),
+            1
+        )
+    );
+    assert_eq!(
+        record(&money, &orphan).await,
+        kept("DISAGREES", &[&orphan_hold])
+    );
+}
+
+#[tokio::test]
+async fn a_hold_of_the_release_before_belongs_to_the_owner_of_its_suspense_account() {
     let money = Money::start().await;
     let old = new_request_id();
     let named_like_it = format!("{old}-held");
@@ -309,93 +397,55 @@ async fn a_hold_of_the_release_before_is_no_entry_of_the_top_up_its_key_reads_as
     .await;
     step(&money, &named_like_it, &new_member(), "void", None).await;
 
-    let read = taken(&money, 10).await;
-
+    assert_eq!(record(&money, &named_like_it).await, kept("AGREES", &[]));
     assert_eq!(
-        keys(&read),
-        BTreeSet::from([(old.as_str(), named_like_it.as_str())])
+        record(&money, &old).await,
+        kept("DISAGREES", &[&named_like_it])
+    );
+    assert_eq!(
+        walked(&money, 10).await,
+        (found(&[(&old, &named_like_it)]), 0)
     );
 }
 
 #[tokio::test]
-async fn a_result_that_its_entries_do_not_carry_refuses_the_snapshot() {
+async fn only_the_service_of_the_top_ups_may_ask_and_only_for_a_bounded_number() {
     let money = Money::start().await;
-    let (id, member) = (new_request_id(), new_member());
-    step(&money, &id, &member, "void", None).await;
-    let results = async |allowed: &[&str]| {
-        for result in [
-            "FAILED",
-            "SUCCEEDED",
-            "ROLLBACK_UNCONFIRMED",
-            "CHARGE_REFUSED_BUT_MOVED",
-            "PENDING",
-        ] {
-            let mut change = money.owner.pool().begin().await.unwrap();
-            for sql in [
-                "UPDATE wallet_change SET status = $2 WHERE request_id = $1",
-                "UPDATE ledger_command SET result = $2 WHERE business_id = $1",
-            ] {
-                sqlx::query(sql)
-                    .bind(&id)
-                    .bind(result)
-                    .execute(&mut *change)
-                    .await
-                    .unwrap();
-            }
-            change.commit().await.unwrap();
-            let refusal = begin(&money.database, CALLER, 1, 100, 10).await.err();
-            let expected = (!allowed.contains(&result)).then(|| NotTaken::TopUp(id.clone()));
-            assert_eq!(refusal, expected, "{result} of {allowed:?}");
-        }
-        for sql in [
-            "UPDATE wallet_change SET status = $2 WHERE request_id = $1",
-            "UPDATE ledger_command SET result = $2 WHERE business_id = $1",
-        ] {
-            sqlx::query(sql)
-                .bind(&id)
-                .bind(allowed[0])
-                .execute(money.owner.pool())
-                .await
-                .unwrap();
-        }
-    };
-    results(&["FAILED"]).await;
-    let held = Some("REFUND_UNCONFIRMED");
-    step(&money, &id, &member, "hold", held).await;
-    results(&["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]).await;
-    let reviewed = new_request_id();
-    step(&money, &reviewed, &member, "hold", Some("REFUSED_CHARGE")).await;
-    step(&money, &reviewed, &member, "credit", Some("REFUSED_CHARGE")).await;
-    assert_eq!(taken(&money, 1).await.entries.len(), 4);
-    step(&money, &id, &member, "release", held).await;
-    results(&["FAILED"]).await;
-}
-
-#[tokio::test]
-async fn an_empty_ledger_is_a_snapshot_and_bounds_that_are_zero_or_too_low_are_not() {
-    let money = Money::start().await;
-    for (generation, limit, page_size) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {
-        assert_eq!(
-            begin(&money.database, CALLER, generation, limit, page_size)
-                .await
-                .err(),
-            Some(NotTaken::Bounds)
-        );
+    let ids = |count: usize| (0..count).map(|_| new_request_id()).collect::<Vec<_>>();
+    let one = json!({"requestIds": ids(1)});
+    for caller in ["payment-service", "money-service"] {
+        let (status, refused) = posted(&money, ("x-jaypay-service", caller), RECORDS, &one).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     }
-    let empty = taken(&money, 1).await;
-    assert!(empty.entries.is_empty() && empty.controls.digests.is_empty());
-    credited(&money).await;
-    assert!(begin(&money.database, CALLER, 1, 1, 1).await.is_ok());
-    step(&money, &new_request_id(), &new_member(), "void", None).await;
-    assert_eq!(
-        begin(&money.database, CALLER, 1, 1, 1).await.err(),
-        Some(NotTaken::TooMany),
-        "a top-up without an entry counts too"
-    );
-    assert!(begin(&money.database, CALLER, 1, 2, 1).await.is_ok());
-    credited(&money).await;
-    assert_eq!(
-        begin(&money.database, CALLER, 1, 2, 1).await.err(),
-        Some(NotTaken::TooMany)
-    );
+    let (status, refused) = money.get("/ledger/top-up-entries").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let twice = new_request_id();
+    for wrong in [
+        json!({}),
+        json!({"requestIds": null}),
+        json!({"requestIds": "r-1"}),
+        json!({"requestIds": []}),
+        json!({"requestIds": [twice, twice]}),
+        json!({"requestIds": ["held:r-1"]}),
+        json!({"requestIds": ids(201)}),
+    ] {
+        let (status, refused) = posted(&money, ("x-jaypay-service", CALLER), RECORDS, &wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"], "INVALID_REQUEST_IDS", "{wrong}");
+    }
+    let (status, most) = posted(
+        &money,
+        ("x-jaypay-service", CALLER),
+        RECORDS,
+        &json!({"requestIds": ids(200)}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{most}");
+    assert_eq!(most["topUps"].as_array().unwrap().len(), 200);
+    assert!(most["readAt"].is_string() && most["watermark"].is_string());
+    for query in ["?size=0", "?size=1001", "?after=xyz", "?requestId=r-1"] {
+        let (status, refused) = page(&money, query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(refused["error"], "INVALID_PAGE", "{query}");
+    }
 }

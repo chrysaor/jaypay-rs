@@ -1,28 +1,31 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use jaypay_common::database::Database;
 use outlast::saga::Saga;
-use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Postgres, Transaction, types::Json};
+use sqlx::{FromRow, PgPool, types::Json};
 use time::OffsetDateTime;
 
 use super::{facts::PostedLine, recharge::Recharge};
 use crate::{
+    application::StoreFailed,
     domain::{CURRENCY, ChangeStatus, Entry},
     ledger::{Command, Recorded},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Controls {
-    pub generation: u64,
-    pub watermark: u64,
-    pub cutoff: OffsetDateTime,
-    pub credited: i128,
-    pub held: i128,
-    pub digests: BTreeMap<String, [u8; 32]>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Nothing,
+    Agrees,
+    Disagrees,
+}
+
+impl Kept {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "NOTHING",
+            Self::Agrees => "AGREES",
+            Self::Disagrees => "DISAGREES",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,50 +36,25 @@ pub struct TopUpEntry {
     pub recorded_at: OffsetDateTime,
 }
 
-pub struct Reader {
-    transaction: Transaction<'static, Postgres>,
-    controls: Controls,
-    found: Vec<(String, String)>,
-    left_out: i64,
-    page_size: usize,
-}
-
-pub struct Snapshot {
-    pub controls: Controls,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopUpRecords {
+    pub request_id: String,
+    pub kept: Kept,
     pub entries: Vec<TopUpEntry>,
-    pub left_out: i64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum NotTaken {
-    Bounds,
-    Store,
-    TooMany,
-    Unreadable(String),
-    TopUp(String),
-    PagesDiffer,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordsRead {
+    pub top_ups: Vec<TopUpRecords>,
+    pub read_at: OffsetDateTime,
+    pub watermark: String,
 }
 
-impl fmt::Display for NotTaken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Bounds => f.write_str("a snapshot needs a generation, a limit and a page"),
-            Self::Store => f.write_str("the ledger did not answer"),
-            Self::TooMany => f.write_str("there are more top-ups or entries than the limit"),
-            Self::Unreadable(key) => write!(f, "the entry {key} cannot be told apart or dated"),
-            Self::TopUp(id) => write!(f, "the records of the top-up {id} disagree"),
-            Self::PagesDiffer => f.write_str("the pages of the entries differ from their controls"),
-        }
-    }
-}
-
-impl std::error::Error for NotTaken {}
-
-impl From<sqlx::Error> for NotTaken {
-    fn from(error: sqlx::Error) -> Self {
-        jaypay_common::database::noted(&error);
-        Self::Store
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntriesRead {
+    pub entries: Vec<TopUpEntry>,
+    pub of_another_flow: usize,
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -117,142 +95,90 @@ impl TopUpEntry {
         .into_iter()
         .find_map(|(posting, entry)| self.is(&entry).then_some(posting))
     }
-
-    fn owed_to(&self, account: &str) -> i128 {
-        self.lines
-            .iter()
-            .filter(|line| line.account_type == account && line.currency == CURRENCY)
-            .map(|line| -i128::from(line.amount))
-            .sum()
-    }
-
-    pub fn digest(&self) -> [u8; 32] {
-        fn text(hash: &mut Sha256, value: &str) {
-            hash.update((value.len() as u64).to_be_bytes());
-            hash.update(value.as_bytes());
-        }
-
-        let mut hash = Sha256::new();
-        hash.update(b"jaypay.ledger-top-up.v1\0");
-        text(&mut hash, &self.key);
-        text(&mut hash, &self.request_id);
-        hash.update(self.recorded_at.unix_timestamp_nanos().to_be_bytes());
-        let mut lines: Vec<_> = self
-            .lines
-            .iter()
-            .map(|line| {
-                (
-                    &line.account_type,
-                    &line.account_owner,
-                    &line.currency,
-                    line.amount,
-                )
-            })
-            .collect();
-        lines.sort_unstable();
-        for (account, owner, currency, amount) in lines {
-            text(&mut hash, account);
-            text(&mut hash, owner);
-            text(&mut hash, currency);
-            hash.update(amount.to_be_bytes());
-        }
-        hash.finalize().into()
-    }
 }
 
-impl Controls {
-    fn of(
-        generation: u64,
-        watermark: u64,
-        cutoff: OffsetDateTime,
-        entries: &[TopUpEntry],
-    ) -> Result<Self, NotTaken> {
-        let mut controls = Self {
-            generation,
-            watermark,
-            cutoff,
-            credited: 0,
-            held: 0,
-            digests: BTreeMap::new(),
-        };
-        for entry in entries {
-            if entry.recorded_at >= cutoff
-                || controls
-                    .digests
-                    .insert(entry.key.clone(), entry.digest())
-                    .is_some()
-            {
-                return Err(NotTaken::Unreadable(entry.key.clone()));
-            }
-            controls.credited += entry.owed_to("WALLET");
-            controls.held += entry.owed_to("RECHARGE_SUSPENSE");
-        }
-        Ok(controls)
-    }
-}
-
-macro_rules! candidates {
-    () => {
-        "WITH named AS ( \
-             SELECT entry_key, coalesce(max(account_owner) FILTER (WHERE account_type = 'RECHARGE_SUSPENSE'), entry_key) AS request_id \
-             FROM ledger_line GROUP BY entry_key \
-             HAVING bool_or(account_type = 'RECHARGE_SUSPENSE') \
-             OR (bool_or(account_type = 'BANK' AND amount > 0) AND bool_or(account_type = 'WALLET' AND amount < 0)) \
-             UNION SELECT entry.entry_key, entry.entry_key FROM ledger_entry entry \
-             JOIN ledger_top_up_opened opened ON opened.request_id = entry.entry_key \
-             WHERE NOT EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = entry.entry_key \
-                 AND line.account_type = 'RECHARGE_SUSPENSE') \
-         ), judged AS ( \
-             SELECT named.entry_key, named.request_id, \
-             EXISTS (SELECT 1 FROM ledger_adjustment adjustment JOIN ledger_command command \
-                 ON command.scope = 'ADJUSTMENT' AND command.business_id = adjustment.entry_key \
-                 WHERE adjustment.entry_key = named.entry_key AND command.operation = 'ADJUSTMENT' \
-                 AND command.result = 'RECORDED' AND command.entry_keys = ARRAY[adjustment.entry_key]::text[]) \
-             OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
-                 AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
-             OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
-                 AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
-                 AND change.change_type = 'INCREASE')) AS of_another_flow \
-             FROM named \
-         ) "
+macro_rules! lines_of {
+    ($entry:literal) => {
+        concat!(
+            "(SELECT coalesce(jsonb_agg(line), '[]'::jsonb) FROM ( \
+             SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
+             FROM ledger_line WHERE entry_key = ",
+            $entry,
+            " ORDER BY line_id) line) AS lines"
+        )
     };
 }
 
-const LEFT_OUT: &str = concat!(
-    candidates!(),
-    "SELECT count(*) FROM judged WHERE of_another_flow"
+macro_rules! adjusted {
+    ($entry:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM ledger_adjustment adjustment JOIN ledger_command command \
+             ON command.scope = 'ADJUSTMENT' AND command.business_id = adjustment.entry_key \
+             WHERE adjustment.entry_key = ",
+            $entry,
+            " AND command.operation = 'ADJUSTMENT' AND command.result = 'RECORDED' \
+             AND command.entry_keys = ARRAY[adjustment.entry_key]::text[])"
+        )
+    };
+}
+
+const ENTRIES_OF: &str = concat!(
+    "WITH asked AS (SELECT unnest($1::text[]) AS request_id), named AS ( \
+         SELECT asked.request_id, entry.entry_key FROM asked JOIN ledger_entry entry ON entry.entry_key = asked.request_id \
+         WHERE NOT EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = entry.entry_key \
+             AND line.account_type = 'RECHARGE_SUSPENSE') \
+         UNION SELECT asked.request_id, line.entry_key FROM asked JOIN ledger_line line \
+             ON line.account_type = 'RECHARGE_SUSPENSE' AND line.account_owner = asked.request_id \
+         UNION SELECT asked.request_id, entry.entry_key FROM asked \
+             CROSS JOIN LATERAL (VALUES ('held:' || asked.request_id), ('released:' || asked.request_id)) own (entry_key) \
+             JOIN ledger_entry entry ON entry.entry_key = own.entry_key \
+     ) \
+     SELECT named.entry_key, named.request_id, entry.recorded_at, ",
+    lines_of!("named.entry_key"),
+    " FROM named JOIN ledger_entry entry ON entry.entry_key = named.entry_key WHERE NOT ",
+    adjusted!("named.entry_key"),
+    " ORDER BY named.request_id, named.entry_key"
 );
 
-const ENTRIES: &str = concat!(
-    candidates!(),
-    "SELECT judged.entry_key, judged.request_id, entry.recorded_at, \
-     (SELECT coalesce(jsonb_agg(line), '[]'::jsonb) FROM ( \
-         SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
-         FROM ledger_line WHERE entry_key = judged.entry_key ORDER BY line_id) line) AS lines \
-     FROM judged JOIN ledger_entry entry ON entry.entry_key = judged.entry_key \
-     WHERE NOT judged.of_another_flow ORDER BY judged.entry_key LIMIT $1"
-);
-
-const PAGE: &str = "SELECT found.entry_key, found.request_id, entry.recorded_at, \
-     (SELECT coalesce(jsonb_agg(line), '[]'::jsonb) FROM ( \
-         SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
-         FROM ledger_line WHERE entry_key = found.entry_key ORDER BY line_id) line) AS lines \
-     FROM unnest($1::text[], $2::text[]) AS found (entry_key, request_id) \
-     JOIN ledger_entry entry ON entry.entry_key = found.entry_key ORDER BY found.entry_key";
-
-const OPENED: &str = "SELECT opened.request_id, opened.opened_by, change.membership_id::text AS member, \
+const RECORDS_OF: &str = "SELECT asked.request_id, opened.opened_by, change.membership_id::text AS member, \
      change.amount, change.change_type, change.status, command.operation, command.fingerprint, \
      command.fingerprint_version, command.result, command.entry_keys, \
      change.refunded_request_id IS NOT NULL AS refunds_another, \
-     EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $2 AND saga.id = opened.request_id) AS run_by_a_saga \
-     FROM ledger_top_up_opened opened \
-     LEFT JOIN wallet_change change ON change.request_id = opened.request_id \
-     LEFT JOIN ledger_command command ON command.scope = 'CHANGE' AND command.business_id = opened.request_id \
-     ORDER BY opened.request_id LIMIT $1";
+     EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $2 AND saga.id = asked.request_id) AS run_by_a_saga \
+     FROM unnest($1::text[]) AS asked (request_id) \
+     LEFT JOIN ledger_top_up_opened opened ON opened.request_id = asked.request_id \
+     LEFT JOIN wallet_change change ON change.request_id = asked.request_id \
+     LEFT JOIN ledger_command command ON command.scope = 'CHANGE' AND command.business_id = asked.request_id \
+     ORDER BY asked.request_id";
 
-const COMMAND_OF_NOTHING: &str = "SELECT business_id FROM ledger_command command \
-     WHERE scope = 'CHANGE' AND operation = 'TOP_UP' \
-     AND NOT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = command.business_id) LIMIT 1";
+const ENTRIES_AFTER: &str = concat!(
+    "WITH page AS ( \
+         SELECT entry_key, recorded_at FROM ledger_entry \
+         WHERE entry_key > coalesce($1::text, '') ORDER BY entry_key LIMIT $2 \
+     ), shaped AS ( \
+         SELECT page.entry_key, page.recorded_at, \
+         (SELECT max(account_owner) FROM ledger_line line WHERE line.entry_key = page.entry_key \
+             AND line.account_type = 'RECHARGE_SUSPENSE') AS suspense_of, \
+         EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
+             AND line.account_type = 'BANK' AND line.amount > 0) \
+         AND EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
+             AND line.account_type = 'WALLET' AND line.amount < 0) AS from_the_bank \
+         FROM page \
+     ), named AS ( \
+         SELECT entry_key, recorded_at, suspense_of IS NOT NULL OR from_the_bank AS of_a_top_up, \
+         coalesce(suspense_of, entry_key) AS request_id FROM shaped \
+     ) \
+     SELECT named.entry_key, named.recorded_at, named.request_id, named.of_a_top_up, \
+     named.of_a_top_up AND (",
+    adjusted!("named.entry_key"),
+    " OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
+          AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
+      OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
+          AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
+          AND change.change_type = 'INCREASE'))) AS of_another_flow, ",
+    lines_of!("named.entry_key"),
+    " FROM named ORDER BY named.entry_key"
+);
 
 #[derive(FromRow)]
 struct EntryRow {
@@ -262,10 +188,29 @@ struct EntryRow {
     lines: Json<Vec<PostedLine>>,
 }
 
+impl From<EntryRow> for TopUpEntry {
+    fn from(row: EntryRow) -> Self {
+        Self {
+            key: row.entry_key,
+            request_id: row.request_id,
+            lines: row.lines.0,
+            recorded_at: row.recorded_at,
+        }
+    }
+}
+
 #[derive(FromRow)]
-struct Opened {
+struct WalkedRow {
+    #[sqlx(flatten)]
+    entry: EntryRow,
+    of_a_top_up: bool,
+    of_another_flow: bool,
+}
+
+#[derive(FromRow)]
+struct RecordRow {
     request_id: String,
-    opened_by: String,
+    opened_by: Option<String>,
     member: Option<String>,
     amount: Option<i64>,
     change_type: Option<String>,
@@ -290,8 +235,23 @@ fn carried(result: &str, postings: &[Posting]) -> bool {
     }
 }
 
-impl Opened {
-    fn agrees(self, caller: &str, entries: &[&TopUpEntry]) -> bool {
+impl RecordRow {
+    fn kept(self, caller: &str, entries: &[TopUpEntry]) -> Kept {
+        let nothing = self.opened_by.is_none()
+            && self.amount.is_none()
+            && self.fingerprint.is_none()
+            && !self.run_by_a_saga
+            && entries.is_empty();
+        if nothing {
+            Kept::Nothing
+        } else if self.agrees(caller, entries) {
+            Kept::Agrees
+        } else {
+            Kept::Disagrees
+        }
+    }
+
+    fn agrees(self, caller: &str, entries: &[TopUpEntry]) -> bool {
         let (
             Some(member),
             Some(amount),
@@ -325,7 +285,7 @@ impl Opened {
         postings.sort_unstable();
         let keys: BTreeSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         let same_result = status == result && carried(&result, &postings);
-        self.opened_by == caller
+        self.opened_by.as_deref() == Some(caller)
             && self.change_type.as_deref() == Some("INCREASE")
             && self.operation.as_deref() == Some("TOP_UP")
             && same_result
@@ -343,115 +303,86 @@ impl Opened {
     }
 }
 
-impl From<EntryRow> for TopUpEntry {
-    fn from(row: EntryRow) -> Self {
-        Self {
-            key: row.entry_key,
-            request_id: row.request_id,
-            lines: row.lines.0,
-            recorded_at: row.recorded_at,
-        }
-    }
+fn failed(error: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&error);
+    StoreFailed
 }
 
-pub async fn begin(
-    database: &Database,
+pub async fn records_of(
+    pool: &PgPool,
     caller: &str,
-    generation: u64,
-    limit: u32,
-    page_size: u32,
-) -> Result<Reader, NotTaken> {
-    if generation == 0 || limit == 0 || page_size == 0 {
-        return Err(NotTaken::Bounds);
-    }
-    let most = usize::try_from(limit).map_err(|_| NotTaken::Bounds)?;
-    let mut transaction = database.begin().await?;
+    request_ids: &[String],
+) -> Result<RecordsRead, StoreFailed> {
+    let mut snapshot = pool.begin().await.map_err(failed)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *transaction)
-        .await?;
-    let (cutoff, horizon): (OffsetDateTime, String) = sqlx::query_as(
+        .execute(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    let (read_at, watermark): (OffsetDateTime, String) = sqlx::query_as(
         "SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text",
     )
-    .fetch_one(&mut *transaction)
-    .await?;
-    let watermark = horizon.parse().map_err(|_| NotTaken::Store)?;
-    let entries: Vec<TopUpEntry> = sqlx::query_as::<_, EntryRow>(ENTRIES)
-        .bind(i64::from(limit) + 1)
-        .fetch_all(&mut *transaction)
-        .await?
-        .into_iter()
-        .map(TopUpEntry::from)
-        .collect();
-    let opened: Vec<Opened> = sqlx::query_as(OPENED)
-        .bind(i64::from(limit) + 1)
+    .fetch_one(&mut *snapshot)
+    .await
+    .map_err(failed)?;
+    let records: Vec<RecordRow> = sqlx::query_as(RECORDS_OF)
+        .bind(request_ids)
         .bind(Recharge::KIND)
-        .fetch_all(&mut *transaction)
-        .await?;
-    if entries.len() > most || opened.len() > most {
-        return Err(NotTaken::TooMany);
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    let rows: Vec<EntryRow> = sqlx::query_as(ENTRIES_OF)
+        .bind(request_ids)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    snapshot.commit().await.map_err(failed)?;
+    let mut entries: BTreeMap<String, Vec<TopUpEntry>> = BTreeMap::new();
+    for row in rows {
+        entries
+            .entry(row.request_id.clone())
+            .or_default()
+            .push(row.into());
     }
-    let controls = Controls::of(generation, watermark, cutoff, &entries)?;
-    let mut posted: BTreeMap<&str, Vec<&TopUpEntry>> = BTreeMap::new();
-    for entry in &entries {
-        posted.entry(&entry.request_id).or_default().push(entry);
-    }
-    for top_up in opened {
-        let id = top_up.request_id.clone();
-        let of_it = posted.remove(id.as_str()).unwrap_or_default();
-        if !top_up.agrees(caller, &of_it) {
-            return Err(NotTaken::TopUp(id));
-        }
-    }
-    let astray: Option<String> = sqlx::query_scalar(COMMAND_OF_NOTHING)
-        .fetch_optional(&mut *transaction)
-        .await?;
-    if let Some(id) = astray {
-        return Err(NotTaken::TopUp(id));
-    }
-    let left_out = sqlx::query_scalar(LEFT_OUT)
-        .fetch_one(&mut *transaction)
-        .await?;
-    Ok(Reader {
-        transaction,
-        controls,
-        found: entries
+    Ok(RecordsRead {
+        top_ups: records
             .into_iter()
-            .map(|entry| (entry.key, entry.request_id))
+            .map(|record| {
+                let request_id = record.request_id.clone();
+                let entries = entries.remove(&request_id).unwrap_or_default();
+                TopUpRecords {
+                    kept: record.kept(caller, &entries),
+                    request_id,
+                    entries,
+                }
+            })
             .collect(),
-        left_out,
-        page_size: usize::try_from(page_size).map_err(|_| NotTaken::Bounds)?,
+        read_at,
+        watermark,
     })
 }
 
-impl Reader {
-    pub async fn finish(mut self) -> Result<Snapshot, NotTaken> {
-        let mut entries: Vec<TopUpEntry> = Vec::with_capacity(self.found.len());
-        for page in self.found.chunks(self.page_size) {
-            let (keys, ids): (Vec<&str>, Vec<&str>) = page
-                .iter()
-                .map(|(key, id)| (key.as_str(), id.as_str()))
-                .unzip();
-            let rows = sqlx::query_as::<_, EntryRow>(PAGE)
-                .bind(keys)
-                .bind(ids)
-                .fetch_all(&mut *self.transaction)
-                .await?;
-            entries.extend(rows.into_iter().map(TopUpEntry::from));
-        }
-        let read = Controls::of(
-            self.controls.generation,
-            self.controls.watermark,
-            self.controls.cutoff,
-            &entries,
-        )?;
-        if read != self.controls {
-            return Err(NotTaken::PagesDiffer);
-        }
-        self.transaction.commit().await?;
-        Ok(Snapshot {
-            controls: self.controls,
-            entries,
-            left_out: self.left_out,
-        })
-    }
+pub async fn entries_after(
+    pool: &PgPool,
+    after: Option<&str>,
+    size: i64,
+) -> Result<EntriesRead, StoreFailed> {
+    let walked: Vec<WalkedRow> = sqlx::query_as(ENTRIES_AFTER)
+        .bind(after)
+        .bind(size)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+    let full = i64::try_from(walked.len()).is_ok_and(|read| read == size);
+    let next = full
+        .then(|| walked.last().map(|last| last.entry.entry_key.clone()))
+        .flatten();
+    Ok(EntriesRead {
+        of_another_flow: walked.iter().filter(|row| row.of_another_flow).count(),
+        entries: walked
+            .into_iter()
+            .filter(|row| row.of_a_top_up && !row.of_another_flow)
+            .map(|row| row.entry.into())
+            .collect(),
+        next,
+    })
 }

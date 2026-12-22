@@ -1,5 +1,5 @@
 use jaypay_common::instant::text;
-use std::{sync::Arc, time::SystemTime};
+use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use time::OffsetDateTime;
 
 use axum::{
@@ -38,6 +38,7 @@ use crate::{
         balance_rows,
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
+        facts::PostedLine,
         flow::Flow,
         holds,
         membership::MembershipService,
@@ -47,6 +48,7 @@ use crate::{
         },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
+        top_up_entries::{self, TopUpEntry},
     },
     application::{
         Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed,
@@ -4332,6 +4334,8 @@ pub struct TopUps {
 
 pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
     Router::new()
+        .route("/ledger/top-up-entries", get(top_up_entries_after))
+        .route("/ledger/top-up-records", post(top_up_records_of))
         .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
         .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
@@ -4508,6 +4512,125 @@ async fn top_ups_opened_by_the_caller(
                 })
                 .collect(),
             next,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordsSent {
+    #[serde(default)]
+    request_ids: Sent<Vec<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpEntryDetail {
+    entry_key: String,
+    request_id: String,
+    recorded_at: String,
+    lines: Vec<PostedLine>,
+}
+
+impl From<TopUpEntry> for TopUpEntryDetail {
+    fn from(entry: TopUpEntry) -> Self {
+        Self {
+            entry_key: entry.key,
+            request_id: entry.request_id,
+            recorded_at: text(entry.recorded_at),
+            lines: entry.lines,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpRecordsDetail {
+    request_id: String,
+    records: &'static str,
+    entries: Vec<TopUpEntryDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpRecordsRead {
+    top_ups: Vec<TopUpRecordsDetail>,
+    read_at: String,
+    watermark: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpEntriesPage {
+    entries: Vec<TopUpEntryDetail>,
+    of_another_flow: usize,
+    next: Option<String>,
+}
+
+fn request_ids_asked(sent: RecordsSent) -> Option<Vec<String>> {
+    let ids = sent.request_ids.read().ok().flatten()?;
+    let different: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    ((1..=TOP_UPS_ASKED_AT_ONCE).contains(&ids.len())
+        && different.len() == ids.len()
+        && ids.iter().all(|id| well_formed_request_id(id)))
+    .then_some(ids)
+}
+
+async fn top_up_records_of(
+    State(top_ups): State<Arc<TopUps>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "POST /ledger/top-up-records")?;
+        let ids = request_ids_asked(body::read(&headers, &body)?).ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REQUEST_IDS",
+                "Send requestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+        let read = top_up_entries::records_of(top_ups.money.store().pool(), caller, &ids).await?;
+        Ok(TopUpRecordsRead {
+            top_ups: read
+                .top_ups
+                .into_iter()
+                .map(|top_up| TopUpRecordsDetail {
+                    request_id: top_up.request_id,
+                    records: top_up.kept.name(),
+                    entries: top_up.entries.into_iter().map(Into::into).collect(),
+                })
+                .collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn top_up_entries_after(
+    State(top_ups): State<Arc<TopUps>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        top_up_caller(&headers, "GET /ledger/top-up-entries")?;
+        let Some((after, size)) = legacy_top_ups_asked(&pairs) else {
+            return Err(Refused::Answered(Box::new(
+                INVALID_PAGE.answer(StatusCode::BAD_REQUEST),
+            )));
+        };
+        let read =
+            top_up_entries::entries_after(top_ups.money.store().pool(), after.as_deref(), size)
+                .await?;
+        Ok(TopUpEntriesPage {
+            entries: read.entries.into_iter().map(Into::into).collect(),
+            of_another_flow: read.of_another_flow,
+            next: read.next.as_deref().map(cursor_of),
         })
     };
     answered(uri.path(), answer.await)
