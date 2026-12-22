@@ -789,5 +789,87 @@
       "NoResume"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "recovery_duplicate",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Duplicate"
+    },
+    "invariants": [
+      "SingleReplacement"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_drop",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Drop"
+    },
+    "invariants": [
+      "ContinuousHold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_late",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Late"
+    },
+    "invariants": [
+      "CurrentProof"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_split",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_repeat",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_safe",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "ContinuousHold",
+      "CurrentProof",
+      "Atomic",
+      "Once",
+      "SingleReplacement"
+    ],
+    "expected": "PASS",
+    "distinct": 16
+  },
+  {
+    "case": "recovery_resume",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
   }
 ]
