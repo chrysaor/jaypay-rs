@@ -28,4 +28,5 @@ mod repair;
 pub mod revision;
 pub mod schema;
 pub mod sum_verification;
+pub mod top_up_entries;
 pub mod web;

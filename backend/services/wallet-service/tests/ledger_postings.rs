@@ -1,7 +1,10 @@
-use money_service::domain::Entry as Journal;
+use money_service::{
+    adapter::{facts::PostedLine, top_up_entries::TopUpEntry},
+    domain::Entry as Journal,
+};
 use time::OffsetDateTime;
 use wallet_service::domain::top_up_check::{
-    Boundary, Controls, Entry, Line, Manifest, Page, Standing, TopUp, compare,
+    Boundary, Controls, Entry, Item, Line, Manifest, Page, Standing, TopUp, compare,
 };
 
 const ID: &str = "r-1";
@@ -101,4 +104,31 @@ fn the_entries_money_service_builds_are_the_ones_wallet_service_expects() {
         Standing::Credited,
         &[Journal::wallet_to_bank(ID, MEMBER, AMOUNT)]
     ));
+}
+
+#[test]
+fn both_services_give_an_entry_the_same_digest() {
+    for journal in [
+        Journal::bank_to_wallet(ID, MEMBER, AMOUNT),
+        Journal::recharge_held(ID, AMOUNT),
+        Journal::recharge_released(ID, AMOUNT),
+    ] {
+        let expected = posted(&journal);
+        let of_the_ledger = TopUpEntry {
+            key: expected.key.clone(),
+            request_id: expected.request_id.clone(),
+            lines: expected
+                .lines
+                .iter()
+                .map(|line| PostedLine {
+                    account_type: line.account.clone(),
+                    account_owner: line.owner.clone(),
+                    currency: line.currency.clone(),
+                    amount: line.amount,
+                })
+                .collect(),
+            recorded_at: expected.recorded_at,
+        };
+        assert_eq!(of_the_ledger.digest(), expected.digest());
+    }
 }
