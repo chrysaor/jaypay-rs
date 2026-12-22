@@ -249,6 +249,60 @@ async fn records_of_a_top_up_that_disagree_refuse_the_snapshot_and_name_it() {
 }
 
 #[tokio::test]
+async fn a_result_that_its_entries_do_not_carry_refuses_the_snapshot() {
+    let money = Money::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    step(&money, &id, &member, "void", None).await;
+    let results = async |allowed: &[&str]| {
+        for result in [
+            "FAILED",
+            "SUCCEEDED",
+            "ROLLBACK_UNCONFIRMED",
+            "CHARGE_REFUSED_BUT_MOVED",
+            "PENDING",
+        ] {
+            let mut change = money.owner.pool().begin().await.unwrap();
+            for sql in [
+                "UPDATE wallet_change SET status = $2 WHERE request_id = $1",
+                "UPDATE ledger_command SET result = $2 WHERE business_id = $1",
+            ] {
+                sqlx::query(sql)
+                    .bind(&id)
+                    .bind(result)
+                    .execute(&mut *change)
+                    .await
+                    .unwrap();
+            }
+            change.commit().await.unwrap();
+            let refusal = begin(&money.database, CALLER, 1, 100, 10).await.err();
+            let expected = (!allowed.contains(&result)).then(|| NotTaken::TopUp(id.clone()));
+            assert_eq!(refusal, expected, "{result} of {allowed:?}");
+        }
+        for sql in [
+            "UPDATE wallet_change SET status = $2 WHERE request_id = $1",
+            "UPDATE ledger_command SET result = $2 WHERE business_id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(&id)
+                .bind(allowed[0])
+                .execute(money.owner.pool())
+                .await
+                .unwrap();
+        }
+    };
+    results(&["FAILED"]).await;
+    let held = Some("REFUND_UNCONFIRMED");
+    step(&money, &id, &member, "hold", held).await;
+    results(&["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]).await;
+    let reviewed = new_request_id();
+    step(&money, &reviewed, &member, "hold", Some("REFUSED_CHARGE")).await;
+    step(&money, &reviewed, &member, "credit", Some("REFUSED_CHARGE")).await;
+    assert_eq!(taken(&money, 1).await.entries.len(), 4);
+    step(&money, &id, &member, "release", held).await;
+    results(&["FAILED"]).await;
+}
+
+#[tokio::test]
 async fn an_empty_ledger_is_a_snapshot_and_bounds_that_are_zero_or_too_low_are_not() {
     let money = Money::start().await;
     for (generation, limit, page_size) in [(0, 1, 1), (1, 0, 1), (1, 1, 0)] {

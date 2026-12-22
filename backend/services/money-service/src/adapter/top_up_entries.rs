@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 
 use super::facts::PostedLine;
 use crate::{
-    domain::CURRENCY,
+    domain::{CURRENCY, ChangeStatus, Entry},
     ledger::{Command, Recorded},
 };
 
@@ -35,8 +35,9 @@ pub struct TopUpEntry {
 pub struct Reader {
     transaction: Transaction<'static, Postgres>,
     controls: Controls,
+    found: Vec<(String, String)>,
     left_out: i64,
-    page_size: i64,
+    page_size: usize,
 }
 
 pub struct Snapshot {
@@ -77,7 +78,45 @@ impl From<sqlx::Error> for NotTaken {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Posting {
+    Hold,
+    Release,
+    Credit,
+}
+
 impl TopUpEntry {
+    fn is(&self, entry: &Entry) -> bool {
+        self.key == entry.key()
+            && self.lines.len() == entry.lines().len()
+            && entry.lines().iter().all(|expected| {
+                self.lines.iter().any(|line| {
+                    line.account_type == expected.account.kind.name()
+                        && line.account_owner == expected.account.owner
+                        && line.currency == CURRENCY
+                        && line.amount == expected.amount
+                })
+            })
+    }
+
+    fn posting(&self, id: &str, member: &str, amount: i64) -> Option<Posting> {
+        [
+            (Posting::Credit, Entry::bank_to_wallet(id, member, amount)),
+            (Posting::Hold, Entry::recharge_held(id, amount)),
+            (
+                Posting::Hold,
+                Entry::recharge_held_by_the_release_before(id, amount),
+            ),
+            (Posting::Release, Entry::recharge_released(id, amount)),
+            (
+                Posting::Release,
+                Entry::recharge_released_by_the_release_before(id, amount),
+            ),
+        ]
+        .into_iter()
+        .find_map(|(posting, entry)| self.is(&entry).then_some(posting))
+    }
+
     fn owed_to(&self, account: &str) -> i128 {
         self.lines
             .iter()
@@ -186,9 +225,15 @@ const ENTRIES: &str = concat!(
          SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
          FROM ledger_line WHERE entry_key = judged.entry_key ORDER BY line_id) line) AS lines \
      FROM judged JOIN ledger_entry entry ON entry.entry_key = judged.entry_key \
-     WHERE NOT judged.of_another_flow AND ($1::text IS NULL OR judged.entry_key > $1) \
-     ORDER BY judged.entry_key LIMIT $2"
+     WHERE NOT judged.of_another_flow ORDER BY judged.entry_key LIMIT $1"
 );
+
+const PAGE: &str = "SELECT found.entry_key, found.request_id, entry.recorded_at, \
+     (SELECT coalesce(jsonb_agg(line), '[]'::jsonb) FROM ( \
+         SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
+         FROM ledger_line WHERE entry_key = found.entry_key ORDER BY line_id) line) AS lines \
+     FROM unnest($1::text[], $2::text[]) AS found (entry_key, request_id) \
+     JOIN ledger_entry entry ON entry.entry_key = found.entry_key ORDER BY found.entry_key";
 
 const OPENED: &str = "SELECT opened.request_id, opened.opened_by, change.membership_id::text AS member, \
      change.amount, change.change_type, change.status, command.operation, command.fingerprint, \
@@ -225,8 +270,19 @@ struct Opened {
     entry_keys: Option<Vec<String>>,
 }
 
+fn carried(result: &str, postings: &[Posting]) -> bool {
+    use Posting::{Credit, Hold, Release};
+    let is = |status: ChangeStatus| result == status.name();
+    match postings {
+        [] | [Hold, Release] => is(ChangeStatus::Failed),
+        [Credit] | [Hold, Release, Credit] => is(ChangeStatus::Succeeded),
+        [Hold] => is(ChangeStatus::RollbackUnconfirmed) || is(ChangeStatus::ChargeRefusedButMoved),
+        _ => false,
+    }
+}
+
 impl Opened {
-    fn agrees(self, caller: &str, entries: &BTreeSet<&str>) -> bool {
+    fn agrees(self, caller: &str, entries: &[&TopUpEntry]) -> bool {
         let (
             Some(member),
             Some(amount),
@@ -247,7 +303,16 @@ impl Opened {
         else {
             return false;
         };
-        let same_result = status == result;
+        let Some(mut postings) = entries
+            .iter()
+            .map(|entry| entry.posting(&self.request_id, &member, amount))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        postings.sort_unstable();
+        let keys: BTreeSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        let same_result = status == result && carried(&result, &postings);
         self.opened_by == caller
             && self.change_type.as_deref() == Some("INCREASE")
             && self.operation.as_deref() == Some("TOP_UP")
@@ -256,7 +321,7 @@ impl Opened {
                 .iter()
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>()
-                == *entries
+                == keys
             && Command::top_up(&self.request_id, &member, amount).is(&Recorded {
                 fingerprint,
                 fingerprint_version,
@@ -265,24 +330,15 @@ impl Opened {
     }
 }
 
-async fn read(
-    transaction: &mut Transaction<'static, Postgres>,
-    after: Option<&str>,
-    count: i64,
-) -> Result<Vec<TopUpEntry>, NotTaken> {
-    Ok(sqlx::query_as::<_, EntryRow>(ENTRIES)
-        .bind(after)
-        .bind(count)
-        .fetch_all(&mut **transaction)
-        .await?
-        .into_iter()
-        .map(|row| TopUpEntry {
+impl From<EntryRow> for TopUpEntry {
+    fn from(row: EntryRow) -> Self {
+        Self {
             key: row.entry_key,
             request_id: row.request_id,
             lines: row.lines.0,
             recorded_at: row.recorded_at,
-        })
-        .collect())
+        }
+    }
 }
 
 pub async fn begin(
@@ -306,7 +362,13 @@ pub async fn begin(
     .fetch_one(&mut *transaction)
     .await?;
     let watermark = horizon.parse().map_err(|_| NotTaken::Store)?;
-    let entries = read(&mut transaction, None, i64::from(limit) + 1).await?;
+    let entries: Vec<TopUpEntry> = sqlx::query_as::<_, EntryRow>(ENTRIES)
+        .bind(i64::from(limit) + 1)
+        .fetch_all(&mut *transaction)
+        .await?
+        .into_iter()
+        .map(TopUpEntry::from)
+        .collect();
     let opened: Vec<Opened> = sqlx::query_as(OPENED)
         .bind(i64::from(limit) + 1)
         .fetch_all(&mut *transaction)
@@ -315,12 +377,9 @@ pub async fn begin(
         return Err(NotTaken::TooMany);
     }
     let controls = Controls::of(generation, watermark, cutoff, &entries)?;
-    let mut posted: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut posted: BTreeMap<&str, Vec<&TopUpEntry>> = BTreeMap::new();
     for entry in &entries {
-        posted
-            .entry(&entry.request_id)
-            .or_default()
-            .insert(&entry.key);
+        posted.entry(&entry.request_id).or_default().push(entry);
     }
     for top_up in opened {
         let id = top_up.request_id.clone();
@@ -341,24 +400,29 @@ pub async fn begin(
     Ok(Reader {
         transaction,
         controls,
+        found: entries
+            .into_iter()
+            .map(|entry| (entry.key, entry.request_id))
+            .collect(),
         left_out,
-        page_size: i64::from(page_size),
+        page_size: usize::try_from(page_size).map_err(|_| NotTaken::Bounds)?,
     })
 }
 
 impl Reader {
     pub async fn finish(mut self) -> Result<Snapshot, NotTaken> {
-        let mut entries: Vec<TopUpEntry> = Vec::with_capacity(self.controls.digests.len());
-        loop {
-            let after = entries.last().map(|entry| entry.key.as_str());
-            let page = read(&mut self.transaction, after, self.page_size).await?;
-            if page.is_empty() {
-                break;
-            }
-            entries.extend(page);
-            if entries.len() > self.controls.digests.len() {
-                return Err(NotTaken::PagesDiffer);
-            }
+        let mut entries: Vec<TopUpEntry> = Vec::with_capacity(self.found.len());
+        for page in self.found.chunks(self.page_size) {
+            let (keys, ids): (Vec<&str>, Vec<&str>) = page
+                .iter()
+                .map(|(key, id)| (key.as_str(), id.as_str()))
+                .unzip();
+            let rows = sqlx::query_as::<_, EntryRow>(PAGE)
+                .bind(keys)
+                .bind(ids)
+                .fetch_all(&mut *self.transaction)
+                .await?;
+            entries.extend(rows.into_iter().map(TopUpEntry::from));
         }
         let read = Controls::of(
             self.controls.generation,
