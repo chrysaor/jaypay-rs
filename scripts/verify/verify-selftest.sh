@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/verify-selftest.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'wait; rm -rf "$work"' EXIT
 failures=0
 later=0
 at_once=${SELFTEST_AT_ONCE:-4}
@@ -59,16 +59,15 @@ expect_later() {
   in_share || return 0
   later=$((later + 1))
   while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
-  (expect_now "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  (failures=0; expect_now "$@"; [ "$failures" -eq 0 ]) >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  pids[$later]=$!
 }
 
 settle() {
-  local result
-  wait
-  for result in "$work"/later/*; do
-    [ -f "$result" ] || continue
-    cat "$result"
-    grep -q '^ok ' "$result" || failures=$((failures + 1))
+  local i
+  for ((i = 1; i <= later; i++)); do
+    wait "${pids[$i]}" || failures=$((failures + 1))
+    cat "$work/later/$(printf '%04d' "$i")"
   done
 }
 
@@ -86,6 +85,18 @@ expect_run() {
   echo "$out" | tail -20
   failures=$((failures + 1))
 }
+
+check_background_failure() {
+  local work="$work/background" failures=0 cases=0 ran=0 later=0 share_number=1 share_count=1
+  mkdir -p "$work/later" "$work/scripts/verify" || return 1
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "ok   earlier check"' 'exit 1' >"$work/scripts/verify/verify.sh" || return 1
+  chmod +x "$work/scripts/verify/verify.sh" || return 1
+  expect_later charts pass "$work"
+  settle
+  [ "$failures" -eq 1 ]
+}
+
+expect_run "a failed background check with an earlier success in its log" pass "^ok   earlier check" check_background_failure
 
 changelog() {
   python3 "$root/scripts/verify/changelog.py" "$@"
@@ -122,7 +133,7 @@ expect actionlint pass "$clean"
 expect english pass "$clean"
 expect env pass "$clean"
 expect scripts pass "$clean"
-expect charts pass "$clean"
+expect_later charts pass "$clean"
 
 dir=$(copy_repo docs-events)
 perl -pi -e 's/"x-service": "payment-service"/"x-service": "billing-service"/' "$dir/docs/events/asyncapi.json"
