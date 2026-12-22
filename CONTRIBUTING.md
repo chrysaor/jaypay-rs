@@ -70,7 +70,7 @@ Nobody pushes to `master` or `develop` directly; every change goes through a PR.
 
 Who merges:
 
-- Into `develop`: an agent merges once CI passes and the review is answered. A [large change](docs/architecture/README.md#how-a-large-change-is-validated) waits for the confirmation of the owner.
+- Into `develop`: an agent merges once CI passes, the review is answered and no Critical or High finding is open. A [large change](docs/architecture/README.md#how-a-large-change-is-validated) waits for the confirmation of the owner.
 - Dependabot PRs into `develop`: patch and minor updates merge by themselves once the required checks pass. Major updates wait for a person.
 - Into `master`, and every `vX.Y.Z` tag: an agent acts only after the owner confirms explicitly in the conversation. Without that, nobody merges into `master` or tags.
 
@@ -82,7 +82,7 @@ Who merges:
 4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in [this format](docs/decisions/README.md#format). A bug that reached `develop`, that `make verify` missed or that took more than one attempt adds a retrospective to `docs/retrospectives/`.
 5. Run the affected scope, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs). `make verify` prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
 6. Open a PR against `develop` as a draft with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
-7. Once every check passes, mark the PR ready, which starts the Codex review, and answer the review. Merge with `gh pr checks <pr> --watch && gh pr merge <pr> --merge`, so that a failed check stops the merge. Once the PR reads `MERGED`, delete its branch and its worktree.
+7. Once every check passes, mark the PR ready, which starts the Codex review, and answer the review. Do not merge while a Critical or High finding is open. Merge with `gh pr checks <pr> --watch && gh pr merge <pr> --merge`, so that a failed check stops the merge. Once the PR reads `MERGED`, delete its branch and its worktree.
 8. `.github/workflows/closed-issues.yml` closes the issue the PR names with `Closes #<issue>`, `Fixes #<issue>` or `Resolves #<issue>` and says in a comment which PR closed it, because GitHub closes an issue only for a PR into `master`. A PR that is one of several for an issue says `Part of #<issue>`, which closes nothing. Close the issue yourself when it stayed open, as after a PR from a fork. Close a PR that another one replaces, and delete its branch. Closed means that the code is merged, and the milestone says which release holds it.
 
 ## Schema changes
