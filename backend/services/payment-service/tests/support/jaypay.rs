@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::{sync::Notify, time::sleep};
 
-use super::{serve, url};
+use super::{money::Money, serve, url};
 
 pub const BALANCED: &str = r#"{"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0}"#;
 
@@ -110,6 +110,7 @@ pub struct Ledger {
 pub struct JayPay {
     ledger: Arc<Mutex<Ledger>>,
     database: Arc<Mutex<Option<PgPool>>>,
+    money: Arc<Mutex<Option<Arc<Money>>>>,
 }
 
 impl JayPay {
@@ -119,6 +120,29 @@ impl JayPay {
 
     pub fn settles_through(&self, database: PgPool) {
         *self.database.lock().unwrap() = Some(database);
+    }
+
+    pub fn keeps_the_payout_control_in(&self, money: Arc<Money>) {
+        *self.money.lock().unwrap() = Some(money);
+    }
+
+    pub async fn payout_control_follows_the_ledger(&self) {
+        let money = self.money.lock().unwrap().clone();
+        let balanced = self.with(|ledger| match &ledger.reconciliation {
+            Some((status, body)) => reconciles(*status, body),
+            None => Some(true),
+        });
+        if let (Some(money), Some(balanced)) = (money, balanced) {
+            money.the_ledger_is(balanced).await;
+        }
+    }
+
+    async fn payout_control_hears_of_a_mismatch(&self, answer: &(u16, String)) {
+        self.payout_control_follows_the_ledger().await;
+        let money = self.money.lock().unwrap().clone();
+        if let (Some(money), Some(false)) = (money, reconciles(answer.0, &answer.1)) {
+            money.reconciles().await;
+        }
     }
 
     fn next_member(&self) -> String {
@@ -297,6 +321,15 @@ impl JayPay {
             .merge(beside);
         url(serve(router).await)
     }
+}
+
+fn reconciles(status: u16, body: &str) -> Option<bool> {
+    let answer: Value = serde_json::from_str(body).ok().filter(|_| status == 200)?;
+    let counts: Option<Vec<i64>> = ["difference", "unbalancedEntries", "mismatchedWalletCount"]
+        .into_iter()
+        .map(|count| answer[count].as_i64())
+        .collect();
+    Some(counts?.iter().all(|count| *count == 0) && answer["result"] != "MISMATCH")
 }
 
 fn moved(status: &str) -> bool {
@@ -728,6 +761,7 @@ async fn reconciliation(State(jaypay): State<JayPay>) -> Response {
         )
     });
     sleep(delay).await;
+    jaypay.payout_control_hears_of_a_mismatch(&answer).await;
     respond(answer.0, answer.1)
 }
 

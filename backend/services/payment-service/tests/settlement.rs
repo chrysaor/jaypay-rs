@@ -131,10 +131,10 @@ async fn runs(service: &Payment) -> Vec<String> {
     runs
 }
 
-async fn unlifted_stops(service: &Payment) -> i64 {
-    service
-        .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
-        .await
+async fn open_stops(service: &Payment) -> usize {
+    let kept_here = service.count("SELECT count(*) FROM payout_stop").await;
+    assert_eq!(kept_here, 0, "a stop was written outside money-service");
+    service.money().open_blocks().await.len()
 }
 
 async fn run_concurrently(service: &Arc<Payment>) {
@@ -643,17 +643,23 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             &[(
                 "ERROR",
                 &format!(
-                    "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
+                    "This run pays nothing out, because {reason}. No stop was written here, because the authority over the stops is MONEY"
                 ),
             )],
         );
         let stop = service.payout_stop().await;
+        assert_eq!(stop["authority"], "MONEY");
         assert_eq!(stop["stopped"], true);
-        assert_eq!(stop["reason"], reason);
+        assert_eq!(stop["cause"], "LEDGER_DOES_NOT_RECONCILE");
+        assert!(stop["blockId"].is_i64(), "{stop}");
+        assert_eq!(stop["stopId"], Value::Null);
+        assert_eq!(stop["reason"], Value::Null);
+        assert_eq!(stop["merchantId"], Value::Null);
         assert!(stop["stoppedAt"].is_string(), "{stop}");
         assert_eq!(stop["liftedBy"], Value::Null);
         assert_eq!(stop["liftReason"], Value::Null);
         assert_eq!(stop["liftedAt"], Value::Null);
+        assert_eq!(open_stops(&service).await, 1);
         assert_eq!(
             service.payouts_stopped_gauge().await,
             "jaypay_settlement_payouts_stopped 1"
@@ -688,7 +694,7 @@ async fn a_run_that_cannot_read_the_reconciliation_sends_no_payout_and_the_next_
         assert!(service.jaypay.asked_ids().is_empty(), "{body}");
         assert!(service.payouts().await.is_empty());
         assert_eq!(service.status_of(one).await, "PAID");
-        assert_eq!(unlifted_stops(&service).await, 0);
+        assert_eq!(open_stops(&service).await, 0);
         assert_eq!(service.payout_stop().await["stopped"], false);
         assert_eq!(
             service.payouts_stopped_gauge().await,
@@ -721,7 +727,7 @@ async fn a_run_with_nothing_to_pay_leaves_the_ledger_unread_and_stops_nothing() 
     service.settle().await;
 
     assert_eq!(service.jaypay.with(|ledger| ledger.reconciliation_reads), 0);
-    assert_eq!(unlifted_stops(&service).await, 0);
+    assert_eq!(open_stops(&service).await, 0);
 }
 
 #[tokio::test]
@@ -736,13 +742,24 @@ async fn nobody_lifts_payouts_that_are_not_stopped() {
         )
         .await;
 
-    assert_eq!(
-        stop,
-        serde_json::json!({"authority": "LEGACY", "stopId": null, "stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null, "cause": null, "merchantId": null, "stoppedBy": null, "reasonCode": null, "reference": null, "liftReasonCode": null, "liftReference": null})
-    );
+    assert_eq!(stop["authority"], "MONEY");
+    assert_eq!(stop["stopped"], false);
+    for field in [
+        "blockId",
+        "cause",
+        "merchantId",
+        "reason",
+        "reasonCode",
+        "reference",
+        "stopId",
+        "stoppedAt",
+        "stoppedBy",
+    ] {
+        assert_eq!(stop[field], Value::Null, "{field}: {stop}");
+    }
     assert_eq!(refused, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "PAYOUTS_NOT_STOPPED");
-    assert_eq!(service.count("SELECT count(*) FROM payout_stop").await, 0);
+    assert_eq!(open_stops(&service).await, 0);
 }
 
 #[tokio::test]
@@ -755,8 +772,6 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
         service.payouts_stopped_gauge().await,
         "jaypay_settlement_payouts_stopped 0"
     );
-    let reason =
-        "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 1";
     service.jaypay.reconciliation_answers(
         200,
         &ledger_off(r#""difference":0,"unbalancedEntries":0,"mismatchedWalletCount":1"#),
@@ -798,7 +813,7 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
     }
     service.settle().await;
     assert!(service.jaypay.sent().is_empty());
-    assert_eq!(unlifted_stops(&service).await, 1);
+    assert_eq!(open_stops(&service).await, 1);
 
     let ((lifted, answer), output) = logged(service.lift(
         Some("ops-admin"),
@@ -807,17 +822,12 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
     .await;
 
     assert_eq!(lifted, StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "LIFTED");
     assert_eq!(answer["stopped"], false);
-    assert_eq!(answer["reason"], reason);
-    assert_eq!(answer["liftedBy"], "ops-admin");
-    assert_eq!(answer["liftReason"], "wallet 7 was corrected to the ledger");
-    assert_eq!(answer["liftReasonCode"], "SYSTEM_FAULT");
-    assert_eq!(answer["liftReference"], "CASE-7");
-    assert!(answer["liftedAt"].is_string(), "{answer}");
-    assert!(answer["stoppedAt"].is_string(), "{answer}");
-    assert_eq!(service.payout_stop().await, answer);
-    assert_logged(&output, &[("INFO", "ops-admin lifted the payout stop of ")]);
-    assert!(settlement_lines(&output)[0].contains("so the next settlement run pays out"));
+    assert_eq!(answer["authority"], "MONEY");
+    assert_eq!(answer["cause"], "LEDGER");
+    assert_eq!(service.payout_stop().await["stopped"], false);
+    assert_logged(&output, &[("INFO", "ops-admin lifted block ")]);
     assert_eq!(
         service.payouts_stopped_gauge().await,
         "jaypay_settlement_payouts_stopped 0"
@@ -844,26 +854,26 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
 
     assert_eq!(service.status_of(next).await, "PAID");
     assert_eq!(service.jaypay.sent(), ["100-1:9700 SUCCEEDED"]);
-    let kept: Vec<(String, String)> = sqlx::query_as(
-        "SELECT lifted_by, lift_reason FROM payout_stop WHERE lift_reason = 'wallet 7 was corrected to the ledger'",
+    let kept: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT staff, reason_code, reason, reference FROM payout_control_command \
+         WHERE operation = 'LEDGER_LIFT' AND reason = 'wallet 7 was corrected to the ledger'",
     )
-    .fetch_all(service.database.pool())
+    .fetch_all(service.money().database.pool())
     .await
     .unwrap();
     assert_eq!(
         kept,
         [(
             "ops-admin".to_owned(),
-            "wallet 7 was corrected to the ledger".to_owned()
+            "SYSTEM_FAULT".to_owned(),
+            "wallet 7 was corrected to the ledger".to_owned(),
+            "CASE-7".to_owned()
         )]
     );
     let stop = service.payout_stop().await;
     assert_eq!(stop["stopped"], true);
-    assert_eq!(
-        stop["reason"],
-        "the ledger does not reconcile: difference -1, unbalancedEntries 0, mismatchedWalletCount 0"
-    );
-    assert_eq!(stop["liftedBy"], Value::Null);
+    assert_eq!(stop["cause"], "LEDGER_DOES_NOT_RECONCILE");
+    assert_eq!(open_stops(&service).await, 1);
 }
 
 #[tokio::test]
@@ -875,6 +885,7 @@ async fn a_lift_reason_of_a_thousand_characters_is_kept_whole() {
         &ledger_off(r#""difference":0,"unbalancedEntries":1,"mismatchedWalletCount":0"#),
     );
     service.settle().await;
+    service.jaypay.reconciliation_answers(200, BALANCED);
     let reason = "\u{AC00}".repeat(1000);
 
     let (lifted, answer) = service
@@ -885,8 +896,13 @@ async fn a_lift_reason_of_a_thousand_characters_is_kept_whole() {
         .await;
 
     assert_eq!(lifted, StatusCode::OK, "{answer}");
-    assert_eq!(answer["liftedBy"], "ops-admin");
-    assert_eq!(answer["liftReason"], reason.as_str());
+    let kept: Vec<(String, String)> = sqlx::query_as(
+        "SELECT staff, reason FROM payout_control_command WHERE operation = 'LEDGER_LIFT'",
+    )
+    .fetch_all(service.money().database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, [("ops-admin".to_owned(), reason)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -903,7 +919,7 @@ async fn concurrent_runs_on_a_ledger_that_is_off_keep_one_stop() {
         service.settle().await;
 
         assert!(service.jaypay.sent().is_empty());
-        assert_eq!(unlifted_stops(&service).await, 1);
+        assert_eq!(open_stops(&service).await, 1);
     }
 }
 

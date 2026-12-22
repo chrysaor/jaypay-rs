@@ -773,9 +773,9 @@ async fn the_bank_is_asked_while_the_payouts_are_stopped_or_the_ledger_is_off_or
                         .client()
                         .post(format!("{}/settlement/payout-stop", service.service))
                         .header("x-jaypay-staff", "manager-kim")
-                        .json(
-                            &json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"}),
-                        ),
+                        .json(&service.naming_the_stop(
+                            json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"}),
+                        )),
                 )
                 .await;
             assert_eq!(stopped, StatusCode::OK, "{body}");
