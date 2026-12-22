@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod domain;
 
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 

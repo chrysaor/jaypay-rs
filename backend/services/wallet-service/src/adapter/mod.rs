@@ -12,6 +12,7 @@ pub mod old_top_ups;
 pub mod reviews;
 pub mod staff_routes;
 pub mod top_up;
+pub mod top_up_evidence;
 pub mod web;
 
 #[derive(Debug)]
