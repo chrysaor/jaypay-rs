@@ -3179,7 +3179,7 @@ Response body: `object`
 
 `POST /ledger/top-up-records` answers, for each top-up named in `requestIds`, whether the records the ledger keeps for it agree, and the entries it posted for it. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. All of them are read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. Nothing calls it in this release.
 
-`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
+`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
 
 Request body: `object`
 

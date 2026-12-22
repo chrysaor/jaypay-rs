@@ -1338,6 +1338,8 @@ fn cursor_of(request_id: &str) -> String {
         .collect()
 }
 
+const LONGEST_ENTRY_KEY: usize = 255;
+
 fn id_of_cursor(cursor: &str) -> Option<String> {
     let digits = cursor.as_bytes();
     if digits.is_empty()
@@ -1352,7 +1354,9 @@ fn id_of_cursor(cursor: &str) -> Option<String> {
         .chunks(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect::<Option<Vec<u8>>>()?;
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|key| !key.contains('\0') && key.chars().count() <= LONGEST_ENTRY_KEY)
 }
 
 #[derive(Serialize)]

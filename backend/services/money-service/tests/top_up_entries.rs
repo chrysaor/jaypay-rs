@@ -247,9 +247,14 @@ async fn records_that_disagree_are_told_for_that_top_up_alone() {
         ),
     ] {
         owner_runs(&money, breaks, &id).await;
+        let shown: &[&str] = if breaks.contains("ledger_top_up_opened") {
+            &[]
+        } else {
+            &[&id]
+        };
         assert_eq!(
             record(&money, &id).await,
-            kept("DISAGREES", &[&id]),
+            kept("DISAGREES", shown),
             "{breaks}"
         );
         assert_eq!(record(&money, &other).await, kept("AGREES", &[&other]));
@@ -384,6 +389,24 @@ async fn the_walk_finds_an_entry_of_no_flow_and_counts_one_of_another() {
 }
 
 #[tokio::test]
+async fn an_id_of_another_flow_disagrees_and_shows_none_of_its_entries() {
+    let money = Money::start().await;
+    let old = credited_by_money_service(&money).await;
+    let payment = new_request_id();
+    journal(
+        &money,
+        &payment,
+        ("WALLET", "7"),
+        ("MERCHANT_PAYABLES", "9"),
+    )
+    .await;
+
+    for id in [&old, &payment] {
+        assert_eq!(record(&money, id).await, kept("DISAGREES", &[]));
+    }
+}
+
+#[tokio::test]
 async fn a_hold_of_the_release_before_belongs_to_the_owner_of_its_suspense_account() {
     let money = Money::start().await;
     let old = new_request_id();
@@ -443,7 +466,15 @@ async fn only_the_service_of_the_top_ups_may_ask_and_only_for_a_bounded_number()
     assert_eq!(status, StatusCode::OK, "{most}");
     assert_eq!(most["topUps"].as_array().unwrap().len(), 200);
     assert!(most["readAt"].is_string() && most["watermark"].is_string());
-    for query in ["?size=0", "?size=1001", "?after=xyz", "?requestId=r-1"] {
+    let too_long = format!("?after={}", "61".repeat(256));
+    for query in [
+        "?size=0",
+        "?size=1001",
+        "?after=xyz",
+        "?after=00",
+        &too_long,
+        "?requestId=r-1",
+    ] {
         let (status, refused) = page(&money, query).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(refused["error"], "INVALID_PAGE", "{query}");

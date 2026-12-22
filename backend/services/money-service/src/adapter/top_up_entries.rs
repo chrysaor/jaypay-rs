@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use super::{facts::PostedLine, recharge::Recharge};
 use crate::{
     application::StoreFailed,
-    domain::{CURRENCY, ChangeStatus, Entry},
+    domain::{AccountType, CURRENCY, ChangeStatus, Entry},
     ledger::{Command, Recorded},
 };
 
@@ -76,6 +76,14 @@ impl TopUpEntry {
                         && line.amount == expected.amount
                 })
             })
+    }
+
+    fn moves_a_top_up(&self) -> bool {
+        let is = |kind: AccountType, line: &PostedLine| line.account_type == kind.name();
+        let any = |found: &dyn Fn(&PostedLine) -> bool| self.lines.iter().any(found);
+        any(&|line| is(AccountType::RechargeSuspense, line))
+            || (any(&|line| is(AccountType::Bank, line) && line.amount > 0)
+                && any(&|line| is(AccountType::Wallet, line) && line.amount < 0))
     }
 
     fn posting(&self, id: &str, member: &str, amount: i64) -> Option<Posting> {
@@ -236,6 +244,11 @@ fn carried(result: &str, postings: &[Posting]) -> bool {
 }
 
 impl RecordRow {
+    fn of_another_flow(&self, caller: &str) -> bool {
+        self.opened_by.as_deref() != Some(caller)
+            && (self.opened_by.is_some() || self.change_type.is_some())
+    }
+
     fn kept(self, caller: &str, entries: &[TopUpEntry]) -> Kept {
         let nothing = self.opened_by.is_none()
             && self.amount.is_none()
@@ -348,9 +361,12 @@ pub async fn records_of(
             .into_iter()
             .map(|record| {
                 let request_id = record.request_id.clone();
-                let entries = entries.remove(&request_id).unwrap_or_default();
+                let of_another_flow = record.of_another_flow(caller);
+                let mut entries = entries.remove(&request_id).unwrap_or_default();
+                let kept = record.kept(caller, &entries);
+                entries.retain(|entry| !of_another_flow && entry.moves_a_top_up());
                 TopUpRecords {
-                    kept: record.kept(caller, &entries),
+                    kept,
                     request_id,
                     entries,
                 }
