@@ -200,12 +200,16 @@ macro_rules! candidates {
              OR (bool_or(account_type = 'BANK' AND amount > 0) AND bool_or(account_type = 'WALLET' AND amount < 0)) \
              UNION SELECT entry.entry_key, entry.entry_key FROM ledger_entry entry \
              JOIN ledger_top_up_opened opened ON opened.request_id = entry.entry_key \
+             WHERE NOT EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = entry.entry_key \
+                 AND line.account_type = 'RECHARGE_SUSPENSE') \
          ), judged AS ( \
              SELECT named.entry_key, named.request_id, \
              EXISTS (SELECT 1 FROM ledger_adjustment adjustment JOIN ledger_command command \
                  ON command.scope = 'ADJUSTMENT' AND command.business_id = adjustment.entry_key \
                  WHERE adjustment.entry_key = named.entry_key AND command.operation = 'ADJUSTMENT' \
                  AND command.result = 'RECORDED' AND command.entry_keys = ARRAY[adjustment.entry_key]::text[]) \
+             OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
+                 AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
              OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
                  AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
                  AND change.change_type = 'INCREASE')) AS of_another_flow \

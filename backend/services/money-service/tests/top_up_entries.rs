@@ -261,6 +261,62 @@ async fn records_of_a_top_up_that_disagree_refuse_the_snapshot_and_name_it() {
     assert_eq!(refused(&money).await, NotTaken::TopUp(id));
 }
 
+async fn journal(money: &Money, key: &str, debited: (&str, &str), credited: (&str, &str)) {
+    let mut entry = money.owner.pool().begin().await.unwrap();
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+        .bind(key)
+        .execute(&mut *entry)
+        .await
+        .unwrap();
+    for ((account, owner), amount) in [(debited, AMOUNT), (credited, -AMOUNT)] {
+        sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(key)
+        .bind(account)
+        .bind(owner)
+        .bind(amount)
+        .execute(&mut *entry)
+        .await
+        .unwrap();
+    }
+    entry.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_opening_balance_is_left_out_only_under_the_key_of_its_wallet() {
+    let money = Money::start().await;
+    journal(&money, "opening:7", ("BANK", ""), ("WALLET", "7")).await;
+    journal(&money, "opening:8", ("BANK", ""), ("WALLET", "9")).await;
+
+    let read = taken(&money, 10).await;
+
+    assert_eq!(keys(&read), BTreeSet::from([("opening:8", "opening:8")]));
+    assert_eq!(read.left_out, 1);
+}
+
+#[tokio::test]
+async fn a_hold_of_the_release_before_is_no_entry_of_the_top_up_its_key_reads_as() {
+    let money = Money::start().await;
+    let old = new_request_id();
+    let named_like_it = format!("{old}-held");
+    journal(
+        &money,
+        &named_like_it,
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", &old),
+    )
+    .await;
+    step(&money, &named_like_it, &new_member(), "void", None).await;
+
+    let read = taken(&money, 10).await;
+
+    assert_eq!(
+        keys(&read),
+        BTreeSet::from([(old.as_str(), named_like_it.as_str())])
+    );
+}
+
 #[tokio::test]
 async fn a_result_that_its_entries_do_not_carry_refuses_the_snapshot() {
     let money = Money::start().await;
