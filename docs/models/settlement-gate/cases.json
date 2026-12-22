@@ -615,5 +615,110 @@
       "NoLateSend"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_permit_only",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "PermitOnly"
+    },
+    "invariants": [
+      "DrainedBeforeRights"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_keep_session",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "KeepSession"
+    },
+    "invariants": [
+      "OldWriterFenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_keep_credential",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "KeepCredential"
+    },
+    "invariants": [
+      "OldSenderFenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_reopen_p2",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "ReopenP2"
+    },
+    "invariants": [
+      "AdmissionStaysClosed"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_restore_legacy",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "RestoreLegacy"
+    },
+    "invariants": [
+      "RollbackSafe"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_stopped",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "StopsHeld",
+      "DrainedBeforeRights",
+      "OldWriterFenced",
+      "OldSenderFenced",
+      "AdmissionStaysClosed",
+      "RollbackSafe"
+    ],
+    "expected": "PASS",
+    "distinct": 52
+  },
+  {
+    "case": "cutover_verified",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "NoVerified"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_rollback",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "NoRollback"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_rollback_after_verification",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "AfterVerification"
+    },
+    "invariants": [
+      "NoRollback"
+    ],
+    "expected": "WITNESS"
   }
 ]

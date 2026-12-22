@@ -27,6 +27,7 @@ A case that changes sides fails the step: a counterexample that is no longer fou
 | [`RefundLine`](RefundLine.tla) | One payment, one refund and two quotes of its payout: the ledger records the payout and the refund, a refund is asked again with the other hint, and the answer about the first quote arrives after the second one. | `Line` says how the ledger picks the side of a refund: `Locked` reads the payout under the lock both writers take, `Unlocked` reads it before the lock, `Hint` takes what the caller asked. `Guard` says when a stale answer drops a quote: `Generation` only for the quote it was asked with, `NoAttempt` whenever no attempt exists. |
 | [`Dispatch`](Dispatch.tla) | Two banking replicas, one committed permission to send, and an answer that can be delivered or lost. A stop can commit before or after the permission. | `Once` grants permission only on the first commit and sends repeats to inquiry. `ReplayAfterLoss` grants again after a lost answer. `IgnoreStop` lets a new permission commit under a stop. |
 | [`Budget`](Budget.tla) | Two banking replicas share count and amount limits for each currency and merchant. The model tracks spending in the current verification round and unresolved payouts. | A grant uses both limits once. Verification clears round spending and final bank evidence releases unresolved exposure. |
+| [`Cutover`](Cutover.tla) | A stopped sender transition after payout authority reaches `MONEY`. A delayed permission can still cause a late movement. | `Stopped` requires evidence for every outstanding item and denies both new and established writer and sender paths. `AfterVerification` restricts the rollback witness to a completed first verification. |
 
 [`dispatch_policy.py`](dispatch_policy.py) is the table of what may follow each set of facts about one obligation: a first send, a next send, an inquiry only, a hold or a case. It decides all 131,072 inputs and 720 orders of six facts, and fails when a send is permitted without a fence or a movement is answered with anything but its evidence or a case. It decides a new send only, never a refund or an entry of the ledger.
 
@@ -45,6 +46,8 @@ A case that changes sides fails the step: a counterexample that is no longer fou
 - `dispatch_once` checks 51 distinct states. The witnesses `dispatch_send_possible`, `dispatch_inquiry_after_loss` and `dispatch_late_answer` show that the first replica can send, the second can inquire after loss, and an answer to a grant committed before a stop can arrive and be used after the stop. The service tests for these rules are tracked in [#731](https://github.com/chrysaor/jaypay-rs/issues/731).
 - `budget_local` catches two replicas exceeding a shared cap. `budget_ignore_count`, `budget_ignore_merchant` and `budget_ignore_merchant_count` catch omitted limit checks. `budget_expire` catches a timeout releasing exposure, `budget_refund` catches final evidence returning capacity to the same round and `budget_repeat` catches a retry charging twice.
 - TLC checked 3,330 states for shared limits, two states for the unapproved zero limit, 1,442 states for the currency count case and 3,330 states for the merchant count case. The witnesses use fictional caps to show a retry on the other replica, progress after verification and final evidence, and independent limits across currencies. Service implementation and tests are tracked in [#732](https://github.com/chrysaor/jaypay-rs/issues/732).
+
+- `cutover_stopped` covers 52 distinct states. The five weaker rules move rights with a delayed grant or an unresolved transfer, retain a pooled writer or a bank credential, reopen P2 or restore legacy authority. Each breaks its named invariant. Three witnesses reach verification, stopped rollback and rollback after verification. Rollback discards the previous probe results and requires all four denials again.
 
 ## What the code has to reproduce
 
@@ -72,6 +75,7 @@ The review that came with the models ran 19 checks on a throwaway PostgreSQL 18 
 | Protecting the held amount alone is weaker than checking that the payable covers the payout | #730 |
 | A payout that waited behind a stop reads the new revision once the stop commits | #729 |
 | A grant that did not commit leaves nothing, and a lost answer after the commit allows an inquiry only | #731 |
+| The old binary can neither write a payout nor send it, including through an established connection after rollback | [#733](https://github.com/chrysaor/jaypay-rs/issues/733), [stopped sender rehearsal](../../runbooks/payout-sender-cutover.md) |
 
 ## Running one case
 
