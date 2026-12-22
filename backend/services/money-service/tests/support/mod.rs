@@ -14,7 +14,7 @@ use std::{
     net::SocketAddr,
     ops::RangeInclusive,
     sync::{Arc, Mutex, Once},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -725,6 +725,7 @@ impl Money {
             client: reqwest::Client::new(),
             _warnings: warnings,
         };
+        money.past_its_first_reconciliation().await;
         (money, steps)
     }
 
@@ -919,6 +920,26 @@ impl Money {
             .await;
         assert_eq!(status, StatusCode::OK, "{wallets}");
         wallets[0]["balance"].as_i64().unwrap_or_default()
+    }
+
+    async fn past_its_first_reconciliation(&self) {
+        let asked = Instant::now();
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT enforced_since IS NOT NULL AND NOT EXISTS \
+               (SELECT 1 FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING') \
+             FROM payout_control",
+        )
+        .fetch_optional(self.owner.pool())
+        .await
+        .unwrap()
+        .unwrap_or(false)
+        {
+            assert!(
+                asked.elapsed() < START_WAIT,
+                "money-service enforces its payout control and ended no reconciliation"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     pub async fn reconciliation(&self) -> Value {
