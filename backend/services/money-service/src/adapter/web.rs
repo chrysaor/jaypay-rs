@@ -38,6 +38,7 @@ use crate::{
         balance_rows,
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
+        cursor::{cursor_of, key_of_cursor},
         facts::PostedLine,
         flow::Flow,
         holds,
@@ -48,7 +49,7 @@ use crate::{
         },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
-        top_up_entries::{self, TopUpEntry},
+        top_up_entries::{self, TopUpEntry, TopUpRecords, Walk},
     },
     application::{
         Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed,
@@ -1325,38 +1326,10 @@ fn legacy_top_ups_asked(pairs: &[(String, String)]) -> Option<(Option<String>, i
             .filter(|size| (1..=LARGEST_OLD_TOP_UPS_PAGE).contains(size))?,
     };
     let after = match after {
-        Some(after) => Some(id_of_cursor(after)?),
+        Some(after) => Some(key_of_cursor(after)?),
         None => None,
     };
     Some((after, size))
-}
-
-fn cursor_of(request_id: &str) -> String {
-    request_id
-        .bytes()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-const LONGEST_ENTRY_KEY: usize = 255;
-
-fn id_of_cursor(cursor: &str) -> Option<String> {
-    let digits = cursor.as_bytes();
-    if digits.is_empty()
-        || !digits.len().is_multiple_of(2)
-        || !digits
-            .iter()
-            .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let bytes = digits
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect::<Option<Vec<u8>>>()?;
-    String::from_utf8(bytes)
-        .ok()
-        .filter(|key| !key.contains('\0') && key.chars().count() <= LONGEST_ENTRY_KEY)
 }
 
 #[derive(Serialize)]
@@ -4555,7 +4528,25 @@ impl From<TopUpEntry> for TopUpEntryDetail {
 struct TopUpRecordsDetail {
     request_id: String,
     records: &'static str,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    result: Option<&'static str>,
     entries: Vec<TopUpEntryDetail>,
+}
+
+impl From<TopUpRecords> for TopUpRecordsDetail {
+    fn from(top_up: TopUpRecords) -> Self {
+        let records = top_up.kept.name();
+        let agreed = top_up.kept.agreed();
+        Self {
+            request_id: top_up.request_id,
+            records,
+            amount: agreed.as_ref().map(|agreed| agreed.amount),
+            result: agreed.as_ref().map(|agreed| agreed.result.name()),
+            membership_id: agreed.map(|agreed| agreed.membership_id),
+            entries: top_up.entries.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -4571,7 +4562,26 @@ struct TopUpRecordsRead {
 struct TopUpEntriesPage {
     entries: Vec<TopUpEntryDetail>,
     of_another_flow: usize,
+    after: Option<String>,
+    until: Option<String>,
     next: Option<String>,
+    read: usize,
+    counted: i64,
+    counted_of_top_ups: i64,
+    watermark: String,
+}
+
+fn top_up_entries_asked(pairs: &[(String, String)]) -> Option<Walk> {
+    let (after, size) = legacy_top_ups_asked(pairs)?;
+    let mut bounds = pairs.iter().filter(|(key, _)| key == "until");
+    let until = match bounds.next() {
+        Some((_, until)) => Some(key_of_cursor(until)?),
+        None => None,
+    };
+    bounds
+        .next()
+        .is_none()
+        .then_some(Walk { after, until, size })
 }
 
 fn request_ids_asked(sent: RecordsSent) -> Option<Vec<String>> {
@@ -4602,11 +4612,7 @@ async fn top_up_records_of(
             top_ups: read
                 .top_ups
                 .into_iter()
-                .map(|top_up| TopUpRecordsDetail {
-                    request_id: top_up.request_id,
-                    records: top_up.kept.name(),
-                    entries: top_up.entries.into_iter().map(Into::into).collect(),
-                })
+                .map(TopUpRecordsDetail::from)
                 .collect(),
             read_at: text(read.read_at),
             watermark: read.watermark,
@@ -4623,22 +4629,23 @@ async fn top_up_entries_after(
 ) -> Response {
     let answer = async {
         let caller = top_up_caller(&headers, "GET /ledger/top-up-entries")?;
-        let Some((after, size)) = legacy_top_ups_asked(&pairs) else {
-            return Err(Refused::Answered(Box::new(
-                INVALID_PAGE.answer(StatusCode::BAD_REQUEST),
-            )));
-        };
-        let read = top_up_entries::entries_after(
-            top_ups.money.store().pool(),
-            caller,
-            after.as_deref(),
-            size,
-        )
-        .await?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let asked = top_up_entries_asked(&pairs).ok_or_else(invalid)?;
+        let after = asked.after.as_deref().map(cursor_of);
+        let read =
+            top_up_entries::entries_after(top_ups.money.store().pool(), caller, &asked, cursor_of)
+                .await?
+                .ok_or_else(invalid)?;
         Ok(TopUpEntriesPage {
             entries: read.entries.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,
-            next: read.next.as_deref().map(cursor_of),
+            after,
+            until: read.until.as_deref().map(cursor_of),
+            next: read.next,
+            read: read.read,
+            counted: read.counted,
+            counted_of_top_ups: read.counted_of_top_ups,
+            watermark: read.watermark,
         })
     };
     answered(uri.path(), answer.await)

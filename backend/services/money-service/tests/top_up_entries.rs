@@ -2,7 +2,13 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use money_service::application::{TopUpCommand, TopUpStep, carry_top_up};
+use money_service::{
+    adapter::{
+        cursor::cursor_of,
+        top_up_entries::{Walk, entries_after},
+    },
+    application::{TopUpCommand, TopUpStep, carry_top_up},
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, new_member, new_request_id};
@@ -479,17 +485,353 @@ async fn only_the_service_of_the_top_ups_may_ask_and_only_for_a_bounded_number()
     assert_eq!(status, StatusCode::OK, "{most}");
     assert_eq!(most["topUps"].as_array().unwrap().len(), 200);
     assert!(most["readAt"].is_string() && most["watermark"].is_string());
-    let too_long = format!("?after={}", "61".repeat(256));
+    let too_long = "61".repeat(256);
     for query in [
         "?size=0",
         "?size=1001",
         "?after=xyz",
         "?after=00",
-        &too_long,
+        &format!("?after={too_long}"),
+        "?until=",
+        "?until=xyz",
+        "?until=616",
+        "?until=6A",
+        "?until=ff",
+        "?until=00",
+        &format!("?until={too_long}"),
+        "?until=61&until=61",
         "?requestId=r-1",
     ] {
         let (status, refused) = page(&money, query).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(refused["error"], "INVALID_PAGE", "{query}");
     }
+}
+
+type Steps = &'static [(&'static str, Option<&'static str>)];
+type Path = (Steps, Option<&'static str>, &'static [&'static str]);
+
+fn cursor(key: &str) -> String {
+    key.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn key_of(cursor: &str) -> String {
+    let bytes = (0..cursor.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&cursor[at..at + 2], 16).unwrap())
+        .collect();
+    String::from_utf8(bytes).unwrap()
+}
+
+async fn journals(
+    money: &Money,
+    keys: &str,
+    range: std::ops::RangeInclusive<i64>,
+    debited: (&str, &str),
+    credited: (&str, &str),
+) {
+    sqlx::query(
+        "WITH posted AS (INSERT INTO ledger_entry (entry_key, recorded_at) \
+         SELECT $1 || lpad(place::text, 6, '0'), now() FROM generate_series($2, $3) place RETURNING entry_key) \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         SELECT entry_key, account_type, account_owner, amount FROM posted \
+         CROSS JOIN (VALUES ($4, $5, $8::bigint), ($6, $7, -$8::bigint)) line (account_type, account_owner, amount)",
+    )
+    .bind(keys)
+    .bind(range.start())
+    .bind(range.end())
+    .bind(debited.0)
+    .bind(debited.1)
+    .bind(credited.0)
+    .bind(credited.1)
+    .bind(AMOUNT)
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+}
+
+async fn journaled(money: &Money, after: Option<&str>, until: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM ledger_entry WHERE entry_key > coalesce($1, '') AND entry_key <= $2",
+    )
+    .bind(after)
+    .bind(until)
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap()
+}
+
+async fn page_of(money: &Money, size: usize, after: Option<&str>, until: Option<&str>) -> Value {
+    let mut query = format!("?size={size}");
+    for (name, cursor) in [("after", after), ("until", until)] {
+        if let Some(cursor) = cursor {
+            query.push_str(&format!("&{name}={cursor}"));
+        }
+    }
+    let (status, answer) = page(money, &query).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer
+}
+
+fn counts(answer: &Value) -> [i64; 4] {
+    [
+        answer["read"].as_i64().unwrap(),
+        answer["counted"].as_i64().unwrap(),
+        answer["countedOfTopUps"].as_i64().unwrap(),
+        i64::try_from(answer["entries"].as_array().unwrap().len()).unwrap(),
+    ]
+}
+
+fn transaction_named(answer: &Value) -> u64 {
+    answer["watermark"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn records_that_agree_tell_the_member_the_amount_and_the_result_and_others_tell_null() {
+    let money = Money::start().await;
+    let member = new_member();
+    const REFUSED: Option<&str> = Some("REFUSED_CHARGE");
+    const UNCONFIRMED: Option<&str> = Some("REFUND_UNCONFIRMED");
+    let paths: [Path; 7] = [
+        (&[], None, &[]),
+        (&[("void", None)], Some("FAILED"), &[]),
+        (&[("credit", None)], Some("SUCCEEDED"), &[""]),
+        (
+            &[("hold", REFUSED)],
+            Some("CHARGE_REFUSED_BUT_MOVED"),
+            &["held:"],
+        ),
+        (
+            &[("void", None), ("hold", UNCONFIRMED)],
+            Some("ROLLBACK_UNCONFIRMED"),
+            &["held:"],
+        ),
+        (
+            &[("hold", REFUSED), ("release", REFUSED)],
+            Some("FAILED"),
+            &["held:", "released:"],
+        ),
+        (
+            &[("hold", REFUSED), ("credit", REFUSED)],
+            Some("SUCCEEDED"),
+            &["", "held:", "released:"],
+        ),
+    ];
+    for (steps, result, prefixes) in paths {
+        let id = new_request_id();
+        for (name, held) in steps {
+            step(&money, &id, &member, name, *held).await;
+        }
+        let told = records(&money, &[&id]).await.remove(0);
+        let entries: Vec<&Value> = told["entries"].as_array().unwrap().iter().collect();
+        let keys: BTreeSet<String> = entries
+            .iter()
+            .map(|entry| entry["entryKey"].as_str().unwrap().to_owned())
+            .collect();
+        let expected: BTreeSet<String> = prefixes.iter().map(|own| format!("{own}{id}")).collect();
+        assert_eq!((entries.len(), keys), (expected.len(), expected), "{told}");
+        assert_eq!(
+            told.as_object().unwrap().get("result"),
+            Some(&json!(result)),
+            "{told}"
+        );
+        let (records, of_member, amount) = match result {
+            Some(_) => ("AGREES", json!(member), json!(AMOUNT)),
+            None => ("NOTHING", Value::Null, Value::Null),
+        };
+        assert_eq!(told["records"], records, "{told}");
+        assert_eq!(told.get("membershipId"), Some(&of_member), "{told}");
+        assert_eq!(told.get("amount"), Some(&amount), "{told}");
+    }
+
+    let broken = credited(&money).await;
+    owner_runs(
+        &money,
+        "UPDATE wallet_change SET amount = amount + 1 WHERE request_id = $1",
+        &broken,
+    )
+    .await;
+    let told = records(&money, &[&broken]).await.remove(0);
+    assert_eq!(told["records"], "DISAGREES");
+    for field in ["membershipId", "amount", "result"] {
+        assert_eq!(told.get(field), Some(&Value::Null), "{field} of {told}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_an_empty_journal_has_every_field_and_no_bound() {
+    let money = Money::start().await;
+    let answer = page_of(&money, 10, None, None).await;
+    for field in ["after", "until", "next"] {
+        assert_eq!(answer.get(field), Some(&Value::Null), "{field} of {answer}");
+    }
+    assert_eq!(counts(&answer), [0, 0, 0, 0]);
+    assert_eq!(answer["ofAnotherFlow"], 0);
+    assert!(transaction_named(&answer) > 0);
+}
+
+#[tokio::test]
+async fn the_pages_of_a_walk_join_and_each_counts_the_part_of_the_journal_it_read() {
+    let money = Money::start().await;
+    journals(&money, "k", 1..=3_000, ("BANK", ""), ("WALLET", "7")).await;
+    let last = cursor("k003000");
+    let (mut after, mut until): (Option<String>, Option<String>) = (None, None);
+    let (mut watermark, mut keys) = (0, BTreeSet::new());
+    for expected in [1_000, 1_000, 1_000, 0] {
+        let answer = page_of(&money, 1_000, after.as_deref(), until.as_deref()).await;
+        assert_eq!(answer.get("after"), Some(&json!(after)));
+        assert_eq!(answer["until"], last.as_str());
+        assert_eq!(counts(&answer), [expected; 4]);
+        assert!(transaction_named(&answer) >= watermark);
+        watermark = transaction_named(&answer);
+        for entry in answer["entries"].as_array().unwrap() {
+            assert!(keys.insert(entry["entryKey"].as_str().unwrap().to_owned()));
+        }
+        let next = answer["next"].as_str().map(str::to_owned);
+        assert_eq!(next.is_some(), expected == 1_000);
+        let read_to = key_of(next.as_deref().unwrap_or(&last));
+        assert_eq!(
+            journaled(&money, after.as_deref().map(key_of).as_deref(), &read_to).await,
+            expected
+        );
+        (after, until) = (next, Some(last.clone()));
+    }
+    assert_eq!(after, None);
+    assert_eq!(keys.len(), 3_000);
+}
+
+#[tokio::test]
+async fn a_page_counts_the_entries_of_top_ups_apart_from_the_journal_it_read() {
+    let money = Money::start().await;
+    let payable = ("MERCHANT_PAYABLES", "9");
+    journals(&money, "k", 1..=495, ("WALLET", "7"), payable).await;
+    journals(&money, "k", 496..=505, ("BANK", ""), ("WALLET", "7")).await;
+    journals(&money, "k", 506..=999, ("WALLET", "7"), payable).await;
+    journal(&money, "opening:7", ("BANK", ""), ("WALLET", "7")).await;
+
+    let answer = page_of(&money, 1_000, None, None).await;
+    assert_eq!(counts(&answer), [1_000, 1_000, 10, 10]);
+    assert_eq!(answer["ofAnotherFlow"], 1);
+}
+
+#[tokio::test]
+async fn a_walk_with_a_bound_ends_while_entries_are_posted_behind_it() {
+    let money = Money::start().await;
+    journals(&money, "k", 1..=5, ("BANK", ""), ("WALLET", "7")).await;
+    let first = page_of(&money, 2, None, None).await;
+    let until = first["until"].as_str().unwrap().to_owned();
+    assert_eq!(key_of(&until), "k000005");
+    let (mut next, mut read, mut posted) = (first["next"].as_str().map(str::to_owned), 2, 5);
+    while let Some(after) = next {
+        journals(
+            &money,
+            "k",
+            posted + 1..=posted + 3,
+            ("BANK", ""),
+            ("WALLET", "7"),
+        )
+        .await;
+        posted += 3;
+        assert!(posted < 20, "the walk does not end");
+        let unbounded = page_of(&money, 2, Some(&after), None).await;
+        assert_eq!(
+            key_of(unbounded["until"].as_str().unwrap()),
+            format!("k{posted:06}")
+        );
+        let answer = page_of(&money, 2, Some(&after), Some(&until)).await;
+        assert_eq!(answer["until"], until.as_str());
+        let [of_page, counted, ..] = counts(&answer);
+        assert_eq!(of_page, counted);
+        read += of_page;
+        next = answer["next"].as_str().map(str::to_owned);
+    }
+    assert_eq!(read, 5);
+}
+
+#[tokio::test]
+async fn a_bound_before_the_cursor_is_refused_and_one_at_the_cursor_reads_nothing() {
+    let money = Money::start().await;
+    journals(&money, "k", 1..=3, ("BANK", ""), ("WALLET", "7")).await;
+    let (second, third) = (cursor("k000002"), cursor("k000003"));
+    let (status, refused) = page(&money, &format!("?after={third}&until={second}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_PAGE");
+
+    let at_the_end = page_of(&money, 2, Some(&third), Some(&third)).await;
+    assert_eq!(counts(&at_the_end), [0; 4]);
+    assert_eq!(at_the_end["next"], Value::Null);
+
+    let past_the_end = page_of(&money, 2, Some(&cursor("k000009")), None).await;
+    assert_eq!(counts(&past_the_end), [0; 4]);
+    assert_eq!(past_the_end["until"], third.as_str());
+}
+
+#[tokio::test]
+async fn a_key_of_a_hundred_korean_letters_is_a_cursor_that_is_read_back() {
+    let money = Money::start().await;
+    let long = "\u{ac00}".repeat(100);
+    let longer = format!("{long}\u{b098}");
+    for key in [&long, &longer] {
+        journal(&money, key, ("BANK", ""), ("WALLET", "7")).await;
+    }
+    let first = page_of(&money, 1, None, None).await;
+    let next = first["next"].as_str().unwrap();
+    assert_eq!((next.len(), key_of(next)), (600, long));
+    assert_eq!(counts(&first), [1; 4]);
+    let second = page_of(&money, 1, Some(next), first["until"].as_str()).await;
+    assert_eq!(second["after"], next);
+    assert_eq!(second["entries"][0]["entryKey"], longer.as_str());
+    assert_eq!(counts(&second), [1; 4]);
+}
+
+#[tokio::test]
+async fn the_count_of_a_page_ends_at_the_cursor_the_page_gives_and_not_at_what_it_read() {
+    let money = Money::start().await;
+    journals(&money, "k", 1..=3_000, ("BANK", ""), ("WALLET", "7")).await;
+    let walk = Walk {
+        after: Some("k000100".to_owned()),
+        until: None,
+        size: 1_000,
+    };
+    for (given, counted) in [("k002000", 1_900), ("k000100", 0), ("k000050", 0)] {
+        let page = entries_after(money.database.pool(), CALLER, &walk, |last| {
+            assert_eq!(last, "k001100");
+            cursor_of(given)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(page.next, Some(cursor(given)));
+        assert_eq!((page.read, page.entries.len()), (1_000, 1_000));
+        assert_eq!((page.counted, page.counted_of_top_ups), (counted, counted));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_posted_between_the_page_and_its_count_is_in_neither() {
+    let money = Money::start().await;
+    journals(&money, "k", 1..=3, ("BANK", ""), ("WALLET", "7")).await;
+    let walk = Walk {
+        after: None,
+        until: None,
+        size: 2,
+    };
+    let page = entries_after(money.database.pool(), CALLER, &walk, |last| {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(journal(
+                &money,
+                "k000001-between",
+                ("BANK", ""),
+                ("WALLET", "7"),
+            ));
+        });
+        cursor_of(last)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(page.next, Some(cursor("k000002")));
+    assert_eq!(journaled(&money, None, "k000002").await, 3);
+    assert_eq!((page.read, page.entries.len()), (2, 2));
+    assert_eq!((page.counted, page.counted_of_top_ups), (2, 2));
 }
