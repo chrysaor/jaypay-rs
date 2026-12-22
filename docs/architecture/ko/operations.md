@@ -33,7 +33,7 @@ flowchart LR
 | --- | --- | --- |
 | 모든 알림 규칙이 울려야 할 때 울린다 | Verified | `charts` 단계에서 `promtool`이 규칙마다 테스트를 실행합니다 |
 | 알림이 심각도에 따라 전달된다 | Verified | `scripts/verify/check-alert-delivery.sh`가 메시지를 기록하는 로컬 서버를 상대로 확인합니다. 실제 workspace로 보내 보는 검사는 없습니다 |
-| 흐름이 멈출 수 있는 모든 상태에 목록과 조치가 있다 | Partial | [흐름별 상태](../../flow-states.md#gaps)의 Gaps 표: 하나가 열려 있습니다. [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
+| 흐름이 멈출 수 있는 모든 상태에 목록과 조치가 있다 | Partial | [흐름별 상태](../../flow-states.md#gaps)의 Gaps 표: 둘이 열려 있습니다. [#425](https://github.com/chrysaor/jaypay-rs/issues/425), 그리고 충전과 원장을 대조한 발견 [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | money-service를 복구한 뒤 지급 제어를 되살린다 | Partial | 새 incarnation을 받아들이는 SQL은 payment-service의 `tests/payout_handover.rs`에서 실행합니다. 복구한 데이터베이스에서 예행한 적은 없습니다. [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | 스택이 초당 충전 300건을 따라간다 | Verified | [부하](../../load.md)의 2026-12-11 측정: 서비스마다 인스턴스 하나, Compose, 컴퓨터 한 대 |
 | 데이터베이스가 5초 멈춰도 실패하는 요청이 없다 | Verified | 같은 문서. 초당 충전 160건, 다시 시도하는 호출자 기준 |
