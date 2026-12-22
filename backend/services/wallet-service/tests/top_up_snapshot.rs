@@ -82,17 +82,26 @@ async fn pending(pool: &PgPool, id: &str, action: &str) {
     .unwrap();
 }
 
-async fn acted(pool: &PgPool, id: &str, action: &str, outcome: &str) {
+async fn acted(pool: &PgPool, id: &str, action: &str, outcome: &str, observed: Option<&str>) {
     sqlx::query(
-        "INSERT INTO top_up_review_action (request_id, action, outcome, staff, reason_code, reason) \
-         VALUES ($1, $2, $3, 'kim', 'OTHER', 'seen at the bank')",
+        "INSERT INTO top_up_review_action (request_id, action, outcome, observed, staff, reason_code, reason) \
+         VALUES ($1, $2, $3, $4, 'kim', 'OTHER', 'seen at the bank')",
     )
     .bind(id)
     .bind(action)
     .bind(outcome)
+    .bind(observed)
     .execute(pool)
     .await
     .unwrap();
+}
+
+async fn asked(pool: &PgPool, id: &str, observed: &str) {
+    acted(pool, id, "ASK_AGAIN", observed, Some(observed)).await;
+}
+
+async fn settled(pool: &PgPool, id: &str, action: &str, outcome: &str) {
+    acted(pool, id, action, outcome, None).await;
 }
 
 fn in_review() -> Stage {
@@ -136,7 +145,7 @@ async fn the_snapshot_keeps_the_top_ups_as_they_stood_when_it_began() {
     let snapshot = TopUpSnapshot::begin(pool, 1, 2, 1).await.unwrap();
     saga(pool, "r-1", Stage::Recharged).await;
     saga(pool, "r-2", Stage::Recharged).await;
-    acted(pool, "r-2", "RESOLVE", "CHARGED").await;
+    settled(pool, "r-2", "RESOLVE", "CHARGED").await;
     top_up(pool, "r-3", Stage::Crediting).await;
     let before = snapshot.finish().await.unwrap();
     assert_eq!(
@@ -172,14 +181,14 @@ async fn a_review_is_read_from_the_action_in_progress_and_the_one_that_settled_i
         ("asking", "ASK_AGAIN"),
     ] {
         top_up(pool, id, in_review()).await;
-        acted(pool, id, "ASK_AGAIN", "UNCONFIRMED").await;
+        asked(pool, id, "UNCONFIRMED").await;
         pending(pool, id, action).await;
     }
     top_up(pool, "asked", in_review()).await;
-    acted(pool, "asked", "ASK_AGAIN", "REFUSED").await;
+    asked(pool, "asked", "REFUSED").await;
     top_up(pool, "refunded", Stage::RolledBack).await;
-    acted(pool, "refunded", "ASK_AGAIN", "FINISHED").await;
-    acted(pool, "refunded", "ASK_AGAIN", "REFUNDED").await;
+    asked(pool, "refunded", "FINISHED").await;
+    settled(pool, "refunded", "ASK_AGAIN", "REFUNDED").await;
     top_up(pool, "rolled-back", Stage::RolledBack).await;
     top_up(pool, "failed", Stage::Failed(Failure::ChargeRefused)).await;
     top_up(
@@ -262,16 +271,21 @@ async fn records_that_disagree_refuse_the_snapshot_and_name_the_top_up() {
     }
 
     top_up(pool, "r-5", Stage::Recharged).await;
-    acted(pool, "r-5", "RESOLVE", "REFUNDED").await;
+    settled(pool, "r-5", "RESOLVE", "REFUNDED").await;
     assert!(refused(pool).await.contains("r-5 contradicts"));
-    acted(pool, "r-5", "RESOLVE", "CHARGED").await;
+    settled(pool, "r-5", "RESOLVE", "CHARGED").await;
     assert!(refused(pool).await.contains("r-5 was settled twice"));
     clear().await;
 
-    top_up(pool, "r-7", Stage::RolledBack).await;
-    acted(pool, "r-7", "RESOLVE", "GIVEN_BACK").await;
-    assert!(refused(pool).await.contains("r-7 names GIVEN_BACK"));
-    clear().await;
+    for action in ["RESOLVE", "ASK_AGAIN"] {
+        top_up(pool, "r-7", Stage::RolledBack).await;
+        settled(pool, "r-7", action, "GIVEN_BACK").await;
+        assert!(
+            refused(pool).await.contains("r-7 names GIVEN_BACK"),
+            "{action}"
+        );
+        clear().await;
+    }
 
     top_up(pool, "r-6", Stage::Recharged).await;
     sqlx::query("UPDATE top_up SET requested_at = now() + interval '1 hour'")
