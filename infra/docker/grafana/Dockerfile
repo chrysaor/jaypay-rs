@@ -17,11 +17,12 @@ RUN set -eu; \
     grep -q "\"version\": \"$CLICKHOUSE_PLUGIN_VERSION\"" "/plugins/$CLICKHOUSE_PLUGIN/plugin.json"; \
     test -x "/plugins/$CLICKHOUSE_PLUGIN/gpx_clickhouse_linux_$arch"
 
-FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+FROM grafana/grafana:13.4.0-slim@sha256:d9396b0512fbc30b7512e230982ca9be6462c4db0da3fa541da7f8b346ac82e2
 USER root
-RUN apk upgrade --no-cache && \
-    find /usr/share/grafana/data/plugins-bundled -mindepth 1 -maxdepth 1 ! -name prometheus ! -name canvas -exec rm -rf {} +
+RUN apk upgrade --no-cache
 USER 472
+COPY --from=plugins /usr/share/grafana/data/plugins-bundled/prometheus /usr/share/grafana/data/plugins-bundled/prometheus
+COPY --from=plugins /usr/share/grafana/data/plugins-bundled/canvas /usr/share/grafana/data/plugins-bundled/canvas
 COPY --from=plugins /plugins /usr/share/grafana/plugins
 ENV GF_PATHS_PLUGINS=/usr/share/grafana/plugins \
     GF_PLUGINS_PREINSTALL_DISABLED=true \
