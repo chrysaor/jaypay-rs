@@ -1,6 +1,9 @@
 use jaypay_top_up_review::Resolution;
 
-use super::{ledger::LedgerStep, top_up::Stage};
+use super::{
+    ledger::LedgerStep,
+    top_up::{Review, Stage},
+};
 use crate::domain::top_up_check::Standing;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,8 +32,12 @@ pub fn standing(stage: &Stage, review: ReviewTrail) -> Result<Standing, Contradi
             | S::VoidingBeforeRollback
             | S::RollingBack { .. } => Standing::NothingAsked,
             S::Crediting => Standing::Crediting,
+            S::Asking { .. }
+            | S::HoldingForReview {
+                reason: Review::RefundUnconfirmed,
+                ..
+            } => Standing::Held,
             S::HoldingToAsk | S::HoldingForReview { .. } => Standing::Holding,
-            S::Asking { .. } => Standing::Held,
             S::Releasing => Standing::Releasing,
             S::ReviewNeeded { .. } => Standing::InReview,
             S::Recharged => Standing::Credited,
@@ -46,10 +53,7 @@ pub fn standing(stage: &Stage, review: ReviewTrail) -> Result<Standing, Contradi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{
-        ledger::Held,
-        top_up::{Failure, Review},
-    };
+    use crate::adapter::{ledger::Held, top_up::Failure};
 
     const NOT_REVIEWED: ReviewTrail = ReviewTrail {
         settling: None,
@@ -60,6 +64,13 @@ mod tests {
         Stage::ReviewNeeded {
             attempts: 1,
             reason: Review::RefundRefused,
+        }
+    }
+
+    fn holding_for(reason: Review) -> Stage {
+        Stage::HoldingForReview {
+            attempts: 6,
+            reason,
         }
     }
 
@@ -86,12 +97,11 @@ mod tests {
             (Stage::Crediting, Standing::Crediting),
             (Stage::HoldingToAsk, Standing::Holding),
             (
-                Stage::HoldingForReview {
-                    attempts: 6,
-                    reason: Review::RefundUnconfirmed,
-                },
+                holding_for(Review::ChargeRefusedButMoved),
                 Standing::Holding,
             ),
+            (holding_for(Review::RefundRefused), Standing::Holding),
+            (holding_for(Review::RefundUnconfirmed), Standing::Held),
             (Stage::Asking { asked: 2 }, Standing::Held),
             (Stage::Releasing, Standing::Releasing),
             (in_review(), Standing::InReview),
