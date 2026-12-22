@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -19,7 +19,7 @@ The [check of the top-ups against the ledger](0208-a-top-up-is-compared-with-the
 
 ## Decision
 
-Propose option 2. The owner has not confirmed yet the hour between the starts of two passes and that a full check runs across several turns.
+Option 2. On 2026-12-23 the owner confirmed the hour between the starts of two passes, that a full check runs across several turns, and that the page of the findings with the action that accepts one comes in the next change.
 
 - **One open pass.** A unique index allows one pass that has not ended. An instance takes its lease for 5 minutes, at least four times the longest step, and a pass starts an hour after the last one started.
 - **A step is one transaction** that first checks the lease, then moves the place of the pass, its counts and its findings together. A step of an instance whose lease was taken writes nothing.

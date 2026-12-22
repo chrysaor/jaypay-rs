@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -19,7 +19,7 @@ proposed
 
 ## Decision
 
-Propose option 2. The owner approved the order of the reads, wallet-service, the ledger, wallet-service, in the design review of [#688](https://github.com/chrysaor/jaypay-rs/issues/688). The owner has not confirmed yet that what stands in for the cut-off, the digest and the generation, with what it does not prove, closes the top-up part of the issue.
+Option 2. The owner approved the order of the reads, wallet-service, the ledger, wallet-service, in the design review of [#688](https://github.com/chrysaor/jaypay-rs/issues/688). On 2026-12-23 the owner confirmed that what stands in for the cut-off, the digest and the generation, with what it does not prove, closes the top-up part of the issue.
 
 - **One top-up.** A pass reads the top-up with the version of its saga and the lease of an action on its review, asks [`POST /ledger/top-up-records`](../api-contract.md#post-ledgertop-up-records), and reads the top-up again. When the two reads are equal, the verdict is a fact about the moment the ledger was read. When they differ, the top-up is not judged: it is kept as `NOT_COMPARED` and read once more in the same pass.
 - **The other direction.** The pass walks the journal with [`GET /ledger/top-up-entries`](../api-contract.md#get-ledgertop-up-entries) and looks for the top-up of each entry in its own database after the page arrived. The comparison ends at the last top-up that existed when the walk ended.
