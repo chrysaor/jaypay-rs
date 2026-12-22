@@ -87,6 +87,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/reconciliation/runs` |
 | money-service | GET | `/ledger/reconciliation/runs/{runId}` |
 | money-service | GET | `/ledger/request-ids/{requestId}` |
+| money-service | GET | `/ledger/top-up-entries` |
 | money-service | GET | `/ledger/top-ups` |
 | money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
@@ -124,6 +125,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
+| money-service | POST | `/ledger/top-up-records` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
 | money-service | POST | `/ledger/top-ups/{requestId}/hold` |
 | money-service | POST | `/ledger/top-ups/{requestId}/release` |
@@ -1944,6 +1946,37 @@ Response body: `object`
 | `status` | `string` |
 | `use` | `one of NONE, WALLET_TOP_UP, LEGACY_TOP_UP, OTHER_CHANGE, UNKNOWN, CONTRADICTORY` |
 
+### GET `/ledger/top-up-entries`
+
+`GET /ledger/top-up-entries` walks the journal in the order of its entry keys and answers the entries that are of a top-up by their accounts, from `BANK` to a wallet or through the `RECHARGE_SUSPENSE` account of a top-up, so that wallet-service can find one it knows nothing of. `requestId` is the owner of that suspense account, or the entry key when there is none. An entry of a wallet increase wallet-service did not open, of an adjustment linked to its command or of the opening balance of a wallet is of another flow: it is left out and counted in `ofAnotherFlow`. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing, and nothing calls it in this release.
+
+It pages forward as [`GET /ledger/legacy-top-ups`](#get-ledgerlegacy-top-ups) does, with `size`, `after` and an opaque `next`, except that `size` is how many entries of the journal a page reads, so a page can hold fewer entries, none included, while `next` is not null. Each page reads the journal as it is then, so an entry posted behind the walk is found by the next walk.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `entries` | `list of object` |
+| `entries[].entryKey` | `string` |
+| `entries[].lines` | `list of object` |
+| `entries[].lines[].accountOwner` | `string` |
+| `entries[].lines[].accountType` | `string` |
+| `entries[].lines[].amount` | `int64` |
+| `entries[].lines[].currency` | `string` |
+| `entries[].recordedAt` | `instant` |
+| `entries[].requestId` | `string` |
+| `next` | `string` |
+| `ofAnotherFlow` | `int32` |
+
 ### GET `/ledger/top-ups`
 
 `GET /ledger/top-ups` lists the top-ups the steps of the caller opened on the ledger, in the order of their `requestId`, each with what the ledger credited to the wallet for it, `credited`, and what it still holds of it in `RECHARGE_SUSPENSE`, `held`. The gateway does not route it, and only wallet-service may ask: the comparison of the handover reads it. It pages as [`GET /money/old-top-ups`](#get-moneyold-top-ups) does, with `size` and `after`, and `requestId` answers that one top-up or none. Another parameter, such as `membershipId`, answers 400 `INVALID_PAGE`.
@@ -3141,6 +3174,37 @@ Response body: `object`
 | --- | --- |
 | `recorded` | `boolean` |
 | `totalBefore` | `int64` |
+
+### POST `/ledger/top-up-records`
+
+`POST /ledger/top-up-records` answers, for each top-up named in `requestIds`, whether the records the ledger keeps for it agree, and the entries it posted for it. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. All of them are read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. Nothing calls it in this release.
+
+`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestIds` | `list of string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `readAt` | `instant` |
+| `topUps` | `list of object` |
+| `topUps[].entries` | `list of object` |
+| `topUps[].entries[].entryKey` | `string` |
+| `topUps[].entries[].lines` | `list of object` |
+| `topUps[].entries[].lines[].accountOwner` | `string` |
+| `topUps[].entries[].lines[].accountType` | `string` |
+| `topUps[].entries[].lines[].amount` | `int64` |
+| `topUps[].entries[].lines[].currency` | `string` |
+| `topUps[].entries[].recordedAt` | `instant` |
+| `topUps[].entries[].requestId` | `string` |
+| `topUps[].records` | `one of NOTHING, AGREES, DISAGREES` |
+| `topUps[].requestId` | `string` |
+| `watermark` | `string` |
 
 ### POST `/ledger/top-ups/{requestId}/credit`
 
