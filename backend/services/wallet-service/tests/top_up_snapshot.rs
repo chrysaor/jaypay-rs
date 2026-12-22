@@ -268,6 +268,11 @@ async fn records_that_disagree_refuse_the_snapshot_and_name_the_top_up() {
     assert!(refused(pool).await.contains("r-5 was settled twice"));
     clear().await;
 
+    top_up(pool, "r-7", Stage::RolledBack).await;
+    acted(pool, "r-7", "RESOLVE", "GIVEN_BACK").await;
+    assert!(refused(pool).await.contains("r-7 names GIVEN_BACK"));
+    clear().await;
+
     top_up(pool, "r-6", Stage::Recharged).await;
     sqlx::query("UPDATE top_up SET requested_at = now() + interval '1 hour'")
         .execute(pool)

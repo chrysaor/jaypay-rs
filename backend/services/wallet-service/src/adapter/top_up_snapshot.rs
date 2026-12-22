@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use super::{
-    reviews::{ASK_AGAIN, resolution_name, resolution_named},
+    reviews::{ASK_AGAIN, RESOLVE, resolution_name, resolution_named},
     top_up::{TopUp as TopUpSaga, TopUpState},
     top_up_evidence::{ReviewTrail, standing},
 };
@@ -82,7 +82,7 @@ async fn read(
         "SELECT top_up.request_id, top_up.membership_id, top_up.amount, top_up.requested_at, saga.state, \
          pending.action AS pending, \
          ARRAY(SELECT outcome FROM top_up_review_action action WHERE action.request_id = top_up.request_id \
-         AND action.outcome = ANY($2) ORDER BY action_id) AS settled \
+         AND (action.action = $5 OR action.outcome = ANY($2)) ORDER BY action_id) AS settled \
          FROM top_up LEFT JOIN outlast_saga saga ON saga.kind = $1 AND saga.id = top_up.request_id \
          LEFT JOIN top_up_review_pending pending ON pending.request_id = top_up.request_id \
          WHERE top_up.copied_status IS NULL AND ($3::text IS NULL OR top_up.request_id > $3) \
@@ -92,6 +92,7 @@ async fn read(
     .bind(Resolution::ALL.map(resolution_name))
     .bind(after)
     .bind(count)
+    .bind(RESOLVE)
     .fetch_all(&mut **transaction)
     .await?
     .into_iter()
