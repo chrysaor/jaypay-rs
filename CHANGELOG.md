@@ -34,7 +34,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
 - Banking-service accepts requests from authenticated money-service instances for the bank statement balance so the ledger comparison can read reconciled days ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
-- A Kafka reader whose group holds an offset past the end of a partition, as after a topic was made again, moves that offset back to the earliest record. It kept the old one before, so a later start could skip records with no warning ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
+- A Kafka reader whose group holds an offset past the end of a partition, as after a topic was made again, moves that offset back to the earliest record. Before, a reader that was killed left the old one, and the next start could skip records with no warning ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
 
 ### Security
 
