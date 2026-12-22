@@ -925,15 +925,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {

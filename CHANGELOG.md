@@ -15,6 +15,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The image of Grafana is built on the `slim` image of Grafana 13.4.0 and is about a third smaller to pull, 321 MB instead of 492 MB on arm64, with the same plugins ([#875](https://github.com/chrysaor/jaypay-rs/issues/875))
 - Money migration `0068`, money-query `0009` and payment `0048` drop the seven `durably_*` views kept for 0.16.0. Move any external queries to `outlast_*` before upgrading. Rolling back to 0.21.0 keeps using the same tables ([#829](https://github.com/chrysaor/jaypay-rs/issues/829))
 - The [decision index](docs/decisions/README.md) groups Rust decisions by release and links to the Java records in a separate legacy index ([#825](https://github.com/chrysaor/jaypay-rs/issues/825))
 - The local rollout check uses revgate 0.7.0 to verify absolute HTTP error ceilings, deadline coverage and strict confidence with synthetic trace and counter data ([#32](https://github.com/chrysaor/jaypay-rs/issues/32))
