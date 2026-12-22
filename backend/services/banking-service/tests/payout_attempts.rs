@@ -355,3 +355,280 @@ async fn payout_attempt_refuses_a_registration_without_history_or_destination_de
     }
     assert_eq!(row_count(&banking).await, 0);
 }
+
+const TRANSFER: &str = "INSERT INTO bank_transfer(request_id,amount,requested_at,status) VALUES ($1,5000,now(),'PENDING') ON CONFLICT DO NOTHING";
+
+#[tokio::test]
+async fn attempt_key_already_held_by_a_payout_cannot_start_a_transfer() {
+    let banking = registered().await;
+    install(&banking).await.unwrap();
+    let key = new_request_id();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    let error = sqlx::query(TRANSFER)
+        .bind(&key)
+        .execute(banking.database.pool())
+        .await
+        .unwrap_err();
+    conflict(error);
+}
+
+const PAYOUT: &str = "INSERT INTO payout_attempt(payment_id,attempt_key,merchant_id,account_id,amount,currency) VALUES (10,$1,1,1,5000,'KRW') ON CONFLICT DO NOTHING";
+
+async fn install(banking: &Banking) -> Result<(), sqlx::Error> {
+    let mut tx = banking.database.begin().await?;
+    sqlx::raw_sql(include_str!("fixtures/attempt_key.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+fn conflict(error: sqlx::Error) {
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some("JP731")
+    );
+}
+
+#[tokio::test]
+async fn attempt_key_installation_refuses_an_existing_overlap_and_leaves_no_registry() {
+    let banking = registered().await;
+    let key = new_request_id();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    sqlx::query(TRANSFER)
+        .bind(&key)
+        .execute(banking.database.pool())
+        .await
+        .unwrap();
+    conflict(install(&banking).await.unwrap_err());
+    let absent: bool = sqlx::query_scalar("SELECT to_regclass('payout_attempt_key') IS NULL")
+        .fetch_one(banking.database.pool())
+        .await
+        .unwrap();
+    assert!(absent);
+}
+
+#[tokio::test]
+async fn attempt_key_preserves_history_and_never_claims_a_skipped_insert() {
+    let banking = registered().await;
+    let pool = banking.database.pool();
+    let old = new_request_id();
+    let key = new_request_id();
+    let unused = new_request_id();
+    sqlx::query(TRANSFER)
+        .bind(&old)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    install(&banking).await.unwrap();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::InquireOnly
+    );
+    conflict(
+        sqlx::query(TRANSFER)
+            .bind(&key)
+            .execute(pool)
+            .await
+            .unwrap_err(),
+    );
+    conflict(sqlx::query("INSERT INTO payout_attempt(payment_id,attempt_key,merchant_id,account_id,amount,currency) VALUES (11,$1,1,1,5000,'KRW')").bind(&old).execute(pool).await.unwrap_err());
+    assert_eq!(
+        sqlx::query(PAYOUT)
+            .bind(&unused)
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        0
+    );
+    assert_eq!(
+        sqlx::query(TRANSFER)
+            .bind(&unused)
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    assert_eq!(
+        sqlx::query(TRANSFER)
+            .bind(&unused)
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        0
+    );
+    assert_eq!(row_count(&banking).await, 1);
+}
+
+async fn compete(payout_first: bool, commit: bool) {
+    let banking = registered().await;
+    install(&banking).await.unwrap();
+    let peer = banking.postgres.database().await;
+    let key = new_request_id();
+    let (first, second) = if payout_first {
+        (PAYOUT, TRANSFER)
+    } else {
+        (TRANSFER, PAYOUT)
+    };
+    let mut tx = banking.database.begin().await.unwrap();
+    sqlx::query(first)
+        .bind(&key)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let contender = sqlx::query(second).bind(&key).execute(peer.pool());
+    tokio::pin!(contender);
+    let blocked = async {
+        loop {
+            let waits:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))").fetch_one(&mut *tx).await.unwrap();
+            if waits {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+    result=&mut contender=>panic!("competing request did not wait {result:?}"),
+    seen=tokio::time::timeout(std::time::Duration::from_secs(10),blocked)=>seen.unwrap(),
+    }
+    if commit {
+        tx.commit().await.unwrap();
+        conflict(contender.await.unwrap_err());
+    } else {
+        tx.rollback().await.unwrap();
+        assert_eq!(contender.await.unwrap().rows_affected(), 1);
+    }
+    let payout_won = commit == payout_first;
+    assert_eq!(row_count(&banking).await, i64::from(payout_won));
+    assert_eq!(banking.status_of(&key).await.is_none(), payout_won);
+    let keys: Vec<String> = banking
+        .rows("SELECT request_id FROM payout_attempt_key")
+        .await;
+    assert_eq!(keys, [key]);
+}
+
+#[tokio::test]
+async fn attempt_key_waits_for_either_writer_and_follows_its_commit_or_rollback() {
+    for payout_first in [true, false] {
+        for commit in [true, false] {
+            compete(payout_first, commit).await;
+        }
+    }
+}
+
+async fn void_request(banking: &Banking, key: &str) -> reqwest::StatusCode {
+    banking
+        .post_json(
+            "/banking/firmbanking/void",
+            &serde_json::json!({"requestId":key}).to_string(),
+        )
+        .await
+        .0
+}
+
+#[tokio::test]
+async fn attempt_key_fences_the_sender_close_charge_and_reversal() {
+    let banking = registered().await;
+    install(&banking).await.unwrap();
+    let id = new_request_id();
+    let charge = format!("recharge-{id}");
+    assert_eq!(
+        record(&banking.database, &payment(&charge)).await.unwrap(),
+        Outcome::Recorded
+    );
+    assert_eq!(
+        banking.transfer(&charge, "771", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        void_request(&banking, &charge).await,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        banking.charge(&id, "888", 5000).await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let close = serde_json::json!({
+        "requestId":charge,
+        "staff":"operator-kim",
+        "reasonCode":"CONFIRMED_WITH_THE_OTHER_SIDE",
+        "reason":"Confirmed with the bank",
+        "reference":"CALL-7",
+    });
+    assert_eq!(
+        banking
+            .post_json("/banking/firmbanking/close-as-not-paid", &close.to_string())
+            .await
+            .0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(banking.status_of(&charge).await.is_none());
+    assert_eq!(banking.bank.sent(&charge), 0);
+
+    let another = new_request_id();
+    let refund = format!("recharge-{another}-refund");
+    assert_eq!(
+        banking.charge(&another, "888", 5000).await.1["moneyMoved"],
+        true
+    );
+    let held = Attempt {
+        payment_id: 11,
+        ..payment(&refund)
+    };
+    assert_eq!(
+        record(&banking.database, &held).await.unwrap(),
+        Outcome::Recorded
+    );
+    assert_eq!(
+        banking.roll_back(&another).await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.bank.sent(&format!("recharge-{another}")), 1);
+    assert!(banking.status_of(&refund).await.is_none());
+    assert_eq!(banking.bank.sent(&refund), 0);
+}
+
+#[tokio::test]
+async fn attempt_key_allows_existing_transfer_replay_void_and_reversal() {
+    let banking = registered().await;
+    install(&banking).await.unwrap();
+    let send = new_request_id();
+    let cancelled = new_request_id();
+    let charge = new_request_id();
+    assert_eq!(
+        void_request(&banking, &cancelled).await,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        banking.charge(&charge, "888", 5000).await.1["moneyMoved"],
+        true
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            banking.transfer(&send, "771", "5000").await.0,
+            reqwest::StatusCode::OK
+        );
+        assert_eq!(
+            banking.transfer(&cancelled, "771", "5000").await.0,
+            reqwest::StatusCode::OK
+        );
+        assert_eq!(banking.roll_back(&charge).await.1["outcome"], "FINISHED");
+    }
+    assert_eq!(banking.bank.sent(&send), 1);
+    assert_eq!(banking.bank.sent(&cancelled), 0);
+    assert_eq!(banking.bank.sent(&format!("recharge-{charge}")), 1);
+    assert_eq!(banking.bank.sent(&format!("recharge-{charge}-refund")), 1);
+    assert_eq!(row_count(&banking).await, 0);
+}
