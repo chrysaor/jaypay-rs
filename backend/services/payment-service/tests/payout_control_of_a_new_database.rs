@@ -214,6 +214,16 @@ impl New {
             .await
     }
 
+    async fn starts_again(&self) {
+        let authority = self
+            .service
+            .payments
+            .authority_after_its_first_control()
+            .await
+            .unwrap();
+        assert_eq!(payment_service::starts_under(&authority), Ok(()));
+    }
+
     async fn goes_on_as_before_the_handover(&self) {
         let payment = self.something_to_pay().await;
 
@@ -276,6 +286,7 @@ async fn a_new_database_adopts_the_control_on_its_first_run_and_pays_out_under_i
     assert_eq!(new.service.status_of(payment).await, "SETTLED");
     assert_eq!(new.run().await, SettlementRun::NothingToPay);
     assert_eq!(new.adoptions().await, 1);
+    new.starts_again().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -409,6 +420,7 @@ async fn a_control_that_is_not_enforced_is_not_adopted_and_nothing_is_paid() {
     assert_eq!(now["stopped"], true);
     assert_eq!(now["control"]["read"], false);
     assert_eq!(new.authority().await["state"], "LEGACY");
+    new.starts_again().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

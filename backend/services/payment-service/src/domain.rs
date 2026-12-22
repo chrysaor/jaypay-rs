@@ -4058,6 +4058,31 @@ impl PayoutAuthorityNow {
     pub fn awaits_its_first_control(&self) -> bool {
         self.state == PayoutAuthorityState::Legacy && !self.decided_a_payout
     }
+
+    pub fn left_before_the_handover(&self) -> Option<LeftBeforeTheHandover> {
+        match self.state {
+            PayoutAuthorityState::Legacy if self.decided_a_payout => {
+                Some(LeftBeforeTheHandover::NotHandedOver)
+            }
+            PayoutAuthorityState::Cutover => Some(LeftBeforeTheHandover::HandoverNotEnded),
+            PayoutAuthorityState::Legacy | PayoutAuthorityState::Money => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBeforeTheHandover {
+    NotHandedOver,
+    HandoverNotEnded,
+}
+
+impl LeftBeforeTheHandover {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotHandedOver => "NOT_HANDED_OVER",
+            Self::HandoverNotEnded => "HANDOVER_NOT_ENDED",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
