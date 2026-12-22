@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod jaypay;
+pub mod money;
 
 use sqlx::migrate::Migrator;
 use std::{
@@ -12,7 +13,12 @@ use std::{
     time::Duration,
 };
 
-use axum::Router;
+use axum::{
+    Router,
+    extract::{Request, State},
+    middleware::{Next, from_fn_with_state},
+    response::Response,
+};
 use jaypay_common::{
     approval::Tiers,
     database::Database,
@@ -39,6 +45,7 @@ use tokio::{net::TcpListener, time::sleep};
 use uuid::Uuid;
 
 pub use jaypay::JayPay;
+use money::Money;
 
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
@@ -236,6 +243,7 @@ pub struct Payment {
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
+    pub money: Option<Arc<Money>>,
     neighbours: Neighbours,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
@@ -267,18 +275,24 @@ impl Payment {
     }
 
     pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
-        Self::start_beside(postgres, policy, Router::new()).await
+        let money = Arc::new(Money::beside(&postgres, money::BALANCED).await);
+        let jaypay = JayPay::default();
+        let routes = money.routes().layer(from_fn_with_state(
+            jaypay.clone(),
+            payout_control_follows_the_ledger,
+        ));
+        let url = jaypay.start_beside(routes).await;
+        Self::start_among(postgres, policy, jaypay, all_at(url), Some(money)).await
     }
 
-    pub async fn start_beside(postgres: Postgres, policy: Policy, beside: Router) -> Self {
+    pub async fn before_the_handover() -> Self {
+        Self::before_the_handover_beside(Postgres::start().await, Router::new()).await
+    }
+
+    pub async fn before_the_handover_beside(postgres: Postgres, beside: Router) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start_beside(beside).await;
-        let neighbours = Neighbours {
-            membership: url.clone(),
-            banking: url.clone(),
-            money: url,
-        };
-        Self::start_among(postgres, policy, jaypay, neighbours).await
+        Self::start_among(postgres, test_policy(), jaypay, all_at(url), None).await
     }
 
     pub async fn start_among(
@@ -286,6 +300,7 @@ impl Payment {
         policy: Policy,
         jaypay: JayPay,
         neighbours: Neighbours,
+        money: Option<Arc<Money>>,
     ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
@@ -293,6 +308,10 @@ impl Payment {
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
+        if let Some(money) = &money {
+            money.takes_the_stops_over_from(&database).await;
+            jaypay.keeps_the_payout_control_in(money.clone());
+        }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let payments = Arc::new(
             payment_service::payments(
@@ -322,6 +341,7 @@ impl Payment {
             database,
             jaypay,
             postgres,
+            money,
             neighbours,
             client: settlement_manager_client(),
             steps: Mutex::new((steps, Vec::new())),
@@ -457,12 +477,34 @@ impl Payment {
         answer
     }
 
+    pub fn money(&self) -> &Money {
+        self.money.as_deref().unwrap()
+    }
+
+    pub async fn naming_the_block(&self, body: Value) -> Value {
+        match &self.money {
+            Some(money) if body.is_object() => money.naming_the_block(body).await,
+            _ => body,
+        }
+    }
+
+    pub fn naming_the_stop(&self, mut body: Value) -> Value {
+        if self.money.is_some() && body.is_object() {
+            body["commandKey"] = Value::from(format!("stop-{}", Uuid::new_v4()));
+        }
+        body
+    }
+
     pub async fn lift(&self, staff: Option<&str>, body: &str) -> (StatusCode, Value) {
+        let body = self
+            .naming_the_block(serde_json::from_str(body).unwrap())
+            .await
+            .to_string();
         let mut request = self
             .client
             .post(format!("{}/settlement/payout-stop/lift", self.service))
             .header("content-type", "application/json")
-            .body(body.to_owned());
+            .body(body);
         if let Some(staff) = staff {
             request = request.header("X-JayPay-Staff", staff);
         }
@@ -626,6 +668,23 @@ impl Payment {
             })
             .collect()
     }
+}
+
+fn all_at(url: Url) -> Neighbours {
+    Neighbours {
+        membership: url.clone(),
+        banking: url.clone(),
+        money: url,
+    }
+}
+
+async fn payout_control_follows_the_ledger(
+    State(jaypay): State<JayPay>,
+    request: Request,
+    next: Next,
+) -> Response {
+    jaypay.payout_control_follows_the_ledger().await;
+    next.run(request).await
 }
 
 pub fn request_id() -> String {

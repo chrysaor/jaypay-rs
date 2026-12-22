@@ -1,29 +1,23 @@
 mod support;
 
-use std::{
-    sync::{Arc, Barrier},
-    time::Duration,
-};
+use std::sync::{Arc, Barrier};
 
-use jaypay_common::{
-    approval::Tiers, database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics,
-};
-use money_service::{
-    DEADLINE_ATTEMPTS, Settings, adapter::web::reconciliation_routes,
-    application::ReconciliationTiming,
-};
+use jaypay_common::{database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics};
+use money_service::adapter::web::reconciliation_routes;
 use payment_service::{
     Neighbours,
     application::SettlementRun,
-    domain::RefundLineActivation,
     failpoints::{REFUND_AFTER_LEDGER, SETTLEMENT_BEFORE_RECORD},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{JayPay, Payment, Postgres, payment, request_id, serve, test_policy};
+use support::{
+    JayPay, Payment, Postgres,
+    money::{EMPTY, Money, settings},
+    payment, request_id, serve, test_policy,
+};
 use uuid::Uuid;
 
-const NOWHERE: &str = "http://127.0.0.1:9";
 const PRICE: i64 = 10_000;
 const FEE: i64 = 250;
 const REFUNDED: i64 = 2_000;
@@ -55,41 +49,11 @@ struct Sides {
 impl Beside {
     async fn start() -> Self {
         let postgres = Postgres::start().await;
-        sqlx::raw_sql("CREATE DATABASE money")
-            .execute(postgres.database().await.pool())
-            .await
-            .unwrap();
-        let money = Database::connect(
-            &postgres.url.replace("/payment", "/money"),
-            None,
-            &Metrics::default(),
-        )
-        .await
-        .unwrap();
-        sqlx::raw_sql("CREATE ROLE money_service NOLOGIN")
-            .execute(money.pool())
-            .await
-            .unwrap();
-        money
-            .migrate(money_service::adapter::persistence::migrations())
-            .await
-            .unwrap();
+        let control = Arc::new(Money::beside(&postgres, EMPTY).await);
+        let money = control.database.clone();
         let jaypay = JayPay::default();
         let others = jaypay.start_beside(axum::Router::new()).await;
-        let settings = Settings {
-            membership: others.clone(),
-            banking: Url::parse(NOWHERE).unwrap(),
-            request_timeout: Duration::from_secs(5),
-            recharge: Default::default(),
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
-            approval_waits_at_most: Duration::from_secs(7 * 24 * 60 * 60),
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
+        let settings = settings(others.clone());
         let metrics = Metrics::default();
         let books = Arc::new(
             money_service::money(
@@ -102,28 +66,11 @@ impl Beside {
             .unwrap(),
         );
         let approvals = money_service::approvals(books.clone(), &settings, &metrics);
-        let reconciliations = Arc::new(money_service::reconciliations(
-            &money,
-            &settings,
-            &metrics,
-            "beside-payment",
-            2,
-            ReconciliationTiming {
-                every: Duration::from_secs(60 * 60),
-                scheduled_budget: Duration::from_secs(5),
-                on_demand_budget: Duration::from_secs(5),
-                abandoned_after: Duration::from_millis(200),
-                asked: money_service::application::AskedReads {
-                    spacing: Duration::ZERO,
-                    ..money_service::ASKED_RECONCILIATIONS
-                },
-            },
-        ));
         let ledger = Url::parse(&format!(
             "http://{}",
             serve(
                 money_service::router(books, approvals, &settings)
-                    .merge(reconciliation_routes(reconciliations))
+                    .merge(reconciliation_routes(control.reconciliations()))
             )
             .await
         ))
@@ -133,11 +80,8 @@ impl Beside {
             banking: others,
             money: ledger.clone(),
         };
-        let service = Payment::start_among(postgres, test_policy(), jaypay, neighbours).await;
-        assert_eq!(
-            service.payments.activate_refund_line().await,
-            Ok(RefundLineActivation::Activated)
-        );
+        let service =
+            Payment::start_among(postgres, test_policy(), jaypay, neighbours, Some(control)).await;
         Self {
             service: Arc::new(service),
             money,

@@ -1,7 +1,7 @@
 mod support;
 
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::Payment;
 
 const ACCOUNT: (&str, &str) = ("jaybank", "110-234-567890");
@@ -181,30 +181,41 @@ async fn the_keys_of_a_merchant_page_newest_first_and_without_a_page_are_the_lis
 }
 
 #[tokio::test]
-async fn the_payout_stops_of_merchants_page_newest_first_and_without_a_page_are_the_list_before_paging()
+async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_that_money_service_answers()
  {
     let service = Payment::start().await;
-    execute(
-        &service,
-        "INSERT INTO payout_stop (stopped_at, reason, cause, merchant_id, stopped_by, reason_code) \
-         SELECT now(), 'Asked by the bank', 'STAFF', merchant, 'operator-kim', 'OTHER' \
-         FROM unnest(ARRAY[30, 10, 20]::bigint[]) AS merchant",
-    )
-    .await;
+    for merchant in [Some("30"), Some("10"), None, Some("20")] {
+        let (status, answer) = service
+            .send(
+                service
+                    .client()
+                    .post(format!("{}/settlement/payout-stop", service.service))
+                    .header("x-jaypay-staff", "manager-kim")
+                    .json(&service.naming_the_stop(json!({
+                        "merchantId": merchant,
+                        "reasonCode": "OTHER",
+                        "reason": "Asked by the bank",
+                    }))),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
 
-    pages_newest_first_by(
-        &service,
-        "/settlement/payout-stop/merchants",
-        "stops",
-        "stopId",
-    )
-    .await;
-    let before_paging = listed(&service, "/settlement/payout-stop/merchants").await;
-    let merchants: Vec<&str> = before_paging
+    let paged = listed(&service, "/settlement/payout-stop/merchants?size=50").await;
+    let bare = listed(&service, "/settlement/payout-stop/merchants").await;
+
+    assert_eq!(paged["stops"], bare);
+    let mut merchants: Vec<&str> = bare
         .as_array()
         .unwrap()
         .iter()
-        .map(|stop| stop["merchantId"].as_str().unwrap())
+        .map(|stop| {
+            assert_eq!(stop["authority"], "MONEY", "{stop}");
+            assert_eq!(stop["stopId"], Value::Null, "{stop}");
+            assert!(stop["blockId"].is_i64(), "{stop}");
+            stop["merchantId"].as_str().unwrap()
+        })
         .collect();
-    assert_eq!(merchants, ["10", "20", "30"], "{before_paging}");
+    merchants.sort_unstable();
+    assert_eq!(merchants, ["10", "20", "30"], "{bare}");
 }

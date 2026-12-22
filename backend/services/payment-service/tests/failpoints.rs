@@ -17,7 +17,7 @@ use payment_service::failpoints::{
 use payment_service::{Background, run_in_background};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, TEST_SWEEP, payment, request_id};
+use support::{Payment, TEST_SWEEP, jaypay::BALANCED, payment, request_id};
 
 const PRICE: i64 = 1000;
 const FEE: i64 = 25;
@@ -859,11 +859,11 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
         .jaypay
         .merchant_with_account("jay-bank", "stopped-1");
     let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-    stack.payment.jaypay.reconciliation_answers(
-        200,
-        r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,
-    );
     for point in OF_A_PAYOUT_STOP {
+        stack.payment.jaypay.reconciliation_answers(
+            200,
+            r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,
+        );
         stack.the_settlement_dies_at(point, DIES).await;
         let asked_by_the_dead = stack.paid_out(payment_id).await.asked;
         stack.payment.settle().await;
@@ -875,10 +875,7 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
         assert_eq!(paid_out.asked, 0, "{point}");
         assert_eq!(paid_out.recorded, 0, "{point}");
         assert_eq!(
-            stack
-                .payment
-                .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
-                .await,
+            stack.payment.money().open_blocks().await.len(),
             1,
             "{point}"
         );
@@ -887,14 +884,15 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
             true,
             "{point}"
         );
-        let (status, _) = stack
+        stack.payment.jaypay.reconciliation_answers(200, BALANCED);
+        let (status, answer) = stack
             .payment
             .lift(
                 Some(STAFF),
                 r#"{"reasonCode":"OTHER","reason":"The next point stops again"}"#,
             )
             .await;
-        assert_eq!(status, StatusCode::OK, "{point}");
+        assert_eq!(status, StatusCode::OK, "{point}: {answer}");
     }
 }
 
