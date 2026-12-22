@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -24,7 +24,7 @@ The owner confirmed that no database and no snapshot of JayPay is left on AWS. W
 
 ## Decision
 
-Propose option 2 for review. The owner has not confirmed the choices below, and the merge waits for that.
+Option 2. The owner confirmed the choices below on 2026-12-23. Adopting by itself beside a money-service that started enforced also holds for a database of payment-service that was made again. That suits a development stack and could hide the loss of that database in production, so it is decided again before a production environment exists.
 
 - **Birth in money-service.** Migration 0070 takes the lock that a new payout entry and a stop take, then the row of the control, and in a later statement sets `enforced_since` and 300 seconds for `evidence_max_age_seconds` only when the control was never enforced, its revision is the first one, and there is no reconciliation run, no entry in the journal, no block and no command of the control. 300 seconds is what 0175 starts a handover with. No row of `payout_control_activation` is written: no handover happened. A database that fails one condition keeps its row as it is.
 - **Adoption in payment-service.** A database of payment-service that never decided a payout, which is the state `LEGACY` with no row in `payout_stop`, `payout_effect_permit`, `payout_authority_change` and `payout`, asks money-service for the control at its start and before each run, stop, lift, manual action and read of the stop. It adopts the control only when it enforces and answers no activation of a handover. The adoption locks the row of the authority, reads the four tables again in the next statement, writes the row as `MONEY` and one `INCARNATION_ADOPTED` in `payout_authority_change` by `payment-service`, with `from` null. Two instances write one row.
@@ -44,7 +44,7 @@ Propose option 2 for review. The owner has not confirmed the choices below, and 
 
 ## When to decide again
 
-When #748 removes the states of before the handover, with the request that adopts an incarnation, which the issue lists under what to decide. In 0.23.0, when the columns of the cutover go and `runId` 0 with them.
+Before a production environment exists: whether a database of payment-service that was made again may adopt the control by itself. When #748 removes the states of before the handover, with the request that adopts an incarnation, which the issue lists under what to decide. In 0.23.0, when the columns of the cutover go and `runId` 0 with them.
 
 ## Links
 
