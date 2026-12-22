@@ -13,7 +13,7 @@ use wallet_service::{
         top_up::{Failure, Review, Stage, TopUpOrder, TopUpState},
         top_up_snapshot::{TopUpExport, TopUpSnapshot},
     },
-    domain::top_up_check::Standing,
+    domain::top_up_check::{Asked, Hold, Standing},
 };
 
 const AMOUNT: i64 = 7_000;
@@ -150,7 +150,10 @@ async fn the_snapshot_keeps_the_top_ups_as_they_stood_when_it_began() {
     let before = snapshot.finish().await.unwrap();
     assert_eq!(
         standings(&before),
-        BTreeMap::from([("r-1", Standing::Crediting), ("r-2", Standing::InReview)])
+        BTreeMap::from([
+            ("r-1", Standing::Crediting),
+            ("r-2", Standing::InReview(Hold::RefundUnconfirmed))
+        ])
     );
     assert_eq!((before.controls.credited, before.controls.held), (0, 7_000));
 
@@ -207,14 +210,23 @@ async fn a_review_is_read_from_the_action_in_progress_and_the_one_that_settled_i
     assert_eq!(
         standings(&export),
         BTreeMap::from([
-            ("asked", Standing::InReview),
-            ("asking", Standing::Settling(Resolution::Refunded)),
-            ("charging", Standing::Settling(Resolution::Charged)),
+            ("asked", Standing::InReview(Hold::RefundUnconfirmed)),
+            (
+                "asking",
+                Standing::Settling(Hold::RefundUnconfirmed, Resolution::Refunded)
+            ),
+            (
+                "charging",
+                Standing::Settling(Hold::RefundUnconfirmed, Resolution::Charged)
+            ),
             ("failed", Standing::Failed),
             ("refunded", Standing::RefundedAfterReview),
-            ("refunding", Standing::Settling(Resolution::Refunded)),
+            (
+                "refunding",
+                Standing::Settling(Hold::RefundUnconfirmed, Resolution::Refunded)
+            ),
             ("rolled-back", Standing::RolledBack),
-            ("stuck", Standing::Refused { held: false }),
+            ("stuck", Standing::Refused(Asked::Credit)),
         ])
     );
     assert_eq!(export.copied, 1);

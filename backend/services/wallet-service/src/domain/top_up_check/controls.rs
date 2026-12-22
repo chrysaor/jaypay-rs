@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
-use jaypay_top_up_review::Resolution;
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-use super::{Boundary, CURRENCY, Entry, Incomplete, RECHARGE_SUSPENSE, Standing, TopUp, WALLET};
+use super::{
+    Asked, Boundary, CURRENCY, Entry, Incomplete, RECHARGE_SUSPENSE, Standing, TopUp, WALLET,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Controls {
@@ -78,9 +79,9 @@ impl Item for TopUp {
 
     fn held(&self) -> i128 {
         match self.standing {
-            Standing::Held | Standing::InReview | Standing::Refused { held: true } => {
-                i128::from(self.amount)
-            }
+            Standing::HeldForARefund
+            | Standing::InReview(_)
+            | Standing::Refused(Asked::Release(_)) => i128::from(self.amount),
             _ => 0,
         }
     }
@@ -91,7 +92,7 @@ impl Item for TopUp {
         text(&mut hash, &self.request_id);
         text(&mut hash, &self.member);
         hash.update(self.amount.to_be_bytes());
-        text(&mut hash, name(self.standing));
+        text(&mut hash, &format!("{:?}", self.standing));
         hash.update(self.requested_at.unix_timestamp_nanos().to_be_bytes());
         hash.finalize().into()
     }
@@ -153,24 +154,4 @@ impl Entry {
 fn text(hash: &mut Sha256, value: &str) {
     hash.update((value.len() as u64).to_be_bytes());
     hash.update(value.as_bytes());
-}
-
-fn name(standing: Standing) -> &'static str {
-    match standing {
-        Standing::NothingAsked => "NOTHING_ASKED",
-        Standing::Crediting => "CREDITING",
-        Standing::Holding => "HOLDING",
-        Standing::Held => "HELD",
-        Standing::Releasing => "RELEASING",
-        Standing::InReview => "IN_REVIEW",
-        Standing::Settling(Resolution::Charged) => "SETTLING_AS_CHARGED",
-        Standing::Settling(Resolution::Refunded) => "SETTLING_AS_REFUNDED",
-        Standing::Credited => "CREDITED",
-        Standing::CreditedAfterReview => "CREDITED_AFTER_REVIEW",
-        Standing::Failed => "FAILED",
-        Standing::RolledBack => "ROLLED_BACK",
-        Standing::RefundedAfterReview => "REFUNDED_AFTER_REVIEW",
-        Standing::Refused { held: true } => "REFUSED_WHILE_HELD",
-        Standing::Refused { held: false } => "REFUSED",
-    }
 }

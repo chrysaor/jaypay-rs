@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod ledger;
+
 use std::time::Duration;
 
 use axum::Router;
