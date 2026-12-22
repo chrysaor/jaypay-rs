@@ -12,7 +12,7 @@ use rdkafka::{
     ClientConfig, ClientContext, Message, Offset, Statistics, TopicPartitionList,
     config::RDKafkaLogLevel,
     consumer::{
-        BaseConsumer, Consumer as _, ConsumerContext, Rebalance, StreamConsumer,
+        BaseConsumer, CommitMode, Consumer as _, ConsumerContext, Rebalance, StreamConsumer,
         stream_consumer::StreamPartitionQueue,
     },
     error::{KafkaError, KafkaResult},
@@ -409,30 +409,6 @@ impl<H: Handler> Reading<H> {
         }
     }
 
-    async fn left_by_the_release_before(&self, partition: i32) -> Result<Option<i64>, sqlx::Error> {
-        let stored = sqlx::query_scalar(
-            "SELECT next_offset FROM kafka_consumer_offset \
-             WHERE consumer_group = $1 AND topic = $2 AND kafka_partition = $3",
-        )
-        .bind(self.group)
-        .bind(self.topic)
-        .bind(partition)
-        .fetch_optional(&mut *self.database.acquire().await?)
-        .await;
-        match stored {
-            Err(failure)
-                if failure
-                    .as_database_error()
-                    .and_then(|refused| refused.code())
-                    .as_deref()
-                    == Some(NO_SUCH_TABLE) =>
-            {
-                Ok(None)
-            }
-            other => other,
-        }
-    }
-
     async fn park(
         &self,
         partition: i32,
@@ -459,11 +435,7 @@ impl<H: Handler> Reading<H> {
         Ok(())
     }
 
-    async fn starts_where_the_release_before_stopped(
-        &self,
-        reader: &Arc<Reader<H>>,
-        partition: i32,
-    ) -> bool {
+    async fn checks_the_offset_of_the_group(&self, reader: &Arc<Reader<H>>, partition: i32) {
         let topic = self.topic;
         let committed =
             until_kafka_answers(topic, partition, "read the committed offset of", || {
@@ -477,34 +449,61 @@ impl<H: Handler> Reading<H> {
                             answered
                                 .elements()
                                 .iter()
-                                .any(|element| matches!(element.offset(), Offset::Offset(_)))
+                                .find_map(|element| match element.offset() {
+                                    Offset::Offset(next) => Some(next),
+                                    _ => None,
+                                })
                         })
                 }
             })
             .await;
-        if committed {
-            return false;
-        }
-        let Some(next) = until_done(
-            || self.left_by_the_release_before(partition),
-            "read the offset that the release before stored of",
-        )
-        .await
-        else {
-            return false;
-        };
-        until_kafka_answers(topic, partition, "move to the stored offset of", || {
-            let reader = reader.clone();
-            move || reader.seek(topic, partition, Offset::Offset(next), KAFKA_ANSWERS_WITHIN)
-        })
-        .await;
-        info!(
+        let (earliest, end) = until_kafka_answers(
             topic,
             partition,
-            offset = next,
-            "The group had no offset of a partition, and reading starts at the offset that the release before stored"
-        );
-        true
+            "read the first and last offset of",
+            || {
+                let reader = reader.clone();
+                move || reader.fetch_watermarks(topic, partition, KAFKA_ANSWERS_WITHIN)
+            },
+        )
+        .await;
+        let read_before = committed.filter(|next| *next <= end);
+        if committed.is_some() && read_before.is_none() {
+            until_kafka_answers(
+                topic,
+                partition,
+                "move the offset of the group back in",
+                || {
+                    let reader = reader.clone();
+                    move || {
+                        let mut first = TopicPartitionList::new();
+                        first.add_partition_offset(topic, partition, Offset::Offset(earliest))?;
+                        reader.commit(&first, CommitMode::Sync)
+                    }
+                },
+            )
+            .await;
+        }
+        if read_before.unwrap_or(0) < earliest {
+            self.metrics
+                .started_after_removed_records(self.group, topic, partition);
+            warn!(
+                group = self.group,
+                topic,
+                partition,
+                committed,
+                earliest,
+                "Kafka removed records of a partition that the group has no proof of having read, and reading starts at the earliest record left"
+            );
+        } else if read_before.is_none() {
+            info!(
+                group = self.group,
+                topic,
+                partition,
+                committed,
+                "The group has no offset of a partition that Kafka holds, and reading starts at its first record"
+            );
+        }
     }
 
     async fn take(&self, reader: &Reader<H>, record: &OwnedMessage) {
@@ -594,8 +593,6 @@ impl<H: Handler> Reading<H> {
         }
     }
 }
-
-const NO_SUCH_TABLE: &str = "42P01";
 
 struct Handling(JoinHandle<Result<(), Refused>>);
 
@@ -782,12 +779,9 @@ async fn read_partition<H: Handler>(
     partition: i32,
 ) {
     let reading = reader.context().clone();
-    if reading
-        .starts_where_the_release_before_stopped(&reader, partition)
-        .await
-    {
-        reading.goes_back_nowhere(partition);
-    }
+    reading
+        .checks_the_offset_of_the_group(&reader, partition)
+        .await;
     let topic = reading.topic;
     while let Some(offset) = reading.going_back_to(partition) {
         until_kafka_answers(topic, partition, "go back to a record of", || {
@@ -839,24 +833,6 @@ async fn until_kafka_answers<T: Send + 'static, A: FnOnce() -> KafkaResult<T> + 
         }
         sleep(wait).await;
         wait = (wait * 2).min(LAST_RETRY);
-    }
-}
-
-async fn until_done<T, F: Future<Output = Result<T, sqlx::Error>>>(
-    attempt: impl Fn() -> F,
-    what: &'static str,
-) -> T {
-    let mut wait = FIRST_RETRY;
-    loop {
-        match attempt().await {
-            Ok(value) => return value,
-            Err(failure) => {
-                crate::database::noted(&failure);
-                warn!(error = %failure, "Could not {what} a partition, and will try again");
-                sleep(wait).await;
-                wait = (wait * 2).min(LAST_RETRY);
-            }
-        }
     }
 }
 

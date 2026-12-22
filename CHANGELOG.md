@@ -22,6 +22,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `POST /ledger/adjustments` of money-service and its gateway route are removed: an adjustment is asked with `POST /ledger/adjustment-requests` and a `requestId`, as the admin console does since 0.21.0 ([#759](https://github.com/chrysaor/jaypay-rs/issues/759))
 - Wallet migration `0010` fills missing top-up history once. Resolve any conflicting order or copied ownership before retrying the upgrade. Lookups and copy rounds no longer rebuild that history ([#833](https://github.com/chrysaor/jaypay-rs/issues/833))
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
+- A Kafka reader whose group has no offset for a partition starts at the earliest record Kafka holds and no longer at the offset in `kafka_consumer_offset`, which 0.16.x wrote. `KafkaRecordsRemovedUnread` fires when Kafka had already removed records that the group has no proof of having read ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
 
 ### Fixed
 
@@ -32,6 +33,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The account check of a top-up in wallet-service and money-service no longer ends the top-up as failed for an account that is not valid when banking-service refused the request itself, such as with 401, 403 or 429: it asks again ([#703](https://github.com/chrysaor/jaypay-rs/issues/703))
 
 - Banking-service accepts requests from authenticated money-service instances for the bank statement balance so the ledger comparison can read reconciled days ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+- A Kafka reader whose group holds an offset past the end of a partition, as after a topic was made again, moves that offset back to the earliest record. It kept the old one before, so a later start could skip records with no warning ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
 
 ### Security
 
