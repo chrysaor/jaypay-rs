@@ -632,3 +632,179 @@ async fn attempt_key_allows_existing_transfer_replay_void_and_reversal() {
     assert_eq!(banking.bank.sent(&format!("recharge-{charge}-refund")), 1);
     assert_eq!(row_count(&banking).await, 0);
 }
+
+async fn restrict_transfers(banking: &Banking) {
+    let mut tx = banking.database.begin().await.unwrap();
+    sqlx::raw_sql(include_str!("fixtures/attempt_key.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("fixtures/remittance_only.sql"))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn transfer_boundary_rejects_another_key_even_for_a_known_destination() {
+    let banking = registered().await;
+    restrict_transfers(&banking).await;
+    let key = new_request_id();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    let alias = format!("remittance-{}-transfer", new_request_id());
+    for other in ["settlement-10", "settlement-10-2", &alias, &key] {
+        let (status, _) = banking.transfer(other, "100-1", "5000").await;
+        assert_eq!(banking.bank.reached(other), 0, "{other}: {status}");
+        assert!(banking.transfer_row(other).await.is_none());
+        assert_eq!(status, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    assert_eq!(row_count(&banking).await, 1);
+}
+
+async fn approve_remittance(banking: &Banking, id: &str) {
+    sqlx::query(
+        "INSERT INTO approved_remittance (remittance_id, source_bank, source_account, destination_bank, destination_account, amount) \
+         VALUES ($1::text::uuid, $2, $3, 'KB bank', '100-1', 5000)",
+    )
+    .bind(id)
+    .bind(support::COMPANY_BANK_NAME)
+    .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transfer_boundary_keeps_a_separate_remittance_to_the_same_account() {
+    let banking = registered().await;
+    restrict_transfers(&banking).await;
+    let payout = new_request_id();
+    assert_eq!(
+        record(&banking.database, &payment(&payout)).await.unwrap(),
+        Outcome::Recorded
+    );
+    let id = new_request_id();
+    let key = format!("remittance-{id}-transfer");
+    approve_remittance(&banking, &id).await;
+    for (account, amount) in [("100-2", "5000"), ("100-1", "5001")] {
+        assert_eq!(
+            banking.transfer(&key, account, amount).await.0,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert!(banking.transfer_row(&key).await.is_none());
+        assert_eq!(banking.bank.reached(&key), 0);
+    }
+    let mut barrier = banking.database.begin().await.unwrap();
+    sqlx::query("LOCK TABLE bank_transfer IN SHARE MODE")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let release = async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = 'bank_transfer'::regclass \
+                 AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+            )
+            .fetch_one(&mut *barrier)
+            .await
+            .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        barrier.commit().await.unwrap();
+    };
+    let (first, second, released) = tokio::join!(
+        banking.transfer(&key, "100-1", "5000"),
+        banking.transfer(&key, "100-1", "5000"),
+        tokio::time::timeout(std::time::Duration::from_secs(10), release)
+    );
+    released.unwrap();
+    for (status, _) in [first, second] {
+        assert_eq!(status, reqwest::StatusCode::OK);
+    }
+    assert_eq!(banking.bank.reached(&key), 1);
+    assert_eq!(banking.bank.sent(&key), 1);
+    assert_eq!(banking.bank.reached(&payout), 0);
+    assert_eq!(row_count(&banking).await, 1);
+}
+
+#[tokio::test]
+async fn transfer_boundary_never_adopts_an_old_pending_request() {
+    let banking = registered().await;
+    let id = new_request_id();
+    let key = format!("remittance-{id}-transfer");
+    sqlx::query(
+        "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, \
+         to_bank_name, to_bank_account_number, amount, requested_at, status) \
+         VALUES ($1, $2, $3, 'KB bank', '100-1', 5000, now(), 'PENDING')",
+    )
+    .bind(&key)
+    .bind(support::COMPANY_BANK_NAME)
+    .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+    restrict_transfers(&banking).await;
+    approve_remittance(&banking, &id).await;
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.asks_of(&key).await, Some((0, false)));
+    assert_eq!(banking.bank.reached(&key), 0);
+}
+
+#[tokio::test]
+async fn transfer_boundary_cannot_spend_a_payout_key_as_an_approved_remittance() {
+    let banking = registered().await;
+    restrict_transfers(&banking).await;
+    let id = new_request_id();
+    let key = format!("remittance-{id}-transfer");
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    approve_remittance(&banking, &id).await;
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(banking.transfer_row(&key).await.is_none());
+    assert_eq!(banking.bank.reached(&key), 0);
+    assert!(
+        banking
+            .rows("SELECT request_id FROM admitted_remittance")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn transfer_boundary_allows_inquiry_after_a_lost_answer_but_no_second_send() {
+    let banking = registered().await;
+    let key = "settlement-10";
+    banking.bank.lose_answers("100-1");
+    assert_eq!(
+        banking.transfer(key, "100-1", "5000").await.0,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(banking.bank.sent(key), 1);
+    restrict_transfers(&banking).await;
+    assert_eq!(
+        banking.transfer(key, "100-1", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.asks_of(key).await, Some((1, true)));
+    let (status, answer) = banking.inquire(key).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "APPLIED");
+    assert_eq!(banking.bank.inquired(key), 1);
+    assert_eq!(banking.bank.reached(key), 1);
+    assert_eq!(banking.bank.sent(key), 1);
+}
