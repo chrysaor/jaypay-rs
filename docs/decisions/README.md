@@ -13,6 +13,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0200](0200-cash-reconciliation-allocates-each-movement-once.md) | Cash reconciliation allocates each movement once | 0.22.0 | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0201](0201-cash-matching-checks-the-expected-bank-statements.md) | Cash matching checks the expected bank statements | 0.22.0 | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0202](0202-archive-decisions-by-release.md) | Archive decisions by release | 0.22.0 (unreleased) | accepted | [#825](https://github.com/chrysaor/jaypay-rs/issues/825) |
+| [0203](0203-payout-reservations-share-a-durable-budget.md) | Payout reservations share a durable budget | 0.22.0 | proposed | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

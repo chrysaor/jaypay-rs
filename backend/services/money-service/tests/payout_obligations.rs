@@ -2,6 +2,7 @@ mod support;
 
 use money_service::{
     adapter::payout_control::{Control, DispatchEvidence, inspect_dispatch},
+    adapter::payout_reservation::{Reservation, reserve},
     domain::PayoutObligation,
 };
 
@@ -862,36 +863,290 @@ async fn dispatch_evidence_does_not_accept_an_obligation_from_before_enforcement
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dispatch_evidence_refuses_a_payout_fully_offset_against_a_refund() {
-    let money = enforcing().await;
-    let first = paid(&money).await;
-    assert_eq!(payout(&money, &first, PRICE).await.0, StatusCode::OK);
+async fn offset_payout(money: &Money, offset: i64) -> PayoutObligation {
+    let first = paid(money).await;
+    assert_eq!(payout(money, &first, PRICE).await.0, StatusCode::OK);
     let (status, response) = money
         .post_json(
             "/ledger/refunds",
             &json!({
                 "paymentId": first.payment_id, "refundId": new_member(),
                 "debitRequestId": first.debit, "payerId": first.payer,
-                "merchantId": first.merchant, "amount": PRICE, "fee": 0, "afterPayout": true
+                "merchantId": first.merchant, "amount": offset, "fee": 0, "afterPayout": true
             })
             .to_string(),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{response}");
-    let next = paid_by(&money, &first.merchant, PRICE).await;
+    let next = paid_by(money, &first.merchant, PRICE).await;
     let (status, recorded) = money.post_json("/ledger/payouts", &json!({
         "paymentId": next.payment_id, "debitRequestId": next.debit, "merchantId": next.merchant,
-        "amount": PRICE, "offset": PRICE
+        "amount": PRICE, "offset": offset
     }).to_string()).await;
     assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(recorded["sent"], 0);
-    let asked = PayoutObligation {
-        offset: PRICE,
+    assert_eq!(recorded["sent"], PRICE - offset);
+    PayoutObligation {
+        offset,
         ..binding(&next)
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_evidence_refuses_a_payout_fully_offset_against_a_refund() {
+    let money = enforcing().await;
+    let asked = offset_payout(&money, PRICE).await;
     assert_eq!(
         evidence(&money, control(&money).await, &asked).await,
         DispatchEvidence::Unproven
     );
+}
+
+async fn approve_limit(money: &Money, merchant: Option<&str>, count: i64) {
+    sqlx::query(
+        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, \
+         round_count, round_amount, unresolved_count, unresolved_amount) \
+         SELECT incarnation, 1, 'KRW', $1, $2, $3, $2, $3 FROM payout_control",
+    )
+    .bind(merchant.map(|m| m.parse::<i64>().unwrap()))
+    .bind(count)
+    .bind(count * PRICE)
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+}
+
+async fn recorded_usage(money: &Money) -> (i64, i64) {
+    sqlx::query_as("SELECT count(*), coalesce(sum(sent), 0)::bigint FROM payout_reservation")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+async fn posted(money: &Money, merchant: &str) -> PayoutObligation {
+    let payment = paid_by(money, merchant, PRICE).await;
+    assert_eq!(payout(money, &payment, PRICE).await.0, StatusCode::OK);
+    binding(&payment)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_requires_both_approved_limits_in_the_same_round() {
+    let money = enforcing().await;
+    let asked = posted(&money, &new_member()).await;
+    let seen = control(&money).await;
+    let key = new_member();
+    let request = || reserve(&money.database, seen, &asked, &key);
+    assert_eq!(request().await.unwrap(), Reservation::Refused);
+    approve_limit(&money, Some(&asked.merchant_id), 1).await;
+    assert_eq!(request().await.unwrap(), Reservation::Refused);
+    sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    approve_limit(&money, None, 1).await;
+    assert_eq!(request().await.unwrap(), Reservation::Refused);
+    assert_eq!(recorded_usage(&money).await, (0, 0));
+    sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(request().await.unwrap(), Reservation::Recorded);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_replay_after_a_lost_answer_or_stop_only_inquires() {
+    let money = enforcing().await;
+    let peer = money.postgres.database().await;
+    let merchant = new_member();
+    let first = posted(&money, &merchant).await;
+    let second = posted(&money, &merchant).await;
+    let seen = control(&money).await;
+    approve_limit(&money, None, 3).await;
+    approve_limit(&money, Some(&merchant), 3).await;
+    let key = new_member();
+    let (a, b) = tokio::join!(
+        reserve(&money.database, seen, &first, &key),
+        reserve(&peer, seen, &first, &key)
+    );
+    let answers = [a.unwrap(), b.unwrap()];
+    assert!(answers.contains(&Reservation::Recorded), "{answers:?}");
+    assert!(answers.contains(&Reservation::InquireOnly), "{answers:?}");
+    let next = new_member();
+    assert_eq!(
+        reserve(&peer, seen, &first, &next).await.unwrap(),
+        Reservation::Refused
+    );
+    assert_eq!(
+        reserve(&peer, seen, &second, &key).await.unwrap(),
+        Reservation::Refused
+    );
+    let mut changed = first.clone();
+    changed.owed += 1;
+    assert_eq!(
+        reserve(&peer, seen, &changed, &key).await.unwrap(),
+        Reservation::Refused
+    );
+    stop_every_payout(&money).await;
+    let stopped = control(&money).await;
+    for observed in [seen, stopped] {
+        assert_eq!(
+            reserve(&peer, observed, &first, &key).await.unwrap(),
+            Reservation::InquireOnly
+        );
+        assert_eq!(
+            reserve(&peer, observed, &second, &next).await.unwrap(),
+            Reservation::Refused
+        );
+    }
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+}
+
+async fn blocked_by(pool: &sqlx::PgPool, blocker: i32) -> i32 {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let waiting = sqlx::query_scalar(
+                "SELECT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(blocker)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some(pid) = waiting {
+                return pid;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn race_for_one_place(same_merchant: bool) {
+    let money = enforcing().await;
+    let peer = money.postgres.database().await;
+    let first = posted(&money, &new_member()).await;
+    let other = if same_merchant {
+        first.merchant_id.clone()
+    } else {
+        new_member()
+    };
+    let second = posted(&money, &other).await;
+    let seen = control(&money).await;
+    approve_limit(&money, None, if same_merchant { 2 } else { 1 }).await;
+    approve_limit(&money, Some(&first.merchant_id), 1).await;
+    if !same_merchant {
+        approve_limit(&money, Some(&other), 1).await;
+    }
+    let (one, two) = (new_member(), new_member());
+    let mut hold = money.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE payout_reservation IN SHARE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let blocker = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let winner = reserve(&money.database, seen, &first, &one);
+    tokio::pin!(winner);
+    let worker = tokio::select! {
+        result = &mut winner => panic!("first request bypassed the insert lock {result:?}"),
+        pid = blocked_by(money.owner.pool(), blocker) => pid,
+    };
+    let waiting = reserve(&peer, seen, &second, &two);
+    tokio::pin!(waiting);
+    tokio::select! {
+        result = &mut waiting => panic!("peer bypassed the first transaction {result:?}"),
+        _ = blocked_by(money.owner.pool(), worker) => {}
+    }
+    hold.commit().await.unwrap();
+    assert_eq!(winner.await.unwrap(), Reservation::Recorded);
+    assert_eq!(waiting.await.unwrap(), Reservation::Refused);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        reserve(&peer, seen, &second, &two).await.unwrap(),
+        Reservation::Refused
+    );
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    sqlx::query("UPDATE payout_budget_limit SET unresolved_count = 2, unresolved_amount = $1")
+        .bind(2 * PRICE)
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        reserve(&peer, seen, &second, &two).await.unwrap(),
+        Reservation::Recorded
+    );
+    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_for_different_merchants_shares_the_currency_cap_across_instances() {
+    race_for_one_place(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_for_one_merchant_shares_its_own_cap_across_instances() {
+    race_for_one_place(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_only_charges_the_amount_after_offsets() {
+    let money = enforcing().await;
+    let asked = offset_payout(&money, PRICE / 2).await;
+    let seen = control(&money).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&asked.merchant_id), 1).await;
+    let key = new_member();
+    let request = || reserve(&money.database, seen, &asked, &key);
+    sqlx::query("UPDATE payout_budget_limit SET round_amount = $1 WHERE merchant_id IS NOT NULL")
+        .bind(PRICE / 2 - 1)
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(request().await.unwrap(), Reservation::Refused);
+    assert_eq!(recorded_usage(&money).await, (0, 0));
+    sqlx::query("UPDATE payout_budget_limit SET round_amount = $1, unresolved_amount = $1")
+        .bind(PRICE / 2)
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(request().await.unwrap(), Reservation::Recorded);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE / 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reservation_commit_failure_keeps_the_budget_and_identity_available() {
+    let money = enforcing().await;
+    let asked = posted(&money, &new_member()).await;
+    let seen = control(&money).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&asked.merchant_id), 1).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ \
+        BEGIN RAISE EXCEPTION 'reservation commit failed'; END; $$; \
+        CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON payout_reservation \
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_commit()",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    let key = new_member();
+    let request = || reserve(&money.database, seen, &asked, &key);
+    let error = request().await.unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().message(),
+        "reservation commit failed"
+    );
+    assert_eq!(recorded_usage(&money).await, (0, 0));
+    sqlx::query("DROP TRIGGER fail_commit ON payout_reservation")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(request().await.unwrap(), Reservation::Recorded);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
 }

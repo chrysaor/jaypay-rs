@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- Money migration `0069` adds tables for payout budget limits and first-attempt reservations. Money-service 0.21.x can run on the resulting schema ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Operators can check fresh Dev rollout evidence against a stage plan and both image identities with `make rollout-dev-stage` ([#32](https://github.com/chrysaor/jaypay-rs/issues/32))
 - Operators can calculate the 28-day decision and latency budgets from daily payment counts with `make payment-budget` ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - Money migration `0067` adds tables for recording cash reconciliation allocations and preventing reuse of bank transactions and ledger postings. Money-service 0.21.x can run on the resulting schema ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))

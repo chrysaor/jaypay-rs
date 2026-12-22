@@ -19,6 +19,7 @@ pub mod membership;
 pub mod metrics;
 pub mod notices;
 pub mod payout_control;
+pub mod payout_reservation;
 pub mod persistence;
 pub mod recharge;
 pub mod reconciliation;

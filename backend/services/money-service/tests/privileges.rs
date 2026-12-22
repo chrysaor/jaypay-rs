@@ -36,6 +36,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_block_event",
     "payout_control_activation",
     "payout_obligation",
+    "payout_reservation",
     "review_action",
     "staff_alone_action",
     "top_up_retirement",
@@ -82,7 +83,11 @@ const DELETED_FROM: &[&str] = &[
     "refund_line_unproven",
 ];
 
-const READ_ONLY: &[&str] = &["_sqlx_migrations", "bank_balance_checkpoint_activation"];
+const READ_ONLY: &[&str] = &[
+    "_sqlx_migrations",
+    "bank_balance_checkpoint_activation",
+    "payout_budget_limit",
+];
 
 const COLUMNS: &[(&str, &str, &[&str])] = &[
     ("ledger_entry", "INSERT", &["entry_key", "recorded_at"]),
