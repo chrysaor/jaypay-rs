@@ -720,5 +720,74 @@
       "NoRollback"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "verification_unheld",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Unheld"
+    },
+    "invariants": [
+      "Hold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_early",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Hold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_stale",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "Fresh"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_replay",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Replay"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_safe",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Hold",
+      "Fresh",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 37
+  },
+  {
+    "case": "verification_resume",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoResume"
+    ],
+    "expected": "WITNESS"
   }
 ]

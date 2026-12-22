@@ -11,7 +11,10 @@ use jaypay_common::{
     consumer::{Consumer, Handler, Refused, Subscription},
     database::Database,
 };
-use support::{commits, committed, create_topic, eventually, kafka, postgres, produce};
+use support::{
+    commit, commits, committed, create_topic, eventually, forgets, kafka, postgres, produce,
+    remove_before,
+};
 use tokio::time::sleep;
 
 const GROUP: &str = "test-group";
@@ -132,17 +135,14 @@ async fn parked(database: &Database) -> Vec<ParkedRow> {
     .unwrap()
 }
 
-async fn left_by_the_release_before(database: &Database, next: i64) {
-    sqlx::query(
-        "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
-         VALUES ($1, $2, 0, $3)",
-    )
-    .bind(GROUP)
-    .bind(TOPIC)
-    .bind(next)
-    .execute(database.pool())
-    .await
-    .unwrap();
+fn told_of_removed_records(metrics: &Metrics) -> Option<u64> {
+    let series = format!(
+        "kafka_consumer_starts_after_removed_records_total{{group=\"{GROUP}\",topic=\"{TOPIC}\",partition=\"0\"}} "
+    );
+    metrics
+        .encode()
+        .lines()
+        .find_map(|line| line.strip_prefix(&series)?.parse().ok())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -184,23 +184,8 @@ async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn starts_at_the_offset_the_release_before_stored_when_the_group_holds_none() {
-    let (_kafka, broker) = kafka().await;
-    let (_postgres, database) = postgres().await;
-    create_topic(&broker, TOPIC, 1).await;
-    produce(&broker, TOPIC, 0, &["a0", "a1", "a2", "a3"]).await;
-    left_by_the_release_before(&database, 2).await;
-    let collected = Collected::default();
-
-    let consumer = start(&broker, &database, &collected);
-    commits(&broker, GROUP, TOPIC, &[(0, 4)]).await;
-    consumer.stop();
-
-    assert_eq!(collected.values(), ["a2", "a3"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn goes_on_after_the_offset_of_the_group_and_not_after_the_one_the_release_before_stored() {
+async fn reads_a_whole_partition_again_when_the_group_lost_its_offset_and_tells_of_no_removed_record()
+ {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
     create_topic(&broker, TOPIC, 1).await;
@@ -209,35 +194,121 @@ async fn goes_on_after_the_offset_of_the_group_and_not_after_the_one_the_release
     let consumer = start(&broker, &database, &first);
     commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
     consumer.stop();
-    left_by_the_release_before(&database, 0).await;
-    produce(&broker, TOPIC, 0, &["a2"]).await;
-    let second = Collected::default();
+    forgets(&broker, GROUP).await;
+    let (again, metrics) = (Collected::default(), Metrics::default());
 
-    let consumer = start(&broker, &database, &second);
-    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
+    let consumer = counted(&broker, &database, &metrics, &again);
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
     consumer.stop();
 
     assert_eq!(first.values(), ["a0", "a1"]);
-    assert_eq!(second.values(), ["a2"]);
+    assert_eq!(again.values(), ["a0", "a1"]);
+    assert_eq!(told_of_removed_records(&metrics), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reads_without_the_table_of_the_release_before() {
+async fn tells_that_kafka_removed_records_before_a_group_without_an_offset_started() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1", "a2", "a3"]).await;
+    remove_before(&broker, TOPIC, 0, 2).await;
+    let (collected, metrics) = (Collected::default(), Metrics::default());
+
+    let consumer = counted(&broker, &database, &metrics, &collected);
+    commits(&broker, GROUP, TOPIC, &[(0, 4)]).await;
+    consumer.stop();
+
+    assert_eq!(collected.values(), ["a2", "a3"]);
+    assert_eq!(told_of_removed_records(&metrics), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_that_kafka_removed_records_the_group_had_not_read_yet() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
     create_topic(&broker, TOPIC, 1).await;
     produce(&broker, TOPIC, 0, &["a0"]).await;
-    sqlx::query("DROP TABLE kafka_consumer_offset")
-        .execute(database.pool())
-        .await
-        .unwrap();
-    let collected = Collected::default();
-
-    let consumer = start(&broker, &database, &collected);
+    let first = Collected::default();
+    let consumer = start(&broker, &database, &first);
     commits(&broker, GROUP, TOPIC, &[(0, 1)]).await;
     consumer.stop();
+    produce(&broker, TOPIC, 0, &["a1", "a2", "a3"]).await;
+    remove_before(&broker, TOPIC, 0, 3).await;
+    let (second, metrics) = (Collected::default(), Metrics::default());
 
-    assert_eq!(collected.values(), ["a0"]);
+    let consumer = counted(&broker, &database, &metrics, &second);
+    commits(&broker, GROUP, TOPIC, &[(0, 4)]).await;
+    consumer.stop();
+
+    assert_eq!(first.values(), ["a0"]);
+    assert_eq!(second.values(), ["a3"]);
+    assert_eq!(told_of_removed_records(&metrics), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_nothing_when_kafka_removed_only_records_the_group_had_read() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
+    let first = Collected::default();
+    let consumer = start(&broker, &database, &first);
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
+    consumer.stop();
+    remove_before(&broker, TOPIC, 0, 2).await;
+    produce(&broker, TOPIC, 0, &["a2"]).await;
+    let (second, metrics) = (Collected::default(), Metrics::default());
+
+    let consumer = counted(&broker, &database, &metrics, &second);
+    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
+    consumer.stop();
+
+    assert_eq!(second.values(), ["a2"]);
+    assert_eq!(told_of_removed_records(&metrics), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_of_a_partition_without_a_record_left_and_the_group_keeps_no_offset_it_did_not_read()
+{
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
+    remove_before(&broker, TOPIC, 0, 2).await;
+    let (collected, metrics) = (Collected::default(), Metrics::default());
+
+    let consumer = counted(&broker, &database, &metrics, &collected);
+    eventually("the reader told of the removed records", || {
+        told_of_removed_records(&metrics) == Some(1)
+    })
+    .await;
+    sleep(Duration::from_secs(2)).await;
+    let before_a_record = committed(&broker, GROUP, TOPIC).await;
+    produce(&broker, TOPIC, 0, &["a2"]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
+    consumer.stop();
+
+    assert_eq!(before_a_record, []);
+    assert_eq!(collected.values(), ["a2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_again_at_the_earliest_record_when_the_offset_of_the_group_is_past_the_end() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1", "a2"]).await;
+    remove_before(&broker, TOPIC, 0, 1).await;
+    commit(&broker, GROUP, TOPIC, 0, 1000).await;
+    let (collected, metrics) = (Collected::default(), Metrics::default());
+
+    let consumer = counted(&broker, &database, &metrics, &collected);
+    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
+    consumer.stop();
+
+    assert_eq!(collected.values(), ["a1", "a2"]);
+    assert_eq!(told_of_removed_records(&metrics), Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -384,27 +455,6 @@ async fn reads_a_topic_that_appears_after_it_started() {
     consumer.stop();
 
     assert_eq!(collected.values(), ["late"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_offset_the_release_before_stored()
- {
-    let (_kafka, broker) = kafka().await;
-    let (_postgres, database) = postgres().await;
-    create_topic(&broker, TOPIC, 1).await;
-    produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
-    left_by_the_release_before(&database, 1000).await;
-    let collected = Collected::default();
-
-    let consumer = start(&broker, &database, &collected);
-    eventually("the consumer read both records", || {
-        collected.values().len() == 2
-    })
-    .await;
-    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
-    consumer.stop();
-
-    assert_eq!(collected.values(), ["a0", "a1"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

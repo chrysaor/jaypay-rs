@@ -1532,6 +1532,30 @@ tests:
         alertname: KafkaRecordParked
         exp_alerts: []
 
+  - name: a Kafka reader that started after records Kafka removed raises the alert until it restarts
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_starts_after_removed_records_total{instance="money-query-service-a:9080", job="jaypay", service="money-query-service", group="money-query-service", topic="jaypay.wallet.recharged", partition="1"}'
+        values: '_x4 1x10 stale'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KafkaRecordsRemovedUnread
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: KafkaRecordsRemovedUnread
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-query-service
+              group: money-query-service
+              topic: jaypay.wallet.recharged
+              partition: "1"
+            exp_annotations:
+              summary: Kafka removed records of partition 1 of jaypay.wallet.recharged that the group money-query-service of money-query-service has no proof of having read, and its reader went on at the earliest record left. Read the warning of the reader for the offsets
+      - eval_time: 18m
+        alertname: KafkaRecordsRemovedUnread
+        exp_alerts: []
+
   - name: a Kafka group whose members read no partition raises the alert
     interval: 1m
     input_series:
