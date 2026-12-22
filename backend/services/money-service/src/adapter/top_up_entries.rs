@@ -1,29 +1,43 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use outlast::saga::Saga;
-use sqlx::{FromRow, PgPool, types::Json};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 
-use super::{facts::PostedLine, recharge::Recharge};
+use super::{cursor::key_of_cursor, facts::PostedLine, recharge::Recharge};
 use crate::{
     application::StoreFailed,
     domain::{AccountType, CURRENCY, ChangeStatus, Entry},
     ledger::{Command, Recorded},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgreedTopUp {
+    pub membership_id: String,
+    pub amount: i64,
+    pub result: ChangeStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
     Nothing,
-    Agrees,
+    Agrees(AgreedTopUp),
     Disagrees,
 }
 
 impl Kept {
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "NOTHING",
-            Self::Agrees => "AGREES",
+            Self::Agrees(_) => "AGREES",
             Self::Disagrees => "DISAGREES",
+        }
+    }
+
+    pub fn agreed(self) -> Option<AgreedTopUp> {
+        match self {
+            Self::Agrees(top_up) => Some(top_up),
+            Self::Nothing | Self::Disagrees => None,
         }
     }
 }
@@ -51,10 +65,22 @@ pub struct RecordsRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Walk {
+    pub after: Option<String>,
+    pub until: Option<String>,
+    pub size: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntriesRead {
     pub entries: Vec<TopUpEntry>,
     pub of_another_flow: usize,
+    pub until: Option<String>,
     pub next: Option<String>,
+    pub read: usize,
+    pub counted: i64,
+    pub counted_of_top_ups: i64,
+    pub watermark: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -159,35 +185,68 @@ const RECORDS_OF: &str = "SELECT asked.request_id, opened.opened_by, change.memb
      LEFT JOIN ledger_command command ON command.scope = 'CHANGE' AND command.business_id = asked.request_id \
      ORDER BY asked.request_id";
 
+macro_rules! named_of {
+    ($page:literal) => {
+        concat!(
+            "WITH page AS (",
+            $page,
+            "), shaped AS ( \
+             SELECT page.entry_key, page.recorded_at, \
+             (SELECT max(line.account_owner) FILTER (WHERE line.account_type = 'RECHARGE_SUSPENSE') \
+                 FROM ledger_line line WHERE line.entry_key = page.entry_key) AS suspense_of, \
+             EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
+                 AND line.account_type = 'BANK' AND line.amount > 0) \
+             AND EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
+                 AND line.account_type = 'WALLET' AND line.amount < 0) AS from_the_bank \
+             FROM page \
+         ), named AS ( \
+             SELECT entry_key, recorded_at, suspense_of IS NOT NULL OR from_the_bank AS of_a_top_up, \
+             coalesce(suspense_of, entry_key) AS request_id FROM shaped \
+         ) "
+        )
+    };
+}
+
+macro_rules! of_another_flow {
+    () => {
+        concat!(
+            "(",
+            adjusted!("named.entry_key"),
+            " OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
+                  AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
+              OR EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id \
+                  AND opened.opened_by <> $3) \
+              OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
+                  AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
+                  AND change.change_type = 'INCREASE')))"
+        )
+    };
+}
+
+const WALK_STARTS: &str = "SELECT coalesce($2::text, (SELECT max(entry_key) FROM ledger_entry)) AS until, \
+     coalesce($1::text > $2::text, false) AS ends_before_it_starts, \
+     pg_snapshot_xmin(pg_current_snapshot())::text AS watermark";
+
 const ENTRIES_AFTER: &str = concat!(
-    "WITH page AS ( \
-         SELECT entry_key, recorded_at FROM ledger_entry \
-         WHERE entry_key > coalesce($1::text, '') ORDER BY entry_key LIMIT $2 \
-     ), shaped AS ( \
-         SELECT page.entry_key, page.recorded_at, \
-         (SELECT max(account_owner) FROM ledger_line line WHERE line.entry_key = page.entry_key \
-             AND line.account_type = 'RECHARGE_SUSPENSE') AS suspense_of, \
-         EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
-             AND line.account_type = 'BANK' AND line.amount > 0) \
-         AND EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = page.entry_key \
-             AND line.account_type = 'WALLET' AND line.amount < 0) AS from_the_bank \
-         FROM page \
-     ), named AS ( \
-         SELECT entry_key, recorded_at, suspense_of IS NOT NULL OR from_the_bank AS of_a_top_up, \
-         coalesce(suspense_of, entry_key) AS request_id FROM shaped \
-     ) \
-     SELECT named.entry_key, named.recorded_at, named.request_id, named.of_a_top_up, \
-     named.of_a_top_up AND (",
-    adjusted!("named.entry_key"),
-    " OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
-          AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
-      OR EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id \
-          AND opened.opened_by <> $3) \
-      OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
-          AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
-          AND change.change_type = 'INCREASE'))) AS of_another_flow, ",
+    named_of!(
+        "SELECT entry_key, recorded_at FROM ledger_entry \
+         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text ORDER BY entry_key LIMIT $4"
+    ),
+    "SELECT named.entry_key, named.recorded_at, named.request_id, named.of_a_top_up, named.of_a_top_up AND ",
+    of_another_flow!(),
+    " AS of_another_flow, ",
     lines_of!("named.entry_key"),
     " FROM named ORDER BY named.entry_key"
+);
+
+const COUNTED_AFTER: &str = concat!(
+    named_of!(
+        "SELECT entry_key, recorded_at FROM ledger_entry \
+         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text"
+    ),
+    "SELECT count(*), count(*) FILTER (WHERE named.of_a_top_up AND NOT ",
+    of_another_flow!(),
+    ") FROM named"
 );
 
 #[derive(FromRow)]
@@ -207,6 +266,13 @@ impl From<EntryRow> for TopUpEntry {
             recorded_at: row.recorded_at,
         }
     }
+}
+
+#[derive(FromRow)]
+struct WalkStart {
+    until: Option<String>,
+    ends_before_it_starts: bool,
+    watermark: String,
 }
 
 #[derive(FromRow)]
@@ -234,15 +300,15 @@ struct RecordRow {
     run_by_a_saga: bool,
 }
 
-fn carried(result: &str, postings: &[Posting]) -> bool {
+fn carried(result: ChangeStatus, postings: &[Posting]) -> bool {
+    use ChangeStatus::{ChargeRefusedButMoved, Failed, RollbackUnconfirmed, Succeeded};
     use Posting::{Credit, Hold, Release};
-    let is = |status: ChangeStatus| result == status.name();
-    match postings {
-        [] | [Hold, Release] => is(ChangeStatus::Failed),
-        [Credit] | [Hold, Release, Credit] => is(ChangeStatus::Succeeded),
-        [Hold] => is(ChangeStatus::RollbackUnconfirmed) || is(ChangeStatus::ChargeRefusedButMoved),
-        _ => false,
-    }
+    matches!(
+        (postings, result),
+        ([] | [Hold, Release], Failed)
+            | ([Credit] | [Hold, Release, Credit], Succeeded)
+            | ([Hold], RollbackUnconfirmed | ChargeRefusedButMoved)
+    )
 }
 
 impl RecordRow {
@@ -259,62 +325,47 @@ impl RecordRow {
             && entries.is_empty();
         if nothing {
             Kept::Nothing
-        } else if self.agrees(caller, entries) {
-            Kept::Agrees
         } else {
-            Kept::Disagrees
+            self.agreed(caller, entries)
+                .map_or(Kept::Disagrees, Kept::Agrees)
         }
     }
 
-    fn agrees(self, caller: &str, entries: &[TopUpEntry]) -> bool {
-        let (
-            Some(member),
-            Some(amount),
-            Some(status),
-            Some(fingerprint),
-            Some(fingerprint_version),
-            Some(result),
-            Some(entry_keys),
-        ) = (
-            self.member,
-            self.amount,
-            self.status,
-            self.fingerprint,
-            self.fingerprint_version,
-            self.result,
-            self.entry_keys,
-        )
-        else {
-            return false;
+    fn agreed(self, caller: &str, entries: &[TopUpEntry]) -> Option<AgreedTopUp> {
+        let (member, amount) = (self.member?, self.amount?);
+        let (status, result, entry_keys) = (self.status?, self.result?, self.entry_keys?);
+        let recorded = Recorded {
+            fingerprint: self.fingerprint?,
+            fingerprint_version: self.fingerprint_version?,
+            result: result.clone(),
         };
         if amount <= 0 || self.refunds_another || self.run_by_a_saga {
-            return false;
+            return None;
         }
-        let Some(mut postings) = entries
+        let mut postings = entries
             .iter()
             .map(|entry| entry.posting(&self.request_id, &member, amount))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return false;
-        };
+            .collect::<Option<Vec<_>>>()?;
         postings.sort_unstable();
         let keys: BTreeSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
-        let same_result = status == result && carried(&result, &postings);
-        self.opened_by.as_deref() == Some(caller)
+        let named = ChangeStatus::named(&result)?;
+        let agrees = self.opened_by.as_deref() == Some(caller)
             && self.change_type.as_deref() == Some("INCREASE")
             && self.operation.as_deref() == Some("TOP_UP")
-            && same_result
+            && status == result
+            && carried(named, &postings)
             && entry_keys.len() == entries.len()
             && entry_keys
                 .iter()
                 .map(Option::as_deref)
                 .collect::<Option<BTreeSet<_>>>()
                 == Some(keys)
-            && Command::top_up(&self.request_id, &member, amount).is(&Recorded {
-                fingerprint,
-                fingerprint_version,
-                result,
-            }) == Some(true)
+            && Command::top_up(&self.request_id, &member, amount).is(&recorded) == Some(true);
+        agrees.then_some(AgreedTopUp {
+            membership_id: member,
+            amount,
+            result: named,
+        })
     }
 }
 
@@ -323,16 +374,21 @@ fn failed(error: sqlx::Error) -> StoreFailed {
     StoreFailed
 }
 
-pub async fn records_of(
-    pool: &PgPool,
-    caller: &str,
-    request_ids: &[String],
-) -> Result<RecordsRead, StoreFailed> {
+async fn snapshot_of(pool: &PgPool) -> Result<Transaction<'static, Postgres>, StoreFailed> {
     let mut snapshot = pool.begin().await.map_err(failed)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *snapshot)
         .await
         .map_err(failed)?;
+    Ok(snapshot)
+}
+
+pub async fn records_of(
+    pool: &PgPool,
+    caller: &str,
+    request_ids: &[String],
+) -> Result<RecordsRead, StoreFailed> {
+    let mut snapshot = snapshot_of(pool).await?;
     let (read_at, watermark): (OffsetDateTime, String) = sqlx::query_as(
         "SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text",
     )
@@ -382,27 +438,59 @@ pub async fn records_of(
 pub async fn entries_after(
     pool: &PgPool,
     caller: &str,
-    after: Option<&str>,
-    size: i64,
-) -> Result<EntriesRead, StoreFailed> {
-    let walked: Vec<WalkedRow> = sqlx::query_as(ENTRIES_AFTER)
-        .bind(after)
-        .bind(size)
-        .bind(caller)
-        .fetch_all(pool)
+    walk: &Walk,
+    cursor_of: impl Fn(&str) -> String,
+) -> Result<Option<EntriesRead>, StoreFailed> {
+    let mut snapshot = snapshot_of(pool).await?;
+    let start: WalkStart = sqlx::query_as(WALK_STARTS)
+        .bind(&walk.after)
+        .bind(&walk.until)
+        .fetch_one(&mut *snapshot)
         .await
         .map_err(failed)?;
-    let full = i64::try_from(walked.len()).is_ok_and(|read| read == size);
-    let next = full
-        .then(|| walked.last().map(|last| last.entry.entry_key.clone()))
-        .flatten();
-    Ok(EntriesRead {
+    if start.ends_before_it_starts {
+        return Ok(None);
+    }
+    let walked: Vec<WalkedRow> = sqlx::query_as(ENTRIES_AFTER)
+        .bind(&walk.after)
+        .bind(&start.until)
+        .bind(caller)
+        .bind(walk.size)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    let full = i64::try_from(walked.len()).is_ok_and(|read| read == walk.size);
+    let next = walked
+        .last()
+        .filter(|_| full)
+        .map(|last| cursor_of(&last.entry.entry_key));
+    let read_to = match &next {
+        Some(next) => Some(key_of_cursor(next).ok_or_else(|| {
+            tracing::error!(next, "the cursor of the next page cannot be read back");
+            StoreFailed
+        })?),
+        None => start.until.clone(),
+    };
+    let (counted, counted_of_top_ups): (i64, i64) = sqlx::query_as(COUNTED_AFTER)
+        .bind(&walk.after)
+        .bind(&read_to)
+        .bind(caller)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    snapshot.commit().await.map_err(failed)?;
+    Ok(Some(EntriesRead {
         of_another_flow: walked.iter().filter(|row| row.of_another_flow).count(),
+        read: walked.len(),
         entries: walked
             .into_iter()
             .filter(|row| row.of_a_top_up && !row.of_another_flow)
             .map(|row| row.entry.into())
             .collect(),
+        until: start.until,
         next,
-    })
+        counted,
+        counted_of_top_ups,
+        watermark: start.watermark,
+    }))
 }

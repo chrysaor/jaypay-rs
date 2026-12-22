@@ -10,6 +10,7 @@ mod checkpoint_steps;
 pub mod checkpoint_verification;
 mod checkpoint_view;
 pub mod commands;
+pub mod cursor;
 pub mod debit_snapshot;
 pub mod defects;
 pub mod facts;

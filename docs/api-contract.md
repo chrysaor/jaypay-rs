@@ -1952,12 +1952,22 @@ Response body: `object`
 
 It pages forward as [`GET /ledger/legacy-top-ups`](#get-ledgerlegacy-top-ups) does, with `size`, `after` and an opaque `next`, except that `size` is how many entries of the journal a page reads, so a page can hold fewer entries, none included, while `next` is not null. Each page reads the journal as it is then, so an entry posted behind the walk is found by the next walk.
 
+`until` is the cursor of the last entry the walk reads. Without it the ledger takes the last entry of the journal as it is then. Every page answers the `until` it used, so a walk that sends the `until` of its first page with every later one ends while entries are still posted. `until` takes the cursors `after` takes. One that comes before `after` answers 400 `INVALID_PAGE`, so that it is not read as the end of a walk, and one equal to `after` answers an empty page.
+
+A page also tells what a caller needs to see that nothing was left out. It is read in one transaction that sees one state of the ledger, and `watermark` is the oldest transaction that was still running then.
+
+- `after` is the cursor the caller sent, `null` when it sent none, and `until` is `null` only when the journal is empty and the caller sent none.
+- `read` is how many entries of the journal the page read, before it left any out.
+- `counted` is how many entries the journal has after `after` up to `next`, or up to `until` when `next` is `null`. The ledger counts them apart from the page, up to the `next` it answers and not up to the last entry it read, so a `next` that skips or goes back makes `counted` differ from `read`.
+- `countedOfTopUps` is how many of the counted ones are of a top-up and not of another flow, which is how many `entries` must hold.
+
 Query parameters:
 
 | Name | Type | Required |
 | --- | --- | --- |
 | `after` | `string` | no |
 | `size` | `int32` | no |
+| `until` | `string` | no |
 
 Request body: none
 
@@ -1965,6 +1975,9 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `after` | `string` |
+| `counted` | `int64` |
+| `countedOfTopUps` | `int64` |
 | `entries` | `list of object` |
 | `entries[].entryKey` | `string` |
 | `entries[].lines` | `list of object` |
@@ -1976,6 +1989,9 @@ Response body: `object`
 | `entries[].requestId` | `string` |
 | `next` | `string` |
 | `ofAnotherFlow` | `int32` |
+| `read` | `int32` |
+| `until` | `string` |
+| `watermark` | `string` |
 
 ### GET `/ledger/top-ups`
 
@@ -3179,7 +3195,7 @@ Response body: `object`
 
 `POST /ledger/top-up-records` answers, for each top-up named in `requestIds`, whether the records the ledger keeps for it agree, and the entries it posted for it. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. All of them are read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. Nothing calls it in this release.
 
-`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
+`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `membershipId`, `amount` and `result` are those of the top-up when its records agree, with `result` one of `FAILED`, `SUCCEEDED`, `CHARGE_REFUSED_BUT_MOVED` and `ROLLBACK_UNCONFIRMED`. For `NOTHING` and `DISAGREES` the three are in the answer and `null`. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
 
 Request body: `object`
 
@@ -3193,6 +3209,7 @@ Response body: `object`
 | --- | --- |
 | `readAt` | `instant` |
 | `topUps` | `list of object` |
+| `topUps[].amount` | `int64` |
 | `topUps[].entries` | `list of object` |
 | `topUps[].entries[].entryKey` | `string` |
 | `topUps[].entries[].lines` | `list of object` |
@@ -3202,8 +3219,10 @@ Response body: `object`
 | `topUps[].entries[].lines[].currency` | `string` |
 | `topUps[].entries[].recordedAt` | `instant` |
 | `topUps[].entries[].requestId` | `string` |
+| `topUps[].membershipId` | `string` |
 | `topUps[].records` | `one of NOTHING, AGREES, DISAGREES` |
 | `topUps[].requestId` | `string` |
+| `topUps[].result` | `one of FAILED, SUCCEEDED, CHARGE_REFUSED_BUT_MOVED, ROLLBACK_UNCONFIRMED` |
 | `watermark` | `string` |
 
 ### POST `/ledger/top-ups/{requestId}/credit`
