@@ -229,13 +229,26 @@ async fn records_of_a_top_up_that_disagree_refuse_the_snapshot_and_name_it() {
             "UPDATE ledger_top_up_opened SET opened_by = 'another' WHERE request_id = $1",
             "UPDATE ledger_top_up_opened SET opened_by = 'wallet-service' WHERE request_id = $1",
         ),
+        (
+            "UPDATE wallet_change SET amount = -9223372036854775808 WHERE request_id = $1",
+            "UPDATE wallet_change SET amount = 3000 WHERE request_id = $1",
+        ),
+        (
+            "UPDATE wallet_change SET refunded_request_id = 'another' WHERE request_id = $1",
+            "UPDATE wallet_change SET refunded_request_id = NULL WHERE request_id = $1",
+        ),
+        (
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id, business_id] WHERE business_id = $1",
+            "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
+        ),
+        (
+            "INSERT INTO outlast_saga (kind, id, state, version) VALUES ('recharge', $1, '{}', 1)",
+            "DELETE FROM outlast_saga WHERE id = $1",
+        ),
     ] {
         owner_runs(&money, breaks, &id).await;
-        assert_eq!(
-            refused(&money).await,
-            NotTaken::TopUp(id.clone()),
-            "{breaks}"
-        );
+        let refusal = begin(&money.database, CALLER, 1, 100, 10).await.err();
+        assert_eq!(refusal, Some(NotTaken::TopUp(id.clone())), "{breaks}");
         owner_runs(&money, mends, &id).await;
         assert_eq!(taken(&money, 10).await.entries.len(), 1, "{mends}");
     }

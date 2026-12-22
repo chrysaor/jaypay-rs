@@ -4,11 +4,12 @@ use std::{
 };
 
 use jaypay_common::database::Database;
+use outlast::saga::Saga;
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 
-use super::facts::PostedLine;
+use super::{facts::PostedLine, recharge::Recharge};
 use crate::{
     domain::{CURRENCY, ChangeStatus, Entry},
     ledger::{Command, Recorded},
@@ -237,7 +238,9 @@ const PAGE: &str = "SELECT found.entry_key, found.request_id, entry.recorded_at,
 
 const OPENED: &str = "SELECT opened.request_id, opened.opened_by, change.membership_id::text AS member, \
      change.amount, change.change_type, change.status, command.operation, command.fingerprint, \
-     command.fingerprint_version, command.result, command.entry_keys \
+     command.fingerprint_version, command.result, command.entry_keys, \
+     change.refunded_request_id IS NOT NULL AS refunds_another, \
+     EXISTS (SELECT 1 FROM outlast_saga saga WHERE saga.kind = $2 AND saga.id = opened.request_id) AS run_by_a_saga \
      FROM ledger_top_up_opened opened \
      LEFT JOIN wallet_change change ON change.request_id = opened.request_id \
      LEFT JOIN ledger_command command ON command.scope = 'CHANGE' AND command.business_id = opened.request_id \
@@ -268,6 +271,8 @@ struct Opened {
     fingerprint_version: Option<i16>,
     result: Option<String>,
     entry_keys: Option<Vec<String>>,
+    refunds_another: bool,
+    run_by_a_saga: bool,
 }
 
 fn carried(result: &str, postings: &[Posting]) -> bool {
@@ -303,6 +308,9 @@ impl Opened {
         else {
             return false;
         };
+        if amount <= 0 || self.refunds_another || self.run_by_a_saga {
+            return false;
+        }
         let Some(mut postings) = entries
             .iter()
             .map(|entry| entry.posting(&self.request_id, &member, amount))
@@ -317,6 +325,7 @@ impl Opened {
             && self.change_type.as_deref() == Some("INCREASE")
             && self.operation.as_deref() == Some("TOP_UP")
             && same_result
+            && entry_keys.len() == entries.len()
             && entry_keys
                 .iter()
                 .map(String::as_str)
@@ -371,6 +380,7 @@ pub async fn begin(
         .collect();
     let opened: Vec<Opened> = sqlx::query_as(OPENED)
         .bind(i64::from(limit) + 1)
+        .bind(Recharge::KIND)
         .fetch_all(&mut *transaction)
         .await?;
     if entries.len() > most || opened.len() > most {
