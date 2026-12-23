@@ -556,7 +556,7 @@ fn what_was_not_compared_and_an_entry_alone_say_why_and_fit_their_columns() {
     let entries: Vec<&Entry> = posted.iter().collect();
     let orphan = Found::entries_without_a_top_up(&entries);
     assert_eq!(orphan.finding, Finding::EntryWithoutATopUp);
-    assert!(orphan.ledger.starts_with("entries r-1 [BANK \"\" 7000 KRW"));
+    assert!(orphan.ledger.starts_with("r-1 [BANK \"\" 7000 KRW"));
     assert_eq!(orphan.ledger.chars().count(), LONGEST_LEDGER_EVIDENCE);
 }
 
