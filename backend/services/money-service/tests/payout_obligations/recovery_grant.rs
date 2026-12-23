@@ -11,8 +11,8 @@ use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover
 use banking_service::{
     adapter::{
         bank::{
-            PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX,
-            REFUSED_BUT_MOVED_ACCOUNT_SUFFIX, PretendBank,
+            PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
+            REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
         },
         bank_evidence::{
             MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation,
@@ -1164,9 +1164,11 @@ async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
     let mock = PretendBank::new(bank.clone());
     assert!(matches!(mock.send(&transfer).await, BankAnswer::Refused(_)));
     let refused_but_moved = mock.inquire(&key).await.unwrap();
-    assert!(observe(&bank, &request, Some(&refused_but_moved))
-        .await
-        .unwrap());
+    assert!(
+        observe(&bank, &request, Some(&refused_but_moved))
+            .await
+            .unwrap()
+    );
     assert!(matches!(
         inspect_movement(&bank, &request, company).await.unwrap(),
         MovementEvidence::Held(MovementHold::Contradictory)
