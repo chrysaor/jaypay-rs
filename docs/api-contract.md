@@ -3103,6 +3103,8 @@ Response body: `object`
 
 `POST /ledger/payouts/confirm` takes `{"paymentId":"<payment number>"}` and moves the payout from the bank transfer clearing to the bank once, answering with the request. A payout that was not recorded answers 409 `PAYOUT_NOT_RECORDED` and writes nothing. A payout recorded before the clearing accounts already credited the bank, so it moves nothing.
 
+If the ledger holds a payout reservation for this payment, the endpoint answers 409 `PAYOUT_EVIDENCE_REQUIRED` and writes no confirmation. Review the reservation and verified bank evidence before resolving it. The same request continues to return 409 while the reservation exists. Only upgraded writers share this lock. Keep dispatch disabled and limits at zero until older writers are fenced and activation is approved.
+
 Request body: `object`
 
 | Field | Type |
