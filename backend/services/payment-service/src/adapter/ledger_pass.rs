@@ -34,6 +34,7 @@ use walk::{Walked, log_entries};
 use crate::domain::{
     debit_request_id,
     ledger_check::{Finding, Found, Kept, PaymentSeen, Verdict, cut, judge},
+    refund_check::RefundNamed,
 };
 
 pub const FINDINGS: &str = "jaypay_payment_ledger_findings";
@@ -60,14 +61,60 @@ pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const CEILING_WAITS_FOR: Duration = Duration::from_secs(6 * 60);
 pub const LEDGER_SILENT_AT_MOST: Duration = Duration::from_secs(30 * 60);
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
-pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = Duration::from_secs(
-    3 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
-        + REQUEST_TIMEOUT.as_secs()
-        + POOL_WAIT.as_secs()
-        + 4 * STATEMENT.as_secs(),
-);
+pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = longest_of(&LONGEST_STEPS);
 const ASKS_FAILED_AND_THE_LEDGER_IS_SILENT: i16 = 8;
 const NOT_ASKED: &str = "not asked";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepTaken {
+    pub written_by_the_step_before: u64,
+    pub reads: u64,
+    pub questions: u64,
+}
+
+const A_BATCH_IS_COMPARED: StepTaken = StepTaken {
+    written_by_the_step_before: 4,
+    reads: 3,
+    questions: 1,
+};
+const A_QUESTION_IS_NOT_ANSWERED: StepTaken = StepTaken {
+    written_by_the_step_before: 4,
+    reads: 2,
+    questions: 2,
+};
+const A_SILENT_LEDGER_ENDS_THE_PASS: StepTaken = StepTaken {
+    written_by_the_step_before: 1,
+    reads: 4,
+    questions: 2,
+};
+pub const LONGEST_STEPS: [StepTaken; 3] = [
+    A_BATCH_IS_COMPARED,
+    A_QUESTION_IS_NOT_ANSWERED,
+    A_SILENT_LEDGER_ENDS_THE_PASS,
+];
+
+impl StepTaken {
+    pub const fn at_most(self) -> Duration {
+        Duration::from_secs(
+            self.written_by_the_step_before * STATEMENT.as_secs()
+                + self.reads * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
+                + self.questions * REQUEST_TIMEOUT.as_secs()
+                + POOL_WAIT.as_secs(),
+        )
+    }
+}
+
+const fn longest_of(steps: &[StepTaken]) -> Duration {
+    let mut longest = Duration::ZERO;
+    let mut at = 0;
+    while at < steps.len() {
+        if steps[at].at_most().as_nanos() > longest.as_nanos() {
+            longest = steps[at].at_most();
+        }
+        at += 1;
+    }
+    longest
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassTiming {
@@ -263,6 +310,19 @@ impl Shown {
             ledger: found.ledger,
         }
     }
+
+    fn entry_key(&self) -> Option<String> {
+        let refund_id = self
+            .refund_id
+            .filter(|_| self.kind == Kind::Differs(Finding::RefundEntryWithoutARefund))?;
+        Some(
+            RefundNamed {
+                payment_id: self.payment_id,
+                refund_id,
+            }
+            .entry_key(),
+        )
+    }
 }
 
 #[derive(Debug, Default)]
@@ -318,6 +378,7 @@ struct SeenByTheStep<'a> {
     kinds: Vec<&'static str>,
     payment_service: Vec<&'a str>,
     ledger: Vec<&'a str>,
+    entry_keys: Vec<Option<String>>,
 }
 
 impl Looked {
@@ -359,6 +420,7 @@ impl Looked {
                 .map(|shown| shown.payment_service.as_str())
                 .collect(),
             ledger: shown().map(|shown| shown.ledger.as_str()).collect(),
+            entry_keys: shown().map(Shown::entry_key).collect(),
         }
     }
 }
@@ -544,7 +606,8 @@ const MOVE: &str = concat!(
      entry_asked_after = $26, refund_compared_to = $27, \
      refunds_read = refunds_read + $28, refunds_matched = refunds_matched + $29, \
      refunds_open = refunds_open + $30, refunds_differing = refunds_differing + $31, \
-     refunds_not_compared = refunds_not_compared + $32 \
+     refunds_not_compared = refunds_not_compared + $32, \
+     refund_compare_from = $33, refund_entries = refund_entries + $34 \
      WHERE pass_id = $1 AND lease_id = $2 AND steps = $3 AND ended_at IS NULL RETURNING ",
     leased!()
 );
@@ -582,10 +645,10 @@ const LEFT_BY_THE_PASS: &str = "SELECT payment_id FROM payment_ledger_finding \
      ORDER BY payment_id LIMIT $3";
 
 const SEEN: &str = "INSERT INTO payment_ledger_finding \
-         (payment_id, refund_id, kind, first_pass_id, last_pass_id, payment_service, ledger) \
-     SELECT shown.payment_id, shown.refund_id, shown.kind, $1, $1, shown.payment_service, shown.ledger \
-     FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[]) \
-         AS shown (payment_id, refund_id, kind, payment_service, ledger) \
+         (payment_id, refund_id, entry_key, kind, first_pass_id, last_pass_id, payment_service, ledger) \
+     SELECT shown.payment_id, shown.refund_id, shown.entry_key, shown.kind, $1, $1, shown.payment_service, shown.ledger \
+     FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[], $7::text[]) \
+         AS shown (payment_id, refund_id, kind, payment_service, ledger, entry_key) \
      ON CONFLICT (payment_id, refund_id, kind) WHERE cleared_at IS NULL AND payment_id IS NOT NULL DO UPDATE SET \
          passes_seen = payment_ledger_finding.passes_seen \
              + (payment_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
@@ -688,6 +751,8 @@ impl LedgerPass {
             .bind(looked.refunds.counts.still_open)
             .bind(looked.refunds.counts.differing)
             .bind(looked.refunds.counts.not_compared)
+            .bind(next.refund_compare_from)
+            .bind(looked.walked.refund_entries)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -707,6 +772,7 @@ impl LedgerPass {
                 .bind(&seen.kinds)
                 .bind(&seen.payment_service)
                 .bind(&seen.ledger)
+                .bind(&seen.entry_keys)
                 .fetch_all(&mut *transaction)
                 .await?;
         }
@@ -1144,6 +1210,10 @@ mod tests {
 
     #[test]
     fn the_lease_of_a_pass_is_three_times_the_longest_time_between_two_renewals() {
+        assert_eq!(
+            LONGEST_STEPS.map(|step| step.at_most().as_secs()),
+            [92, 89, 85]
+        );
         assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(92));
         assert!(PASS_LEASED_FOR >= 3 * LONGEST_BETWEEN_TWO_RENEWALS);
         assert_eq!((PAYMENTS_ASKED_AT_ONCE >> 7).max(1), 1);

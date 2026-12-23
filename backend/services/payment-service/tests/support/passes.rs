@@ -273,7 +273,8 @@ impl Stack {
             "SELECT jsonb_build_array( \
                  (SELECT jsonb_agg(pass ORDER BY pass_id) FROM payment_ledger_pass pass), \
                  (SELECT jsonb_agg(kept ORDER BY finding_id) FROM payment_ledger_finding kept), \
-                 (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_debit late))",
+                 (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_debit late), \
+                 (SELECT jsonb_agg(late ORDER BY refund_id, payment_id) FROM payment_ledger_late_refund late))",
         )
         .fetch_one(self.pool())
         .await
@@ -283,7 +284,7 @@ impl Stack {
     pub async fn entries_found(&self) -> Vec<(String, i64, String)> {
         sqlx::query_as(
             "SELECT entry_key, passes_seen, ledger FROM payment_ledger_finding \
-             WHERE cleared_at IS NULL AND entry_key IS NOT NULL ORDER BY entry_key COLLATE \"C\"",
+             WHERE cleared_at IS NULL AND payment_id IS NULL ORDER BY entry_key COLLATE \"C\"",
         )
         .fetch_all(self.pool())
         .await

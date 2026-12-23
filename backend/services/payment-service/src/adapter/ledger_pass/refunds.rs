@@ -13,38 +13,49 @@ use crate::{
     domain::{
         ledger_check::{Found, cut},
         refund_check::{
-            RefundKept, RefundNamed, RefundSeen, RefundVerdict, evidence_of_refund, judge_refund,
-            over_the_payment,
+            LARGEST_NUMBER_OF_A_REFUND, RefundKept, RefundNamed, RefundSeen, RefundVerdict,
+            evidence_of_refund, judge_refund, over_the_payment,
         },
     },
 };
 
-const LARGEST_NUMBER_THE_LEDGER_TAKES: i64 = 999_999_999_999_999_999;
 const A_REFUND_NOBODY_HAS: RefundNamed = RefundNamed {
-    payment_id: LARGEST_NUMBER_THE_LEDGER_TAKES,
-    refund_id: LARGEST_NUMBER_THE_LEDGER_TAKES,
+    payment_id: LARGEST_NUMBER_OF_A_REFUND,
+    refund_id: LARGEST_NUMBER_OF_A_REFUND,
 };
 
-const KEPT_OPEN_REFUNDS: &str = "(SELECT refund_id, payment_id FROM payment_ledger_finding kept \
+const KEPT_OPEN_OR_RECORDED_LATE: &str = "(SELECT refund_id, payment_id FROM payment_ledger_finding kept \
          WHERE cleared_at IS NULL AND refund_id > $1 AND (refund_id <= $2 \
-             OR NOT EXISTS (SELECT 1 FROM refund WHERE refund.refund_id = kept.refund_id)) \
-         GROUP BY refund_id, payment_id ORDER BY refund_id LIMIT $3) \
+             OR NOT EXISTS (SELECT 1 FROM refund \
+                 WHERE refund.refund_id = kept.refund_id AND refund.payment_id = kept.payment_id)) \
+         GROUP BY refund_id, payment_id ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES) \
+     UNION (SELECT refund_id, payment_id FROM payment_ledger_late_refund late \
+         WHERE refund_id > $1 AND (refund_id <= $2 \
+             OR NOT EXISTS (SELECT 1 FROM refund \
+                 WHERE refund.refund_id = late.refund_id AND refund.payment_id = late.payment_id)) \
+         ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES) \
      UNION (SELECT first.refund_id, over.payment_id FROM payment_ledger_finding over \
          CROSS JOIN LATERAL (SELECT min(refund.refund_id) AS refund_id FROM refund \
              WHERE refund.payment_id = over.payment_id) first \
          WHERE over.cleared_at IS NULL AND over.kind = 'REFUNDS_OVER_THE_PAYMENT' \
              AND first.refund_id > $1 AND first.refund_id <= $2 \
          ORDER BY first.refund_id LIMIT $3) \
-     ORDER BY refund_id LIMIT $3";
+     ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES";
 
 const REFUNDS_LEFT_BY_THE_PASS: &str = "SELECT refund_id, payment_id FROM payment_ledger_finding \
      WHERE kind = 'REFUND_NOT_COMPARED' AND cleared_at IS NULL AND refund_id > $1 AND last_pass_id = $2 \
-     ORDER BY refund_id LIMIT $3";
+     ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES";
+
+const REFUND_NO_LONGER_LATE: &str = "DELETE FROM payment_ledger_late_refund late \
+     USING unnest($1::bigint[], $2::bigint[]) AS looked (payment_id, refund_id) \
+     WHERE late.refund_id = looked.refund_id AND late.payment_id = looked.payment_id";
 
 const CLEAR_WHAT_A_JUDGED_REFUND_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger_finding kept SET cleared_pass_id = $1, cleared_at = now() \
      WHERE cleared_at IS NULL \
-     AND (refund_id = ANY($2) OR (payment_id = ANY($3) AND kind = 'REFUNDS_OVER_THE_PAYMENT')) \
-     AND NOT EXISTS (SELECT 1 FROM unnest($4::bigint[], $5::bigint[], $6::text[]) \
+     AND ((refund_id = ANY($3) AND (payment_id, refund_id) IN (SELECT judged.payment_id, judged.refund_id \
+             FROM unnest($2::bigint[], $3::bigint[]) AS judged (payment_id, refund_id))) \
+         OR (payment_id = ANY($4) AND kind = 'REFUNDS_OVER_THE_PAYMENT')) \
+     AND NOT EXISTS (SELECT 1 FROM unnest($5::bigint[], $6::bigint[], $7::text[]) \
              AS shown (payment_id, refund_id, kind) \
          WHERE shown.payment_id = kept.payment_id AND shown.kind = kept.kind \
              AND shown.refund_id IS NOT DISTINCT FROM kept.refund_id)";
@@ -61,25 +72,33 @@ type First = Vec<(RefundNamed, Option<RefundLook>)>;
 pub(super) struct RefundsLooked {
     pub(super) counts: Counts,
     pub(super) shown: Vec<Shown>,
-    judged: Vec<i64>,
+    judged: Vec<RefundNamed>,
+    looked_at: Vec<RefundNamed>,
     summed: BTreeSet<i64>,
 }
 
 impl RefundsLooked {
-    fn matches(&mut self, named: RefundNamed) {
-        self.counts.matches();
-        self.judged.push(named.refund_id);
+    fn of(first: &First) -> Self {
+        Self {
+            looked_at: first.iter().map(|(named, _)| *named).collect(),
+            ..Self::default()
+        }
     }
 
-    fn is_open(&mut self, shown: Shown) {
+    fn matches(&mut self, named: RefundNamed) {
+        self.counts.matches();
+        self.judged.push(named);
+    }
+
+    fn is_open(&mut self, named: RefundNamed, shown: Shown) {
         self.counts.shows(Kind::RefundStillOpen);
-        self.judged.extend(shown.refund_id);
+        self.judged.push(named);
         self.shown.push(shown);
     }
 
     fn differs(&mut self, named: RefundNamed, found: Vec<Found>) {
         self.counts.differs();
-        self.judged.push(named.refund_id);
+        self.judged.push(named);
         self.shown.extend(
             found
                 .into_iter()
@@ -130,13 +149,16 @@ impl RefundsLooked {
                 );
             }
             RefundVerdict::Agrees => self.matches(named),
-            RefundVerdict::Open => self.is_open(Shown {
-                payment_id: named.payment_id,
-                refund_id: Some(named.refund_id),
-                kind: Kind::RefundStillOpen,
-                payment_service: evidence_of_refund(before.as_ref()),
-                ledger: kept.evidence(),
-            }),
+            RefundVerdict::Open => self.is_open(
+                named,
+                Shown {
+                    payment_id: named.payment_id,
+                    refund_id: Some(named.refund_id),
+                    kind: Kind::RefundStillOpen,
+                    payment_service: evidence_of_refund(before.as_ref()),
+                    ledger: kept.evidence(),
+                },
+            ),
             RefundVerdict::Differs(found) => self.differs(named, found),
         }
         if let (Some(refund), Some(total)) = (before, read.payments.get(&named.payment_id))
@@ -155,19 +177,28 @@ impl RefundsLooked {
         pass_id: i64,
         seen: &SeenByTheStep<'_>,
     ) -> Result<(), sqlx::Error> {
-        if self.judged.is_empty() {
-            return Ok(());
+        if !self.judged.is_empty() {
+            let (payment_ids, refund_ids) = numbers_of(&self.judged);
+            let summed: Vec<i64> = self.summed.iter().copied().collect();
+            sqlx::query(CLEAR_WHAT_A_JUDGED_REFUND_NO_LONGER_SHOWS)
+                .bind(pass_id)
+                .bind(payment_ids)
+                .bind(refund_ids)
+                .bind(summed)
+                .bind(&seen.payment_ids)
+                .bind(&seen.refund_ids)
+                .bind(&seen.kinds)
+                .execute(&mut **transaction)
+                .await?;
         }
-        let summed: Vec<i64> = self.summed.iter().copied().collect();
-        sqlx::query(CLEAR_WHAT_A_JUDGED_REFUND_NO_LONGER_SHOWS)
-            .bind(pass_id)
-            .bind(&self.judged)
-            .bind(summed)
-            .bind(&seen.payment_ids)
-            .bind(&seen.refund_ids)
-            .bind(&seen.kinds)
-            .execute(&mut **transaction)
-            .await?;
+        if !self.looked_at.is_empty() {
+            let (payment_ids, refund_ids) = numbers_of(&self.looked_at);
+            sqlx::query(REFUND_NO_LONGER_LATE)
+                .bind(payment_ids)
+                .bind(refund_ids)
+                .execute(&mut **transaction)
+                .await?;
+        }
         Ok(())
     }
 
@@ -180,6 +211,13 @@ impl RefundsLooked {
             _ => self,
         }
     }
+}
+
+pub(super) fn numbers_of(refunds: &[RefundNamed]) -> (Vec<i64>, Vec<i64>) {
+    refunds
+        .iter()
+        .map(|named| (named.payment_id, named.refund_id))
+        .unzip()
 }
 
 fn as_it_stood(refund: Option<&RefundSeen>) -> String {
@@ -198,7 +236,7 @@ fn as_it_stood(refund: Option<&RefundSeen>) -> String {
 impl LedgerPass {
     pub(super) async fn look_back_at_refunds(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
         let first = self
-            .refunds_kept(pass, KEPT_OPEN_REFUNDS, pass.refund_compare_from)
+            .refunds_kept(pass, KEPT_OPEN_OR_RECORDED_LATE, pass.refund_compare_from)
             .await?;
         self.look_at_refunds(pass, first).await
     }
@@ -231,13 +269,12 @@ impl LedgerPass {
         within: i64,
     ) -> Result<First, sqlx::Error> {
         let at_once = pass.asks_at_once(REFUNDS_ASKED_AT_ONCE);
-        let mut left: Vec<RefundLeft> = sqlx::query_as(which)
+        let left: Vec<RefundLeft> = sqlx::query_as(which)
             .bind(pass.looked_after)
             .bind(within)
             .bind(i64::try_from(at_once).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await?;
-        left.dedup_by_key(|left| left.refund_id);
         if left.is_empty() {
             return Ok(Vec::new());
         }
@@ -245,15 +282,12 @@ impl LedgerPass {
         let mut looks = read_these_refunds(&self.pool, &ids).await?;
         Ok(left
             .into_iter()
-            .map(|left| match looks.remove(&left.refund_id) {
-                Some((named, look)) => (named, Some(look)),
-                None => (
-                    RefundNamed {
-                        payment_id: left.payment_id,
-                        refund_id: left.refund_id,
-                    },
-                    None,
-                ),
+            .map(|left| {
+                let named = RefundNamed {
+                    payment_id: left.payment_id,
+                    refund_id: left.refund_id,
+                };
+                (named, looks.remove(&named))
             })
             .collect())
     }
@@ -281,9 +315,9 @@ impl LedgerPass {
             let ids: Vec<i64> = asked.iter().map(|named| named.refund_id).collect();
             second = read_these_refunds(&self.pool, &ids).await?;
         }
-        let mut refunds = RefundsLooked::default();
+        let mut refunds = RefundsLooked::of(&first);
         for (named, before) in first {
-            let after = second.remove(&named.refund_id).map(|(_, look)| look);
+            let after = second.remove(&named);
             refunds.compares(named, before, &read, after);
         }
         let next = Pass {
@@ -299,17 +333,23 @@ impl LedgerPass {
         first: First,
         why: String,
     ) -> Result<Stepped, sqlx::Error> {
-        let [(alone, look)] = &first[..] else {
+        let last = first.last().map_or(0, |(last, _)| last.refund_id);
+        if first.iter().any(|(named, _)| named.refund_id != last) {
             return self.ask_for_half(pass).await;
-        };
+        }
         if !self.the_ledger_answers_about_refunds().await {
             return self.wait_for_the_ledger(pass, why).await;
         }
-        let mut refunds = RefundsLooked::default();
-        let seen = look.as_ref().and_then(|look| look.as_ref().ok());
-        refunds.not_compared(*alone, evidence_of_refund(seen), cut(why));
-        self.commit_refunds(&pass.past(alone.refund_id), refunds)
-            .await
+        let mut refunds = RefundsLooked::of(&first);
+        for (named, look) in &first {
+            let seen = match look {
+                Some(Err(unreadable)) => unreadable.to_string(),
+                Some(Ok(refund)) => evidence_of_refund(Some(refund)),
+                None => evidence_of_refund(None),
+            };
+            refunds.not_compared(*named, seen, cut(why.clone()));
+        }
+        self.commit_refunds(&pass.past(last), refunds).await
     }
 
     async fn commit_refunds(

@@ -33,7 +33,7 @@ Option 2, and no exception.
 
 ## What we gave up
 
-A pass takes longer, and a ledger that answers about payments and not about refunds keeps it from ending whole. Every refund from before 0.18.0, which has no command, is a `REFUND_EVIDENCE_BROKEN` although nothing is wrong with the money. An entry in the journal that no refund has is not looked for by these phases: the walk has to bring it, which is the next change of [#688](https://github.com/chrysaor/jaypay-rs/issues/688).
+A pass takes longer, and a ledger that answers about payments and not about refunds keeps it from ending whole. Every refund from before 0.18.0, which has no command, is a `REFUND_EVIDENCE_BROKEN` although nothing is wrong with the money. These phases do not look for an entry in the journal that no refund has: the walk of the journal brings it to them.
 
 ## When to decide again
 

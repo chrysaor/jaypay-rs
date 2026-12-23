@@ -279,6 +279,7 @@ pub struct PassKept {
     ledger_went_back: bool,
     entries_read: i64,
     payment_entries: i64,
+    refund_entries: i64,
     entries_not_asked: i64,
     entries_without_a_transaction_id: bool,
     compare_from: i64,
@@ -376,7 +377,7 @@ impl LedgerFindings {
         let passes = sqlx::query_as(
             "SELECT pass_id, phase, result, started_at, moved_at, ended_at, gave_up, asks_failed, \
              leased_by, leased_until, walk_from, walk_until, walk_after, walk_bound_since, walked, \
-             walk_stopped_by, ledger_went_back, entries_read, payment_entries, entries_not_asked, \
+             walk_stopped_by, ledger_went_back, entries_read, payment_entries, refund_entries, entries_not_asked, \
              entries_without_a_transaction_id, compare_from, compared_to, compare_until, \
              payments_read, matched, still_open, differing, not_compared, refund_compare_from, \
              refund_compared_to, refund_compare_until, refunds_read, refunds_matched, refunds_open, \

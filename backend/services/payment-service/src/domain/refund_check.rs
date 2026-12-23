@@ -9,7 +9,23 @@ pub struct RefundNamed {
     pub refund_id: i64,
 }
 
+pub const LARGEST_NUMBER_OF_A_REFUND: i64 = 999_999_999_999_999_999;
+
 impl RefundNamed {
+    pub fn by(entry_key: &str) -> Option<Self> {
+        let (payment_id, refund_id) = entry_key.strip_prefix("refund:")?.split_once(':')?;
+        let number = |text: &str| {
+            text.parse()
+                .ok()
+                .filter(|id| (1..=LARGEST_NUMBER_OF_A_REFUND).contains(id))
+        };
+        Some(Self {
+            payment_id: number(payment_id)?,
+            refund_id: number(refund_id)?,
+        })
+        .filter(|named| named.entry_key() == entry_key)
+    }
+
     pub fn entry_key(self) -> String {
         format!("refund:{}:{}", self.payment_id, self.refund_id)
     }

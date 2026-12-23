@@ -1,13 +1,13 @@
 # The check of the payments against the ledger
 
-`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` and `RefundStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, each refund with what the ledger recorded of it, and looks for the payment of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
+`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` and `RefundStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, each refund with what the ledger recorded of it, and looks for the payment or the refund of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
 
 No page lists them yet. Read them through the gateway of the admin console:
 
 - `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
 - `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
 
-Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action` or `payment_ledger_late_debit`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
+Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action`, `payment_ledger_late_debit` or `payment_ledger_late_refund`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A payment differs
 
@@ -37,12 +37,11 @@ A finding with a `refundId`, and `REFUNDS_OVER_THE_PAYMENT`, which names the pay
 
 1. `ENTRY_OF_A_REFUND_NOT_MADE`: the ledger gave the money to the payer in `ledger`, and payment-service says that the refund is `REFUSED`, waits for an approval or has no wallet to receive it. Do not close or refuse it: both give the amount back to what is refundable, and the next refund pays the payer twice. When it is `NO_WALLET_TO_RECEIVE`, ask again with `POST /settlement/refunds/{refundId}/ask-again`: the ledger answers with the entry it has, and the refund succeeds. When it is `REFUSED` already, look with `GET /settlement/refunds` whether the payment was refunded again since, and tell the owner of the merchant's money.
 2. `REFUND_WITHOUT_AN_ENTRY`: the payer was told that the money is back, and the ledger has nothing of it. Ask first whether the ledger was [restored](#the-ledger-went-back). If not, the payer is owed `amount`, which only an [adjustment](approval-by-amount.md) can give.
-3. `REFUND_ENTRY_WITHOUT_A_REFUND`: the ledger has the entry of a refund whose row is gone. No code of payment-service deletes a refund, so ask what changed the database.
+3. `REFUND_ENTRY_WITHOUT_A_REFUND` with a `refundId`: the ledger has the entry in `entryKey`, and payment-service has no refund with that number for that payment. The payer in `ledger` got the money. No code of payment-service deletes a refund, so ask what changed the database, such as a restore to an earlier state. A new refund may have got the number of the lost one for another payment, and it is not the one of the entry. Do not refund the payment again: when the row of the payment went back too, the amount shows as refundable although it was given back.
+   Without a `refundId`: an entry takes from a merchant or the fee revenue and gives to a wallet, or has a key like that of a refund, and no refund can have that key. `ledger` holds its lines. Find in money-service what posted it by the key. `POST /money/refund` for the debit of a payment does so under the id of its own request. It is also an adjustment whose command no longer names it, and the finding clears once the command does.
 4. `REFUNDS_OVER_THE_PAYMENT`: the refunds in the ledger add up to more than the price or the fee of the payment, or the debit was given back whole beside them. Read the other findings of the payment first, it is mostly the result of one of them.
 5. `REFUND_DIFFERS`: the payer, the merchant, the amount, the fee, the currency, the debit, the key of the entry or the side of the payout is not the same. The payer of `ledger` is the one who got the money.
 6. `REFUND_EVIDENCE_BROKEN`: the records the ledger has of the refund contradict each other or one is missing, for the reason in `ledger`, see [the contract](../api-contract.md#post-ledgerrefund-records). `NO_COMMAND` for a refund from before 0.18.0 says only that the release of that time did not write the record.
-
-The check does not find an entry that no refund has, and does not compare the refunds again after the ledger went back, see [the limitations](../limitations.md#payment-service).
 
 ## Accept a finding nothing can mend
 
@@ -61,16 +60,16 @@ The status of the payment is part of what is accepted. A `LEDGER_EVIDENCE_BROKEN
 `PaymentLedgerWentBack`: a pass has `ledger_went_back` true. It was told 409 `LEDGER_WENT_BACK` or another `incarnation` than the pass before. The alert fires for an hour after the last pass that saw it.
 
 1. Ask who restored, replaced or failed over the database of money-service, or [replaced the incarnation](payout-control-incarnation.md) by hand. When nobody did, treat it as a loss of data until the reason is found.
-2. With `walked` true the pass gave up its place, walked and compared everything from the start, and is `INCOMPLETE` for that reason alone. The next one can be `PASS`. Read its findings: a payment whose debit the restore lost shows as `PAYMENT_WITHOUT_A_DEBIT`. The refunds that were compared before are not compared again, so look for the ones since the restored state by hand.
+2. With `walked` true the pass gave up its place, walked and compared everything from the start, and is `INCOMPLETE` for that reason alone. The next one can be `PASS`. Read its findings: a payment whose debit the restore lost shows as `PAYMENT_WITHOUT_A_DEBIT`, and a refund whose entry it lost as `REFUND_WITHOUT_AN_ENTRY`.
 3. With `walked` false the walk from the first entry was refused as well, see the next section.
 
 ## The walk of the journal stopped
 
 `walked` is false and the pass is `INCOMPLETE`. The payments and refunds were compared all the same. `walk_stopped_by` says why.
 
-1. `LEDGER_WENT_BACK`, with `ledger_went_back` true: also a walk from the first entry is refused. The ledger was loaded from a dump into another server. See [how far its ids are](money-migrations.md#the-walk-of-the-new-entries). Until they pass, every pass ends `INCOMPLETE`, `PaymentsNotCheckedAgainstTheLedger` stays, and nobody looks for a debit without a payment. Write that down with the incident, and do not lower or raise an id by hand.
+1. `LEDGER_WENT_BACK`, with `ledger_went_back` true: also a walk from the first entry is refused. The ledger was loaded from a dump into another server. See [how far its ids are](money-migrations.md#the-walk-of-the-new-entries). Until they pass, every pass ends `INCOMPLETE`, `PaymentsNotCheckedAgainstTheLedger` stays, and nobody looks for a debit without a payment or an entry without a refund. Write that down with the incident, and do not lower or raise an id by hand.
 2. `wrongly`: a page did not add up, for the reason given, and was thrown away. The next pass asks from the same place. When it comes again, compare the version of money-service and what stands between the two services.
-3. A status or a timeout: money-service answers about payments and not about entries. A server that only reads, such as a standby, cannot answer a page.
+3. A status, a timeout or `did not answer … in a form that is read`: money-service answers about payments and not about entries. One that does not tell `refundEntries` is older than this payment-service: upgrade it, because no page of it says that there are no entries of refunds. A server that only reads, such as a standby, cannot answer a page.
 
 `entries_not_asked` above 0: the entry of a finding could not be asked for again, and the `WARN` of the worker names it with `why`.
 
@@ -93,7 +92,7 @@ Ask its owner to end it. The next pass reads what waited, and no entry is passed
 2. `INCOMPLETE` with `gave_up`: the ledger answered nothing for 30 minutes. Payments up to `compared_to` and refunds up to `refund_compared_to` were compared, and the next pass goes on from there. Check money-service. One of a release before 0.22.0 does not know the questions and answers 404, so upgrade money-service first.
 3. A pass that has not ended, with `asks_failed` 8 and a `moved_at` that stands still, waits for the ledger and asks again every minute. The `WARN` of the worker `check-payments-against-the-ledger` holds `why`.
 4. `INCOMPLETE` with neither: when `walk_until` equals `walk_from`, [the walk is held back](#the-walk-of-the-journal-is-held-back). Otherwise read [the walk of the journal stopped](#the-walk-of-the-journal-stopped).
-5. A pass that has not ended and moves has much to read, as the first ones after an upgrade and one after a restore, which read every entry, every payment and after an upgrade every refund there is. `walk_after` against `walk_until`, `compared_to` against `compare_until`, and `refund_compared_to` against `refund_compare_until` tell how far it is.
+5. A pass that has not ended and moves has much to read, as the first ones after an upgrade and one after a restore, which read every entry, every payment and every refund there is. `walk_after` against `walk_until`, `compared_to` against `compare_until`, and `refund_compared_to` against `refund_compare_until` tell how far it is.
 6. No row at all: read the log of the worker.
 
 ## A payment stays open
