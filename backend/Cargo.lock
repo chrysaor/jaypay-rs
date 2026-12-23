@@ -2208,6 +2208,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "banking-service",
+ "base64 0.23.1",
  "fail-parallel",
  "jaypay-common",
  "jaypay-top-up-review",
@@ -2220,6 +2221,7 @@ dependencies = [
  "proptest",
  "proptest-state-machine",
  "reqwest",
+ "ring",
  "rskafka",
  "serde",
  "serde_json",

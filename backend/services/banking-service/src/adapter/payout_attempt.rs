@@ -84,3 +84,41 @@ pub async fn record(database: &Database, attempt: &Attempt<'_>) -> Result<Outcom
         Outcome::Refused
     })
 }
+
+pub async fn recover_with<T>(
+    database: &Database,
+    attempt: &Attempt<'_>,
+    request: impl AsyncFnOnce(Attempt<'_>) -> Result<T, sqlx::Error>,
+) -> Result<Option<T>, sqlx::Error> {
+    if !well_formed_request_id(attempt.attempt_key) {
+        return Ok(None);
+    }
+    let stored: Option<(i64, i64, i64, i64, String, String)> = sqlx::query_as(
+        "SELECT payment_id, merchant_id, account_id, amount, currency, attempt_key
+         FROM payout_attempt
+         WHERE payment_id = $1 AND attempt_key = $2 AND merchant_id = $3
+           AND account_id = $4 AND amount = $5 AND currency = $6
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .fetch_optional(database.pool())
+    .await?;
+    let Some((payment_id, merchant_id, account_id, amount, currency, attempt_key)) = stored else {
+        return Ok(None);
+    };
+    request(Attempt {
+        payment_id,
+        merchant_id,
+        account_id,
+        amount,
+        currency: &currency,
+        attempt_key: &attempt_key,
+    })
+    .await
+    .map(Some)
+}

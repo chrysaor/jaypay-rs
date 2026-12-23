@@ -1,4 +1,5 @@
-use jaypay_common::database::Database;
+use axum::http::HeaderMap;
+use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
@@ -15,11 +16,78 @@ pub enum Reservation {
     Refused,
 }
 
+pub struct Prepared<'a> {
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub amount: i64,
+    pub currency: &'a str,
+    pub attempt_key: &'a str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Grant {
+    GrantedNow,
+    InquireOnly,
+    Refused,
+}
+
+pub async fn grant(
+    database: &Database,
+    seen: Control,
+    binding: &PayoutObligation,
+    prepared: &Prepared<'_>,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<Grant, sqlx::Error> {
+    if prepared.payment_id <= 0
+        || prepared.merchant_id <= 0
+        || prepared.account_id <= 0
+        || prepared.amount <= 0
+        || prepared.currency != CURRENCY
+        || binding
+            .control_revision
+            .is_none_or(|revision| revision <= 0)
+        || binding.payment_id != prepared.payment_id.to_string()
+        || binding.merchant_id != prepared.merchant_id.to_string()
+        || binding.owed.checked_sub(binding.offset) != Some(prepared.amount)
+        || !verifier
+            .verified_peer(headers, "money-service", "banking-service")
+            .await
+    {
+        return Ok(Grant::Refused);
+    }
+    let result = reserve_for(
+        database,
+        seen,
+        binding,
+        prepared.attempt_key,
+        Some(prepared.account_id),
+    )
+    .await?;
+    Ok(match result {
+        Reservation::Recorded => Grant::GrantedNow,
+        Reservation::InquireOnly => Grant::InquireOnly,
+        Reservation::Refused => Grant::Refused,
+    })
+}
+
+#[cfg(feature = "failpoints")]
 pub async fn reserve(
     database: &Database,
     seen: Control,
     binding: &PayoutObligation,
     attempt: &str,
+) -> Result<Reservation, sqlx::Error> {
+    reserve_for(database, seen, binding, attempt, None).await
+}
+
+async fn reserve_for(
+    database: &Database,
+    seen: Control,
+    binding: &PayoutObligation,
+    attempt: &str,
+    account_id: Option<i64>,
 ) -> Result<Reservation, sqlx::Error> {
     if !well_formed_request_id(attempt) {
         return Ok(Reservation::Refused);
@@ -36,7 +104,7 @@ pub async fn reserve(
         .bind(CURRENCY)
         .execute(&mut *tx)
         .await?;
-    let result = record(&mut tx, seen, binding, attempt).await?;
+    let result = record(&mut tx, seen, binding, attempt, account_id).await?;
     if result == Reservation::Recorded {
         tx.commit().await?;
     } else {
@@ -50,6 +118,7 @@ async fn record(
     seen: Control,
     binding: &PayoutObligation,
     attempt: &str,
+    account_id: Option<i64>,
 ) -> Result<Reservation, sqlx::Error> {
     let (Ok(payment), Ok(merchant), Some(sent)) = (
         binding.payment_id.parse::<i64>(),
@@ -64,7 +133,9 @@ async fn record(
     let prior: Option<bool> = sqlx::query_scalar(
         "SELECT r.payment_id = $1 AND r.attempt_key = $2 AND p.debit_request_id = $3 \
          AND p.entry_key = $4 AND p.merchant_id = $5 AND p.owed = $6 AND p.offset_kept = $7 \
-         AND ($8::bigint IS NULL OR p.control_revision = $8) \
+         AND ($8::bigint IS NULL OR p.control_revision IS NOT DISTINCT FROM $8) \
+         AND r.account_id IS NOT DISTINCT FROM $9 AND r.currency = $10 \
+         AND r.merchant_id = $5 AND r.sent = $11 \
          FROM payout_reservation r JOIN payout_obligation p USING (payment_id) \
          WHERE r.payment_id = $1 OR r.attempt_key = $2",
     )
@@ -76,6 +147,9 @@ async fn record(
     .bind(binding.owed)
     .bind(binding.offset)
     .bind(binding.control_revision)
+    .bind(account_id)
+    .bind(CURRENCY)
+    .bind(sent)
     .fetch_optional(&mut **tx)
     .await?;
     if let Some(same) = prior {
@@ -93,7 +167,7 @@ async fn record(
     };
     let added = sqlx::query(
         "INSERT INTO payout_reservation (payment_id, attempt_key, currency, merchant_id, sent, \
-         incarnation, control_revision, round_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         incarnation, control_revision, round_id, account_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
          ON CONFLICT DO NOTHING",
     )
     .bind(payment)
@@ -104,6 +178,7 @@ async fn record(
     .bind(seen.incarnation)
     .bind(seen.revision)
     .bind(round)
+    .bind(account_id)
     .execute(&mut **tx)
     .await?;
     Ok(if added.rows_affected() == 1 {
