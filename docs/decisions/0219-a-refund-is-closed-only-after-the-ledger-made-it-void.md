@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
