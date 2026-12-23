@@ -3,6 +3,7 @@ use time::{Date, OffsetDateTime, UtcOffset};
 
 use super::CURRENCY;
 
+pub mod intake;
 mod source;
 pub use source::{Anchor, ExpectedIssue, Issued, Verified, verify_chain};
 

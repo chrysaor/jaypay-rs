@@ -104,6 +104,8 @@ use crate::{
         approvals::{MoneyCarry, PgAloneBook, StaffActions},
         bank_balance::{BalanceTiming, PgBalances},
         banking::BankingService,
+        banking_statements::StatementReads,
+        cash_pass::{CashPass, CashPassGauges, CashTiming, MOST_WATCHED_DAYS, WATCHED_DAYS},
         facts::LedgerFacts,
         flow::Flow,
         membership::MembershipService,
@@ -142,6 +144,8 @@ pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
 };
 pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
+pub const LOOK_AT_BANK_STATEMENTS_EVERY: Duration = Duration::from_secs(60);
+pub const CASH_STATEMENT_WATCHED_DAYS: &str = "CASH_STATEMENT_WATCHED_DAYS";
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
@@ -331,6 +335,24 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         BALANCE_TIMING,
     )?);
     start_bank_balance_workers(&workers, &balances, &bank_balance_gauges, &settings);
+    let cash = cash_pass(
+        pool.clone(),
+        &settings,
+        metrics.clone(),
+        CashTiming::watching(watched_days(
+            std::env::var(CASH_STATEMENT_WATCHED_DAYS).ok().as_deref(),
+        )?),
+    )?;
+    workers.start("pin-bank-statements", RESTART_AFTER, move || {
+        cash.clone().turn_every(LOOK_AT_BANK_STATEMENTS_EVERY)
+    });
+    let cash_gauges = CashPassGauges::register(&metrics);
+    let cash_pool = pool.clone();
+    workers.start("watch-bank-statement-pins", RESTART_AFTER, move || {
+        cash_gauges
+            .clone()
+            .read_every(cash_pool.clone(), WATCH_EVERY)
+    });
     let gave_up = GaveUpGauges::new(&metrics);
     let watched = pool.clone();
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
@@ -419,6 +441,35 @@ pub fn bank_balances(
     Ok(BankBalances::new(
         PgBalances::new(database, gauges, timing),
         BankingService::new(client, settings.banking.clone()),
+    ))
+}
+
+pub fn watched_days(set: Option<&str>) -> Result<u32, String> {
+    let Some(set) = set.map(str::trim).filter(|set| !set.is_empty()) else {
+        return Ok(WATCHED_DAYS);
+    };
+    set.parse()
+        .ok()
+        .filter(|days| *days <= MOST_WATCHED_DAYS)
+        .ok_or_else(|| {
+            format!(
+                "{CASH_STATEMENT_WATCHED_DAYS} is {set}, not a whole number of days from 0 to {MOST_WATCHED_DAYS}"
+            )
+        })
+}
+
+pub fn cash_pass(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: Metrics,
+    timing: CashTiming,
+) -> Result<CashPass, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
+    Ok(CashPass::new(
+        pool,
+        StatementReads::new(client, settings.banking.clone()),
+        instance(),
+        timing,
     ))
 }
 

@@ -23,6 +23,8 @@ const INSERT_ONLY: &[&str] = &[
     "bank_balance_sum_verification",
     "cash_allocation",
     "cash_allocation_bank",
+    "cash_genesis",
+    "cash_statement_pin",
     "expected_cash_movement",
     "ledger_adjustment",
     "ledger_adjustment_request",
@@ -117,6 +119,19 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
     ),
     ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
     ("payout_budget_limit", "UPDATE", &["round_id"]),
+    (
+        "cash_pass",
+        "UPDATE",
+        &[
+            "lease_id",
+            "leased_by",
+            "leased_until",
+            "looked_at",
+            "incomplete_reason",
+            "incomplete_day",
+            "incomplete_since",
+        ],
+    ),
 ];
 
 const SELECTED_WITH_COLUMNS: &[&str] = &[
@@ -124,6 +139,7 @@ const SELECTED_WITH_COLUMNS: &[&str] = &[
     "ledger_line",
     "approval_request",
     "payout_budget_limit",
+    "cash_pass",
 ];
 
 const FUNCTIONS: &[&str] = &[
