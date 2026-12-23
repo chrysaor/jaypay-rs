@@ -114,6 +114,15 @@ pub async fn prove_movement<'a>(
     if company_account.trim().is_empty() {
         return Ok(None);
     }
+    let mut db = database.pool().acquire().await?;
+    movement_in(&mut db, attempt, company_account).await
+}
+
+async fn movement_in<'a>(
+    db: &mut sqlx::PgConnection,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<Option<Movement<'a>>, sqlx::Error> {
     let number = sqlx::query_scalar(
         "SELECT r.transaction_number FROM payout_attempt a
          JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
@@ -130,6 +139,7 @@ pub async fn prove_movement<'a>(
            AND NOT EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = a.attempt_key
                            AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED'))
            AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = a.attempt_key)
+           AND NOT EXISTS (SELECT 1 FROM pretend_bank_return WHERE return_number = r.transaction_number)
            AND NOT EXISTS (SELECT 1 FROM pretend_bank_booking_correction
                            WHERE transaction_number = r.transaction_number)
            AND NOT EXISTS (
@@ -153,10 +163,80 @@ pub async fn prove_movement<'a>(
     .bind(attempt.currency)
     .bind(company_account)
     .bind(super::bank::BUSINESS_DAY_ZONE)
-    .fetch_optional(database.pool())
+    .fetch_optional(db)
     .await?;
     Ok(number.map(|transaction_number| Movement {
         attempt,
         transaction_number,
+    }))
+}
+
+pub struct Return<'a> {
+    original: Movement<'a>,
+    return_number: i64,
+}
+
+impl Return<'_> {
+    pub fn original(&self) -> &Movement<'_> {
+        &self.original
+    }
+
+    pub fn return_number(&self) -> i64 {
+        self.return_number
+    }
+}
+
+pub async fn prove_return<'a>(
+    database: &Database,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<Option<Return<'a>>, sqlx::Error> {
+    if company_account.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut tx = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let Some(original) = movement_in(&mut tx, attempt, company_account).await? else {
+        return Ok(None);
+    };
+    let number = sqlx::query_scalar(
+        "SELECT r.transaction_number FROM pretend_bank_return link
+         JOIN pretend_bank_received_transfer o ON o.transaction_number = link.original_number
+         JOIN pretend_bank_received_transfer r ON r.transaction_number = link.return_number
+         WHERE o.transaction_number = $1 AND r.request_id <> o.request_id
+           AND r.from_account = o.to_account AND r.to_account = o.from_account
+           AND r.amount = o.amount AND r.received_at >= o.received_at
+           AND r.bank_decision = 'ACCEPTED' AND r.money_moved AND NOT r.cancelled
+           AND r.refusal_code IS NULL AND r.refusal_message IS NULL
+           AND NOT EXISTS (SELECT 1 FROM pretend_bank_return other
+                           WHERE (other.original_number = $1 AND other.return_number <> link.return_number)
+                              OR other.original_number = link.return_number)
+           AND NOT EXISTS (SELECT 1 FROM payout_attempt WHERE attempt_key = r.request_id)
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = r.request_id)
+           AND NOT EXISTS (SELECT 1 FROM pretend_bank_booking_correction
+                           WHERE transaction_number = r.transaction_number)
+           AND NOT EXISTS (
+               SELECT 1 FROM bank_statement_line l JOIN bank_statement s USING (day, revision)
+               WHERE (l.request_id = r.request_id OR l.transaction_number = r.transaction_number)
+                 AND (l.request_id <> r.request_id OR l.transaction_number <> r.transaction_number
+                      OR s.account <> r.to_account OR l.amount <> r.amount
+                      OR l.booked_at <> r.received_at OR l.day <> (r.received_at AT TIME ZONE $2)::date))
+           AND NOT EXISTS (
+               SELECT 1 FROM bank_statement_in_force s
+               WHERE s.day = (r.received_at AT TIME ZONE $2)::date
+                 AND NOT EXISTS (SELECT 1 FROM bank_statement_line l
+                                 WHERE l.day = s.day AND l.revision = s.revision
+                                   AND l.transaction_number = r.transaction_number))",
+    )
+    .bind(original.transaction_number)
+    .bind(super::bank::BUSINESS_DAY_ZONE)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(number.map(|return_number| Return {
+        original,
+        return_number,
     }))
 }
