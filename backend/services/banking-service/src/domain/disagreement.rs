@@ -124,7 +124,11 @@ pub fn disagreement(said: Said<'_>, held: &Held) -> Option<Disagreement> {
             .is_some_and(|said| one_issue_two_contents(said, than))
     };
     let known = || held.kept.iter().chain(&held.listed);
+    let listed_as_said = held.listed.is_some() && said.issue() == held.listed.as_ref();
     let two_contents = || {
+        if listed_as_said {
+            return None;
+        }
         known()
             .chain(&held.under_the_same_document)
             .find(contradicts)
@@ -255,6 +259,30 @@ mod tests {
                 assert_eq!(of(by, &held(listed, kept)), Some((kind, 2)), "{said:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_answer_that_is_what_the_bank_listed_agrees_although_another_content_was_kept() {
+        let right = issue(2);
+        let mut wrong = issue(2);
+        wrong.digest[0] ^= 1;
+        let mut held = Held {
+            listed: Some(right.clone()),
+            kept: Some(wrong),
+            under_the_same_document: vec![],
+        };
+        for said in [Said::List(Some(&right)), Said::Statement(&right)] {
+            assert_eq!(of(said, &held), None);
+        }
+        held.kept = Some(issue(3));
+        assert_eq!(
+            of(Said::List(Some(&right)), &held),
+            Some((DisagreementKind::ListWithoutOurStatement, 3))
+        );
+        assert_eq!(
+            of(Said::Statement(&right), &held),
+            Some((DisagreementKind::StatementIsOlder, 3))
+        );
     }
 
     #[test]

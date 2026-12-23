@@ -51,10 +51,13 @@ CREATE TABLE bank_statement_disagreement (
     held_sequence integer NOT NULL,
     held_digest bytea NOT NULL,
     held_closing_balance bigint NOT NULL,
+    disagreeing_since timestamptz NOT NULL,
     first_seen_at timestamptz NOT NULL,
     last_seen_at timestamptz NOT NULL,
     times_seen integer NOT NULL DEFAULT 1,
     resolved_at timestamptz,
+    resolution text CHECK (resolution IN ('AGREES', 'SAID_OTHERWISE')),
+    CHECK ((resolved_at IS NULL) = (resolution IS NULL)),
     CHECK (num_nonnulls(said_document, said_sequence, said_digest, said_closing_balance) IN (0, 4))
 );
 

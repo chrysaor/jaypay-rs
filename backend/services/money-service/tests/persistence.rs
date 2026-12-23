@@ -134,6 +134,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_obligation",
             "payout_obligation_unproven",
             "payout_reservation",
+            "payout_return",
             "refund_line_authority",
             "refund_line_unproven",
             "review_action",

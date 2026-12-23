@@ -1322,5 +1322,85 @@
       "NoRecovery"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "return_safe",
+    "module": "Return",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Bound",
+      "Atomic",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 9
+  },
+  {
+    "case": "return_early",
+    "module": "Return",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_guess",
+    "module": "Return",
+    "constants": {
+      "Rule": "Guess"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_split",
+    "module": "Return",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_repeat",
+    "module": "Return",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_erase",
+    "module": "Return",
+    "constants": {
+      "Rule": "Erase"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_progress",
+    "module": "Return",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
   }
 ]

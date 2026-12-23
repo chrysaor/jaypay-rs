@@ -132,6 +132,7 @@ pub async fn release_cancelled(
         binding,
         attempt,
         proof.transaction_number(),
+        None,
         verifier,
         headers,
     )
@@ -171,6 +172,7 @@ pub async fn confirm_movement(
         binding,
         attempt,
         proof.transaction_number(),
+        None,
         verifier,
         headers,
     )
@@ -230,11 +232,82 @@ pub async fn confirm_movement(
 }
 
 #[cfg(feature = "failpoints")]
+pub async fn record_return(
+    database: &Database,
+    binding: &PayoutObligation,
+    proof: &banking_service::adapter::bank_evidence::Return<'_>,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<bool, sqlx::Error> {
+    use crate::{
+        application::{Books, posting},
+        domain::Entry,
+    };
+
+    let original = proof.original();
+    let attempt = original.attempt();
+    let Some(mut tx) = resolution(
+        database,
+        binding,
+        attempt,
+        proof.return_number(),
+        Some(original.transaction_number()),
+        verifier,
+        headers,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let failed = |_| sqlx::Error::Protocol("Could not record the payout return".into());
+    let expected = Entry::payout(
+        &binding.payment_id,
+        &binding.merchant_id,
+        binding.owed,
+        binding.offset,
+    );
+    let Some(confirmed) = expected.confirmed_by_the_bank() else {
+        return Ok(false);
+    };
+    if !confirmed.credits_the_bank(attempt.amount)
+        || !tx
+            .find_entry(&binding.entry_key)
+            .await
+            .map_err(failed)?
+            .is_some_and(|entry| entry.same_as(&expected))
+        || !tx
+            .find_entry(confirmed.key())
+            .await
+            .map_err(failed)?
+            .is_some_and(|entry| entry.same_as(&confirmed))
+    {
+        return Ok(false);
+    }
+    let reversal = confirmed.reversed_as(&format!("returned:{}", binding.entry_key));
+    let checked = posting(&reversal)
+        .map_err(|_| sqlx::Error::Protocol("Invalid payout return entry".into()))?;
+    let inserted = sqlx::query(
+        "INSERT INTO payout_return (payment_id, return_number) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(attempt.payment_id)
+    .bind(proof.return_number())
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 || !tx.record(checked).await.map_err(failed)? {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+#[cfg(feature = "failpoints")]
 async fn resolution(
     database: &Database,
     binding: &PayoutObligation,
     attempt: &banking_service::adapter::payout_attempt::Attempt<'_>,
     transaction_number: i64,
+    prior_movement: Option<i64>,
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
@@ -257,11 +330,21 @@ async fn resolution(
            AND p.debit_request_id = $8 AND p.entry_key = $9 AND p.owed = $10 AND p.offset_kept = $11
            AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
            AND p.control_revision = $12 AND p.control_revision BETWEEN 1 AND r.control_revision
-           AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key)
+           AND NOT EXISTS (SELECT 1 FROM payout_return
+                           WHERE payment_id = r.payment_id OR return_number IN ($1, $13))
            AND NOT EXISTS (SELECT 1 FROM payout_cancellation
-                           WHERE payment_id = r.payment_id OR transaction_number = $1)
-           AND NOT EXISTS (SELECT 1 FROM payout_movement
-                           WHERE payment_id = r.payment_id OR transaction_number = $1))",
+                           WHERE payment_id = r.payment_id OR transaction_number IN ($1, $13))
+           AND NOT EXISTS (SELECT 1 FROM payout_movement WHERE transaction_number = $1)
+           AND CASE WHEN $13::bigint IS NULL THEN
+               NOT EXISTS (SELECT 1 FROM payout_movement WHERE payment_id = r.payment_id)
+               AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key)
+           ELSE
+               EXISTS (SELECT 1 FROM payout_movement
+                       WHERE payment_id = r.payment_id AND transaction_number = $13)
+               AND EXISTS (SELECT 1 FROM ledger_command
+                           WHERE scope = 'PAYOUT_CONFIRMATION' AND business_id = p.payment_id::text
+                             AND result = 'CONFIRMED' AND ('confirmed:' || p.entry_key) = ANY(entry_keys))
+           END)",
     )
     .bind(transaction_number)
     .bind(attempt.payment_id)
@@ -275,6 +358,7 @@ async fn resolution(
     .bind(binding.owed)
     .bind(binding.offset)
     .bind(binding.control_revision)
+    .bind(prior_movement)
     .fetch_one(&mut *tx)
     .await?;
     Ok(eligible.then_some(tx))

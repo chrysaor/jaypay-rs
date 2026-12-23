@@ -1908,7 +1908,7 @@ tests:
               severity: warning
               service: banking-service
             exp_annotations:
-              summary: 2 answers of the bank about its statements disagree with what banking-service keeps, and the bank gave no right answer for 90 minutes, so the days they name are not listed
+              summary: 2 answers of the bank about its statements disagree with what banking-service keeps, at least one has been open at every moment of the last 90 minutes, and the days they name are not listed
 
   - name: an unresolved difference of the bank balance raises the alert at once
     interval: 1m
