@@ -8,16 +8,24 @@ use std::{
 };
 
 use axum::{
+    Json,
     body::{Body, to_bytes},
     extract::{Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{sync::Semaphore, time::sleep};
 
 const RECORDS: &str = "/ledger/payment-records";
+const ENTRIES: &str = "/ledger/payment-entries";
+
+pub type PageRule = Arc<dyn Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync>;
+
+pub fn went_back() -> Value {
+    json!({ "error": "LEDGER_WENT_BACK", "message": "The ledger is behind this walk." })
+}
 
 #[derive(Clone)]
 pub struct Gate {
@@ -64,6 +72,10 @@ pub struct Faults {
     fails_for: Arc<Mutex<BTreeSet<String>>>,
     slow_by: Arc<Mutex<Duration>>,
     asked: Arc<Mutex<Vec<Vec<String>>>>,
+    pub page_answered: Gate,
+    page_rule: Arc<Mutex<Option<PageRule>>>,
+    walked: Arc<Mutex<Vec<String>>>,
+    page_slow_by: Arc<Mutex<Duration>>,
 }
 
 impl Faults {
@@ -81,6 +93,43 @@ impl Faults {
 
     pub fn asked(&self) -> Vec<Vec<String>> {
         std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    pub fn pages_follow(
+        &self,
+        rule: impl Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync + 'static,
+    ) {
+        *self.page_rule.lock().unwrap() = Some(Arc::new(rule));
+    }
+
+    pub fn pages_are_right(&self) {
+        *self.page_rule.lock().unwrap() = None;
+    }
+
+    pub fn pages_take(&self, each: Duration) {
+        *self.page_slow_by.lock().unwrap() = each;
+    }
+
+    pub fn walked(&self) -> Vec<String> {
+        std::mem::take(&mut self.walked.lock().unwrap())
+    }
+
+    async fn entries(&self, request: Request, next: Next) -> Response {
+        let query = request.uri().query().unwrap_or_default().to_owned();
+        self.walked.lock().unwrap().push(query.clone());
+        let each = *self.page_slow_by.lock().unwrap();
+        sleep(each).await;
+        let answer = next.run(request).await;
+        self.page_answered.pass().await;
+        let rule = self.page_rule.lock().unwrap().clone();
+        let Some(rule) = rule else {
+            return answer;
+        };
+        let status = answer.status();
+        let sent = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let mut page: Value = serde_json::from_slice(&sent).unwrap();
+        let status = rule(&query, &mut page).unwrap_or(status);
+        (status, Json(page)).into_response()
     }
 
     async fn records(&self, request: Request, next: Next) -> Response {
@@ -115,6 +164,9 @@ impl Faults {
 pub async fn with_faults(State(faults): State<Faults>, request: Request, next: Next) -> Response {
     if request.uri().path() == RECORDS {
         return faults.records(request, next).await;
+    }
+    if request.uri().path() == ENTRIES {
+        return faults.entries(request, next).await;
     }
     next.run(request).await
 }

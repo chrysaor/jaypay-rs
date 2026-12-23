@@ -4,6 +4,7 @@ pub mod beside;
 pub mod faults;
 pub mod jaypay;
 pub mod money;
+pub mod passes;
 
 use sqlx::migrate::Migrator;
 use std::{

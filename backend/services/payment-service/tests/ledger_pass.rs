@@ -12,306 +12,26 @@ use jaypay_common::{metrics::Metrics, workers::Workers};
 use payment_service::{
     adapter::{
         ledger::PAYMENTS_ASKED_AT_ONCE,
-        ledger_pass::{
-            CHECKED, FINDINGS, LedgerPass, OLDEST_OPEN, Pass, PassGauges, PassTiming, Phase,
-            Stepped,
-        },
+        ledger_pass::{CHECKED, FINDINGS, OLDEST_OPEN, PassGauges, PassTiming, Phase, Stepped},
     },
     check_payments_against_the_ledger,
     domain::debit_request_id,
-    ledger_pass,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgPool};
-use support::beside::{Beside, PRICE, Terms};
+use sqlx::AssertSqlSafe;
+use support::{
+    beside::{PRICE, Terms},
+    passes::{
+        AT_ONCE, ENDS_WITHIN, FEE, Finding, Stack, count, counts, gauge, moved, named, range,
+    },
+};
 use tokio::{
     task::JoinSet,
     time::{sleep, timeout},
 };
 
-const FEE: i64 = 250;
-const ENDS_WITHIN: Duration = Duration::from_secs(60);
 const TAKEN_FROM_EACH_OTHER: usize = 5;
-const AT_ONCE: PassTiming = PassTiming {
-    start_every: Duration::ZERO,
-    leased_for: Duration::from_secs(300),
-    ceiling_waits_for: Duration::ZERO,
-    ledger_silent_at_most: Duration::from_secs(1800),
-};
-
-struct Stack {
-    beside: Beside,
-    terms: Terms,
-}
-
-#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
-struct Finding {
-    payment_id: i64,
-    kind: String,
-    passes_seen: i64,
-    first_pass_id: i64,
-    last_pass_id: i64,
-    cleared_pass_id: Option<i64>,
-}
-
-fn count(pass: &Value, column: &str) -> i64 {
-    pass[column]
-        .as_i64()
-        .unwrap_or_else(|| panic!("{column} of {pass}"))
-}
-
-fn counts(pass: &Value) -> [i64; 5] {
-    [
-        "payments_read",
-        "matched",
-        "still_open",
-        "differing",
-        "not_compared",
-    ]
-    .map(|column| count(pass, column))
-}
-
-fn range(pass: &Value) -> [i64; 4] {
-    ["compare_from", "compared_to", "compare_until", "ceiling_id"].map(|column| count(pass, column))
-}
-
-fn moved(stepped: Stepped) -> Pass {
-    match stepped {
-        Stepped::Moved(pass) => pass,
-        other => panic!("{other:?}"),
-    }
-}
-
-fn named(kinds: &[(i64, &str)]) -> Vec<(i64, String)> {
-    kinds
-        .iter()
-        .map(|(id, kind)| (*id, (*kind).to_owned()))
-        .collect()
-}
-
-impl Stack {
-    async fn start() -> Self {
-        let beside = Beside::start().await;
-        let terms = Terms {
-            payer: beside.payer_with(20 * PRICE).await,
-            merchant: beside.a_merchant(),
-            price: PRICE,
-            fee: FEE,
-        };
-        Self { beside, terms }
-    }
-
-    fn pool(&self) -> &PgPool {
-        self.beside.service.database.pool()
-    }
-
-    fn timed(&self, instance: &str, timing: PassTiming) -> LedgerPass {
-        ledger_pass(
-            self.pool().clone(),
-            self.beside.ledger.clone(),
-            &Metrics::default(),
-            instance.to_owned(),
-            timing,
-        )
-        .unwrap()
-    }
-
-    fn worker(&self, instance: &str) -> LedgerPass {
-        self.timed(instance, AT_ONCE)
-    }
-
-    async fn these(&self, status: &str, many: i32) -> Vec<i64> {
-        self.these_of(&self.terms, status, many).await
-    }
-
-    async fn these_of(&self, terms: &Terms, status: &str, many: i32) -> Vec<i64> {
-        let mut ids: Vec<i64> = sqlx::query_scalar(
-            "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-             fee_rate_basis_points, fee, payout, payment_status, requested_at) \
-             SELECT gen_random_uuid()::text, $1::bigint, $2::bigint, $3, 250, $4, $3 - $4, $5, now() \
-             FROM generate_series(1, $6) RETURNING payment_id",
-        )
-        .bind(&terms.payer)
-        .bind(&terms.merchant)
-        .bind(terms.price)
-        .bind(terms.fee)
-        .bind(status)
-        .bind(many)
-        .fetch_all(self.pool())
-        .await
-        .unwrap();
-        ids.sort_unstable();
-        ids
-    }
-
-    async fn one(&self, status: &str) -> i64 {
-        self.these(status, 1).await[0]
-    }
-
-    async fn debited(&self, status: &str) -> i64 {
-        let id = self.one(status).await;
-        self.beside.is_debited_as(id, &self.terms).await;
-        id
-    }
-
-    async fn become_(&self, ids: &[i64], status: &str) {
-        let changed =
-            sqlx::query("UPDATE payment SET payment_status = $2 WHERE payment_id = ANY($1)")
-                .bind(ids)
-                .bind(status)
-                .execute(self.pool())
-                .await
-                .unwrap();
-        assert_eq!(changed.rows_affected(), ids.len() as u64);
-    }
-
-    async fn pass(&self) -> Value {
-        sqlx::query_scalar(
-            "SELECT to_jsonb(pass) FROM payment_ledger_pass pass ORDER BY pass_id DESC LIMIT 1",
-        )
-        .fetch_one(self.pool())
-        .await
-        .unwrap()
-    }
-
-    async fn passes(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM payment_ledger_pass")
-            .fetch_one(self.pool())
-            .await
-            .unwrap()
-    }
-
-    async fn findings(&self) -> Vec<Finding> {
-        sqlx::query_as(
-            "SELECT payment_id, kind, passes_seen, first_pass_id, last_pass_id, cleared_pass_id \
-             FROM payment_ledger_finding ORDER BY finding_id",
-        )
-        .fetch_all(self.pool())
-        .await
-        .unwrap()
-    }
-
-    async fn open(&self) -> Vec<(i64, String)> {
-        sqlx::query_as(
-            "SELECT payment_id, kind FROM payment_ledger_finding WHERE cleared_at IS NULL \
-             ORDER BY payment_id, kind",
-        )
-        .fetch_all(self.pool())
-        .await
-        .unwrap()
-    }
-
-    async fn evidence(&self, id: i64) -> (String, String) {
-        sqlx::query_as(
-            "SELECT payment_service, ledger FROM payment_ledger_finding \
-             WHERE payment_id = $1 AND cleared_at IS NULL",
-        )
-        .bind(id)
-        .fetch_one(self.pool())
-        .await
-        .unwrap()
-    }
-
-    async fn ended(&self, worker: &LedgerPass) -> Value {
-        let turned = worker.turn().await.unwrap();
-        assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
-        let pass = self.pass().await;
-        assert_eq!(pass["phase"], "ENDED");
-        assert_eq!(pass["lease_id"], Value::Null);
-        pass
-    }
-
-    async fn reads_the_ceiling(&self, worker: &LedgerPass) {
-        let pass = self.ended(worker).await;
-        let newest: Option<i64> = sqlx::query_scalar("SELECT max(payment_id) FROM payment")
-            .fetch_one(self.pool())
-            .await
-            .unwrap();
-        assert_eq!(count(&pass, "ceiling_id"), newest.unwrap_or_default());
-    }
-
-    async fn compared(&self, worker: &LedgerPass) -> Value {
-        self.reads_the_ceiling(worker).await;
-        self.ended(worker).await
-    }
-
-    async fn begun_comparing(&self, worker: &LedgerPass) -> Pass {
-        let mut pass = worker.leased().await.unwrap().unwrap();
-        while pass.phase == Phase::LookingBack {
-            pass = moved(worker.step(&pass).await.unwrap());
-        }
-        pass
-    }
-
-    async fn finished(&self, worker: &LedgerPass, mut pass: Pass) -> Value {
-        loop {
-            match worker.step(&pass).await.unwrap() {
-                Stepped::Moved(next) => pass = next,
-                Stepped::Ended(_) => return self.pass().await,
-                other => panic!("{other:?}"),
-            }
-        }
-    }
-
-    async fn step_while_they_become(
-        &self,
-        worker: &LedgerPass,
-        pass: &Pass,
-        ids: &[i64],
-        status: &str,
-    ) -> Pass {
-        let answered = &self.beside.faults.answered;
-        answered.hold_the_next();
-        let stepping = tokio::spawn({
-            let (worker, pass) = (worker.clone(), pass.clone());
-            async move { worker.step(&pass).await }
-        });
-        timeout(ENDS_WITHIN, answered.reached())
-            .await
-            .expect("the step did not ask the ledger");
-        self.become_(ids, status).await;
-        answered.let_through();
-        moved(stepping.await.unwrap().unwrap())
-    }
-
-    async fn lease_runs_out(&self) {
-        let expired = sqlx::query(
-            "UPDATE payment_ledger_pass SET leased_until = now() - interval '1 second' \
-             WHERE lease_id IS NOT NULL",
-        )
-        .execute(self.pool())
-        .await
-        .unwrap();
-        assert_eq!(expired.rows_affected(), 1);
-    }
-
-    async fn the_last_pass_was(&self, seconds: i32) {
-        sqlx::query(
-            "UPDATE payment_ledger_pass SET started_at = started_at - make_interval(secs => $1), \
-             ceiling_read_at = ceiling_read_at - make_interval(secs => $1), \
-             moved_at = moved_at - make_interval(secs => $1), \
-             ended_at = ended_at - make_interval(secs => $1)",
-        )
-        .bind(f64::from(seconds))
-        .execute(self.pool())
-        .await
-        .unwrap();
-    }
-
-    fn sizes_asked(&self) -> Vec<usize> {
-        self.beside.faults.asked().iter().map(Vec::len).collect()
-    }
-}
-
-fn gauge(metrics: &Metrics, name: &str) -> i64 {
-    let text = metrics.encode();
-    let line = text
-        .lines()
-        .find(|line| line.starts_with(&format!("{name} ")))
-        .unwrap_or_else(|| panic!("{name} in {text}"));
-    line.rsplit(' ').next().unwrap().parse().unwrap()
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn payments_that_agree_end_a_pass_as_pass_and_each_is_compared_by_one_pass() {
@@ -394,7 +114,7 @@ async fn a_ceiling_is_used_six_minutes_after_it_was_read_so_a_lower_id_committed
             late = stack.pool().begin().await.unwrap();
         }
         stack.the_last_pass_was(seconds).await;
-        let pass = stack.ended(&worker).await;
+        let pass = stack.ended_as_it_is(&worker).await;
         let until = if compares { higher } else { 0 };
         assert_eq!(range(&pass), [0, until, until, higher], "{seconds}");
         assert_eq!(count(&pass, "payments_read"), i64::from(compares) * 2);
@@ -857,7 +577,9 @@ async fn a_pass_goes_on_from_its_last_step_when_an_instance_dies_in_the_middle_o
         let (first, pass) = (first.clone(), pass.clone());
         async move { first.step(&pass).await }
     });
-    answered.reached().await;
+    timeout(ENDS_WITHIN, answered.reached())
+        .await
+        .expect("the step did not ask the ledger");
     dying.abort();
     assert!(dying.await.unwrap_err().is_cancelled());
     answered.let_through();
@@ -938,7 +660,9 @@ async fn only_one_pass_is_open_and_an_instance_whose_lease_was_taken_writes_noth
         let (first, held) = (first.clone(), held.clone());
         async move { first.step(&held).await }
     });
-    answered.reached().await;
+    timeout(ENDS_WITHIN, answered.reached())
+        .await
+        .expect("the step did not ask the ledger");
     stack.lease_runs_out().await;
     let taken = second.leased().await.unwrap().unwrap();
     let (before, found) = (stack.pass().await, stack.findings().await);

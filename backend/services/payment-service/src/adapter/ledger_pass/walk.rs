@@ -1,0 +1,384 @@
+use std::collections::BTreeSet;
+
+use sqlx::{FromRow, Postgres, Transaction};
+use tracing::{error, warn};
+
+use super::{
+    ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, FINDINGS_LOGGED_AT_ONCE, LedgerPass, Looked, Pass, Phase,
+    Stepped,
+};
+use crate::{
+    adapter::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, EntryRead, NotWalked, Walk},
+    domain::ledger_check::{Finding, cut, payment_of},
+};
+
+const ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS: i16 =
+    ASKS_FAILED_AND_THE_LEDGER_IS_SILENT - 1;
+const OF_ANOTHER_LEDGER: &str =
+    "the incarnation of the ledger is not the one its place was told with";
+const NO_PAYMENT_CAN_HAVE_IT: &str =
+    "no payment, because payment-service gives no debit this key, so the entry names none";
+
+const THERE_IS_A_PAYMENT: &str = "SELECT payment_id FROM payment WHERE payment_id = ANY($1)";
+
+const ENTRY_TO_ASK_FOR: &str = "SELECT finding_id, entry_key, posting_xid FROM payment_ledger_finding \
+     WHERE cleared_at IS NULL AND entry_key IS NOT NULL AND last_pass_id < $1 AND finding_id > $2 \
+     ORDER BY finding_id LIMIT 1";
+
+const SEEN_ENTRIES: &str = "INSERT INTO payment_ledger_finding \
+     (entry_key, posting_xid, kind, first_pass_id, last_pass_id, payment_service, ledger) \
+     SELECT shown.entry_key, shown.posting_xid, $2, $1, $1, $3, shown.ledger \
+     FROM unnest($4::text[], $5::text[], $6::text[]) AS shown (entry_key, posting_xid, ledger) \
+     ON CONFLICT (entry_key) WHERE cleared_at IS NULL AND entry_key IS NOT NULL DO UPDATE SET \
+         passes_seen = payment_ledger_finding.passes_seen \
+             + (payment_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
+         last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
+         posting_xid = EXCLUDED.posting_xid, ledger = EXCLUDED.ledger \
+     RETURNING entry_key, (xmax = 0) AS first_seen";
+
+const CLEAR_AN_ENTRY_THE_LEDGER_NO_LONGER_HAS: &str = "UPDATE payment_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
+     WHERE finding_id = $2 AND cleared_at IS NULL";
+
+const DEBITED_LATE: &str = "INSERT INTO payment_ledger_late_debit (payment_id) \
+     SELECT unnest($1::bigint[]) ON CONFLICT DO NOTHING";
+
+#[derive(Debug, Default)]
+pub(super) struct Walked {
+    pub(super) entries_read: i64,
+    pub(super) payment_entries: i64,
+    pub(super) entries_not_asked: i64,
+    pub(super) some_have_no_transaction_id: bool,
+    of_no_payment: Vec<EntryRead>,
+    debited_late: Vec<i64>,
+    gone: Option<i64>,
+}
+
+#[derive(Debug, FromRow)]
+pub(super) struct EntryWritten {
+    entry_key: String,
+    first_seen: bool,
+}
+
+#[derive(FromRow)]
+struct EntryKept {
+    finding_id: i64,
+    entry_key: String,
+    posting_xid: String,
+}
+
+impl Walked {
+    pub(super) async fn write(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        pass_id: i64,
+    ) -> Result<Vec<EntryWritten>, sqlx::Error> {
+        let mut written = Vec::new();
+        if !self.of_no_payment.is_empty() {
+            let of = |field: fn(&EntryRead) -> String| -> Vec<String> {
+                self.of_no_payment.iter().map(field).collect()
+            };
+            written = sqlx::query_as(SEEN_ENTRIES)
+                .bind(pass_id)
+                .bind(Finding::DebitWithoutAPayment.name())
+                .bind(NO_PAYMENT_CAN_HAVE_IT)
+                .bind(of(|entry| entry.key.clone()))
+                .bind(of(|entry| entry.posting_xid.to_string()))
+                .bind(of(|entry| entry.shown.clone()))
+                .fetch_all(&mut **transaction)
+                .await?;
+        }
+        if !self.debited_late.is_empty() {
+            sqlx::query(DEBITED_LATE)
+                .bind(&self.debited_late)
+                .execute(&mut **transaction)
+                .await?;
+        }
+        if let Some(finding_id) = self.gone {
+            sqlx::query(CLEAR_AN_ENTRY_THE_LEDGER_NO_LONGER_HAS)
+                .bind(pass_id)
+                .bind(finding_id)
+                .execute(&mut **transaction)
+                .await?;
+        }
+        Ok(written)
+    }
+}
+
+pub(super) fn log_entries(pass_id: i64, written: &[EntryWritten]) {
+    let first_seen: Vec<&str> = written
+        .iter()
+        .filter(|written| written.first_seen)
+        .map(|written| written.entry_key.as_str())
+        .collect();
+    let (named, others) = first_seen.split_at(first_seen.len().min(FINDINGS_LOGGED_AT_ONCE));
+    for entry_key in named {
+        error!(
+            pass_id,
+            entry_key,
+            kind = Finding::DebitWithoutAPayment.name(),
+            "The journal has an entry of a payment under a key that no payment has"
+        );
+    }
+    if !others.is_empty() {
+        error!(
+            pass_id,
+            others = others.len(),
+            "More entries of no payment were found for the first time in the same step and are in payment_ledger_finding"
+        );
+    }
+}
+
+impl Pass {
+    fn has_a_place(&self) -> bool {
+        self.walk_from.is_some() || self.walk_until.is_some()
+    }
+
+    fn is_of_another_ledger(&self, incarnation: Option<&String>) -> bool {
+        self.has_a_place() && self.ledger_incarnation.as_ref() != incarnation
+    }
+
+    fn without_its_place(&self, why: String) -> Self {
+        let had_a_place = self.has_a_place();
+        let walks_again = had_a_place && !self.ledger_went_back;
+        let agreed_with_this_ledger = |to: i64| if had_a_place { 0 } else { to };
+        Self {
+            phase: if walks_again {
+                Phase::Walking
+            } else {
+                Phase::LookingBack
+            },
+            compare_from: agreed_with_this_ledger(self.compare_from),
+            compared_to: agreed_with_this_ledger(self.compared_to),
+            looked_after: 0,
+            asks_failed: 0,
+            walk_from: None,
+            walk_until: None,
+            walk_after: None,
+            entry_asked_after: None,
+            ledger_incarnation: None,
+            walked: false,
+            walk_stopped_by: (!walks_again).then(|| cut(why)),
+            ledger_went_back: true,
+            ..self.clone()
+        }
+    }
+
+    fn walked_past(&self, page: &EntriesRead) -> Self {
+        let next = Self {
+            walk_until: Some(page.until.clone()),
+            walk_after: page.next.clone(),
+            ledger_incarnation: page.incarnation.clone(),
+            asks_failed: 0,
+            ..self.clone()
+        };
+        if page.next.is_some() {
+            return next;
+        }
+        let compares_everything = self.walk_from.is_none();
+        let from = |from: i64| if compares_everything { 0 } else { from };
+        Self {
+            phase: Phase::LookingAtEntries,
+            walked: true,
+            compare_from: from(self.compare_from),
+            compared_to: from(self.compared_to),
+            looked_after: 0,
+            ..next
+        }
+    }
+
+    fn compares_later(&self, payment_id: i64) -> bool {
+        self.walk_from.is_none() || payment_id > self.compare_from
+    }
+}
+
+impl LedgerPass {
+    pub(super) async fn walk(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        let asked = Walk {
+            after: pass.walk_after.as_deref().or(pass.walk_from.as_deref()),
+            until: pass.walk_until.as_deref(),
+            size: (ENTRIES_READ_AT_ONCE >> pass.asks_failed).max(1),
+        };
+        let page = match self.ledger.entries_after(&asked).await {
+            Ok(page) if pass.is_of_another_ledger(page.incarnation.as_ref()) => {
+                return self
+                    .give_up_the_place(pass, OF_ANOTHER_LEDGER.to_owned())
+                    .await;
+            }
+            Ok(page) => page,
+            Err(why @ NotWalked::WentBack) => {
+                return self.give_up_the_place(pass, why.to_string()).await;
+            }
+            Err(why @ NotWalked::Wrong(_)) => {
+                return self.stop_the_walk(pass, why.to_string()).await;
+            }
+            Err(why @ NotWalked::NotAnswered(_)) => {
+                return self.walk_not_answered(pass, why.to_string()).await;
+            }
+        };
+        let walked = self.sorted(pass, &page).await?;
+        self.commit(
+            &pass.walked_past(&page),
+            &Looked {
+                walked,
+                ..Looked::default()
+            },
+        )
+        .await
+    }
+
+    async fn sorted(&self, pass: &Pass, page: &EntriesRead) -> Result<Walked, sqlx::Error> {
+        let counted = |many: usize| i64::try_from(many).unwrap_or(i64::MAX);
+        let mut named = BTreeSet::new();
+        let mut of_no_payment = Vec::new();
+        for entry in &page.entries {
+            match payment_of(&entry.key) {
+                Some(payment_id) => _ = named.insert(payment_id),
+                None => of_no_payment.push(entry.clone()),
+            }
+        }
+        let named: Vec<i64> = named.into_iter().collect();
+        let paid: BTreeSet<i64> = if named.is_empty() {
+            BTreeSet::new()
+        } else {
+            sqlx::query_scalar::<_, i64>(THERE_IS_A_PAYMENT)
+                .bind(&named)
+                .fetch_all(&self.pool)
+                .await?
+                .into_iter()
+                .collect()
+        };
+        Ok(Walked {
+            entries_read: counted(page.read),
+            payment_entries: counted(page.entries.len()),
+            some_have_no_transaction_id: page.some_have_no_transaction_id,
+            of_no_payment,
+            debited_late: named
+                .into_iter()
+                .filter(|id| !(paid.contains(id) && pass.compares_later(*id)))
+                .collect(),
+            ..Walked::default()
+        })
+    }
+
+    async fn walk_not_answered(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
+        if pass.asks_failed < ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS {
+            let half = Pass {
+                asks_failed: pass.asks_failed + 1,
+                ..pass.clone()
+            };
+            return self.commit(&half, &Looked::default()).await;
+        }
+        if self.the_ledger_answers().await {
+            self.stop_the_walk(pass, why).await
+        } else {
+            self.wait_for_the_ledger(pass, why).await
+        }
+    }
+
+    async fn stop_the_walk(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
+        let stopped = Pass {
+            phase: Phase::LookingBack,
+            looked_after: 0,
+            asks_failed: 0,
+            walk_stopped_by: Some(cut(why.clone())),
+            ..pass.clone()
+        };
+        let stepped = self.commit(&stopped, &Looked::default()).await?;
+        if stepped != Stepped::Lost {
+            warn!(
+                pass_id = pass.pass_id,
+                why,
+                "The walk of the new entries stopped, so the pass over the payments ends INCOMPLETE and the next one walks from the same place"
+            );
+        }
+        Ok(stepped)
+    }
+
+    async fn give_up_the_place(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
+        let stepped = self
+            .commit(&pass.without_its_place(why.clone()), &Looked::default())
+            .await?;
+        if stepped != Stepped::Lost {
+            error!(
+                pass_id = pass.pass_id,
+                why,
+                had_a_place = pass.has_a_place(),
+                "The ledger went back, so a place in its journal is given up for good and the payments are walked and compared from the start"
+            );
+        }
+        Ok(stepped)
+    }
+
+    pub(super) async fn ask_for_an_entry(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        let kept: Option<EntryKept> = sqlx::query_as(ENTRY_TO_ASK_FOR)
+            .bind(pass.pass_id)
+            .bind(pass.looked_after)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(kept) = kept else {
+            return self.next_phase(pass).await;
+        };
+        let number = |id: &str| id.parse::<u64>().ok();
+        let bound = pass.walk_until.as_deref().and_then(number);
+        let posted = number(&kept.posting_xid).filter(|posted| Some(*posted) < bound);
+        let asked = match posted {
+            Some(posted) => {
+                self.ledger
+                    .entry(&kept.entry_key, posted, pass.entry_asked_after.as_deref())
+                    .await
+            }
+            None => Err(NotWalked::Wrong(format!(
+                "the ledger did not get to the transaction {} again",
+                kept.posting_xid
+            ))),
+        };
+        let mut walked = Walked::default();
+        match asked {
+            Ok(told) if pass.is_of_another_ledger(told.incarnation.as_ref()) => {
+                return self
+                    .give_up_the_place(pass, OF_ANOTHER_LEDGER.to_owned())
+                    .await;
+            }
+            Ok(told) => match (told.entry, told.next) {
+                (Some(entry), _) => walked.of_no_payment.push(entry),
+                (None, None) => walked.gone = Some(kept.finding_id),
+                (None, next) => {
+                    let goes_on = Pass {
+                        asks_failed: 0,
+                        entry_asked_after: next,
+                        ..pass.clone()
+                    };
+                    return self.commit(&goes_on, &Looked::default()).await;
+                }
+            },
+            Err(why @ NotWalked::WentBack) => {
+                return self.give_up_the_place(pass, why.to_string()).await;
+            }
+            Err(why) => {
+                if matches!(why, NotWalked::NotAnswered(_)) && !self.the_ledger_answers().await {
+                    return self.wait_for_the_ledger(pass, why.to_string()).await;
+                }
+                warn!(
+                    pass_id = pass.pass_id,
+                    entry_key = kept.entry_key,
+                    %why,
+                    "An entry of no payment could not be asked for again, so its finding stays open"
+                );
+                walked.entries_not_asked = 1;
+            }
+        }
+        let next = Pass {
+            asks_failed: 0,
+            entry_asked_after: None,
+            ..pass.past(kept.finding_id)
+        };
+        self.commit(
+            &next,
+            &Looked {
+                walked,
+                ..Looked::default()
+            },
+        )
+        .await
+    }
+}
