@@ -9,8 +9,6 @@ use support::{Money, new_member, new_request_id, payment_body};
 const CALLER: &str = "payment-service";
 const RECORDS: &str = "/ledger/payment-records";
 const PRICE: i64 = 300;
-const BEFORE_THE_COMMANDS: &str = "UPDATE wallet_change SET requested_at = '2026-12-10T00:00:00Z' \
-     WHERE request_id = $1";
 
 async fn sent(money: &Money, caller: &str, path: &str, body: &Value) -> (StatusCode, Value) {
     money
@@ -281,6 +279,11 @@ async fn a_debit_whose_records_do_not_tell_one_payment_disagrees_and_says_why() 
             "ENTRY_NOT_OF_THE_PAYMENT",
         ),
         (
+            "UPDATE ledger_line SET account_owner = account_owner || '1' WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES'",
+            "UPDATE ledger_line SET account_owner = left(account_owner, -1) WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES'",
+            "ENTRY_NOT_OF_THE_PAYMENT",
+        ),
+        (
             "UPDATE outlast_event SET payload = payload || '{\"amount\": 301}' WHERE payload->>'requestId' = $1",
             "UPDATE outlast_event SET payload = payload || '{\"amount\": 300}' WHERE payload->>'requestId' = $1",
             "EVENT_NOT_OF_THE_PAYMENT",
@@ -398,6 +401,18 @@ async fn a_debit_refused_or_void_that_left_a_movement_disagrees() {
     paid(&money, refused, &payer, &merchant, 0).await;
     voided(&money, void, &payer).await;
 
+    for id in [refused, void] {
+        posted(
+            &money,
+            id,
+            &[
+                ("WALLET", &payer, PRICE),
+                ("MERCHANT_PAYABLES", &merchant, -PRICE),
+            ],
+        )
+        .await;
+        assert_eq!(reason(&money, id).await, "ENTRY_NOT_EXPECTED", "{id}");
+    }
     for (sql, why) in [
         (
             "UPDATE ledger_command SET entry_keys = ARRAY[business_id] WHERE business_id = $1",
@@ -416,19 +431,6 @@ async fn a_debit_refused_or_void_that_left_a_movement_disagrees() {
             owner_runs(&money, sql, id).await;
             assert_eq!(reason(&money, id).await, why, "{id} {sql}");
         }
-    }
-    for id in [refused, void] {
-        owner_runs(&money, BEFORE_THE_COMMANDS, id).await;
-        posted(
-            &money,
-            id,
-            &[
-                ("WALLET", &payer, PRICE),
-                ("MERCHANT_PAYABLES", &merchant, -PRICE),
-            ],
-        )
-        .await;
-        assert_eq!(reason(&money, id).await, "ENTRY_NOT_EXPECTED", "{id}");
     }
 }
 
@@ -480,40 +482,55 @@ async fn a_void_that_names_another_amount_than_the_change_disagrees() {
 }
 
 #[tokio::test]
-async fn a_debit_recorded_before_the_commands_and_the_events_is_told_from_what_it_left() {
+async fn a_debit_without_its_event_or_its_command_disagrees_however_old_it_is_and_whatever_its_fee()
+{
     let money = Money::start().await;
     let (rich, poor) = (
         money.member_with_balance(5000).await,
         money.member_with_balance(100).await,
     );
     let merchant = new_member();
-    let ids = [
-        "payment-1-decrease",
-        "payment-2-decrease",
-        "payment-3-decrease",
-        "payment-4-decrease",
+    let debits = [
+        ("payment-1-decrease", 0),
+        ("payment-2-decrease", 9),
+        ("payment-3-decrease", PRICE),
     ];
-    paid(&money, ids[0], &rich, &merchant, 9).await;
-    paid(&money, ids[1], &rich, &merchant, PRICE).await;
-    paid(&money, ids[2], &poor, &merchant, 9).await;
-    voided(&money, ids[3], &rich).await;
+    let (refused, void) = ("payment-4-decrease", "payment-5-decrease");
+    for (id, fee) in debits {
+        paid(&money, id, &rich, &merchant, fee).await;
+    }
+    paid(&money, refused, &poor, &merchant, 9).await;
+    voided(&money, void, &rich).await;
+    let ids = [debits[0].0, debits[1].0, debits[2].0, refused, void];
+    for id in ids {
+        owner_runs(
+            &money,
+            "UPDATE wallet_change SET requested_at = '2026-12-01T00:00:00Z' WHERE request_id = $1",
+            id,
+        )
+        .await;
+    }
 
-    for id in &ids[..2] {
+    for (id, fee) in debits {
+        assert_eq!(
+            record(&money, id).await,
+            told(id, "DEBITED", &rich, Some(&merchant), Some(fee))
+        );
         owner_runs(
             &money,
             "DELETE FROM outlast_event WHERE payload->>'requestId' = $1",
             id,
         )
         .await;
+        assert_eq!(reason(&money, id).await, "NO_EVENT", "{fee}");
     }
-    let without_events = [
-        told(ids[0], "DEBITED", &rich, Some(&merchant), Some(9)),
-        told(ids[1], "DEBITED", &rich, None, Some(PRICE)),
-        told(ids[2], "FAILED", &poor, None, None),
-        told(ids[3], "VOIDED", &rich, None, None),
-    ];
-    assert_eq!(records(&money, &ids).await, without_events);
-
+    assert_eq!(
+        records(&money, &[refused, void]).await,
+        [
+            told(refused, "FAILED", &poor, None, None),
+            told(void, "VOIDED", &rich, None, None),
+        ]
+    );
     for id in ids {
         owner_runs(
             &money,
@@ -521,10 +538,54 @@ async fn a_debit_recorded_before_the_commands_and_the_events_is_told_from_what_i
             id,
         )
         .await;
-        assert_eq!(reason(&money, id).await, "NO_COMMAND");
-        owner_runs(&money, BEFORE_THE_COMMANDS, id).await;
+        assert_eq!(reason(&money, id).await, "NO_COMMAND", "{id}");
     }
-    assert_eq!(records(&money, &ids).await, without_events);
+}
+
+#[tokio::test]
+async fn a_change_that_nothing_ties_to_a_payment_hides_its_member_and_its_amount() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let (remitted, void) = (new_request_id(), new_request_id());
+    for (path, id) in [
+        ("/money/decrease", &remitted),
+        ("/money/decrease/void", &void),
+    ] {
+        let change = json!({"requestId": id, "targetMembershipId": member, "amount": 70});
+        done(&money, "remittance-service", path, &change).await;
+        owner_runs(
+            &money,
+            "DELETE FROM ledger_command WHERE business_id = $1",
+            id,
+        )
+        .await;
+    }
+
+    for (id, status) in [(&remitted, "SUCCEEDED"), (&void, "VOIDED")] {
+        assert_eq!(reason(&money, id).await, "NO_COMMAND");
+        let told = record(&money, id).await;
+        let change = &told["evidence"]["walletChange"];
+        assert_eq!(change["changeType"], "DECREASE");
+        assert_eq!(change["status"], status);
+        assert!(change["requestedAt"].is_string());
+        assert_eq!(change.get("membershipId"), Some(&Value::Null), "{told}");
+        assert_eq!(change.get("amount"), Some(&Value::Null), "{told}");
+        assert!(!told.to_string().contains(&member), "{told}");
+    }
+    let told = record(&money, &remitted).await;
+    assert_eq!(told["evidence"]["entry"]["lineCount"], 2);
+    assert_eq!(told["evidence"]["entry"]["lines"], json!([]));
+
+    owner_runs(
+        &money,
+        "DELETE FROM wallet_change WHERE request_id = $1",
+        &remitted,
+    )
+    .await;
+    assert_eq!(reason(&money, &remitted).await, "NO_WALLET_CHANGE");
+    let told = record(&money, &remitted).await;
+    assert_eq!(told["evidence"]["entry"]["lineCount"], 2);
+    assert_eq!(told["evidence"]["entry"]["lines"], json!([]));
 }
 
 #[tokio::test]

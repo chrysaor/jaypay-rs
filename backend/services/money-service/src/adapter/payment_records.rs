@@ -17,7 +17,6 @@ use crate::{
 };
 
 const PAID_EVENT: &str = "wallet-paid";
-const FIRST_MIGRATION_AFTER_THE_COMMANDS: i64 = 30;
 const MOST_SHOWN: i64 = 4;
 const LONGEST_KEY_SHOWN: i32 = 255;
 
@@ -26,7 +25,7 @@ pub enum Kept {
     Nothing,
     Debited {
         payer: String,
-        merchant: Option<String>,
+        merchant: String,
         price: i64,
         fee: i64,
     },
@@ -65,16 +64,25 @@ pub enum Disagreement {
     NoEntry,
     EntryNotExpected,
     EntryNotOfThePayment,
+    NoEvent,
     EventNotOfThePayment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ChangeKept {
+pub struct ChangeShown {
     pub change_type: String,
     pub status: String,
-    pub member: String,
-    pub amount: i64,
+    pub member: Option<String>,
+    pub amount: Option<i64>,
     pub requested_at: OffsetDateTime,
+}
+
+struct ChangeKept {
+    change_type: String,
+    status: String,
+    member: String,
+    amount: i64,
+    requested_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
@@ -110,7 +118,7 @@ pub struct EventKept {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub reason: Disagreement,
-    pub change: Option<ChangeKept>,
+    pub change: Option<ChangeShown>,
     pub commands: Vec<CommandKept>,
     pub entry: Option<EntryKept>,
     pub event: Option<EventKept>,
@@ -231,6 +239,18 @@ impl Records {
     }
 }
 
+impl ChangeKept {
+    fn shown(self, of_a_payment: bool) -> ChangeShown {
+        ChangeShown {
+            change_type: self.change_type,
+            status: self.status,
+            member: of_a_payment.then_some(self.member),
+            amount: of_a_payment.then_some(self.amount),
+            requested_at: self.requested_at,
+        }
+    }
+}
+
 impl CommandKept {
     fn records(&self, command: &Command) -> bool {
         self.operation == command.operation().name()
@@ -256,6 +276,23 @@ impl CommandKept {
 }
 
 impl EntryKept {
+    fn pays_a_merchant(&self) -> bool {
+        [AccountType::MerchantPayables, AccountType::FeeRevenue]
+            .iter()
+            .any(|kind| {
+                self.lines
+                    .iter()
+                    .any(|line| line.account_type == kind.name())
+            })
+    }
+
+    fn shown(mut self, of_a_payment: bool) -> Self {
+        if !of_a_payment {
+            self.lines.clear();
+        }
+        self
+    }
+
     fn payee(&self) -> Option<(Option<String>, i64)> {
         let (mut merchant, mut fee) = (None, 0);
         for line in &self.lines {
@@ -301,7 +338,17 @@ impl Records {
         }
     }
 
-    fn kept(self, caller: &str, every_debit_has_a_command_since: OffsetDateTime) -> Kept {
+    fn of_a_payment(&self, caller: &str) -> bool {
+        self.command.is_some()
+            || self.event.is_some()
+            || self
+                .reversal
+                .as_ref()
+                .is_some_and(|reversal| reversal.caller.as_deref() == Some(caller))
+            || self.entry.as_ref().is_some_and(EntryKept::pays_a_merchant)
+    }
+
+    fn kept(self, caller: &str) -> Kept {
         if self.is_empty() {
             return Kept::Nothing;
         }
@@ -314,22 +361,20 @@ impl Records {
                 event: None,
             }));
         }
-        match self.agreed(every_debit_has_a_command_since) {
+        let of_a_payment = self.of_a_payment(caller);
+        match self.agreed() {
             Ok(kept) => kept,
             Err(reason) => Kept::Disagrees(Box::new(Evidence {
                 reason,
-                change: self.change,
+                change: self.change.map(|change| change.shown(of_a_payment)),
                 commands: self.command.into_iter().chain(self.reversal).collect(),
-                entry: self.entry,
+                entry: self.entry.map(|entry| entry.shown(of_a_payment)),
                 event: self.event,
             })),
         }
     }
 
-    fn agreed(
-        &self,
-        every_debit_has_a_command_since: OffsetDateTime,
-    ) -> Result<Kept, Disagreement> {
+    fn agreed(&self) -> Result<Kept, Disagreement> {
         let change = self.change.as_ref().ok_or(Disagreement::NoWalletChange)?;
         let ended = match ChangeStatus::named(&change.status) {
             Some(
@@ -340,10 +385,9 @@ impl Records {
         let ends_it = match ended {
             ChangeStatus::Voided => &self.reversal,
             _ => &self.command,
-        };
-        if ends_it.is_none() && change.requested_at >= every_debit_has_a_command_since {
-            return Err(Disagreement::NoCommand);
         }
+        .as_ref()
+        .ok_or(Disagreement::NoCommand)?;
         self.reversal_agrees(change, ended)?;
         let entry_keys: &[&str] = match ended {
             ChangeStatus::Succeeded => &[&self.debit_request_id],
@@ -358,7 +402,7 @@ impl Records {
         }
         let (payer, price) = (change.member.clone(), change.amount);
         match ended {
-            ChangeStatus::Succeeded => self.debited(payer, price),
+            ChangeStatus::Succeeded => self.debited(ends_it, payer, price),
             _ if self.entry.is_some() => Err(Disagreement::EntryNotExpected),
             _ if self.event.is_some() => Err(Disagreement::EventNotOfThePayment),
             ChangeStatus::Voided => Ok(Kept::Voided { payer, price }),
@@ -390,49 +434,49 @@ impl Records {
         }
     }
 
-    fn debited(&self, payer: String, price: i64) -> Result<Kept, Disagreement> {
+    fn debited(
+        &self,
+        command: &CommandKept,
+        payer: String,
+        price: i64,
+    ) -> Result<Kept, Disagreement> {
         let entry = self.entry.as_ref().ok_or(Disagreement::NoEntry)?;
         let (credited, fee) = entry.payee().ok_or(Disagreement::EntryNotOfThePayment)?;
         if !(0..=price).contains(&fee) {
             return Err(Disagreement::EntryNotOfThePayment);
         }
-        let told = self.event.as_ref().and_then(|event| event.merchant.clone());
-        let merchant = credited.or(told);
-        let payee = Payee {
-            merchant_id: merchant.clone().unwrap_or_default(),
+        let event = self.event.as_ref().ok_or(Disagreement::NoEvent)?;
+        let told = event
+            .merchant
+            .clone()
+            .ok_or(Disagreement::EventNotOfThePayment)?;
+        let merchant = credited.unwrap_or_else(|| told.clone());
+        let to = |merchant: &str| Payee {
+            merchant_id: merchant.to_owned(),
             fee,
         };
-        if !entry.is(&Entry::payment(
-            &self.debit_request_id,
-            &payer,
-            price,
-            &payee,
-        )) {
+        let id = &self.debit_request_id;
+        if !entry.is(&Entry::payment(id, &payer, price, &to(&merchant))) {
             return Err(Disagreement::EntryNotOfThePayment);
         }
-        if let Some(event) = &self.event
-            && (event.member != payer
-                || event.amount != Some(price)
-                || event.request_id.as_deref() != Some(&self.debit_request_id)
-                || event.merchant != merchant)
+        if event.member != payer
+            || event.amount != Some(price)
+            || event.request_id.as_ref() != Some(id)
         {
             return Err(Disagreement::EventNotOfThePayment);
         }
-        let command = Command::payment(None, &self.debit_request_id, &payer, price, &payee);
-        if merchant.is_some()
-            && self
-                .command
-                .as_ref()
-                .is_some_and(|recorded| !recorded.records(&command))
-        {
-            return Err(Disagreement::CommandOfOtherContent);
+        let named = command.records(&Command::payment(None, id, &payer, price, &to(&told)));
+        match (merchant == told, named) {
+            (true, true) => Ok(Kept::Debited {
+                payer,
+                merchant,
+                price,
+                fee,
+            }),
+            (true, false) => Err(Disagreement::CommandOfOtherContent),
+            (false, true) => Err(Disagreement::EntryNotOfThePayment),
+            (false, false) => Err(Disagreement::EventNotOfThePayment),
         }
-        Ok(Kept::Debited {
-            payer,
-            merchant,
-            price,
-            fee,
-        })
     }
 }
 
@@ -446,11 +490,9 @@ pub async fn records_of(
         .map(|id| event_id_of_a_request(PAID_EVENT, id))
         .collect();
     let mut snapshot = snapshot_of(pool).await?;
-    let (read_at, watermark, since): (OffsetDateTime, String, OffsetDateTime) = sqlx::query_as(
-        "SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text, installed_on \
-         FROM _sqlx_migrations WHERE version = $1",
+    let (read_at, watermark): (OffsetDateTime, String) = sqlx::query_as(
+        "SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text",
     )
-    .bind(FIRST_MIGRATION_AFTER_THE_COMMANDS)
     .fetch_one(&mut *snapshot)
     .await
     .map_err(failed)?;
@@ -486,7 +528,7 @@ pub async fn records_of(
             .map(|row| Records::of(row, &mut commands))
             .map(|records| PaymentRecords {
                 debit_request_id: records.debit_request_id.clone(),
-                kept: records.kept(caller, since),
+                kept: records.kept(caller),
             })
             .collect(),
         read_at,

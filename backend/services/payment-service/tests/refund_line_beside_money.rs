@@ -308,7 +308,7 @@ async fn the_ledger_tells_a_payment_with_the_payer_the_merchant_the_price_and_th
         read.payments[0].kept,
         Kept::Debited {
             payer,
-            merchant: Some(merchant),
+            merchant,
             price,
             fee,
         }

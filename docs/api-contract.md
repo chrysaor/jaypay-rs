@@ -2891,15 +2891,15 @@ Response body: `object`
 `payments` has one item for each id, in the order of the ids and not in that of the question. Its `records` is:
 
 - `NOTHING` when the ledger has no record of the id. A hold or its capture under the same key is not a record of the debit.
-- `DEBITED` when the wallet change, the command, the entry and the event tell one payment. `payerId`, `merchantId`, `price`, `fee` and `currency` are those of the entry.
+- `DEBITED` when the wallet change, the command, the entry and the event tell one payment. `payerId`, `merchantId`, `price`, `fee` and `currency` are those of the entry, or, for the merchant of a payment whose whole price is the fee, of the event, and the fingerprint of the command confirms them.
 - `FAILED` when the ledger refused the debit, and `VOIDED` when it was asked to be void before it was debited. Neither has an entry. `payerId`, `price` and `currency` are in the answer, and `merchantId` and `fee` are `null`, because the ledger keeps the two only of a debit it made.
 - `DISAGREES` for anything else. `evidence` then holds what was read and `reason`, the first rule that did not hold, and the fields of the payment are `null`. In every other answer `evidence` is `null`.
 
-A debit recorded before money migration `0030` may have no command, because money-service writes commands since 0.18.0, and is answered from its other records. One recorded later without a command disagrees with `NO_COMMAND`. An event that is missing is not a disagreement, because the debits before 0.13.0 have none, but an event that tells another payment is. Only the event names the merchant of a payment whose whole price is the fee: without it `merchantId` is `null` in a `DEBITED` answer, and neither the merchant nor the fingerprint of the command was compared.
+Every record is required, however old the debit is, so one that a release recorded before it wrote commands or events disagrees, see the [limitations](limitations.md#money-service).
 
 | `reason` | What did not hold |
 | --- | --- |
-| `ANOTHER_FLOW` | The id is of another movement, such as a top-up or a remittance, or another service sent it. `evidence` names its commands alone, without the member or the amount |
+| `ANOTHER_FLOW` | A command, or a wallet change that adds money, tells that the id is of another movement, such as a top-up or a remittance, or that another service sent it. `evidence` names its commands alone, without the member or the amount |
 | `NO_WALLET_CHANGE` | There is a command, a void, an entry or an event, and no wallet change |
 | `WALLET_CHANGE_NOT_OF_A_DEBIT` | The wallet change is not a decrease of more than zero that succeeded, failed or was voided |
 | `NO_COMMAND` | The command that ended the debit is missing, `PAYMENT` or, for a voided one, `REVERSAL` |
@@ -2908,7 +2908,10 @@ A debit recorded before money migration `0030` may have no command, because mone
 | `NO_ENTRY` | The debit succeeded and has no entry |
 | `ENTRY_NOT_EXPECTED` | The debit failed or was voided and has an entry |
 | `ENTRY_NOT_OF_THE_PAYMENT` | The lines are not the debit of the price from the payer, to the merchant and the fee revenue in KRW |
+| `NO_EVENT` | The debit succeeded and its wallet has no `wallet-paid` event for it |
 | `EVENT_NOT_OF_THE_PAYMENT` | The event tells another payer, merchant, price or id, or a debit that failed or was voided has one |
+
+Without a command nothing may tell whose debit it was. When no `wallet-paid` event, no void payment-service sent and no line to a merchant or to the fee revenue ties the records to a payment, `evidence` keeps the type, the status and the times and leaves out what could be of another flow: `membershipId` and `amount` of the wallet change are `null` and `lines` is empty, with `lineCount` telling how many there are.
 
 `evidence` shows at most 4 lines of the entry and 4 entry keys of a command, each key cut at 255 characters, and `lineCount` and `entryKeyCount` tell how many there are.
 

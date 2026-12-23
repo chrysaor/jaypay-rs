@@ -44,7 +44,7 @@ use crate::{
         holds,
         membership::MembershipService,
         payment_records::{
-            self, ChangeKept, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
+            self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
             PaymentRecords,
         },
         payout_control::{
@@ -4664,16 +4664,16 @@ struct PaymentRecordsSent {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ChangeKeptDetail {
+struct ChangeShownDetail {
     change_type: String,
     status: String,
-    membership_id: String,
-    amount: i64,
+    membership_id: Option<String>,
+    amount: Option<i64>,
     requested_at: String,
 }
 
-impl From<ChangeKept> for ChangeKeptDetail {
-    fn from(change: ChangeKept) -> Self {
+impl From<ChangeShown> for ChangeShownDetail {
+    fn from(change: ChangeShown) -> Self {
         Self {
             change_type: change.change_type,
             status: change.status,
@@ -4752,7 +4752,7 @@ impl From<EventKept> for EventKeptDetail {
 #[serde(rename_all = "camelCase")]
 struct EvidenceDetail {
     reason: Disagreement,
-    wallet_change: Option<ChangeKeptDetail>,
+    wallet_change: Option<ChangeShownDetail>,
     commands: Vec<CommandKeptDetail>,
     entry: Option<EntryKeptDetail>,
     event: Option<EventKeptDetail>,
@@ -4804,7 +4804,7 @@ impl From<PaymentRecords> for PaymentRecordsDetail {
                 fee,
             } => Self {
                 payer_id: Some(payer),
-                merchant_id: merchant,
+                merchant_id: Some(merchant),
                 price: Some(price),
                 fee: Some(fee),
                 currency: Some(CURRENCY),
