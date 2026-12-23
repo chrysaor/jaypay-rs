@@ -1848,7 +1848,6 @@ Response body: `object`
 | `refundEntries[].lines[].currency` | `string` |
 | `refundEntries[].postingXid` | `string` |
 | `refundEntries[].recordedAt` | `instant` |
-| `refundEntriesWithoutATransactionId` | `boolean` |
 | `until` | `string` |
 | `watermark` | `string` |
 
