@@ -24,6 +24,7 @@ pub enum Operation {
     PayoutConfirmation,
     TransferConfirmation,
     PaymentRefund,
+    PaymentRefundVoid,
     BankClaimAnswer,
     BankClaimPaidTwice,
     BankClaimRecovery,
@@ -61,6 +62,7 @@ scopes! {
     PayoutConfirmation => "PAYOUT_CONFIRMATION",
     TransferConfirmation => "TRANSFER_CONFIRMATION",
     PaymentRefund => "PAYMENT_REFUND",
+    PaymentRefundVoid => "PAYMENT_REFUND_VOID",
     BankClaimAnswer => "BANK_CLAIM_ANSWER",
     BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
     BankClaimRecovery => "BANK_CLAIM_RECOVERY",
@@ -89,6 +91,7 @@ impl Operation {
         Self::PayoutConfirmation,
         Self::TransferConfirmation,
         Self::PaymentRefund,
+        Self::PaymentRefundVoid,
         Self::BankClaimAnswer,
         Self::BankClaimPaidTwice,
         Self::BankClaimRecovery,
@@ -120,6 +123,7 @@ impl Operation {
             Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
             Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
             Self::PaymentRefund => "PAYMENT_REFUND",
+            Self::PaymentRefundVoid => "PAYMENT_REFUND_VOID",
             Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
             Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
             Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
@@ -145,6 +149,7 @@ impl Operation {
             Self::PayoutConfirmation => Scope::PayoutConfirmation,
             Self::TransferConfirmation => Scope::TransferConfirmation,
             Self::PaymentRefund => Scope::PaymentRefund,
+            Self::PaymentRefundVoid => Scope::PaymentRefundVoid,
             Self::BankClaimAnswer => Scope::BankClaimAnswer,
             Self::BankClaimPaidTwice => Scope::BankClaimPaidTwice,
             Self::BankClaimRecovery => Scope::BankClaimRecovery,
@@ -294,6 +299,10 @@ impl Command {
             .with("amount", refund.amount)
             .with("fee", refund.fee)
             .with("afterPayout", refund.after_payout)
+    }
+
+    pub fn payment_refund_void(caller: Option<&str>, refund_key: &str) -> Self {
+        Self::new(caller, Operation::PaymentRefundVoid, refund_key)
     }
 
     pub fn bank_claim_answer(

@@ -9,7 +9,7 @@ use crate::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl, PaidTwice,
         Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, SettlementHold,
+        RefundRefusal, RefundVoiding, SettlementHold,
     },
 };
 
@@ -86,6 +86,24 @@ struct VoidRequest<'a> {
 struct VoidResult {
     #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundVoidRequest<'a> {
+    payment_id: &'a str,
+    refund_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundVoidResult {
+    #[serde(default)]
+    payment_id: Option<String>,
+    #[serde(default)]
+    refund_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
 }
@@ -603,6 +621,44 @@ impl Wallet for MoneyService {
             }
             _ => RefundLedgerAnswer::NotAnswered,
         }
+    }
+
+    async fn void_refund(&self, refund: &Refund) -> RefundVoiding {
+        let payment_id = refund.payment_id.to_string();
+        let refund_id = refund.id.to_string();
+        let request = RefundVoidRequest {
+            payment_id: &payment_id,
+            refund_id: &refund_id,
+        };
+        match self
+            .client
+            .post::<_, RefundVoidResult>(&self.base, "/ledger/refunds/void", &[], &request)
+            .await
+        {
+            Ok(reply) => {
+                if reply.status.is_success()
+                    && let Some(result) = &reply.body
+                    && result.payment_id.as_deref() == Some(payment_id.as_str())
+                    && result.refund_id.as_deref() == Some(refund_id.as_str())
+                {
+                    let voiding =
+                        RefundVoiding::named(result.outcome.as_deref().unwrap_or_default());
+                    if voiding != RefundVoiding::Unconfirmed {
+                        return voiding;
+                    }
+                }
+                warn!(
+                    refund_id = refund.id,
+                    payment_id = refund.payment_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not confirm that a refund is void"
+                );
+            }
+            Err(unanswered) => {
+                warn!(refund_id = refund.id, payment_id = refund.payment_id, error = %unanswered, "money-service did not answer the void of a refund");
+            }
+        }
+        RefundVoiding::Unconfirmed
     }
 
     async fn confirm_payout(&self, payment: &Payment) -> bool {
