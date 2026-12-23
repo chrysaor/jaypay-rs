@@ -123,6 +123,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_block",
             "payout_block_event",
             "payout_budget_limit",
+            "payout_cancellation",
             "payout_control",
             "payout_control_activation",
             "payout_control_command",

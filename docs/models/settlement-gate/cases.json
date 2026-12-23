@@ -1184,5 +1184,74 @@
       "NoConflict"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "cancellation_safe",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Fenced",
+      "Once",
+      "Charged"
+    ],
+    "expected": "PASS",
+    "distinct": 7
+  },
+  {
+    "case": "cancellation_report",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "ReportOnly"
+    },
+    "invariants": [
+      "Fenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_late",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Reopen"
+    },
+    "invariants": [
+      "Fenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_retry",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Replay"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_refund",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Refund"
+    },
+    "invariants": [
+      "Charged"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_progress",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRelease"
+    ],
+    "expected": "WITNESS"
   }
 ]
