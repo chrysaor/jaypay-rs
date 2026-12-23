@@ -663,12 +663,16 @@ async fn a_statement_older_than_the_list_spends_no_check_and_is_asked_for_again_
 
     let (one, other) = (Arc::new(Pause::default()), Arc::new(Pause::default()));
     let (first, second) = (scripted.paused(&one), scripted.paused(&other));
-    tokio::join!(first.passes(&books), second.passes(&books), async {
-        one.read.notified().await;
-        other.read.notified().await;
-        one.resume.notify_one();
-        other.resume.notify_one();
-    });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(first.passes(&books), second.passes(&books), async {
+            one.read.notified().await;
+            other.read.notified().await;
+            one.resume.notify_one();
+            other.resume.notify_one();
+        })
+    })
+    .await
+    .expect("both instances ask the bank");
     for _ in 0..3 {
         scripted.passes(&books).await;
     }
