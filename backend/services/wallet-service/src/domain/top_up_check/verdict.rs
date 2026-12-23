@@ -86,10 +86,7 @@ impl Found {
         Self {
             finding: Finding::EntryWithoutATopUp,
             wallet_service: "no top-up of its own under this id".to_owned(),
-            ledger: at_most(
-                LONGEST_LEDGER_EVIDENCE,
-                format!("entries {}", entries.join("; ")),
-            ),
+            ledger: at_most(LONGEST_LEDGER_EVIDENCE, entries.join("; ")),
         }
     }
 }

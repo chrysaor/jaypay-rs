@@ -823,6 +823,30 @@ async fn the_entries_of_one_top_up_alone_on_three_pages_are_one_finding_seen_onc
         ),
         (id.as_str(), "ENTRY_WITHOUT_A_TOP_UP", 1)
     );
+    let evidence = async || -> String {
+        sqlx::query_scalar("SELECT ledger FROM top_up_ledger_finding")
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap()
+    };
+    let shown = evidence().await;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT entry_key FROM ledger_entry WHERE strpos(entry_key, $1) > 0 ORDER BY entry_key",
+    )
+    .bind(&id)
+    .fetch_all(&stack.money.pool)
+    .await
+    .unwrap();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    let shown_keys: Vec<&str> = shown
+        .split("; ")
+        .filter_map(|entry| entry.split_once(" [").map(|(key, _)| key))
+        .collect();
+    assert_eq!(shown_keys, keys, "{shown}");
+
+    stack.ended(&worker).await;
+    assert_eq!(evidence().await, shown);
+    assert_eq!(stack.kept().await[0].passes_seen, 2);
 }
 
 #[tokio::test]

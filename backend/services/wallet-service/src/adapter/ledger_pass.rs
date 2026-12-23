@@ -16,7 +16,9 @@ use super::{
     top_up::{TopUp as TopUpSaga, TopUpTiming},
     top_up_reads::{own_among, read_after, read_left, read_these},
 };
-use crate::domain::top_up_check::{Entry, Finding, Found, Look, Progress, Records, Verdict, judge};
+use crate::domain::top_up_check::{
+    Entry, Finding, Found, LONGEST_LEDGER_EVIDENCE, Look, Progress, Records, Verdict, judge,
+};
 
 pub const FINDINGS: &str = "jaypay_wallet_top_up_ledger_findings";
 pub const FINDINGS_HELP: &str = "Open findings of the passes that check the top-ups of wallet-service against the ledger, without the top-ups a pass could not compare";
@@ -272,7 +274,11 @@ const SEEN: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_p
          passes_seen = top_up_ledger_finding.passes_seen \
              + (top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
-         wallet_service = EXCLUDED.wallet_service, ledger = EXCLUDED.ledger \
+         wallet_service = EXCLUDED.wallet_service, \
+         ledger = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+                 AND top_up_ledger_finding.last_pass_id = EXCLUDED.last_pass_id \
+             THEN left(concat_ws('; ', top_up_ledger_finding.ledger, EXCLUDED.ledger), $6) \
+             ELSE EXCLUDED.ledger END \
      RETURNING request_id, kind, (xmax = 0) AS first_seen";
 
 const CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS: &str = "UPDATE top_up_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
@@ -386,6 +392,7 @@ impl LedgerPass {
             .bind(kinds)
             .bind(wallet_service)
             .bind(ledger)
+            .bind(i32::try_from(LONGEST_LEDGER_EVIDENCE).unwrap_or(i32::MAX))
             .fetch_all(&mut **transaction)
             .await
     }
