@@ -61,6 +61,7 @@ flowchart LR
 - money-service のテストは、初回の支払い試行に PostgreSQL の共有上限を適用します。各予約は通貨と加盟店の上限内で支払い債務と試行を一度だけ記録します。 [0203](../../decisions/0203-payout-reservations-share-a-durable-budget.md)
 - banking-service のテストは、初回の支払い試行に加盟店の受取口座の登録 ID を変更できない参照として記録します。再試行でも最初の受取口座を維持します。 [0204](../../decisions/0204-banking-keeps-the-first-payout-attempt.md)
 - 隔離したテストでは、模擬銀行で検証した取消証拠に基づき、未確定の支払いが使用している枠を一度だけ解放します。元の予約は元のラウンドの使用量に含まれます。解放処理は `failpoints` ビルドでのみ実行されます。 [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
+- `failpoints` ビルドの隔離テストで、模擬銀行の検証済みの資金移動を確定します。台帳は証拠と仕訳を同時に記録し、未確定の支払いが使用している枠を一度だけ解放します。元のラウンドの使用量は維持されます。[テスト](../../testing.md#models)を参照してください。
 - banking-service のテストでは、照会結果を元の支払い試行に追記します。台帳で資金移動を確定したり未確定分の枠を解放したりするには、別途検証した証拠が必要です。 [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
 - projection runner が位置一つ、lease、停止のない再構築でイベントを追い([#219](https://github.com/chrysaor/jaypay-rs/issues/219))、会員は自分のお金を動かしたすべてをその読み取りモデルの一覧で見ます([#218](https://github.com/chrysaor/jaypay-rs/issues/218))。
 - 元帳が発行した id と、各読み手が反映した id を比べる検査を置きます。[#453](https://github.com/chrysaor/jaypay-rs/issues/453)
