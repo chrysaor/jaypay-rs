@@ -6,7 +6,7 @@ For a local walkthrough, read `build/models/settlement-gate/cutover_rollback_aft
 
 Use read-only requests for this assessment. On 0.22.0 the handover command is gone. If authority has not reached `MONEY`, stop the rehearsal and follow the [upgrade instructions](payout-authority-cutover.md).
 
-- Read `GET /settlement/payout-authority`. In `MONEY`, `newEffectsAdmitted` is true even under a global stop. Require `drained` to be true before proceeding. It means there are no open permits.
+- Read `GET /settlement/payout-authority`. In `MONEY`, `newEffectsAdmitted` is true even under a global stop. A true `drained` value means there are no open permits. Account for every unresolved attempt in the drain step.
 - Read `GET /settlement/payout-stop`. Require `newPayoutsStart` to be false and confirm the global staff block in money-service. An unreadable control can also prevent payouts. Verify denial at each gate.
 - Exclude `POST /banking/firmbanking/inquire` from the rehearsal because it can change state.
 
