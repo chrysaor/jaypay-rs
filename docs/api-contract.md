@@ -7030,7 +7030,7 @@ Response body: `object`
 
 ### GET `/wallet/ledger-passes`
 
-`GET /wallet/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
+`GET /wallet/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here, and the Top-up ledger check page of the admin console says which of the two it is. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
 
 Query parameters:
 
@@ -7373,7 +7373,7 @@ Response body: `object`
 
 ### POST `/wallet/ledger-findings/{findingId}/accept`
 
-`POST /wallet/ledger-findings/{findingId}/accept` records that a person looked at the difference a finding shows and leaves it as it is, with `reasonCode`, `reason` and `reference`, where the evidence is kept, and answers the finding. Without `reference` it answers 400 `EVIDENCE_REQUIRED`. It moves no money and changes no top-up, no finding and no pass. `walletService` and `ledger` are the values of the finding as `GET /wallet/ledger-findings` showed them. When the finding shows something else by now, it answers 409 `FINDING_CHANGED` and keeps nothing. The finding counts again for `WalletTopUpsDifferFromTheLedger` as soon as a pass sees it with another value, an entry without a top-up at the end of the walk that saw other entries.
+The Top-up ledger check page of the admin console sends it. `POST /wallet/ledger-findings/{findingId}/accept` records that a person looked at the difference a finding shows and leaves it as it is, with `reasonCode`, `reason` and `reference`, where the evidence is kept, and answers the finding. Without `reference` it answers 400 `EVIDENCE_REQUIRED`. It moves no money and changes no top-up, no finding and no pass. `walletService` and `ledger` are the values of the finding as `GET /wallet/ledger-findings` showed them. When the finding shows something else by now, it answers 409 `FINDING_CHANGED` and keeps nothing. The finding counts again for `WalletTopUpsDifferFromTheLedger` as soon as a pass sees it with another value, an entry without a top-up at the end of the walk that saw other entries.
 
 It answers 404 `FINDING_NOT_FOUND` for an id no finding has, 409 `FINDING_CLEARED` for a cleared finding, 409 `FINDING_NOT_ACCEPTABLE` for a top-up that was not compared and for an entry without a top-up that no walk that reached the end of the journal has shown yet, 409 `FINDING_EVIDENCE_CUT` when `walletService` reached 2,000 characters or `ledger` 4,000, and 409 `FINDING_ALREADY_ACCEPTED` when the finding is accepted as it is, also for a repeat of a request whose answer was lost.
 
