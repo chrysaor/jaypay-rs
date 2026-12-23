@@ -112,6 +112,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_COMMAND_KEY` | 400 | money-service | Send a commandKey of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_CONTROL_SEEN` | 400 | money-service | Send the revision and the incarnation of the payout control as they were read for this lift. | Change the request. The same request gets the same answer. |
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
+| `INVALID_DEBIT_REQUEST_IDS` | 400 | money-service | Send debitRequestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
 | `INVALID_DOMAIN` | 400 | payment-service | domain is one of TOP_UP, PAYMENT, REFUND, PAYOUT, REMITTANCE, WITHDRAWAL, ADJUSTMENT, BANK and OTHER, and only the report by domain takes it. | Change the request. The same request gets the same answer. |
 | `INVALID_EVIDENCE_MAX_AGE` | 400 | money-service | Send evidenceMaxAgeSeconds from … to …. | Change the request. The same request gets the same answer. |
@@ -210,6 +211,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `PASSWORD_REFUSED` | 400 | membership-service | Keycloak refused the password, with the reason of its password policy as the message. | Change the request. The same request gets the same answer. |
 | `PASSWORD_REQUIRED` | 400 | membership-service | Send a password. | Change the request. The same request gets the same answer. |
 | `PAYABLE_SHORT` | 409 | money-service | The balance row of what the merchant is owed holds less than the payout, or is missing, so the payout was not recorded. No open hold explains it. | Reconcile the ledger with `GET /ledger/reconciliation` and compare the payables of the merchant with its payments. payment-service holds the payment with `LEDGER_REFUSED` until a person settles it again. |
+| `PAYMENTS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only the service that runs payments asks what the ledger keeps of them. | Do not send it again as the same caller. |
 | `PAYMENT_BEING_CLOSED` | 409 | payment-service | A staff member started to close this payment and the close did not finish, so the request does not debit. Read the payment again later. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` | 409 | money-service | The debit under this debitRequestId paid another merchant, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `PAYMENT_DEBIT_NOT_IN_LEDGER` | 409 | money-service | The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
