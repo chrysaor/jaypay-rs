@@ -19,24 +19,9 @@ pub struct NotDebited {
     pub currency: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Disagreement {
-    AnotherFlow,
-    NoWalletChange,
-    WalletChangeNotOfADebit,
-    NoCommand,
-    CommandOfAnotherResult,
-    CommandOfOtherContent,
-    NoEntry,
-    EntryNotExpected,
-    EntryNotOfThePayment,
-    NoEvent,
-    EventNotOfThePayment,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
-    pub reason: Disagreement,
+    pub reason: String,
     pub shown: String,
 }
 
@@ -121,42 +106,6 @@ impl NotDebited {
     }
 }
 
-impl Disagreement {
-    pub const ALL: [Self; 11] = [
-        Self::AnotherFlow,
-        Self::NoWalletChange,
-        Self::WalletChangeNotOfADebit,
-        Self::NoCommand,
-        Self::CommandOfAnotherResult,
-        Self::CommandOfOtherContent,
-        Self::NoEntry,
-        Self::EntryNotExpected,
-        Self::EntryNotOfThePayment,
-        Self::NoEvent,
-        Self::EventNotOfThePayment,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::AnotherFlow => "ANOTHER_FLOW",
-            Self::NoWalletChange => "NO_WALLET_CHANGE",
-            Self::WalletChangeNotOfADebit => "WALLET_CHANGE_NOT_OF_A_DEBIT",
-            Self::NoCommand => "NO_COMMAND",
-            Self::CommandOfAnotherResult => "COMMAND_OF_ANOTHER_RESULT",
-            Self::CommandOfOtherContent => "COMMAND_OF_OTHER_CONTENT",
-            Self::NoEntry => "NO_ENTRY",
-            Self::EntryNotExpected => "ENTRY_NOT_EXPECTED",
-            Self::EntryNotOfThePayment => "ENTRY_NOT_OF_THE_PAYMENT",
-            Self::NoEvent => "NO_EVENT",
-            Self::EventNotOfThePayment => "EVENT_NOT_OF_THE_PAYMENT",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|reason| reason.name() == name)
-    }
-}
-
 impl Kept {
     fn evidence(&self) -> String {
         let shown = match self {
@@ -165,7 +114,7 @@ impl Kept {
             Self::Failed(asked) => format!("FAILED, {}", asked.evidence()),
             Self::Voided(asked) => format!("VOIDED, {}", asked.evidence()),
             Self::Disagrees(Evidence { reason, shown }) => {
-                format!("DISAGREES, {}, {shown}", reason.name())
+                format!("DISAGREES, {reason}, {shown}")
             }
         };
         match shown.char_indices().nth(LONGEST_LEDGER_EVIDENCE) {

@@ -34,7 +34,7 @@ fn not_debited() -> NotDebited {
 
 fn broken() -> Kept {
     Kept::Disagrees(Evidence {
-        reason: Disagreement::NoEntry,
+        reason: "NO_ENTRY".to_owned(),
         shown: "{}".to_owned(),
     })
 }
@@ -243,7 +243,7 @@ fn a_finding_shows_what_each_side_holds() {
 #[test]
 fn a_long_answer_of_the_ledger_is_cut_between_two_characters() {
     let kept = Kept::Disagrees(Evidence {
-        reason: Disagreement::AnotherFlow,
+        reason: "ANOTHER_FLOW".to_owned(),
         shown: "₩".repeat(LONGEST_LEDGER_EVIDENCE),
     });
     let shown = found(None, &kept).ledger;

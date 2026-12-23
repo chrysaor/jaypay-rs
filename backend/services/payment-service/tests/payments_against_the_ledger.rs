@@ -202,6 +202,15 @@ async fn a_payment_agrees_with_its_debit_whatever_its_fee_is_and_after_its_payou
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refund_leaves_a_payment_in_agreement_with_its_debit() {
+    let beside = Beside::start().await;
+    let paid = beside.paid().await;
+    let refund = beside.refunded(&paid).await;
+    assert_eq!(refund["refundStatus"], "SUCCEEDED", "{refund}");
+    assert_eq!(judged(&beside, paid.payment_id).await, Verdict::Agrees);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payment_the_ledger_refused_and_one_it_voided_agree() {
     let beside = Beside::start().await;
     let merchant = beside.a_merchant();

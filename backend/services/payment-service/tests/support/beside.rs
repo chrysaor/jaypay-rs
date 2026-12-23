@@ -13,6 +13,7 @@ use super::{
     payment, request_id, serve, test_policy,
 };
 
+pub const REFUNDED: i64 = 2_000;
 pub const PRICE: i64 = 10_000;
 pub const FEE: i64 = 250;
 
@@ -120,6 +121,26 @@ impl Beside {
         assert_eq!(answer["paymentStatus"], "PAID", "{answer}");
         assert_eq!(answer["fee"], FEE, "{answer}");
         answer["paymentId"].as_i64().unwrap()
+    }
+
+    pub async fn refunded(&self, paid: &Paid) -> Value {
+        let service = &self.service;
+        let (status, answer) = service
+            .send(
+                service
+                    .client()
+                    .post(format!(
+                        "{}/payments/{}/refunds",
+                        service.service, paid.payment_id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("Idempotency-Key", Uuid::new_v4().to_string())
+                    .bearer_auth(&paid.credential)
+                    .body(json!({"amount": REFUNDED, "reason": "DUPLICATE"}).to_string()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        answer
     }
 
     pub async fn paid(&self) -> Paid {

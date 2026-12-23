@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::domain::{
     Price,
-    ledger_check::{Debit, Disagreement, Evidence, Kept, NotDebited},
+    ledger_check::{Debit, Evidence, Kept, NotDebited},
 };
 
 pub const PAYMENTS_ASKED_AT_ONCE: usize = 200;
@@ -86,8 +86,8 @@ struct EvidenceTold {
 
 impl EvidenceTold {
     fn evidence(self) -> Option<Evidence> {
-        Some(Evidence {
-            reason: Disagreement::named(&self.reason)?,
+        (!self.reason.is_empty()).then(|| Evidence {
+            reason: self.reason,
             shown: json!({
                 "walletChange": self.wallet_change,
                 "commands": self.commands,

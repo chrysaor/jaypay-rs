@@ -74,6 +74,12 @@ async fn a_range_of_ids_is_read_in_order_a_page_at_a_time_and_ends_at_its_last_i
         .unwrap();
 
     let (first, last) = (ids[0], ids[3]);
+    sqlx::query("UPDATE payment SET payout_posted_at = now() WHERE payment_id = $1")
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE payment").execute(&pool).await.unwrap();
     let page = read_after(&pool, first, last, 2).await.unwrap();
     assert_eq!(
         page,

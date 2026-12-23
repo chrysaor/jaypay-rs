@@ -8,14 +8,13 @@ use payment_service::{
     failpoints::{REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER, SETTLEMENT_BEFORE_RECORD},
 };
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::json;
 use support::{
     Payment,
-    beside::{Beside, FEE, PRICE, Paid},
+    beside::{Beside, FEE, PRICE, Paid, REFUNDED},
 };
 use uuid::Uuid;
 
-const REFUNDED: i64 = 2_000;
 const SHARE_REFUNDED: i64 = 1_950;
 
 #[derive(Debug, PartialEq)]
@@ -30,26 +29,6 @@ struct Sides {
 }
 
 impl Beside {
-    async fn refunded(&self, paid: &Paid) -> Value {
-        let service = &self.service;
-        let (status, answer) = service
-            .send(
-                service
-                    .client()
-                    .post(format!(
-                        "{}/payments/{}/refunds",
-                        service.service, paid.payment_id
-                    ))
-                    .header("content-type", "application/json")
-                    .header("Idempotency-Key", Uuid::new_v4().to_string())
-                    .bearer_auth(&paid.credential)
-                    .body(json!({"amount": REFUNDED, "reason": "DUPLICATE"}).to_string()),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
-        answer
-    }
-
     async fn in_money<T>(&self, sql: &'static str, of: &str) -> T
     where
         T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,

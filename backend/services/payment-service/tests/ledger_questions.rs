@@ -19,7 +19,7 @@ use payment_service::{
     adapter::ledger::{Ledger, PAYMENTS_ASKED_AT_ONCE, RecordsRead},
     domain::{
         Price,
-        ledger_check::{Debit, Disagreement, Kept, NotDebited},
+        ledger_check::{Debit, Kept, NotDebited},
     },
 };
 use serde_json::{Value, json};
@@ -154,7 +154,7 @@ async fn each_debit_asked_for_is_read_with_what_the_ledger_keeps_of_it() {
     let Kept::Disagrees(evidence) = &read.payments[FIFTH] else {
         panic!("{read:?}");
     };
-    assert_eq!(evidence.reason, Disagreement::NoEntry);
+    assert_eq!(evidence.reason, "NO_ENTRY");
     let mut sent = disagrees(FIFTH)["evidence"].take();
     sent.as_object_mut().unwrap().remove("reason");
     assert_eq!(
@@ -164,27 +164,16 @@ async fn each_debit_asked_for_is_read_with_what_the_ledger_keeps_of_it() {
 }
 
 #[tokio::test]
-async fn every_reason_of_the_contract_is_known() {
-    for reason in [
-        "ANOTHER_FLOW",
-        "NO_WALLET_CHANGE",
-        "WALLET_CHANGE_NOT_OF_A_DEBIT",
-        "NO_COMMAND",
-        "COMMAND_OF_ANOTHER_RESULT",
-        "COMMAND_OF_OTHER_CONTENT",
-        "NO_ENTRY",
-        "ENTRY_NOT_EXPECTED",
-        "ENTRY_NOT_OF_THE_PAYMENT",
-        "NO_EVENT",
-        "EVENT_NOT_OF_THE_PAYMENT",
-    ] {
-        let payment = with(disagrees(DEBIT), "/evidence/reason", json!(reason));
-        let read = told(answer(&[payment]), &[DEBIT]).await.unwrap();
-        assert!(
-            matches!(&read.payments[DEBIT], Kept::Disagrees(evidence) if evidence.reason.name() == reason),
-            "{reason}: {read:?}"
-        );
-    }
+async fn a_reason_that_a_later_money_service_added_is_still_a_disagreement() {
+    let payment = with(disagrees(DEBIT), "/evidence/reason", json!("ADDED_LATER"));
+    let read = told(answer(&[payment, nothing(OTHER)]), &[DEBIT, OTHER])
+        .await
+        .unwrap();
+    assert!(
+        matches!(&read.payments[DEBIT], Kept::Disagrees(evidence) if evidence.reason == "ADDED_LATER"),
+        "{read:?}"
+    );
+    assert_eq!(read.payments[OTHER], Kept::Nothing);
 }
 
 #[tokio::test]
@@ -254,8 +243,8 @@ async fn records_that_break_the_contract_are_no_answer_and_not_a_finding() {
             with(disagrees(DEBIT), "/evidence", Value::Null),
         ),
         (
-            "a reason nobody knows",
-            with(disagrees(DEBIT), "/evidence/reason", json!("BAD_LUCK")),
+            "an empty reason",
+            with(disagrees(DEBIT), "/evidence/reason", json!("")),
         ),
     ];
     for records in ["FAILED", "VOIDED"] {
