@@ -66,7 +66,7 @@ fn refused(refused: Refused, path: &str) -> Response {
         ),
         Refused::NoDifference => (
             "FINDING_NOT_ACCEPTABLE",
-            "This payment was not compared or has not ended, so there is no difference to accept. The next pass looks at it again.",
+            "This payment or refund was not compared or has not ended, so there is no difference to accept. The next pass looks at it again.",
         ),
         Refused::EvidenceCut => (
             "FINDING_EVIDENCE_CUT",

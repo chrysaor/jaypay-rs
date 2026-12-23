@@ -1,13 +1,13 @@
 # The check of the payments against the ledger
 
-`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack` and `PaymentStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, and looks for the payment of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
+`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` and `RefundStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, each refund with what the ledger recorded of it, and looks for the payment of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
 
 Read it on the Payment ledger check page of the admin console, which shows the passes with what each read and why one is not whole, and the findings, or through the gateway:
 
 - `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
 - `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
 
-Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action` or `payment_ledger_late_debit`. A finding is cleared only by a pass that reads the same payment or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
+Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action` or `payment_ledger_late_debit`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A payment differs
 
@@ -31,6 +31,19 @@ After a restore of either database, find out what was lost before anything is co
 3. Give the price back to the payer with an [adjustment](approval-by-amount.md) that names the payment. The finding stays open afterwards, because the debit and the payment are still what they were.
 4. Only once that adjustment is recorded, and not while it still [waits for an approval](approval-by-amount.md), [accept](#accept-a-finding-nothing-can-mend) the finding, with the id of the adjustment request as `reference`. An acceptance gives nothing back and only ends the alert, and nothing checks that the reference names a refund. When step 2 found that the money was given back before, the reference is that adjustment.
 
+## A refund differs
+
+A finding with a `refundId`, and `REFUNDS_OVER_THE_PAYMENT`, which names the payment alone. The entry of the refund `<refundId>` of the payment `<paymentId>` is `refund:<paymentId>:<refundId>` in the ledger. Read `ledger` and `paymentService` of the finding first, and do not refund the payment again and do not close the refund before the case is clear.
+
+1. `ENTRY_OF_A_REFUND_NOT_MADE`: the ledger gave the money to the payer in `ledger`, and payment-service says that the refund is `REFUSED`, waits for an approval or has no wallet to receive it. Do not refuse it: that gives the amount back to what is refundable, and the next refund pays the payer twice. A close is answered with 409 `REFUND_IN_THE_LEDGER`. When it is `NO_WALLET_TO_RECEIVE`, ask again with `POST /settlement/refunds/{refundId}/ask-again`: the ledger answers with the entry it has, and the refund succeeds. It stays `REQUESTED` with `ledgerDefectAt` when `REFUND_DIFFERS` is open for the same refund, because the ledger refuses to answer for other values: go on with that finding. When the answer is 409 `REFUND_NOT_WAITING` although the refund still has no wallet, payment-service does not send that refund at all, so leave it open, never close it, and tell the owner of the merchant's money. When it is `AWAITING_APPROVAL`, no attempt was ever sent, so the entry came another way: leave the refund open, find who wrote the entry from its key and `recordedAt`, and tell the owner of the merchant's money. When it is `REFUSED` already, look with `GET /settlement/refunds` whether the payment was refunded again since, and tell the owner of the merchant's money.
+2. `REFUND_WITHOUT_AN_ENTRY`: the payer was told that the money is back, and the ledger has nothing of it. Ask first whether the ledger was [restored](#the-ledger-went-back). If not, the payer is owed `amount`, which only an [adjustment](approval-by-amount.md) can give.
+3. `REFUND_ENTRY_WITHOUT_A_REFUND`: the ledger has the entry of a refund whose row is gone. No code of payment-service deletes a refund, so ask what changed the database.
+4. `REFUNDS_OVER_THE_PAYMENT`: the refunds in the ledger add up to more than the price or the fee of the payment, or the debit was given back whole beside them. Read the other findings of the payment first, it is mostly the result of one of them.
+5. `REFUND_DIFFERS`: the payer, the merchant, the amount, the fee, the currency, the debit, the key of the entry or the side of the payout is not the same. The payer of `ledger` is the one who got the money.
+6. `REFUND_EVIDENCE_BROKEN`: the records the ledger has of the refund contradict each other or one is missing, for the reason in `ledger`, see [the contract](../api-contract.md#post-ledgerrefund-records). `NO_COMMAND` for a refund from before 0.18.0 says only that the release of that time did not write the record.
+
+The check does not find an entry that no refund has, and does not compare the refunds again after the ledger went back, see [the limitations](../limitations.md#payment-service).
+
 ## Accept a finding nothing can mend
 
 An operator accepts a finding whose cause is known and that stays as it is, such as the debit of a failed payment after the money was given back, or a debit an old release recorded without a command. It changes no payment, no entry and no payout. It says that a person looked at exactly these two values, and it takes the finding out of the alert until a pass sees another value.
@@ -48,12 +61,12 @@ The status of the payment is part of what is accepted. A `LEDGER_EVIDENCE_BROKEN
 `PaymentLedgerWentBack`: a pass has `ledger_went_back` true. It was told 409 `LEDGER_WENT_BACK` or another `incarnation` than the pass before. The alert fires for an hour after the last pass that saw it.
 
 1. Ask who restored, replaced or failed over the database of money-service, or [replaced the incarnation](payout-control-incarnation.md) by hand. When nobody did, treat it as a loss of data until the reason is found.
-2. With `walked` true the pass gave up its place, walked and compared everything from the start, and is `INCOMPLETE` for that reason alone. The next one can be `PASS`. Read its findings: a payment whose debit the restore lost shows as `PAYMENT_WITHOUT_A_DEBIT`.
+2. With `walked` true the pass gave up its place, walked and compared everything from the start, and is `INCOMPLETE` for that reason alone. The next one can be `PASS`. Read its findings: a payment whose debit the restore lost shows as `PAYMENT_WITHOUT_A_DEBIT`. The refunds that were compared before are not compared again, so look for the ones since the restored state by hand.
 3. With `walked` false the walk from the first entry was refused as well, see the next section.
 
 ## The walk of the journal stopped
 
-`walked` is false and the pass is `INCOMPLETE`. The payments were compared all the same. `walk_stopped_by` says why.
+`walked` is false and the pass is `INCOMPLETE`. The payments and refunds were compared all the same. `walk_stopped_by` says why.
 
 1. `LEDGER_WENT_BACK`, with `ledger_went_back` true: also a walk from the first entry is refused. The ledger was loaded from a dump into another server. See [how far its ids are](money-migrations.md#the-walk-of-the-new-entries). Until they pass, every pass ends `INCOMPLETE`, `PaymentsNotCheckedAgainstTheLedger` stays, and nobody looks for a debit without a payment. Write that down with the incident, and do not lower or raise an id by hand.
 2. `wrongly`: a page did not add up, for the reason given, and was thrown away. The next pass asks from the same place. When it comes again, compare the version of money-service and what stands between the two services.
@@ -76,11 +89,11 @@ Ask its owner to end it. The next pass reads what waited, and no entry is passed
 
 ## No pass ends whole
 
-1. `result` `INCOMPLETE` with `not_compared` above 0: read the open findings of the kind `NOT_COMPARED`. When `payment_service` says that the payment has a status this build does not know, or a price and a fee that cannot be, that row is the reason. It is looked at again by every pass, the other payments are compared, and no pass ends as `PASS` until it can be read. When `ledger` says that money-service did not answer, the ledger fails for that payment alone while it answers about others.
-2. `INCOMPLETE` with `gave_up`: the ledger answered nothing for 30 minutes. Payments up to `compared_to` were compared, and the next pass goes on from there. Check money-service. One of a release before 0.22.0 does not know the question and answers 404, so upgrade money-service first.
+1. `result` `INCOMPLETE` with `not_compared` above 0: read the open findings of the kind `NOT_COMPARED`. When `payment_service` says that the payment has a status this build does not know, or a price and a fee that cannot be, that row is the reason. It is looked at again by every pass, the other payments are compared, and no pass ends as `PASS` until it can be read. When `ledger` says that money-service did not answer, the ledger fails for that payment alone while it answers about others. `refunds_not_compared` above 0 and `REFUND_NOT_COMPARED` are the same for refunds.
+2. `INCOMPLETE` with `gave_up`: the ledger answered nothing for 30 minutes. Payments up to `compared_to` and refunds up to `refund_compared_to` were compared, and the next pass goes on from there. Check money-service. One of a release before 0.22.0 does not know the questions and answers 404, so upgrade money-service first.
 3. A pass that has not ended, with `asks_failed` 8 and a `moved_at` that stands still, waits for the ledger and asks again every minute. The `WARN` of the worker `check-payments-against-the-ledger` holds `why`.
 4. `INCOMPLETE` with neither: when `walk_until` equals `walk_from`, [the walk is held back](#the-walk-of-the-journal-is-held-back). Otherwise read [the walk of the journal stopped](#the-walk-of-the-journal-stopped).
-5. A pass that has not ended and moves has much to read, as the first ones after an upgrade and one after a restore, which read every entry and every payment there is. `walk_after` against `walk_until`, and `compared_to` against `compare_until`, tell how far it is.
+5. A pass that has not ended and moves has much to read, as the first ones after an upgrade and one after a restore, which read every entry, every payment and after an upgrade every refund there is. `walk_after` against `walk_until`, `compared_to` against `compare_until`, and `refund_compared_to` against `refund_compare_until` tell how far it is.
 6. No row at all: read the log of the worker.
 
 ## A payment stays open
@@ -91,4 +104,14 @@ The payment is `REQUESTED`, which is no difference. `ledger` tells what became o
 SELECT finding.payment_id, payment.payment_status, payment.requested_at, payment.sweep_attempts, finding.ledger
 FROM payment_ledger_finding finding JOIN payment USING (payment_id)
 WHERE finding.kind = 'STILL_OPEN' AND finding.cleared_at IS NULL ORDER BY payment.requested_at LIMIT 50;
+```
+
+## A refund stays open
+
+The refund is `REQUESTED`, `AWAITING_APPROVAL` or `NO_WALLET_TO_RECEIVE` a day after its request, which is no difference. `ledger` is `NOTHING`, or `REFUNDED` for a `REQUESTED` refund whose answer was lost and that the sweep ends. The other alerts of [refund controls](refund-controls.md) name what each status waits for. Close one that is `NO_WALLET_TO_RECEIVE` only when no finding `ENTRY_OF_A_REFUND_NOT_MADE` names it and its [entry was looked for](refund-controls.md#a-refund-that-was-sent-before-the-ledger-decided-its-side).
+
+```sql
+SELECT finding.refund_id, finding.payment_id, refund.refund_status, refund.requested_at, refund.ledger_attempts, finding.ledger
+FROM payment_ledger_finding finding JOIN refund USING (refund_id)
+WHERE finding.kind = 'REFUND_STILL_OPEN' AND finding.cleared_at IS NULL ORDER BY refund.requested_at LIMIT 50;
 ```

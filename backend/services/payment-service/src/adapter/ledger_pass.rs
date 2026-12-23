@@ -20,6 +20,7 @@ use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+mod refunds;
 mod walk;
 
 use super::{
@@ -27,21 +28,25 @@ use super::{
     ledger_findings::{Counted, counted},
     payment_reads::{Look, read_after, read_these},
 };
+use refunds::RefundsLooked;
 use walk::{Walked, log_entries};
 
 use crate::domain::{
     debit_request_id,
-    ledger_check::{Finding, Kept, PaymentSeen, Verdict, cut, judge},
+    ledger_check::{Finding, Found, Kept, PaymentSeen, Verdict, cut, judge},
 };
 
 pub const FINDINGS: &str = "jaypay_payment_ledger_findings";
-pub const FINDINGS_HELP: &str = "Open findings of the passes that check the payments of payment-service against the ledger and that nobody accepted as they are now, by kind, without the payments that are still open or that a pass could not compare";
+pub const FINDINGS_HELP: &str = "Open findings of the passes that check the payments of payment-service and their refunds against the ledger and that nobody accepted as they are now, by kind, without the payments and refunds that are still open or that a pass could not compare";
 pub const ACCEPTED: &str = "jaypay_payment_ledger_findings_accepted";
-pub const ACCEPTED_HELP: &str = "Open findings of the passes that check the payments of payment-service against the ledger that a person accepted and that still show what was accepted, by kind";
+pub const ACCEPTED_HELP: &str = "Open findings of the passes that check the payments of payment-service and their refunds against the ledger that a person accepted and that still show what was accepted, by kind";
 pub const CHECKED: &str = "jaypay_payment_ledger_checked_timestamp_seconds";
 pub const CHECKED_HELP: &str = "Unix time at which the newest pass over the payments and the ledger ended as PASS or MISMATCH, the start of the oldest pass when none ended so, 0 when there is no pass";
 pub const OLDEST_OPEN: &str = "jaypay_payment_ledger_oldest_open_payment_age_seconds";
 pub const OLDEST_OPEN_HELP: &str = "Time since the request of the oldest payment that a pass over the payments and the ledger left open and that is still open, 0 when there is none";
+
+pub const OLDEST_OPEN_REFUND: &str = "jaypay_payment_ledger_oldest_open_refund_age_seconds";
+pub const OLDEST_OPEN_REFUND_HELP: &str = "Time since the request of the oldest refund that a pass over the payments and the ledger left open and that is still open, 0 when there is none";
 
 pub const WALK_HELD_BACK: &str = "jaypay_payment_ledger_walk_held_back_seconds";
 pub const WALK_HELD_BACK_HELP: &str = "Time since the ledger first told the walk of its new entries the bound that the newest pass over the payments was told again, because a transaction there stays open, 0 when the bound moved";
@@ -62,6 +67,7 @@ pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = Duration::from_secs(
         + 4 * STATEMENT.as_secs(),
 );
 const ASKS_FAILED_AND_THE_LEDGER_IS_SILENT: i16 = 8;
+const NOT_ASKED: &str = "not asked";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassTiming {
@@ -89,6 +95,9 @@ pub enum Phase {
     LookingBack,
     Comparing,
     LookingAgain,
+    LookingBackAtRefunds,
+    ComparingRefunds,
+    LookingAgainAtRefunds,
 }
 
 impl Phase {
@@ -99,6 +108,9 @@ impl Phase {
             Self::LookingBack => "LOOKING_BACK",
             Self::Comparing => "COMPARING",
             Self::LookingAgain => "LOOKING_AGAIN",
+            Self::LookingBackAtRefunds => "LOOKING_BACK_AT_REFUNDS",
+            Self::ComparingRefunds => "COMPARING_REFUNDS",
+            Self::LookingAgainAtRefunds => "LOOKING_AGAIN_AT_REFUNDS",
         }
     }
 
@@ -109,6 +121,9 @@ impl Phase {
             Self::LookingBack,
             Self::Comparing,
             Self::LookingAgain,
+            Self::LookingBackAtRefunds,
+            Self::ComparingRefunds,
+            Self::LookingAgainAtRefunds,
         ]
         .into_iter()
         .find(|phase| phase.name() == name)
@@ -120,6 +135,8 @@ pub enum Kind {
     Differs(Finding),
     StillOpen,
     NotCompared,
+    RefundStillOpen,
+    RefundNotCompared,
 }
 
 impl Kind {
@@ -128,6 +145,8 @@ impl Kind {
             Self::Differs(finding) => finding.name(),
             Self::StillOpen => "STILL_OPEN",
             Self::NotCompared => "NOT_COMPARED",
+            Self::RefundStillOpen => "REFUND_STILL_OPEN",
+            Self::RefundNotCompared => "REFUND_NOT_COMPARED",
         }
     }
 }
@@ -141,6 +160,9 @@ pub struct Pass {
     compare_from: i64,
     compare_until: i64,
     compared_to: i64,
+    refund_compare_from: i64,
+    refund_compare_until: i64,
+    refund_compared_to: i64,
     looked_after: i64,
     asks_failed: i16,
     walk_from: Option<String>,
@@ -167,6 +189,9 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             compare_from: row.try_get("compare_from")?,
             compare_until: row.try_get("compare_until")?,
             compared_to: row.try_get("compared_to")?,
+            refund_compare_from: row.try_get("refund_compare_from")?,
+            refund_compare_until: row.try_get("refund_compare_until")?,
+            refund_compared_to: row.try_get("refund_compared_to")?,
             looked_after: row.try_get("looked_after")?,
             asks_failed: row.try_get("asks_failed")?,
             walk_from: row.try_get("walk_from")?,
@@ -182,14 +207,18 @@ impl<'r> FromRow<'r, PgRow> for Pass {
 }
 
 impl Pass {
-    fn asks_at_once(&self) -> usize {
-        (PAYMENTS_ASKED_AT_ONCE >> self.asks_failed).max(1)
+    fn asks_at_once(&self, most: usize) -> usize {
+        (most >> self.asks_failed).max(1)
     }
 
     fn past(&self, last: i64) -> Self {
         match self.phase {
             Phase::Comparing => Self {
                 compared_to: last,
+                ..self.clone()
+            },
+            Phase::ComparingRefunds => Self {
+                refund_compared_to: last,
                 ..self.clone()
             },
             _ => Self {
@@ -218,37 +247,87 @@ pub enum Stepped {
 #[derive(Debug)]
 struct Shown {
     payment_id: i64,
+    refund_id: Option<i64>,
     kind: Kind,
     payment_service: String,
     ledger: String,
 }
 
+impl Shown {
+    fn found(payment_id: i64, refund_id: Option<i64>, found: Found) -> Self {
+        Self {
+            payment_id,
+            refund_id,
+            kind: Kind::Differs(found.finding),
+            payment_service: found.payment_service,
+            ledger: found.ledger,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
-struct Looked {
-    payments_read: i64,
+struct Counts {
+    read: i64,
     matched: i64,
     still_open: i64,
     differing: i64,
     not_compared: i64,
+}
+
+impl Counts {
+    fn matches(&mut self) {
+        self.read += 1;
+        self.matched += 1;
+    }
+
+    fn differs(&mut self) {
+        self.read += 1;
+        self.differing += 1;
+    }
+
+    fn shows(&mut self, kind: Kind) {
+        match kind {
+            Kind::Differs(_) => return self.differs(),
+            Kind::StillOpen | Kind::RefundStillOpen => self.still_open += 1,
+            Kind::NotCompared | Kind::RefundNotCompared => self.not_compared += 1,
+        }
+        self.read += 1;
+    }
+
+    fn of_a_second_look(self) -> Self {
+        Self {
+            read: 0,
+            not_compared: self.not_compared - self.read,
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Looked {
+    counts: Counts,
     shown: Vec<Shown>,
     judged: Vec<i64>,
+    refunds: RefundsLooked,
     walked: Walked,
+}
+
+struct SeenByTheStep<'a> {
+    payment_ids: Vec<i64>,
+    refund_ids: Vec<Option<i64>>,
+    kinds: Vec<&'static str>,
+    payment_service: Vec<&'a str>,
+    ledger: Vec<&'a str>,
 }
 
 impl Looked {
     fn matches(&mut self, payment_id: i64) {
-        self.payments_read += 1;
-        self.matched += 1;
+        self.counts.matches();
         self.judged.push(payment_id);
     }
 
     fn shows(&mut self, shown: Shown) {
-        self.payments_read += 1;
-        match shown.kind {
-            Kind::Differs(_) => self.differing += 1,
-            Kind::StillOpen => self.still_open += 1,
-            Kind::NotCompared => self.not_compared += 1,
-        }
+        self.counts.shows(shown.kind);
         if shown.kind != Kind::NotCompared {
             self.judged.push(shown.payment_id);
         }
@@ -258,11 +337,28 @@ impl Looked {
     fn counted_once_in(self, phase: Phase) -> Self {
         match phase {
             Phase::LookingAgain => Self {
-                payments_read: 0,
-                not_compared: self.not_compared - self.payments_read,
+                counts: self.counts.of_a_second_look(),
                 ..self
             },
             _ => self,
+        }
+    }
+
+    fn payments_looked_at(&self) -> Vec<i64> {
+        let shown = self.shown.iter().map(|shown| shown.payment_id);
+        shown.chain(self.judged.iter().copied()).collect()
+    }
+
+    fn seen(&self) -> SeenByTheStep<'_> {
+        let shown = || self.shown.iter().chain(&self.refunds.shown);
+        SeenByTheStep {
+            payment_ids: shown().map(|shown| shown.payment_id).collect(),
+            refund_ids: shown().map(|shown| shown.refund_id).collect(),
+            kinds: shown().map(|shown| shown.kind.name()).collect(),
+            payment_service: shown()
+                .map(|shown| shown.payment_service.as_str())
+                .collect(),
+            ledger: shown().map(|shown| shown.ledger.as_str()).collect(),
         }
     }
 }
@@ -275,6 +371,7 @@ fn compared(payment_id: i64, before: Option<Look>, kept: &Kept, after: Option<Lo
     let not_compared = |payment_service: String, ledger: String| {
         Compared::Shows(Shown {
             payment_id,
+            refund_id: None,
             kind: Kind::NotCompared,
             payment_service,
             ledger,
@@ -296,16 +393,12 @@ fn compared(payment_id: i64, before: Option<Look>, kept: &Kept, after: Option<Lo
         ),
         Verdict::Open => Compared::Shows(Shown {
             payment_id,
+            refund_id: None,
             kind: Kind::StillOpen,
             payment_service: evidence_of(before.as_ref()),
             ledger: kept.evidence(),
         }),
-        Verdict::Differs(found) => Compared::Shows(Shown {
-            payment_id,
-            kind: Kind::Differs(found.finding),
-            payment_service: found.payment_service,
-            ledger: found.ledger,
-        }),
+        Verdict::Differs(found) => Compared::Shows(Shown::found(payment_id, None, found)),
     }
 }
 
@@ -314,36 +407,44 @@ enum Compared {
     Shows(Shown),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
+pub struct SeenOf {
+    pub payment_id: i64,
+    pub refund_id: Option<i64>,
+}
+
 #[derive(Debug, FromRow)]
 struct Written {
-    payment_id: i64,
+    #[sqlx(flatten)]
+    of: SeenOf,
     kind: String,
     first_seen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Logged<'a> {
-    pub differing: Vec<(i64, &'a str)>,
-    pub not_compared: Vec<i64>,
+    pub differing: Vec<(SeenOf, &'a str)>,
+    pub not_compared: Vec<SeenOf>,
     pub others: usize,
 }
 
-pub fn logged<'a>(first_seen: impl IntoIterator<Item = (i64, &'a str)>) -> Logged<'a> {
+pub fn logged<'a>(first_seen: impl IntoIterator<Item = (SeenOf, &'a str)>) -> Logged<'a> {
+    let is_one_of = |kind: &str, kinds: [Kind; 2]| kinds.iter().any(|one| one.name() == kind);
     let mut logged = Logged {
         differing: Vec::new(),
         not_compared: Vec::new(),
         others: 0,
     };
-    for (payment_id, kind) in first_seen {
-        if kind == Kind::StillOpen.name() {
+    for (of, kind) in first_seen {
+        if is_one_of(kind, [Kind::StillOpen, Kind::RefundStillOpen]) {
             continue;
         }
         if logged.differing.len() + logged.not_compared.len() == FINDINGS_LOGGED_AT_ONCE {
             logged.others += 1;
-        } else if kind == Kind::NotCompared.name() {
-            logged.not_compared.push(payment_id);
+        } else if is_one_of(kind, [Kind::NotCompared, Kind::RefundNotCompared]) {
+            logged.not_compared.push(of);
         } else {
-            logged.differing.push((payment_id, kind));
+            logged.differing.push((of, kind));
         }
     }
     logged
@@ -354,32 +455,38 @@ fn log(pass_id: i64, written: &[Written]) {
         written
             .iter()
             .filter(|written| written.first_seen)
-            .map(|written| (written.payment_id, written.kind.as_str())),
+            .map(|written| (written.of, written.kind.as_str())),
     );
-    for (payment_id, kind) in logged.differing {
+    for (of, kind) in logged.differing {
         error!(
             pass_id,
-            payment_id, kind, "A payment differs between payment-service and the ledger"
+            payment_id = of.payment_id,
+            refund_id = of.refund_id,
+            kind,
+            "A payment or its refund differs between payment-service and the ledger"
         );
     }
-    for payment_id in logged.not_compared {
+    for of in logged.not_compared {
         warn!(
             pass_id,
-            payment_id, "A payment could not be compared with the ledger in this pass"
+            payment_id = of.payment_id,
+            refund_id = of.refund_id,
+            "A payment or its refund could not be compared with the ledger in this pass"
         );
     }
     if logged.others > 0 {
         error!(
             pass_id,
             others = logged.others,
-            "More payments were found for the first time in the same step and are in payment_ledger_finding"
+            "More payments and refunds were found for the first time in the same step and are in payment_ledger_finding"
         );
     }
 }
 
 macro_rules! leased {
     () => {
-        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, looked_after, asks_failed, \
+        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, \
+         refund_compare_from, refund_compare_until, refund_compared_to, looked_after, asks_failed, \
          walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
          ledger_went_back"
     };
@@ -393,17 +500,24 @@ const LEASE: &str = concat!(
 
 const START: &str = concat!(
     "INSERT INTO payment_ledger_pass (lease_id, leased_by, leased_until, compare_from, compared_to, \
-         compare_until, ceiling_id, ceiling_read_at, walk_from, walk_bound_since, ledger_incarnation) \
+         compare_until, ceiling_id, refund_compare_from, refund_compared_to, refund_compare_until, \
+         refund_ceiling_id, ceiling_read_at, walk_from, walk_bound_since, ledger_incarnation) \
      SELECT $1, $2, now() + make_interval(secs => $3), \
          coalesce(before.compared_to, 0), coalesce(before.compared_to, 0), \
          CASE WHEN before.waited THEN before.ceiling_id ELSE coalesce(before.compare_until, 0) END, \
          CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.payment_id, before.ceiling_id, 0) \
              ELSE before.ceiling_id END, \
+         coalesce(before.refund_compared_to, 0), coalesce(before.refund_compared_to, 0), \
+         CASE WHEN before.waited THEN before.refund_ceiling_id ELSE coalesce(before.refund_compare_until, 0) END, \
+         CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.refund_id, before.refund_ceiling_id, 0) \
+             ELSE before.refund_ceiling_id END, \
          CASE WHEN before.waited IS NOT FALSE THEN now() ELSE before.ceiling_read_at END, \
          before.place, CASE WHEN before.place IS NOT NULL THEN before.walk_bound_since END, \
          CASE WHEN before.place IS NOT NULL THEN before.ledger_incarnation END \
-     FROM (SELECT max(payment_id) AS payment_id FROM payment) newest \
+     FROM (SELECT (SELECT max(payment_id) FROM payment) AS payment_id, \
+             (SELECT max(refund_id) FROM refund) AS refund_id) newest \
      LEFT JOIN (SELECT compared_to, compare_until, ceiling_id, ceiling_read_at, \
+             refund_compared_to, refund_compare_until, refund_ceiling_id, \
              walk_bound_since, ledger_incarnation, CASE WHEN walked THEN walk_until ELSE walk_from END AS place, \
              ceiling_read_at <= now() - make_interval(secs => $5) AS waited \
          FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1) before ON true \
@@ -427,18 +541,23 @@ const MOVE: &str = concat!(
      entries_read = entries_read + $22, payment_entries = payment_entries + $23, \
      entries_not_asked = entries_not_asked + $24, \
      entries_without_a_transaction_id = entries_without_a_transaction_id OR $25, \
-     entry_asked_after = $26 \
+     entry_asked_after = $26, refund_compared_to = $27, \
+     refunds_read = refunds_read + $28, refunds_matched = refunds_matched + $29, \
+     refunds_open = refunds_open + $30, refunds_differing = refunds_differing + $31, \
+     refunds_not_compared = refunds_not_compared + $32 \
      WHERE pass_id = $1 AND lease_id = $2 AND steps = $3 AND ended_at IS NULL RETURNING ",
     leased!()
 );
 
 const END: &str = "UPDATE payment_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
      lease_id = NULL, leased_by = NULL, leased_until = NULL, gave_up = $4, findings = seen.findings, \
-     result = CASE WHEN $4 OR pass.not_compared > 0 OR pass.entries_not_asked > 0 \
+     result = CASE WHEN $4 OR pass.not_compared > 0 OR pass.refunds_not_compared > 0 \
+             OR pass.entries_not_asked > 0 \
              OR NOT pass.walked OR pass.ledger_went_back OR pass.walk_until = pass.walk_from THEN 'INCOMPLETE' \
          WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
      FROM (SELECT count(*) AS findings FROM payment_ledger_finding \
-         WHERE last_pass_id = $1 AND kind NOT IN ('STILL_OPEN', 'NOT_COMPARED')) seen \
+         WHERE last_pass_id = $1 \
+             AND kind NOT IN ('STILL_OPEN', 'NOT_COMPARED', 'REFUND_STILL_OPEN', 'REFUND_NOT_COMPARED')) seen \
      WHERE pass.pass_id = $1 AND pass.lease_id = $2 AND pass.steps = $3 AND pass.ended_at IS NULL \
      RETURNING pass.pass_id, pass.result, pass.findings";
 
@@ -448,7 +567,8 @@ const RELEASE: &str = "UPDATE payment_ledger_pass SET lease_id = NULL, leased_by
 const SILENT_TOO_LONG: &str = "SELECT moved_at <= now() - make_interval(secs => $2) FROM payment_ledger_pass WHERE pass_id = $1";
 
 const KEPT_OPEN_OR_DEBITED_LATE: &str = "(SELECT DISTINCT payment_id FROM payment_ledger_finding kept \
-         WHERE cleared_at IS NULL AND payment_id > $1 AND (payment_id <= $2 \
+         WHERE cleared_at IS NULL AND refund_id IS NULL AND kind <> 'REFUNDS_OVER_THE_PAYMENT' \
+             AND payment_id > $1 AND (payment_id <= $2 \
              OR NOT EXISTS (SELECT 1 FROM payment WHERE payment.payment_id = kept.payment_id)) \
          ORDER BY payment_id LIMIT $3) \
      UNION (SELECT payment_id FROM payment_ledger_late_debit late \
@@ -461,18 +581,21 @@ const LEFT_BY_THE_PASS: &str = "SELECT payment_id FROM payment_ledger_finding \
      WHERE kind = 'NOT_COMPARED' AND cleared_at IS NULL AND payment_id > $1 AND last_pass_id = $2 \
      ORDER BY payment_id LIMIT $3";
 
-const SEEN: &str = "INSERT INTO payment_ledger_finding (payment_id, kind, first_pass_id, last_pass_id, payment_service, ledger) \
-     SELECT shown.payment_id, shown.kind, $1, $1, shown.payment_service, shown.ledger \
-     FROM unnest($2::bigint[], $3::text[], $4::text[], $5::text[]) AS shown (payment_id, kind, payment_service, ledger) \
-     ON CONFLICT (payment_id, kind) WHERE cleared_at IS NULL DO UPDATE SET \
+const SEEN: &str = "INSERT INTO payment_ledger_finding \
+         (payment_id, refund_id, kind, first_pass_id, last_pass_id, payment_service, ledger) \
+     SELECT shown.payment_id, shown.refund_id, shown.kind, $1, $1, shown.payment_service, shown.ledger \
+     FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[]) \
+         AS shown (payment_id, refund_id, kind, payment_service, ledger) \
+     ON CONFLICT (payment_id, refund_id, kind) WHERE cleared_at IS NULL AND payment_id IS NOT NULL DO UPDATE SET \
          passes_seen = payment_ledger_finding.passes_seen \
              + (payment_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
          payment_service = EXCLUDED.payment_service, ledger = EXCLUDED.ledger \
-     RETURNING payment_id, kind, (xmax = 0) AS first_seen";
+     RETURNING payment_id, refund_id, kind, (xmax = 0) AS first_seen";
 
 const CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
      WHERE payment_id = ANY($2) AND cleared_at IS NULL \
+     AND refund_id IS NULL AND kind <> 'REFUNDS_OVER_THE_PAYMENT' \
      AND (payment_id, kind) NOT IN (SELECT shown.payment_id, shown.kind \
          FROM unnest($3::bigint[], $4::text[]) AS shown (payment_id, kind))";
 
@@ -541,11 +664,11 @@ impl LedgerPass {
             .bind(next.compared_to)
             .bind(next.looked_after)
             .bind(next.asks_failed)
-            .bind(looked.payments_read)
-            .bind(looked.matched)
-            .bind(looked.still_open)
-            .bind(looked.differing)
-            .bind(looked.not_compared)
+            .bind(looked.counts.read)
+            .bind(looked.counts.matched)
+            .bind(looked.counts.still_open)
+            .bind(looked.counts.differing)
+            .bind(looked.counts.not_compared)
             .bind(next.compare_from)
             .bind(&next.walk_from)
             .bind(&next.walk_until)
@@ -559,6 +682,12 @@ impl LedgerPass {
             .bind(looked.walked.entries_not_asked)
             .bind(looked.walked.some_have_no_transaction_id)
             .bind(&next.entry_asked_after)
+            .bind(next.refund_compared_to)
+            .bind(looked.refunds.counts.read)
+            .bind(looked.refunds.counts.matched)
+            .bind(looked.refunds.counts.still_open)
+            .bind(looked.refunds.counts.differing)
+            .bind(looked.refunds.counts.not_compared)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -568,26 +697,16 @@ impl LedgerPass {
         let Some(moved) = self.moved(&mut transaction, next, looked).await? else {
             return Ok(Stepped::Lost);
         };
-        let ids: Vec<i64> = looked.shown.iter().map(|shown| shown.payment_id).collect();
-        let kinds: Vec<&str> = looked.shown.iter().map(|shown| shown.kind.name()).collect();
+        let seen = looked.seen();
         let mut written: Vec<Written> = Vec::new();
-        if !looked.shown.is_empty() {
-            let payment_service: Vec<&str> = looked
-                .shown
-                .iter()
-                .map(|shown| shown.payment_service.as_str())
-                .collect();
-            let ledger: Vec<&str> = looked
-                .shown
-                .iter()
-                .map(|shown| shown.ledger.as_str())
-                .collect();
+        if !seen.payment_ids.is_empty() {
             written = sqlx::query_as(SEEN)
                 .bind(next.pass_id)
-                .bind(&ids)
-                .bind(&kinds)
-                .bind(payment_service)
-                .bind(ledger)
+                .bind(&seen.payment_ids)
+                .bind(&seen.refund_ids)
+                .bind(&seen.kinds)
+                .bind(&seen.payment_service)
+                .bind(&seen.ledger)
                 .fetch_all(&mut *transaction)
                 .await?;
         }
@@ -595,12 +714,16 @@ impl LedgerPass {
             sqlx::query(CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS)
                 .bind(next.pass_id)
                 .bind(&looked.judged)
-                .bind(&ids)
-                .bind(&kinds)
+                .bind(&seen.payment_ids)
+                .bind(&seen.kinds)
                 .execute(&mut *transaction)
                 .await?;
         }
-        let looked_at: Vec<i64> = ids.iter().chain(&looked.judged).copied().collect();
+        looked
+            .refunds
+            .clear(&mut transaction, next.pass_id, &seen)
+            .await?;
+        let looked_at = looked.payments_looked_at();
         if !looked_at.is_empty() {
             sqlx::query(NO_LONGER_LATE)
                 .bind(looked_at)
@@ -623,7 +746,7 @@ impl LedgerPass {
         let ids: Vec<i64> = sqlx::query_scalar(which)
             .bind(pass.looked_after)
             .bind(within)
-            .bind(i64::try_from(pass.asks_at_once()).unwrap_or(i64::MAX))
+            .bind(i64::try_from(pass.asks_at_once(PAYMENTS_ASKED_AT_ONCE)).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await?;
         if ids.is_empty() {
@@ -645,13 +768,16 @@ impl LedgerPass {
                 &self.pool,
                 pass.compared_to,
                 pass.compare_until,
-                pass.asks_at_once(),
+                pass.asks_at_once(PAYMENTS_ASKED_AT_ONCE),
             )
             .await?
             .into_iter()
             .map(|(id, look)| (id, Some(look)))
             .collect(),
             Phase::LookingAgain => self.kept(pass, LEFT_BY_THE_PASS, pass.pass_id).await?,
+            Phase::LookingBackAtRefunds => return self.look_back_at_refunds(pass).await,
+            Phase::ComparingRefunds => return self.compare_refunds(pass).await,
+            Phase::LookingAgainAtRefunds => return self.look_again_at_refunds(pass).await,
         };
         self.look(pass, first).await
     }
@@ -684,11 +810,12 @@ impl LedgerPass {
             let Some(kept) = answers.get(&debit_request_id(id)) else {
                 looked.shows(Shown {
                     payment_id: id,
+                    refund_id: None,
                     kind: Kind::NotCompared,
                     payment_service: before
                         .and_then(Result::err)
                         .map_or_else(String::new, |why| why.to_string()),
-                    ledger: "not asked".to_owned(),
+                    ledger: NOT_ASKED.to_owned(),
                 });
                 continue;
             };
@@ -712,11 +839,7 @@ impl LedgerPass {
         why: String,
     ) -> Result<Stepped, sqlx::Error> {
         let [(alone, look)] = &first[..] else {
-            let half = Pass {
-                asks_failed: pass.asks_failed + 1,
-                ..pass.clone()
-            };
-            return self.commit(&half, &Looked::default()).await;
+            return self.ask_for_half(pass).await;
         };
         if !self.the_ledger_answers().await {
             return self.wait_for_the_ledger(pass, why).await;
@@ -724,12 +847,21 @@ impl LedgerPass {
         let mut looked = Looked::default();
         looked.shows(Shown {
             payment_id: *alone,
+            refund_id: None,
             kind: Kind::NotCompared,
             payment_service: evidence_of(look.as_ref().and_then(|look| look.as_ref().ok())),
             ledger: cut(why),
         });
         self.commit(&pass.past(*alone), &looked.counted_once_in(pass.phase))
             .await
+    }
+
+    async fn ask_for_half(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        let half = Pass {
+            asks_failed: pass.asks_failed + 1,
+            ..pass.clone()
+        };
+        self.commit(&half, &Looked::default()).await
     }
 
     async fn the_ledger_answers(&self) -> bool {
@@ -783,7 +915,20 @@ impl LedgerPass {
                 compared_to: pass.compare_until,
                 ..pass.clone()
             },
-            Phase::LookingAgain => return self.end(pass, false).await,
+            Phase::LookingAgain => Pass {
+                phase: Phase::LookingBackAtRefunds,
+                ..pass.clone()
+            },
+            Phase::LookingBackAtRefunds => Pass {
+                phase: Phase::ComparingRefunds,
+                ..pass.clone()
+            },
+            Phase::ComparingRefunds => Pass {
+                phase: Phase::LookingAgainAtRefunds,
+                refund_compared_to: pass.refund_compare_until,
+                ..pass.clone()
+            },
+            Phase::LookingAgainAtRefunds => return self.end(pass, false).await,
         };
         let next = Pass {
             looked_after: 0,
@@ -810,6 +955,8 @@ impl LedgerPass {
             findings = ended.findings,
             compared_from = pass.compare_from,
             compared_to = pass.compared_to,
+            refunds_compared_from = pass.refund_compare_from,
+            refunds_compared_to = pass.refund_compared_to,
             walked_from = pass.walk_from,
             walked_until = pass.walk_until,
             walked = pass.walked,
@@ -895,6 +1042,7 @@ pub struct PassGauges {
     findings: FindingsByKind,
     checked: Gauge,
     oldest_open: Gauge,
+    oldest_open_refund: Gauge,
     walk_held_back: Gauge,
     went_back: Gauge,
 }
@@ -907,6 +1055,7 @@ impl PassGauges {
             findings,
             checked: metrics.gauge(CHECKED, CHECKED_HELP),
             oldest_open: metrics.gauge(OLDEST_OPEN, OLDEST_OPEN_HELP),
+            oldest_open_refund: metrics.gauge(OLDEST_OPEN_REFUND, OLDEST_OPEN_REFUND_HELP),
             walk_held_back: metrics.gauge(WALK_HELD_BACK, WALK_HELD_BACK_HELP),
             went_back: metrics.gauge(WENT_BACK, WENT_BACK_HELP),
         }
@@ -914,7 +1063,13 @@ impl PassGauges {
 
     pub async fn read(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         let findings = counted(pool).await?;
-        let (checked, oldest_open, walk_held_back, went_back): (i64, i64, i64, i64) = sqlx::query_as(
+        let (checked, oldest_open, oldest_open_refund, walk_held_back, went_back): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(
             "SELECT floor(coalesce( \
                  (SELECT extract(epoch FROM max(ended_at)) FROM payment_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
                  (SELECT extract(epoch FROM min(started_at)) FROM payment_ledger_pass), 0))::bigint, \
@@ -922,6 +1077,10 @@ impl PassGauges {
                  FROM payment_ledger_finding finding JOIN payment USING (payment_id) \
                  WHERE finding.kind = 'STILL_OPEN' AND finding.cleared_at IS NULL \
                  AND payment.payment_status = 'REQUESTED'), \
+             (SELECT floor(coalesce(extract(epoch FROM now() - min(refund.requested_at)), 0))::bigint \
+                 FROM payment_ledger_finding finding JOIN refund USING (refund_id) \
+                 WHERE finding.kind = 'REFUND_STILL_OPEN' AND finding.cleared_at IS NULL \
+                 AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')), \
              coalesce((SELECT CASE WHEN walk_until = walk_from \
                      THEN floor(extract(epoch FROM now() - walk_bound_since)) ELSE 0 END \
                  FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1), 0)::bigint, \
@@ -936,6 +1095,7 @@ impl PassGauges {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(findings);
         self.checked.set(checked);
         self.oldest_open.set(oldest_open);
+        self.oldest_open_refund.set(oldest_open_refund);
         self.walk_held_back.set(walk_held_back);
         self.went_back.set(went_back);
         Ok(())
@@ -959,13 +1119,17 @@ mod tests {
 
     #[test]
     fn a_step_logs_twenty_of_what_it_saw_first_counts_the_others_and_leaves_out_open_payments() {
+        let of = |payment_id: i64| SeenOf {
+            payment_id,
+            refund_id: (payment_id % 2 == 0).then_some(payment_id),
+        };
         let first_seen = (0..50).flat_map(|id| {
-            let kind = if id % 10 == 0 {
-                Kind::NotCompared
-            } else {
-                Kind::Differs(Finding::DebitDiffers)
+            let [kind, open] = match id % 20 {
+                0 => [Kind::NotCompared, Kind::StillOpen],
+                10 => [Kind::RefundNotCompared, Kind::RefundStillOpen],
+                _ => [Kind::Differs(Finding::DebitDiffers), Kind::StillOpen],
             };
-            [(id, kind.name()), (100 + id, Kind::StillOpen.name())]
+            [(of(id), kind.name()), (of(100 + id), open.name())]
         });
 
         let logged = logged(first_seen);
@@ -974,7 +1138,7 @@ mod tests {
             logged.differing.len() + logged.not_compared.len(),
             FINDINGS_LOGGED_AT_ONCE
         );
-        assert_eq!(logged.not_compared, [0, 10]);
+        assert_eq!(logged.not_compared, [of(0), of(10)]);
         assert_eq!(logged.others, 30);
     }
 
