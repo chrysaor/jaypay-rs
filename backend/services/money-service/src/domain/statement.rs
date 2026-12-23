@@ -5,7 +5,7 @@ use super::CURRENCY;
 
 pub mod intake;
 mod source;
-pub use source::{Anchor, ExpectedIssue, Issued, Verified, verify_chain};
+pub use source::{Anchor, Chain, ExpectedIssue, Issued, Verified, verify_chain};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct StatementId {

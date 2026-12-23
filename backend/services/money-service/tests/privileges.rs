@@ -131,6 +131,9 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
             "incomplete_reason",
             "incomplete_day",
             "incomplete_since",
+            "stopped_on",
+            "stopped_times",
+            "read_again_at",
         ],
     ),
 ];

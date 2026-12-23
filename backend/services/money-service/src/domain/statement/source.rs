@@ -73,6 +73,61 @@ impl<'a> Verified<'a> {
     }
 }
 
+fn is_the_issue(source: &str, issue: &ExpectedIssue, issued: &Issued) -> bool {
+    issued.source == source
+        && issued.document == issue.document
+        && issued.statement.id == issue.id
+        && issued.digest() == issue.digest
+}
+
+pub struct Chain {
+    source: String,
+    prior: PriorClose,
+    documents: HashSet<String>,
+    numbers: HashSet<i64>,
+}
+
+impl Chain {
+    pub fn from(source: &str, anchor: Option<&Anchor>) -> Option<Self> {
+        let anchor = anchor?;
+        if source.trim().is_empty() || source != anchor.source || anchor.reference.trim().is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            source: source.to_owned(),
+            prior: anchor.close.clone(),
+            documents: HashSet::new(),
+            numbers: HashSet::new(),
+        })
+    }
+
+    pub fn followed_by(mut self, issue: &ExpectedIssue, issued: &Issued) -> Option<Self> {
+        if issue.document.trim().is_empty()
+            || !self.documents.insert(issue.document.clone())
+            || !is_the_issue(&self.source, issue, issued)
+        {
+            return None;
+        }
+        self.closed_by(issued)
+    }
+
+    fn closed_by(mut self, issued: &Issued) -> Option<Self> {
+        let statement = &issued.statement;
+        if !complete(&issued.controls, Some(&self.prior), Some(statement))
+            || statement
+                .lines
+                .iter()
+                .any(|line| !self.numbers.insert(line.transaction_number))
+        {
+            return None;
+        }
+        self.prior.day = statement.id.day;
+        self.prior.balance = statement.closing;
+        Some(self)
+    }
+}
+
 pub fn verify_chain<'a>(
     source: &str,
     target: &StatementId,
@@ -80,10 +135,7 @@ pub fn verify_chain<'a>(
     expected: &[ExpectedIssue],
     received: &'a [Issued],
 ) -> Option<Verified<'a>> {
-    let anchor = anchor?;
-    if source.trim().is_empty() || source != anchor.source || anchor.reference.trim().is_empty() {
-        return None;
-    }
+    let mut chain = Chain::from(source, anchor)?;
     let mut documents = HashSet::new();
     let mut inventory = BTreeMap::new();
     for issue in expected {
@@ -98,11 +150,7 @@ pub fn verify_chain<'a>(
     for issued in received {
         let statement = &issued.statement;
         let issue = inventory.get(&statement.id.day)?;
-        if issued.source != source
-            || issued.document != issue.document
-            || statement.id != issue.id
-            || issued.digest() != issue.digest
-        {
+        if !is_the_issue(source, issue, issued) {
             return None;
         }
         statements.insert(statement.id.day, issued);
@@ -110,22 +158,10 @@ pub fn verify_chain<'a>(
     if statements.len() != inventory.len() {
         return None;
     }
-    let mut prior = anchor.close.clone();
-    let mut numbers = HashSet::new();
     let mut last = None;
     for issued in statements.into_values() {
-        let statement = &issued.statement;
-        if !complete(&issued.controls, Some(&prior), Some(statement))
-            || statement
-                .lines
-                .iter()
-                .any(|line| !numbers.insert(line.transaction_number))
-        {
-            return None;
-        }
-        prior.day = statement.id.day;
-        prior.balance = statement.closing;
-        last = Some(statement);
+        chain = chain.closed_by(issued)?;
+        last = Some(&issued.statement);
     }
     let last = last?;
     (&last.id == target).then_some(Verified(last))

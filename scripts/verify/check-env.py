@@ -7,6 +7,8 @@ import sys
 
 INTERPOLATION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
 DEFAULTED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-")
+WATCHED_DAYS = (("money-service", "CASH_STATEMENT_WATCHED_DAYS"), ("banking-service", "BANKING_STATEMENT_RECHECK_DAYS"))
+WATCHED_DAYS_UNLESS_SET = "5"
 
 
 def read(path):
@@ -26,6 +28,26 @@ def compose_config(docker_dir):
 
 def frontend_site(root):
     return set(INTERPOLATION.findall(read(os.path.join(root, "frontend", "site.conf.template"))))
+
+
+def set_in_values(root, environment, service, key):
+    path = os.path.join(root, "deploy", "envs", environment, "service", f"{service}.yaml")
+    found = re.findall(rf"^\s+{key}:\s*[\"']?([^\"'\s#]+)", read(path), re.MULTILINE)
+    return found[-1] if found else WATCHED_DAYS_UNLESS_SET
+
+
+def watched_days(root, services):
+    problems = []
+    places = {"compose.yaml": lambda service, key: str((services[service].get("environment") or {}).get(key, WATCHED_DAYS_UNLESS_SET))}
+    for environment in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
+        if os.path.isdir(os.path.join(root, "deploy", "envs", environment, "service")):
+            places[f"deploy/envs/{environment}"] = lambda service, key, environment=environment: set_in_values(root, environment, service, key)
+    for place, value_of in places.items():
+        (money, watched), (banking, rechecked) = WATCHED_DAYS
+        if value_of(money, watched) != value_of(banking, rechecked):
+            problems.append(f"{place}: {watched} of {money} is {value_of(money, watched)} "
+                            f"but {rechecked} of {banking} is {value_of(banking, rechecked)}")
+    return problems
 
 
 def main():
@@ -48,7 +70,9 @@ def main():
     problems += [f".env.example has {name} but neither compose.yaml nor scripts/stack/seed.py uses it"
                  for name in sorted(set(example) - used) if not re.search(rf"\b{name}\b", seed)]
 
-    for name, service in sorted(compose_config(docker_dir)["services"].items()):
+    services = compose_config(docker_dir)["services"]
+    problems += watched_days(root, services)
+    for name, service in sorted(services.items()):
         if not (name.startswith("frontend-") and os.path.isdir(os.path.join(root, "frontend", "apps", name[9:]))):
             continue
         referenced = frontend_site(root)
@@ -61,7 +85,7 @@ def main():
     if problems:
         print(f"check-env: {len(problems)} problem(s)")
         sys.exit(1)
-    print("check-env: compose.yaml, .env.example and the sites agree")
+    print("check-env: compose.yaml, .env.example, the sites and the watched days of the statements agree")
 
 
 if __name__ == "__main__":

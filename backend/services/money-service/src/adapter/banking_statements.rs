@@ -37,6 +37,7 @@ pub struct InForce {
     pub day: Date,
     pub document: String,
     pub sequence: i32,
+    pub revision: i32,
     pub opening: i64,
     pub closing: i64,
     pub credits: i128,
@@ -103,6 +104,7 @@ struct InForceAnswer {
     day: String,
     document: String,
     sequence: i32,
+    revision: i32,
     opening_balance: i64,
     closing_balance: i64,
     control_credits: String,
@@ -117,6 +119,7 @@ impl InForceAnswer {
             day: day_named(&self.day)?,
             document: self.document,
             sequence: self.sequence,
+            revision: self.revision,
             opening: self.opening_balance,
             closing: self.closing_balance,
             credits: self.control_credits.parse().ok()?,
@@ -290,11 +293,11 @@ impl StatementReads {
     pub async fn lines_in_force(
         &self,
         day: Date,
-        document: &str,
+        revision: i32,
         after: Option<&str>,
     ) -> Asked<LinePage> {
-        let size = LINES_OF_A_PAGE.to_string();
-        let mut query = vec![("document", document), ("size", size.as_str())];
+        let (revision, size) = (revision.to_string(), LINES_OF_A_PAGE.to_string());
+        let mut query = vec![("revision", revision.as_str()), ("size", size.as_str())];
         query.extend(after.map(|after| ("after", after)));
         self.read(LINES_IN_FORCE, Some(day), &query, LinesAnswer::page)
             .await

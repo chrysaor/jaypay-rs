@@ -45,6 +45,30 @@ fn list(issues: &[Issue]) -> Vec<Listed> {
     issues.iter().cloned().map(listed).collect()
 }
 
+fn plan(start: &Issue, pins: &[Issue], said: Said<'_>, watch: &Watch, now: OffsetDateTime) -> Plan {
+    let from = Date::MIN;
+    super::plan(start, Kept { from, pins }, said, watch, now)
+}
+
+fn verified_through(
+    source: &str,
+    account: &str,
+    anchor: &Issue,
+    days: &[Listed],
+    received: &[Issued],
+) -> usize {
+    let mut following = Following::from(source, account, anchor);
+    let mut verified = 0;
+    for (listed, issued) in days.iter().zip(received) {
+        following = following.and_then(|following| following.followed_by(&listed.issue, issued));
+        if following.is_none() {
+            break;
+        }
+        verified += 1;
+    }
+    verified
+}
+
 fn listing(listed: &[Listed]) -> Said<'_> {
     Said {
         listed,
@@ -75,12 +99,8 @@ fn every_reason_has_its_own_name() {
 }
 
 #[test]
-fn a_list_that_names_nothing_after_the_start_leaves_nothing_to_verify() {
+fn a_list_that_names_the_start_and_nothing_after_it_leaves_nothing_to_verify() {
     let start = issue(1, 1, 100);
-    assert_eq!(
-        plan(&start, &[], listing(&[]), &WATCH, now()),
-        Plan::NothingNew
-    );
     assert_eq!(
         plan(
             &start,
@@ -388,7 +408,7 @@ fn a_day_that_is_owed_and_that_the_bank_says_nothing_about_is_not_nothing_new() 
         Plan::Incomplete(Incomplete::DayNotListed, day(7))
     );
     let found = plan(&issues[0], &issues[1..5], owed(8), &WATCH, now());
-    assert_eq!(days_of(&found), [day(4), day(5), day(6)]);
+    assert_eq!(days_of(&found), [day(6)]);
 
     let nothing = Said {
         listed: &[],
@@ -397,7 +417,7 @@ fn a_day_that_is_owed_and_that_the_bank_says_nothing_about_is_not_nothing_new() 
     };
     assert_eq!(
         plan(&issues[0], &[], nothing, &WATCH, now()),
-        Plan::Incomplete(Incomplete::DayNotListed, day(2))
+        Plan::Incomplete(Incomplete::ChainNotVerified, day(1))
     );
     let disputed = Said {
         listed: &listed,
@@ -407,6 +427,257 @@ fn a_day_that_is_owed_and_that_the_bank_says_nothing_about_is_not_nothing_new() 
     assert_eq!(
         plan(&issues[0], &issues[1..], disputed, &WATCH, now()),
         Plan::Incomplete(Incomplete::BankDisagrees, day(7))
+    );
+}
+
+fn long_ago(mut listed: Listed) -> Listed {
+    listed.listed_at = now() - Duration::days(9);
+    listed
+}
+
+#[test]
+fn every_reason_is_found_by_its_name() {
+    for reason in Incomplete::ALL {
+        assert_eq!(Incomplete::named(reason.name()), Some(reason));
+    }
+    assert_eq!(Incomplete::named("WHOLE"), None);
+}
+
+#[test]
+fn a_history_of_any_length_is_read_and_listed_from_one_day_and_goes_on() {
+    let first = Date::from_calendar_date(2025, Month::March, 1).unwrap();
+    let at = |after: i64| first + Duration::days(after);
+    let of = |after: i64| Issue {
+        day: at(after),
+        revision: 1,
+        document: format!("{SOURCE}/{ACCOUNT}/{}/1", at(after)),
+        digest: [1; 32],
+        closing: 100,
+    };
+    let fresh = |issue: Issue| Listed {
+        issue,
+        listed_at: now() - Duration::hours(1),
+    };
+    let start = of(0);
+    for pinned in 0..=100 {
+        let from = WATCH.kept_from(start.day, at(pinned));
+        let pins: Vec<Issue> = (1..=pinned).map(of).filter(|pin| pin.day >= from).collect();
+        let listed: Vec<Listed> = (0..=pinned + 1)
+            .map(of)
+            .filter(|issue| issue.day >= from)
+            .map(fresh)
+            .collect();
+        let kept = Kept { from, pins: &pins };
+        assert_eq!(
+            super::plan(
+                &start,
+                kept,
+                listing(&listed[..listed.len() - 1]),
+                &WATCH,
+                now()
+            ),
+            Plan::NothingNew,
+            "{pinned} days pinned"
+        );
+        let found = super::plan(&start, kept, listing(&listed), &WATCH, now());
+        assert_eq!(
+            days_of(&found).last(),
+            Some(&at(pinned + 1)),
+            "{pinned} days pinned"
+        );
+        assert!(days_of(&found).len() <= WATCH.days_at_once());
+        let all: Vec<Listed> = (0..=pinned + 1).map(of).map(fresh).collect();
+        let every: Vec<Issue> = (1..=pinned).map(of).collect();
+        let more = Kept { from, pins: &every };
+        assert_eq!(
+            super::plan(&start, more, listing(&all), &WATCH, now()),
+            found
+        );
+    }
+}
+
+#[test]
+fn the_days_read_go_back_from_the_last_pinned_day_and_not_before_the_start() {
+    assert_eq!(WATCH.kept_from(day(1), day(1)), day(1));
+    assert_eq!(WATCH.kept_from(day(1), day(31)), day(1));
+    let start = day(1) - Duration::days(60);
+    assert_eq!(
+        WATCH.kept_from(start, day(31)),
+        day(31) - Duration::days(34)
+    );
+}
+
+#[test]
+fn a_newest_day_the_bank_only_disagrees_about_still_counts_for_the_watched_days() {
+    let issues = first_issues(1..=10);
+    let mut listed = list(&issues[..9]);
+    listed[6] = long_ago(listed[6].clone());
+    let said = Said {
+        listed: &listed,
+        disputed: &[day(10)],
+        owed_through: Some(day(10)),
+    };
+    assert_eq!(
+        plan(&issues[0], &issues[1..9], said, &WATCH, now()),
+        Plan::Incomplete(Incomplete::BankDisagrees, day(10))
+    );
+    let owed = Said {
+        disputed: &[],
+        ..said
+    };
+    assert_eq!(
+        plan(&issues[0], &issues[1..9], owed, &WATCH, now()),
+        Plan::Incomplete(Incomplete::DayNotListed, day(10))
+    );
+    let mut older = listed.clone();
+    older[7] = long_ago(older[7].clone());
+    let said = Said {
+        listed: &older,
+        ..said
+    };
+    assert_eq!(
+        plan(&issues[0], &issues[1..9], said, &WATCH, now()),
+        Plan::Incomplete(Incomplete::ListIsStale, day(8))
+    );
+}
+
+#[test]
+fn a_kept_day_before_the_watched_days_that_the_list_no_longer_names_is_not_nothing_new() {
+    let issues = first_issues(1..=8);
+    for gone in [1, 2, 4] {
+        let listed: Vec<Listed> = list(&issues)
+            .into_iter()
+            .filter(|listed| listed.issue.day != day(gone))
+            .collect();
+        assert_eq!(
+            plan(&issues[0], &issues[1..], listing(&listed), &WATCH, now()),
+            Plan::Incomplete(Incomplete::ChainNotVerified, day(gone)),
+            "{gone}"
+        );
+    }
+    let from = day(3);
+    let kept = Kept {
+        from,
+        pins: &issues[2..],
+    };
+    assert_eq!(
+        super::plan(
+            &issues[0],
+            kept,
+            listing(&list(&issues[2..])),
+            &WATCH,
+            now()
+        ),
+        Plan::NothingNew
+    );
+    assert_eq!(
+        super::plan(
+            &issues[0],
+            kept,
+            listing(&list(&issues[3..])),
+            &WATCH,
+            now()
+        ),
+        Plan::Incomplete(Incomplete::ChainNotVerified, day(3))
+    );
+}
+
+#[test]
+fn a_correction_of_the_day_of_the_start_is_final_even_while_the_bank_still_watches_it() {
+    let issues = first_issues(1..=3);
+    let mut corrected = issues.clone();
+    corrected[0] = issue(1, 2, 100);
+    assert_eq!(
+        plan(
+            &issues[0],
+            &issues[1..],
+            listing(&list(&corrected)),
+            &WATCH,
+            now()
+        ),
+        Plan::Incomplete(Incomplete::FinalDayCorrected, day(1))
+    );
+    assert_eq!(
+        plan(
+            &issues[0],
+            &[],
+            listing(&list(&corrected[..1])),
+            &WATCH,
+            now()
+        ),
+        Plan::Incomplete(Incomplete::FinalDayCorrected, day(1))
+    );
+}
+
+#[test]
+fn a_correction_seen_only_after_its_day_left_the_watched_days_is_final() {
+    let issues = first_issues(1..=5);
+    let mut corrected = issues.clone();
+    corrected[4] = issue(5, 2, 150);
+    let seen_at_once = plan(
+        &issues[0],
+        &issues[1..],
+        listing(&list(&corrected)),
+        &WATCH,
+        now(),
+    );
+    assert_eq!(days_of(&seen_at_once), [day(3), day(4), day(5)]);
+
+    let mut later = corrected.clone();
+    later.extend([issue(6, 1, 150), issue(7, 1, 150), issue(8, 1, 150)]);
+    assert_eq!(
+        plan(
+            &issues[0],
+            &issues[1..],
+            listing(&list(&later)),
+            &WATCH,
+            now()
+        ),
+        Plan::Incomplete(Incomplete::FinalDayCorrected, day(5))
+    );
+}
+
+#[test]
+fn what_the_bank_told_changes_with_the_list_the_disagreements_and_the_pin_before() {
+    let issues = first_issues(1..=4);
+    let listed = list(&issues[1..]);
+    let said = listing(&listed);
+    let told = said.told(&issues[0]);
+
+    let mut again = listed.clone();
+    again.reverse();
+    again[0] = long_ago(again[0].clone());
+    assert_eq!(listing(&again).told(&issues[0]), told);
+
+    let mut corrected = listed.clone();
+    corrected[2].issue = issue(4, 2, 100);
+    assert_ne!(listing(&corrected).told(&issues[0]), told);
+    assert_ne!(listing(&listed[..2]).told(&issues[0]), told);
+    assert_ne!(said.told(&issue(1, 2, 100)), told);
+
+    let disputed = Said {
+        disputed: &[day(4), day(3)],
+        ..said
+    };
+    assert_ne!(disputed.told(&issues[0]), told);
+    let repeated = Said {
+        disputed: &[day(3), day(4), day(3), day(4)],
+        ..said
+    };
+    assert_eq!(repeated.told(&issues[0]), disputed.told(&issues[0]));
+}
+
+#[test]
+fn a_day_the_bank_disagrees_about_more_than_once_is_one_day() {
+    let issues = first_issues(1..=4);
+    let said = Said {
+        listed: &list(&issues[..2]),
+        disputed: &[day(4), day(3), day(3), day(4)],
+        owed_through: None,
+    };
+    assert_eq!(
+        plan(&issues[0], &issues[1..2], said, &WATCH, now()),
+        Plan::Incomplete(Incomplete::BankDisagrees, day(3))
     );
 }
 

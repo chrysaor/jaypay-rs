@@ -54,6 +54,10 @@ struct Document {
 }
 
 impl Document {
+    fn kept_as(&self) -> i32 {
+        self.sequence + 40
+    }
+
     fn closing(&self) -> i64 {
         self.opening + self.amounts.iter().sum::<i64>()
     }
@@ -283,12 +287,14 @@ async fn issues(State(bank): State<Bank>, Query(pairs): Query<Vec<(String, Strin
         .disagrees_about
         .iter()
         .filter(|(day, _)| **day >= from && **day <= to)
-        .map(|(day, kind)| {
-            json!({
-                "day": day,
-                "saidBy": "LIST",
-                "kind": kind,
-                "firstSeenAt": instant::text(OffsetDateTime::now_utc()),
+        .flat_map(|(day, kind)| {
+            ["LIST", "STATEMENT", "STATEMENT"].map(|said_by| {
+                json!({
+                    "day": day,
+                    "saidBy": said_by,
+                    "kind": if said_by == "LIST" { kind } else { "STATEMENT_IS_OLDER" },
+                    "firstSeenAt": instant::text(OffsetDateTime::now_utc()),
+                })
             })
         })
         .collect();
@@ -315,6 +321,7 @@ async fn in_force(State(bank): State<Bank>, Path(day): Path<String>) -> Response
         "day": day,
         "document": document.name(&day),
         "sequence": document.sequence,
+        "revision": document.kept_as(),
         "openingBalance": document.opening,
         "closingBalance": document.closing(),
         "controlCredits": credits.to_string(),
@@ -339,7 +346,9 @@ async fn lines_in_force(
     let Some(document) = state.in_force.get(&day) else {
         return rejected(StatusCode::NOT_FOUND, "STATEMENT_NOT_FOUND");
     };
-    if state.replaced.contains(&day) || sent(&pairs, "document") != Some(document.name(&day)) {
+    if state.replaced.contains(&day)
+        || sent(&pairs, "revision") != Some(document.kept_as().to_string())
+    {
         return rejected(StatusCode::CONFLICT, "STATEMENT_REPLACED");
     }
     let after: i64 = sent(&pairs, "after").map_or(0, |after| after.parse().unwrap());
@@ -384,6 +393,9 @@ const QUICK: CashTiming = CashTiming {
         days: 2,
         fresh_for: time::Duration::hours(26),
     },
+    most_lines_of_a_day: 1000,
+    reads_again_after: Duration::from_secs(60),
+    reads_again_at_most_after: Duration::from_secs(3600),
 };
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
@@ -656,15 +668,21 @@ async fn two_instances_at_once_begin_at_one_close_and_pin_each_day_once() {
     let books = Books::started_on(&[D1, D2, D3]).await;
     let (one, other) = (books.pass(QUICK), books.pass(QUICK));
 
-    let (first, second) = tokio::join!(one.look(), other.look());
+    let (first, second) = tokio::join!(one.turn(), other.turn());
 
-    for looked in [first.unwrap(), second.unwrap()] {
-        assert!(
-            matches!(looked, Looked::Whole { .. } | Looked::Overtaken),
-            "{looked:?}"
-        );
-    }
-    assert_eq!(one.look().await.unwrap(), Looked::Whole { pinned: 0 });
+    let looked = [first.unwrap(), second.unwrap()];
+    assert!(
+        looked.contains(&Some(Looked::Whole { pinned: 3 })),
+        "{looked:?}"
+    );
+    assert!(
+        looked.contains(&None) || looked.contains(&Some(Looked::Whole { pinned: 0 })),
+        "{looked:?}"
+    );
+    assert_eq!(
+        other.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
     assert_eq!(books.counted("SELECT count(*) FROM cash_genesis").await, 1);
     assert_eq!(
         books.pins().await,
@@ -900,6 +918,11 @@ async fn banking_that_does_not_answer_is_named_and_the_days_before_stay_pinned()
     books.bank.state().silent_about.clear();
     assert_eq!(
         pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankingDidNotAnswer, Some(D3)))
+    );
+    books.the_wait_is_over().await;
+    assert_eq!(
+        pass.turn().await.unwrap(),
         Some(Looked::Whole { pinned: 1 })
     );
     assert_eq!(
@@ -919,6 +942,7 @@ async fn a_listed_statement_that_banking_does_not_keep_stops_the_days_from_it_on
         "of another day",
         "another document",
         "another sequence",
+        "kept as another revision than the lines are asked of",
     ] {
         let books = Books::started_on(&[D1, D2, D3]).await;
         let says = |field, value: Value| {
@@ -939,6 +963,7 @@ async fn a_listed_statement_that_banking_does_not_keep_stops_the_days_from_it_on
             "of another account" => says("account", json!("another-account")),
             "of another day" => says("day", json!(D1)),
             "another document" => says("document", json!("another-document")),
+            "kept as another revision than the lines are asked of" => says("revision", json!(7)),
             _ => says("sequence", json!(2)),
         }
         let pass = books.pass(QUICK);
@@ -1145,15 +1170,17 @@ async fn an_older_issue_that_comes_back_does_not_replace_the_pinned_one() {
 }
 
 #[tokio::test]
-async fn a_document_pinned_for_one_day_is_not_pinned_for_another() {
-    let (books, pass) = Books::pinned_on(&[D1, D2, D3, D4]).await;
-    let pins = books.pins().await;
+async fn a_document_pinned_for_one_day_is_not_pinned_for_another_and_the_days_before_it_are() {
+    let (books, pass) = Books::pinned_on(&[D1, D2]).await;
+    let mut pins = books.pins().await;
+    books.bank.issue(D3, 1, OPENING + 400, &[300, -100]);
+    books.bank.issue(D4, 1, OPENING + 600, &[300, -100]);
     books.bank.issue(D5, 1, OPENING + 800, &[300, -100]);
     let pinned = format!("{STATEMENT_SOURCE}/{ACCOUNT}/{D1}/1");
     books
         .bank
-        .serve(D5, |document| document.named = Some(pinned.clone()));
-    books.bank.state().listed.get_mut(D5).unwrap().named = Some(pinned);
+        .serve(D4, |document| document.named = Some(pinned.clone()));
+    books.bank.state().listed.get_mut(D4).unwrap().named = Some(pinned);
 
     let looked = tokio::time::timeout(Duration::from_secs(20), pass.turn())
         .await
@@ -1161,10 +1188,11 @@ async fn a_document_pinned_for_one_day_is_not_pinned_for_another() {
 
     assert_eq!(
         looked.unwrap(),
-        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D5)))
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D4)))
     );
+    pins.push(first_pin(D3, 2));
     assert_eq!(books.pins().await, pins);
-    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D5)).await;
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
 }
 
 #[tokio::test]
@@ -1262,6 +1290,298 @@ async fn a_correction_of_a_day_that_is_not_watched_any_longer_is_named_and_not_t
 }
 
 #[tokio::test]
+async fn a_correction_of_the_day_of_the_start_is_not_taken_even_while_the_bank_watches_it() {
+    let (books, pass) = Books::pinned_on(&[D1]).await;
+    books.bank.issue(D0, 2, 0, &[OPENING]);
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D0)))
+    );
+    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D0)).await;
+    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+}
+
+#[tokio::test]
+async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_not_taken() {
+    let (books, pass) = Books::pinned_on(&[D1, D2]).await;
+    let pins = books.pins().await;
+    let mut closing = books.bank.issue(D2, 2, OPENING + 200, &[500, -100]);
+    for day in [D3, D4, D5] {
+        closing = books.bank.issue(day, 1, closing, &[300, -100]);
+    }
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D2)))
+    );
+    assert_eq!(books.pins().await, pins);
+    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D2)).await;
+}
+
+#[tokio::test]
+async fn a_pinned_day_before_the_watched_days_that_the_list_no_longer_names_is_named() {
+    let (books, pass) = Books::pinned_on(&[D1, D2, D3, D4]).await;
+    let gone = books.bank.state().listed.remove(D1).unwrap();
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D1)))
+    );
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D1)).await;
+
+    books.bank.state().listed.insert(D1.into(), gone);
+    let start = books.bank.state().listed.remove(D0).unwrap();
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D0)))
+    );
+
+    books.bank.state().listed.insert(D0.into(), start);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
+}
+
+fn days_after_the_start(days: i64) -> Vec<String> {
+    let start = day_named(D0).unwrap();
+    (1..=days)
+        .map(|after| (start + time::Duration::days(after)).to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_history_longer_than_the_days_read_at_once_goes_on_being_pinned() {
+    let days = days_after_the_start(45);
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let (books, pass) = Books::pinned_on(&days[..44]).await;
+    assert_eq!(books.pins().await.len(), 44);
+
+    books
+        .bank
+        .issue(days[44], 1, OPENING + 200 * 44, &[300, -100]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+    assert_eq!(books.state().await, (None, None, false, false));
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
+
+    books
+        .bank
+        .issue(days[44], 2, OPENING + 200 * 44, &[500, -300]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+    let read: Vec<String> = books
+        .bank
+        .state()
+        .asked
+        .iter()
+        .filter(|asked| asked.starts_with("head"))
+        .cloned()
+        .collect();
+    assert_eq!(read.len(), 6, "{read:?}");
+}
+
+#[tokio::test]
+async fn a_statement_with_more_lines_than_are_read_is_named_and_not_read() {
+    let books = Books::started_on(&[D1]).await;
+    let many: Vec<i64> = (1..=11).collect();
+    books.bank.issue(D2, 1, OPENING + 200, &many);
+    let pass = books.pass(CashTiming {
+        most_lines_of_a_day: 10,
+        ..QUICK
+    });
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::StatementTooLarge, Some(D2)))
+    );
+    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+    books.incomplete_for("STATEMENT_TOO_LARGE", Some(D2)).await;
+    assert_eq!(books.bank.asked(&format!("lines {D2}")), 0);
+
+    let ten: Vec<i64> = (1..=10).collect();
+    books.bank.issue(D2, 2, OPENING + 200, &ten);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+}
+
+impl Books {
+    async fn waits(&self) -> (i32, Option<f64>, bool) {
+        sqlx::query_as(
+            "SELECT stopped_times, EXTRACT(EPOCH FROM read_again_at - now())::double precision, \
+             stopped_on IS NOT NULL FROM cash_pass",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn the_wait_is_over(&self) {
+        self.sql("UPDATE cash_pass SET read_again_at = now() WHERE read_again_at IS NOT NULL")
+            .await;
+    }
+
+    fn read_statements(&self) -> usize {
+        self.bank
+            .state()
+            .asked
+            .iter()
+            .filter(|asked| asked.starts_with("head"))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when_the_bank_says_other()
+ {
+    let books = Books::started_on(&[D1, D2, D3]).await;
+    books.bank.state().not_kept.insert(D2.into());
+    let pass = books.pass(CashTiming {
+        reads_again_after: Duration::from_secs(60),
+        reads_again_at_most_after: Duration::from_secs(200),
+        ..QUICK
+    });
+    let stopped = Some(incomplete(0, Incomplete::StatementNotKept, Some(D2)));
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::StatementNotKept, Some(D2)))
+    );
+    let (times, wait, stopped_on) = books.waits().await;
+    assert_eq!((times, stopped_on), (1, true));
+    assert!((55.0..=60.0).contains(&wait.unwrap()), "{wait:?}");
+
+    books.bank.forget_what_was_asked();
+    let looked_at = books.text("SELECT looked_at::text FROM cash_pass").await;
+    assert_eq!(pass.turn().await.unwrap(), stopped);
+    assert_eq!(books.bank.state().asked, ["issues"]);
+    books.incomplete_for("STATEMENT_NOT_KEPT", Some(D2)).await;
+    assert_ne!(
+        books.text("SELECT looked_at::text FROM cash_pass").await,
+        looked_at
+    );
+    assert_eq!(books.waits().await.0, 1);
+
+    for (times, seconds) in [(2, 120.0), (3, 200.0), (4, 200.0)] {
+        books.the_wait_is_over().await;
+        books.bank.forget_what_was_asked();
+        assert_eq!(pass.turn().await.unwrap(), stopped);
+        assert_eq!(books.read_statements(), 2, "{times}");
+        let (counted, wait, _) = books.waits().await;
+        assert_eq!(counted, times);
+        assert!(
+            (seconds - 5.0..=seconds).contains(&wait.unwrap()),
+            "{times}: {wait:?}"
+        );
+    }
+
+    books.bank.forget_what_was_asked();
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D3.into(), "LIST_TAKES_BACK");
+    assert_eq!(pass.turn().await.unwrap(), stopped);
+    assert_eq!(books.read_statements(), 2);
+    assert_eq!(books.waits().await.0, 1);
+
+    books.bank.forget_what_was_asked();
+    books.bank.state().silent = true;
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankingDidNotAnswer, None))
+    );
+    assert_eq!(books.waits().await, (0, None, false));
+
+    books.bank.state().silent = false;
+    books.bank.state().disagrees_about.clear();
+    books.bank.state().not_kept.clear();
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 2 })
+    );
+    assert_eq!(books.waits().await, (0, None, false));
+    assert_eq!(books.state().await, (None, None, false, false));
+}
+
+#[tokio::test]
+async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named() {
+    let (books, pass) = Books::pinned_on(&[D1]).await;
+    let another_basis = |source: &str, proof: &str, total: i64, tail: i64| {
+        format!(
+            "SET session_replication_role = replica; \
+             INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, \
+               tail, cut_off, watermark, generation_id, algorithm_version, source, original_basis, \
+               read_xmin, {proof}) \
+             SELECT day, number + 1, original_observation_id, \
+               total[1:3] || (total[4] + {total}) || total[5:7], \
+               tail[1:3] || (tail[4] + {tail}) || tail[5:7], cut_off, watermark, generation_id, \
+               algorithm_version, '{source}', original_basis, read_xmin, 1 \
+             FROM bank_balance_accepted_basis WHERE day = '{D0}' ORDER BY number DESC LIMIT 1; \
+             SET session_replication_role = origin"
+        )
+    };
+
+    books
+        .sql(&another_basis("LATE_ENTRY", "revision_id", 40, 40))
+        .await;
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
+
+    books
+        .sql(&another_basis("RECOUNT", "recount_work_id", 7, 0))
+        .await;
+    books.bank.issue(D2, 1, OPENING + 200, &[300, -100]);
+    books.bank.forget_what_was_asked();
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::StartNotTheLedger, Some(D0)))
+    );
+    books.incomplete_for("START_NOT_THE_LEDGER", Some(D0)).await;
+    assert!(books.bank.state().asked.is_empty());
+    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+}
+
+#[tokio::test]
+async fn an_entry_before_the_close_without_a_transaction_id_is_in_the_ledger_of_the_start() {
+    let books = Books::start().await;
+    books.booked("of-old", "2026-01-10T10:00:00Z", 700).await;
+    books
+        .sql(
+            "ALTER TABLE ledger_entry DROP CONSTRAINT ledger_entry_posted_under_a_transaction_id; \
+             UPDATE ledger_entry SET posting_xid = NULL WHERE entry_key = 'of-old'; \
+             ALTER TABLE ledger_entry ADD CONSTRAINT ledger_entry_posted_under_a_transaction_id \
+               CHECK (posting_xid IS NOT NULL) NOT VALID",
+        )
+        .await;
+    books.compared(D0).await;
+    books.bank.issue(D0, 1, 0, &[700]);
+
+    assert_eq!(
+        books.pass(QUICK).turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
+    assert_eq!(
+        books
+            .counted("SELECT ledger_balance FROM cash_genesis")
+            .await,
+        700
+    );
+}
+
+#[tokio::test]
 async fn a_store_that_refuses_the_pins_is_named() {
     let books = Books::started_on(&[D1]).await;
     let pass = books.pass(QUICK);
@@ -1333,6 +1653,7 @@ async fn the_time_since_the_statements_were_last_whole_is_kept_over_reasons_and_
     );
 
     books.bank.state().not_kept.clear();
+    books.the_wait_is_over().await;
     pass.turn().await.unwrap();
     assert_eq!(since(&books).await, None);
     gauges.read(books.database.pool()).await.unwrap();
