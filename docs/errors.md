@@ -148,6 +148,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_RECEIVER` | 400 | remittance-service | The receiving member does not exist or is not valid. | Change the request. The same request gets the same answer. |
 | `INVALID_RECONCILIATION_REQUEST` | 400 | money-service | Send freshness as strict or leave it out, at most once, and x-jaypay-deadline-ms as a whole number of milliseconds that leaves the time of a read of the ledger and two seconds more, or leave it out. | Change the request. The same request gets the same answer. |
 | `INVALID_REFERENCE` | 400 | payment-service | Send a reference of at most 200 characters. | Change the request. The same request gets the same answer. |
+| `INVALID_REFUNDS` | 400 | money-service | Send refunds as 1 to 200 different pairs of a paymentId and a refundId, each the number as text without a leading zero. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_CONTROLS` | 400 | payment-service | Send refundsEnabled as true or false, dailyAmountLimit as null or a whole number from 0 to …, and dailyCountLimit as null or a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_ID` | 400 | money-service | Send the refundId as the number of the refund. | Change the request. The same request gets the same answer. |
 | `INVALID_REMITTANCE_TYPE` | 400 | remittance-service | Send a remittanceType of 0 for a member or 1 for a bank account. | Change the request. The same request gets the same answer. |

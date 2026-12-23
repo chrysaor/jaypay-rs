@@ -2,7 +2,10 @@ mod support;
 
 use std::sync::{Arc, Barrier};
 
-use money_service::adapter::payment_records::{Kept, records_of};
+use money_service::adapter::{
+    payment_records::{Kept, records_of},
+    refund_records::{self, RefundAsked, RefundKept},
+};
 use payment_service::{
     application::SettlementRun,
     failpoints::{REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER, SETTLEMENT_BEFORE_RECORD},
@@ -167,6 +170,76 @@ async fn the_ledger_tells_a_payment_with_the_payer_the_merchant_the_price_and_th
             fee,
         }
     );
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct RefundOfPayment {
+    refund_id: i64,
+    entry_key: String,
+    debit_request_id: String,
+    payer_id: String,
+    merchant_id: String,
+    amount: i64,
+    fee: i64,
+    after_payout: bool,
+    asked_after_payout: Option<bool>,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ledger_tells_a_refund_with_the_values_that_payment_service_kept_of_it() {
+    let beside = Beside::start().await;
+    for after_payout in [false, true] {
+        let paid = beside.paid().await;
+        if after_payout {
+            beside.service.settle().await;
+        }
+        beside.refunded(&paid).await;
+        let of_payment: RefundOfPayment = sqlx::query_as(
+            "SELECT refund_id, ledger_entry_key AS entry_key, \
+             'payment-' || payment_id || '-decrease' AS debit_request_id, payer_id::text AS payer_id, \
+             merchant_id::text AS merchant_id, amount::bigint AS amount, fee_back::bigint AS fee, \
+             after_payout, asked_after_payout FROM refund WHERE payment_id = $1 AND refund_status = 'SUCCEEDED'",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(beside.service.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(of_payment.after_payout, after_payout);
+        let asked = RefundAsked {
+            payment_id: paid.payment_id,
+            refund_id: of_payment.refund_id,
+        };
+
+        let read = refund_records::records_of(beside.money.pool(), &[asked].into())
+            .await
+            .unwrap();
+
+        assert_eq!(read.refunds.len(), 1);
+        let RefundKept::Refunded(told) = &read.refunds[0].kept else {
+            panic!("{:?}", read.refunds);
+        };
+        let refund = told.refund.clone();
+        assert_eq!(refund.payment_id, paid.payment_id.to_string());
+        assert_eq!(
+            RefundOfPayment {
+                refund_id: refund.refund_id.parse().unwrap(),
+                entry_key: told.entry_key.clone(),
+                debit_request_id: refund.debit_request_id,
+                payer_id: refund.payer_id,
+                merchant_id: refund.merchant_id,
+                amount: refund.amount,
+                fee: refund.fee,
+                after_payout: refund.after_payout,
+                asked_after_payout: told.asked_after_payout,
+            },
+            of_payment
+        );
+        let total = &read.payments[0];
+        assert_eq!(
+            (total.refund_count, total.amount, total.fee),
+            (1, of_payment.amount, of_payment.fee)
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

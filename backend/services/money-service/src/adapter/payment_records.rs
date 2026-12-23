@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{FromRow, PgPool, types::Json};
+use sqlx::{FromRow, PgConnection, PgPool, types::Json};
 use time::OffsetDateTime;
 
 use super::{
@@ -87,7 +87,7 @@ struct ChangeKept {
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct CommandKept {
-    business_id: String,
+    pub(super) business_id: String,
     pub scope: String,
     pub operation: String,
     pub caller: Option<String>,
@@ -151,12 +151,12 @@ const RECORDS_OF: &str = "SELECT asked.debit_request_id, \
      LEFT JOIN outlast_event event ON event.event_id = asked.event_id \
      ORDER BY asked.debit_request_id";
 
-const COMMANDS_OF: &str = "SELECT command.business_id, command.scope, command.operation, command.caller, \
+pub const COMMANDS_OF: &str = "SELECT command.business_id, command.scope, command.operation, command.caller, \
      command.result, command.fingerprint, command.fingerprint_version, command.recorded_at, \
-     ARRAY(SELECT left(key, $5) FROM unnest(command.entry_keys[1:$4]) AS key) AS entry_keys, \
+     ARRAY(SELECT left(key, $4) FROM unnest(command.entry_keys[1:$3]) AS key) AS entry_keys, \
      cardinality(command.entry_keys)::bigint AS entry_key_count \
-     FROM unnest($1::text[]) AS asked (debit_request_id) \
-     JOIN ledger_command command ON command.scope IN ($2, $3) AND command.business_id = asked.debit_request_id";
+     FROM unnest($1::text[]) AS asked (business_id) \
+     JOIN ledger_command command ON command.scope = ANY($2) AND command.business_id = asked.business_id";
 
 #[derive(FromRow)]
 struct RecordRow {
@@ -252,7 +252,7 @@ impl ChangeKept {
 }
 
 impl CommandKept {
-    fn records(&self, command: &Command) -> bool {
+    pub(super) fn records(&self, command: &Command) -> bool {
         self.operation == command.operation().name()
             && command.is(&Recorded {
                 fingerprint: self.fingerprint.clone(),
@@ -261,7 +261,7 @@ impl CommandKept {
             }) == Some(true)
     }
 
-    fn posted(&self, entry_keys: &[&str]) -> bool {
+    pub(super) fn posted(&self, entry_keys: &[&str]) -> bool {
         usize::try_from(self.entry_key_count) == Ok(entry_keys.len())
             && self
                 .entry_keys
@@ -305,7 +305,7 @@ impl EntryKept {
         Some((merchant, fee))
     }
 
-    fn is(&self, expected: &Entry) -> bool {
+    pub(super) fn is(&self, expected: &Entry) -> bool {
         usize::try_from(self.line_count) == Ok(expected.lines().len())
             && expected.lines().iter().all(|expected| {
                 self.lines.iter().any(|line| {
@@ -480,6 +480,30 @@ impl Records {
     }
 }
 
+pub(super) async fn seen_at(
+    snapshot: &mut PgConnection,
+) -> Result<(OffsetDateTime, String), StoreFailed> {
+    sqlx::query_as("SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text")
+        .fetch_one(snapshot)
+        .await
+        .map_err(failed)
+}
+
+pub(super) async fn commands_of(
+    snapshot: &mut PgConnection,
+    business_ids: &[String],
+    scopes: &[&str],
+) -> Result<Vec<CommandKept>, StoreFailed> {
+    sqlx::query_as(COMMANDS_OF)
+        .bind(business_ids)
+        .bind(scopes)
+        .bind(MOST_SHOWN)
+        .bind(LONGEST_KEY_SHOWN)
+        .fetch_all(snapshot)
+        .await
+        .map_err(failed)
+}
+
 pub async fn records_of(
     pool: &PgPool,
     caller: &str,
@@ -490,12 +514,7 @@ pub async fn records_of(
         .map(|id| event_id_of_a_request(PAID_EVENT, id))
         .collect();
     let mut snapshot = snapshot_of(pool).await?;
-    let (read_at, watermark): (OffsetDateTime, String) = sqlx::query_as(
-        "SELECT statement_timestamp(), pg_snapshot_xmin(pg_current_snapshot())::text",
-    )
-    .fetch_one(&mut *snapshot)
-    .await
-    .map_err(failed)?;
+    let (read_at, watermark) = seen_at(&mut snapshot).await?;
     let rows: Vec<RecordRow> = sqlx::query_as(RECORDS_OF)
         .bind(debit_request_ids)
         .bind(&events)
@@ -503,15 +522,12 @@ pub async fn records_of(
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
-    let commands: Vec<CommandKept> = sqlx::query_as(COMMANDS_OF)
-        .bind(debit_request_ids)
-        .bind(Scope::Change.name())
-        .bind(Scope::Reversal.name())
-        .bind(MOST_SHOWN)
-        .bind(LONGEST_KEY_SHOWN)
-        .fetch_all(&mut *snapshot)
-        .await
-        .map_err(failed)?;
+    let commands = commands_of(
+        &mut snapshot,
+        debit_request_ids,
+        &[Scope::Change.name(), Scope::Reversal.name()],
+    )
+    .await?;
     snapshot.commit().await.map_err(failed)?;
     let mut commands: BTreeMap<(String, String), CommandKept> = commands
         .into_iter()

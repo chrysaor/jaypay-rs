@@ -125,6 +125,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
 | money-service | POST | `/ledger/refund-decisions` |
+| money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-up-records` |
@@ -3298,6 +3299,106 @@ Response body: `object`
 | `fee` | `int64` |
 | `paymentId` | `string` |
 | `refundId` | `string` |
+
+### POST `/ledger/refund-records`
+
+`POST /ledger/refund-records` answers, for each refund named in `refunds`, what the ledger recorded of it: its row of `payment_refund`, its command, its entry and the event of the payer's wallet, all under the key `refund:<paymentId>:<refundId>`. For each payment of these refunds it answers what its refunds add up to. It is a question and changes nothing: the refunds are in the body because 200 of them do not fit a path. All of it is read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. `refunds` that is missing, empty, longer than 200, names a refund twice or holds a number that is not text of digits without a leading zero answers 400 `INVALID_REFUNDS`.
+
+`refunds` of the answer has one item for each refund, ordered by the number of the payment and then of the refund and not as in the question. Its `records` is:
+
+- `NOTHING` when the ledger has no record of the refund. A refund the ledger refused, or did not record because it could not prove its side, leaves none, so it is not told apart from one that never arrived.
+- `REFUNDED` when the row, the entry, the command and the event tell one refund. The lines of the entry have to be exactly those of the row: the wallet of the payer up by `amount`, the fee revenue down by `fee`, and what is left from the payables of the merchant, or from its receivables when `afterPayout` is true, a line of 0 left out. `afterPayout` is the side the ledger recorded and `askedAfterPayout` the one payment-service asked for, `null` for a refund on `POST /ledger/refunds`, which has no other side than the one it asked for.
+- `DISAGREES` for anything else. `evidence` then holds what was read and `reason`, the first rule that did not hold, and the fields of the refund are `null`. In every other answer `evidence` is `null`. A later release may add a reason, so a caller takes one it does not know as a disagreement too.
+
+Every record is required, however old the refund is, so one that a release recorded before it wrote commands disagrees, see the [limitations](limitations.md#money-service).
+
+| `reason` | What did not hold |
+| --- | --- |
+| `ROW_OF_ANOTHER_REFUND` | The row under the key names another payment or refund, or the row of this refund is under another key |
+| `NO_ENTRY` | There is a command or an event, and no entry |
+| `NO_REFUND_ROW` | There is an entry and no row in `payment_refund` |
+| `DEBIT_NOT_OF_THE_PAYMENT` | The row names another debit than `payment-<paymentId>-decrease` |
+| `ENTRY_NOT_OF_THE_REFUND` | The lines are not those of the row, in KRW: one is missing, one is added, or one has another account, owner, side or amount |
+| `NO_COMMAND` | The command `PAYMENT_REFUND` is missing |
+| `COMMAND_OF_ANOTHER_RESULT` | The command does not say `RECORDED`, or names other entries than this one |
+| `COMMAND_OF_OTHER_CONTENT` | The fingerprint of the command is not the one of this debit, payer, merchant, amount, fee and side |
+| `NO_EVENT` | The wallet of the payer has no `wallet-refunded` event for the refund |
+| `EVENT_NOT_OF_THE_REFUND` | The event tells another payer, debit, amount or refund |
+
+`evidence` shows at most 4 lines of the entry and 4 entry keys of the command, each key cut at 255 characters, and `lineCount` and `entryKeyCount` tell how many there are.
+
+`payments` of the answer has one item for each payment that `refunds` names, in the order of their numbers. `refundCount`, `amount` and `fee` are over every row of `payment_refund` with the debit of the payment, also the refunds that were not asked for, and a sum too large for its type is told as the largest number. They are the rows alone: a refund told as `NO_REFUND_ROW` is not in them, and one that disagrees for another reason is in them as its row says. `reversedWhole` is true when `POST /money/refund` gave the debit back whole, which is no refund of payment-service and is in none of the sums.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `refunds` | `list of object` | yes |
+| `refunds[].paymentId` | `string` | yes |
+| `refunds[].refundId` | `string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `payments` | `list of object` |
+| `payments[].amount` | `int64` |
+| `payments[].debitRequestId` | `string` |
+| `payments[].fee` | `int64` |
+| `payments[].paymentId` | `string` |
+| `payments[].refundCount` | `int64` |
+| `payments[].reversedWhole` | `boolean` |
+| `readAt` | `instant` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].askedAfterPayout` | `boolean` |
+| `refunds[].currency` | `string` |
+| `refunds[].debitRequestId` | `string` |
+| `refunds[].entryKey` | `string` |
+| `refunds[].evidence` | `object` |
+| `refunds[].evidence.command` | `object` |
+| `refunds[].evidence.command.caller` | `string` |
+| `refunds[].evidence.command.entryKeyCount` | `int64` |
+| `refunds[].evidence.command.entryKeys` | `list of string` |
+| `refunds[].evidence.command.operation` | `string` |
+| `refunds[].evidence.command.recordedAt` | `instant` |
+| `refunds[].evidence.command.result` | `string` |
+| `refunds[].evidence.command.scope` | `string` |
+| `refunds[].evidence.entry` | `object` |
+| `refunds[].evidence.entry.lineCount` | `int64` |
+| `refunds[].evidence.entry.lines` | `list of object` |
+| `refunds[].evidence.entry.lines[].accountOwner` | `string` |
+| `refunds[].evidence.entry.lines[].accountType` | `string` |
+| `refunds[].evidence.entry.lines[].amount` | `int64` |
+| `refunds[].evidence.entry.lines[].currency` | `string` |
+| `refunds[].evidence.entry.recordedAt` | `instant` |
+| `refunds[].evidence.event` | `object` |
+| `refunds[].evidence.event.amount` | `int64` |
+| `refunds[].evidence.event.debitRequestId` | `string` |
+| `refunds[].evidence.event.membershipId` | `string` |
+| `refunds[].evidence.event.recordedAt` | `instant` |
+| `refunds[].evidence.event.requestId` | `string` |
+| `refunds[].evidence.reason` | `string` |
+| `refunds[].evidence.refund` | `object` |
+| `refunds[].evidence.refund.afterPayout` | `boolean` |
+| `refunds[].evidence.refund.amount` | `int64` |
+| `refunds[].evidence.refund.askedAfterPayout` | `boolean` |
+| `refunds[].evidence.refund.debitRequestId` | `string` |
+| `refunds[].evidence.refund.entryKey` | `string` |
+| `refunds[].evidence.refund.fee` | `int64` |
+| `refunds[].evidence.refund.merchantId` | `string` |
+| `refunds[].evidence.refund.payerId` | `string` |
+| `refunds[].evidence.refund.paymentId` | `string` |
+| `refunds[].evidence.refund.recordedAt` | `instant` |
+| `refunds[].evidence.refund.refundId` | `string` |
+| `refunds[].fee` | `int64` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `string` |
+| `refunds[].records` | `one of NOTHING, REFUNDED, DISAGREES` |
+| `refunds[].refundId` | `string` |
+| `watermark` | `string` |
 
 ### POST `/ledger/refunds`
 
