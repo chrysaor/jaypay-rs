@@ -3388,6 +3388,7 @@ Response body: `object`
 | `refunds[].evidence.event.debitRequestId` | `string` |
 | `refunds[].evidence.event.membershipId` | `string` |
 | `refunds[].evidence.event.recordedAt` | `instant` |
+| `refunds[].evidence.event.requestId` | `string` |
 | `refunds[].evidence.reason` | `string` |
 | `refunds[].evidence.refund` | `object` |
 | `refunds[].evidence.refund.afterPayout` | `boolean` |

@@ -96,8 +96,8 @@ pub struct RefundedEvent {
     pub member: String,
     pub debit_request_id: Option<String>,
     pub amount: Option<i64>,
+    pub request_id: Option<String>,
     pub recorded_at: OffsetDateTime,
-    request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
