@@ -987,5 +987,156 @@
       "Exclusive"
     ],
     "expected": "FAIL"
+  },
+  {
+    "case": "fresh_early",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "OnlyStale"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_restore",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Restore"
+    },
+    "invariants": [
+      "OnlyStale"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_drop",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Drop"
+    },
+    "invariants": [
+      "ContinuousHold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_duplicate",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Duplicate"
+    },
+    "invariants": [
+      "SingleReplacement"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_late",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Late"
+    },
+    "invariants": [
+      "CurrentOwner"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_stale",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "CurrentProof"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_reuse",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Reuse"
+    },
+    "invariants": [
+      "FreshRead"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_repeat",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_foreign",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Foreign"
+    },
+    "invariants": [
+      "OwnRead"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_safe",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "OnlyStale",
+      "ContinuousHold",
+      "SingleReplacement",
+      "CurrentOwner",
+      "CurrentProof",
+      "FreshRead",
+      "Once",
+      "OwnRead"
+    ],
+    "expected": "PASS",
+    "distinct": 30
+  },
+  {
+    "case": "fresh_renewal",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRenewal"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "fresh_retry",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "fresh_revision",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRevision"
+    ],
+    "expected": "WITNESS"
   }
 ]
