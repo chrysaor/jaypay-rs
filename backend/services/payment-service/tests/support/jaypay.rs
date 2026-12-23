@@ -91,6 +91,9 @@ pub struct Ledger {
     pub fee_revenue_shift: i64,
     pub merchant_ledger_reads: Vec<String>,
     pub refund_calls: Vec<String>,
+    pub refund_void_calls: Vec<String>,
+    pub refund_void_answer: Option<(u16, String)>,
+    pub voided_refunds: HashSet<String>,
     pub refund_routes: Vec<String>,
     pub refund_hints: Vec<bool>,
     pub refund_answers_without_the_line: bool,
@@ -305,6 +308,7 @@ impl JayPay {
             .route("/ledger/bank-claims/recover", post(recover_claim))
             .route("/ledger/staff-alone-actions", post(alone_action))
             .route("/ledger/refund-decisions", post(record_refund_decided))
+            .route("/ledger/refunds/void", post(void_refund))
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
@@ -691,6 +695,8 @@ async fn record_refund_decided(State(jaypay): State<JayPay>, body: Bytes) -> Res
                 return respond(409, r#"{"error":"REFUND_RECORDED_OTHERWISE"}"#);
             }
             line
+        } else if ledger.voided_refunds.contains(&entry_key) {
+            return respond(409, r#"{"error":"REFUND_VOIDED"}"#);
         } else {
             let after_payout = json!(ledger.recorded_payouts.contains_key(&payment_id));
             let payer = text(&record["payerId"]);
@@ -716,6 +722,28 @@ async fn record_refund_decided(State(jaypay): State<JayPay>, body: Bytes) -> Res
         held.notified().await;
     }
     answer
+}
+
+async fn void_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    let (payment_id, refund_id) = (text(&asked["paymentId"]), text(&asked["refundId"]));
+    let entry_key = format!("refund:{payment_id}:{refund_id}");
+    jaypay.with(|ledger| {
+        ledger.refund_void_calls.push(entry_key.clone());
+        if let Some((status, body)) = ledger.refund_void_answer.clone() {
+            return respond(status, body);
+        }
+        let outcome = if ledger.recorded_refunds.contains_key(&entry_key) {
+            "RECORDED"
+        } else {
+            ledger.voided_refunds.insert(entry_key);
+            "VOIDED"
+        };
+        respond(
+            200,
+            json!({"paymentId": payment_id, "refundId": refund_id, "outcome": outcome}).to_string(),
+        )
+    })
 }
 
 async fn reconciliation(State(jaypay): State<JayPay>) -> Response {

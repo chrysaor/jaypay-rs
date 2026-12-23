@@ -127,6 +127,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds` |
+| money-service | POST | `/ledger/refunds/void` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-up-records` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
@@ -1600,7 +1601,7 @@ Response body: `object`
 
 ### GET `/ledger/commands/{scope}/{businessId}`
 
-`GET /ledger/commands/{scope}/{businessId}` answers what the ledger recorded for one command, so that a caller that lost the answer, because a process or the network died after the commit, learns the result without sending the command again. The gateway does not route it. Only the services that `backend/libs/common/callers.json` names for it may ask. Any other caller gets 403: `CALLER_NOT_ALLOWED` where identities are proven, `SERVICE_NOT_NAMED` or `COMMANDS_NOT_FOR_THIS_SERVICE` where they are declared. A service asks only for its own commands: a command recorded with another caller, a service or a member of staff, is refused with 403 `COMMAND_OF_ANOTHER_CALLER`. `scope` is the name of a scope of `ledger_command`: `CHANGE` for a change of a wallet under its request id, and `REVERSAL`, `PAYOUT`, `PAYOUT_CONFIRMATION`, `TRANSFER_CONFIRMATION`, `PAYMENT_REFUND`, `BANK_CLAIM_ANSWER`, `BANK_CLAIM_PAID_TWICE`, `BANK_CLAIM_RECOVERY`, `ADJUSTMENT`, `DIRECT_TOP_UP_SETTLEMENT`, `HOLD` and `HOLD_END`. Another scope, or a business id that is not 1 to 200 letters, digits, `-`, `_` or `:`, is refused with 400 `INVALID_COMMAND_IDENTITY`. A command the ledger holds no record of is answered 200 with `known` false and no other field. `known` false says only that no record is committed when the question is read. It is not a final answer: the command may still be on its way or inside a transaction that has not committed, and a command committed before release 0.18.0 has no record, because `ledger_command` began then. A caller never takes `known` false for a failure. It sends the same command again under the same identity, which answers the first result when the command was applied, applies it once when it was not, and moves nothing twice. A record is kept for good, see decision 0118. `checked` holds the values the ledger checked a command against and kept out of its fingerprint, and is null for a command that has none: a payout has `{"fee":<fee>}`, the fee it was sent with and checked against, and none when it was sent without a fee, because then no fee is compared, see decision [0146](decisions/archive/0.19.0/0146-a-payout-keeps-the-fee-it-was-checked-against-outside-its-fingerprint.md). Only the first record of a command writes it, so a repeat does not change it. The answer of a scope is only that scope: a payment voided later still answers `SUCCEEDED` under `CHANGE`, and the void is the record under `REVERSAL` with the same business id.
+`GET /ledger/commands/{scope}/{businessId}` answers what the ledger recorded for one command, so that a caller that lost the answer, because a process or the network died after the commit, learns the result without sending the command again. The gateway does not route it. Only the services that `backend/libs/common/callers.json` names for it may ask. Any other caller gets 403: `CALLER_NOT_ALLOWED` where identities are proven, `SERVICE_NOT_NAMED` or `COMMANDS_NOT_FOR_THIS_SERVICE` where they are declared. A service asks only for its own commands: a command recorded with another caller, a service or a member of staff, is refused with 403 `COMMAND_OF_ANOTHER_CALLER`. `scope` is the name of a scope of `ledger_command`: `CHANGE` for a change of a wallet under its request id, and `REVERSAL`, `PAYOUT`, `PAYOUT_CONFIRMATION`, `TRANSFER_CONFIRMATION`, `PAYMENT_REFUND`, `PAYMENT_REFUND_VOID`, `BANK_CLAIM_ANSWER`, `BANK_CLAIM_PAID_TWICE`, `BANK_CLAIM_RECOVERY`, `ADJUSTMENT`, `DIRECT_TOP_UP_SETTLEMENT`, `HOLD` and `HOLD_END`. Another scope, or a business id that is not 1 to 200 letters, digits, `-`, `_` or `:`, is refused with 400 `INVALID_COMMAND_IDENTITY`. A command the ledger holds no record of is answered 200 with `known` false and no other field. `known` false says only that no record is committed when the question is read. It is not a final answer: the command may still be on its way or inside a transaction that has not committed, and a command committed before release 0.18.0 has no record, because `ledger_command` began then. A caller never takes `known` false for a failure. It sends the same command again under the same identity, which answers the first result when the command was applied, applies it once when it was not, and moves nothing twice. A record is kept for good, see decision 0118. `checked` holds the values the ledger checked a command against and kept out of its fingerprint, and is null for a command that has none: a payout has `{"fee":<fee>}`, the fee it was sent with and checked against, and none when it was sent without a fee, because then no fee is compared, see decision [0146](decisions/archive/0.19.0/0146-a-payout-keeps-the-fee-it-was-checked-against-outside-its-fingerprint.md). Only the first record of a command writes it, so a repeat does not change it. The answer of a scope is only that scope: a payment voided later still answers `SUCCEEDED` under `CHANGE`, and the void is the record under `REVERSAL` with the same business id.
 
 Request body: none
 
@@ -3428,6 +3429,27 @@ Response body: `object`
 | `amount` | `int64` |
 | `entryKey` | `string` |
 | `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+### POST `/ledger/refunds/void`
+
+`POST /ledger/refunds/void` makes a refund of a payment void before the ledger recorded it, and says whether it could. Only payment-service calls it, before a staff member closes a refund.
+
+`POST /ledger/refunds/void` takes `{"paymentId":"<payment number>","refundId":"<refund number>"}` and answers 200 with both and `outcome`. `VOIDED` means that the ledger has no entry `refund:<paymentId>:<refundId>` and never will: a command `PAYMENT_REFUND_VOID` in `ledger_command` keeps the void, and every later attempt of that refund, also one that was under way, answers 409 `REFUND_VOIDED` and records nothing. `RECORDED` means that the entry is there, and nothing changes. The void takes the lock of the debit of the payment that a refund takes, so of a refund and its void at the same time the first wins and the second sees it. Sent again it answers the same. A payment without a debit in the ledger answers 409 `PAYMENT_DEBIT_NOT_IN_LEDGER` and keeps no void. A bad id answers 400 `INVALID_PAYMENT_ID` or `INVALID_REFUND_ID`, a caller other than payment-service 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The gateway does not route it. See decision [0219](decisions/0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `string` |
 | `paymentId` | `string` |
 | `refundId` | `string` |
 
@@ -6489,6 +6511,8 @@ Response body: `object`
 | `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
 
 ### POST `/settlement/refunds/{refundId}/close`
+
+`POST /settlement/refunds/{refundId}/close` ends a `NO_WALLET_TO_RECEIVE` refund as `REFUSED` with `CLOSED_BY_STAFF`. It first keeps the reason and the reference in `review_action` as `REFUND_CLOSE_STARTED`. Then it asks the ledger to make the refund void with [`POST /ledger/refunds/void`](#post-ledgerrefundsvoid). A refund the ledger recorded is not closed and answers 409 `REFUND_IN_THE_LEDGER`: ask again finishes it as `SUCCEEDED`, except one sent before the ledger decided refunds. When the ledger does not say that the refund is void, the close answers 503 `REFUND_NOT_VOIDED` and the refund stays as it is. The same request can be sent again.
 
 Request body: `object`
 
