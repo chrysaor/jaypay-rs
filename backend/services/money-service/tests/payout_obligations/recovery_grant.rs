@@ -1137,6 +1137,27 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
     }
 }
 
+#[tokio::test]
+async fn unanswered_and_never_received_inquiries_are_absent_movement_evidence() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = posted(&money, &new_member()).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let request = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+    let never_received = BankLookup::NeverReceived;
+    for answer in [None, Some(&never_received)] {
+        assert!(observe(&bank, &request, answer).await.unwrap());
+        assert!(matches!(
+            inspect_movement(&bank, &request, &new_member())
+                .await
+                .unwrap(),
+            MovementEvidence::Absent
+        ));
+    }
+}
+
 async fn return_receipt(mock: &PretendBank, original: &BankTransfer, amount: i64) -> String {
     let receipt = BankTransfer {
         request_id: new_member(),

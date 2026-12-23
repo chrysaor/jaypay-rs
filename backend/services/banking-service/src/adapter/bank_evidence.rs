@@ -152,9 +152,14 @@ pub async fn inspect_movement<'a>(
                WHEN (SELECT count(DISTINCT transaction_number)
                      FROM bank_statement_line_in_force WHERE request_id = $2) > 1
                  THEN 'MULTIPLE'
-               WHEN EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $2)
-                 OR EXISTS (SELECT 1 FROM pretend_bank_received_transfer WHERE request_id = $2)
-                 OR EXISTS (SELECT 1 FROM bank_statement_line WHERE request_id = $2)
+               WHEN (EXISTS (SELECT 1 FROM bank_evidence
+                             WHERE attempt_key = $2 AND answer = 'LANDED')
+                     AND EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $2
+                                 AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED')))
+                 OR (EXISTS (SELECT 1 FROM bank_evidence
+                             WHERE attempt_key = $2 AND answer = 'LANDED')
+                     AND EXISTS (SELECT 1 FROM pretend_bank_received_transfer
+                                 WHERE request_id = $2 AND money_moved))
                  OR EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)
                  THEN 'CONTRADICTORY'
              END
