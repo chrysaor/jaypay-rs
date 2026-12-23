@@ -1071,7 +1071,6 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
             decision: BankDecision::Accepted,
             money_moved: true,
         };
-        assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
         match expected {
             MovementHold::Contradictory => assert!(
                 observe(&bank, &request, Some(&BankLookup::Cancelled))
@@ -1079,6 +1078,7 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
                     .unwrap()
             ),
             MovementHold::Multiple => {
+                assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
                 sqlx::query(
                     "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
                      SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount*2,0,2
