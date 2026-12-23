@@ -14,7 +14,7 @@ use std::{
     net::SocketAddr,
     ops::RangeInclusive,
     sync::{Arc, Mutex, Once},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -119,6 +119,30 @@ impl Postgres {
 
     pub async fn start_without_roles() -> Self {
         Self::bare(&[]).await
+    }
+
+    pub async fn start_used_before_the_handover() -> Self {
+        let postgres = Self::bare(&[]).await;
+        postgres.roles_made().await;
+        bootstrap(&postgres.owner().await).await.unwrap();
+        let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+        sqlx::raw_sql(AS_THE_OWNER_OF_MONEY)
+            .execute(&mut owner)
+            .await
+            .unwrap();
+        migrations()
+            .run_to(THE_RELEASE_BEFORE, &mut owner)
+            .await
+            .unwrap();
+        sqlx::raw_sql(USED_BY_THE_RELEASE_BEFORE)
+            .execute(&mut owner)
+            .await
+            .unwrap();
+        owner.close().await.unwrap();
+        migrate(&postgres.signed_in_as(MIGRATOR).await)
+            .await
+            .unwrap();
+        postgres
     }
 
     async fn start_with_settings(settings: &[&str]) -> Self {
@@ -226,6 +250,14 @@ impl Postgres {
     }
 }
 
+const AS_THE_OWNER_OF_MONEY: &str = "SET ROLE money_owner";
+const THE_RELEASE_BEFORE: i64 = 69;
+const USED_BY_THE_RELEASE_BEFORE: &str = "\
+INSERT INTO ledger_reconciliation_run \
+  (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \
+VALUES ('ON_DEMAND', 3, 'of the release before', 'FAILED', 'INCOMPLETE', \
+  now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', \
+  'The release before ran it')";
 pub const ADMINISTRATOR: &str = "jaypay";
 pub const SERVICE: &str = "money_service";
 pub const MIGRATOR: &str = "money_migrator";
@@ -452,6 +484,10 @@ pub struct Process {
 impl Money {
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
+    }
+
+    pub async fn start_used_before_the_handover() -> Self {
+        Self::start_on(Postgres::start_used_before_the_handover().await).await
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
@@ -689,6 +725,7 @@ impl Money {
             client: reqwest::Client::new(),
             _warnings: warnings,
         };
+        money.past_its_first_reconciliation().await;
         (money, steps)
     }
 
@@ -883,6 +920,26 @@ impl Money {
             .await;
         assert_eq!(status, StatusCode::OK, "{wallets}");
         wallets[0]["balance"].as_i64().unwrap_or_default()
+    }
+
+    async fn past_its_first_reconciliation(&self) {
+        let asked = Instant::now();
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT enforced_since IS NOT NULL AND NOT EXISTS \
+               (SELECT 1 FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING') \
+             FROM payout_control",
+        )
+        .fetch_optional(self.owner.pool())
+        .await
+        .unwrap()
+        .unwrap_or(false)
+        {
+            assert!(
+                asked.elapsed() < START_WAIT,
+                "money-service enforces its payout control and ended no reconciliation"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     pub async fn reconciliation(&self) -> Value {

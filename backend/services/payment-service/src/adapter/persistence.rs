@@ -4298,6 +4298,9 @@ impl PayoutStops for PgStore {
         if state != PayoutAuthorityState::Legacy {
             return Ok(Legacy::NotTheAuthority(state));
         }
+        if authority::awaits_its_first_control(&mut transaction).await? {
+            return Ok(Legacy::BeforeTheFirstControl);
+        }
         sqlx::query(
             "INSERT INTO payout_stop (reason, stopped_at) VALUES ($1, now()) ON CONFLICT DO NOTHING",
         )
@@ -4319,6 +4322,9 @@ impl PayoutStops for PgStore {
         let state = authority::state_held(&mut transaction, authority::Held::Shared).await?;
         if state != PayoutAuthorityState::Legacy {
             return Ok(Legacy::NotTheAuthority(state));
+        }
+        if authority::awaits_its_first_control(&mut transaction).await? {
+            return Ok(Legacy::BeforeTheFirstControl);
         }
         let stopped = sqlx::query(concat!(
             "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
@@ -4352,6 +4358,9 @@ impl PayoutStops for PgStore {
         let state = authority::state_held(&mut transaction, authority::Held::Shared).await?;
         if state != PayoutAuthorityState::Legacy {
             return Ok(Legacy::NotTheAuthority(state));
+        }
+        if authority::awaits_its_first_control(&mut transaction).await? {
+            return Ok(Legacy::BeforeTheFirstControl);
         }
         let lifted = sqlx::query(concat!(
             "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now(), \

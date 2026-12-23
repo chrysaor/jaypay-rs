@@ -1475,9 +1475,9 @@ as "$signed_in" expect "lifting the payout stop as a settlement viewer" 403 POST
 as_settlement SETTLEMENT_OPERATOR request "the payouts for a settlement operator in merchant operations" GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
 as "$signed_in" expect "the payout stop for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "the reconciliation schedule for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/merchant-reconciliation/schedule" "$(hex 16)"
-as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
+as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke","commandKey":"smoke-lift-'"$(hex 8)"'","blockId":1}'
 [ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as a settlement manager answered $(response)"
-as "$signed_in" expect "lifting the payout stop of a merchant nobody stopped" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke","merchantId":"1"}'
+as "$signed_in" expect "lifting the payout stop of a merchant nobody stopped" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke","merchantId":"1","commandKey":"smoke-lift-'"$(hex 8)"'","blockId":1}'
 [ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop of a merchant as a settlement manager answered $(response)"
 expect "the payout stop without a token" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 for role in ADMIN OPERATOR VIEWER; do

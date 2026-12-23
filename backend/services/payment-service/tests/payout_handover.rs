@@ -1,6 +1,9 @@
 mod support;
 
-use std::sync::{Arc, Barrier};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Barrier},
+};
 
 use axum::Router;
 use payment_service::failpoints::{
@@ -32,7 +35,7 @@ struct Handover {
 impl Handover {
     async fn beside_money_holding(ledger: &'static str) -> Self {
         let postgres = Postgres::start().await;
-        let money = Arc::new(Money::beside(&postgres, ledger).await);
+        let money = Arc::new(Money::used_before_the_handover(&postgres, ledger).await);
         let service = Payment::before_the_handover_beside(postgres, money.routes()).await;
         Self {
             service: Arc::new(service),
@@ -176,20 +179,91 @@ async fn left_by_a_handover(payment: &Payment, money: &Money) -> Vec<(&'static s
     left
 }
 
+fn differing(one: &Value, other: &Value) -> Vec<String> {
+    let (one, other) = (one.as_object().unwrap(), other.as_object().unwrap());
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        other.keys().collect::<Vec<_>>()
+    );
+    one.iter()
+        .filter(|(field, kept)| other[field.as_str()] != **kept)
+        .map(|(field, _)| field.clone())
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_state_the_other_tests_start_from_is_the_one_a_handover_without_stops_leaves() {
+async fn the_state_the_other_tests_start_from_differs_from_a_handover_without_stops_only_in_who_enforced_the_control()
+ {
     let handover = Handover::beside_money_holding(BALANCED).await;
     handover.paused().await;
     let (status, activation) = handover.activation(false).await;
     assert_eq!(status, StatusCode::OK, "{activation}");
     let started = Payment::start().await;
 
-    let after_a_handover = left_by_a_handover(&handover.service, &handover.money).await;
-    let at_the_start = left_by_a_handover(&started, started.money()).await;
+    let after_a_handover: HashMap<_, _> = left_by_a_handover(&handover.service, &handover.money)
+        .await
+        .into_iter()
+        .collect();
+    let at_the_start: HashMap<_, _> = left_by_a_handover(&started, started.money())
+        .await
+        .into_iter()
+        .collect();
 
-    for (one, other) in at_the_start.iter().zip(&after_a_handover) {
-        assert_eq!(one, other);
+    for nothing_in_either in [
+        "payout_handover_receipt",
+        "payout_stop",
+        "payout_control_command",
+        "payout_block",
+    ] {
+        assert_eq!(at_the_start[nothing_in_either], json!([]));
+        assert_eq!(after_a_handover[nothing_in_either], json!([]));
     }
+    let (born, handed_over) = (
+        &at_the_start["payout_authority"][0],
+        &after_a_handover["payout_authority"][0],
+    );
+    assert_eq!(
+        differing(born, handed_over),
+        [
+            "activation",
+            "environment",
+            "evidence",
+            "finalized_by",
+            "pause_reason",
+            "pause_reference",
+            "paused_by"
+        ]
+    );
+    assert_eq!(
+        differing(&born["activation"], &handed_over["activation"]),
+        ["activationKey", "environment", "runId"]
+    );
+    assert_eq!(
+        (&born["evidence"], &born["pause_reference"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(
+        at_the_start["payout_control"],
+        after_a_handover["payout_control"]
+    );
+    assert_eq!(at_the_start["payout_control_activation"], json!([]));
+    assert_eq!(
+        after_a_handover["payout_control_activation"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let changes = |left: &HashMap<&str, Value>| -> Vec<String> {
+        left["payout_authority_change"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|change| change["change"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(changes(&at_the_start), ["INCARNATION_ADOPTED"]);
+    assert_eq!(changes(&after_a_handover), ["PAUSED", "FINALIZED"]);
 }
 
 fn reasoned(mut body: Value) -> Value {
@@ -800,7 +874,7 @@ async fn a_permit_the_bank_knows_nothing_of_is_retired_only_by_an_admin_who_name
 async fn a_money_service_without_the_routes_of_the_handover_leaves_the_authority_paused() {
     let postgres = Postgres::start().await;
     let handover = Handover {
-        money: Arc::new(Money::beside(&postgres, BALANCED).await),
+        money: Arc::new(Money::used_before_the_handover(&postgres, BALANCED).await),
         service: Arc::new(Payment::before_the_handover_beside(postgres, Router::new()).await),
     };
     handover.paused().await;

@@ -93,7 +93,7 @@ struct Handing {
 impl Handing {
     async fn holding(ledger: &'static str) -> Self {
         let warnings = WarningsOnFailure::default();
-        let postgres = Postgres::start().await;
+        let postgres = Postgres::start_used_before_the_handover().await;
         let database = postgres.database().await;
         sqlx::raw_sql(ledger)
             .execute(postgres.owner().await.pool())

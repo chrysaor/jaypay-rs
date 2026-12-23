@@ -16,7 +16,7 @@ use payment_service::{
     },
 };
 use sqlx::Error;
-use support::Postgres;
+use support::{Postgres, decided_payouts_before_the_handover};
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -486,9 +486,32 @@ fn lifted_by_jay(note: &str) -> Reason {
 }
 
 #[tokio::test]
+async fn a_database_that_never_decided_a_payout_writes_no_stop_of_its_own() {
+    let postgres = Postgres::start().await;
+    let (database, store, gauge) = store(&postgres).await;
+
+    assert_eq!(
+        store.stop("first").await.unwrap(),
+        Legacy::BeforeTheFirstControl
+    );
+    assert_eq!(
+        store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
+        Legacy::BeforeTheFirstControl
+    );
+
+    assert_eq!(gauge.get(), 0);
+    let stops: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_stop")
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(stops, 0);
+}
+
+#[tokio::test]
 async fn keeps_one_stop_in_force_and_lifts_it_once() {
     let postgres = Postgres::start().await;
     let (database, store, gauge) = store(&postgres).await;
+    decided_payouts_before_the_handover(&database).await;
 
     assert_eq!(store.latest().await.unwrap(), None);
     assert_eq!(

@@ -81,7 +81,7 @@ async fn refund(money: &Money, paid: &Paid, amount: i64) {
 }
 
 async fn enforcing() -> Money {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let (status, read) = money.get("/ledger/reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{read}");
     sqlx::query(
@@ -197,7 +197,7 @@ async fn a_recorded_payout_asked_again_under_a_stop_is_answered_as_recorded_befo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_payment_asked_many_times_at_once_gets_one_obligation_recorded_now_once() {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let paid = paid(&money).await;
 
     let answers = concurrently(8, || {
@@ -858,7 +858,7 @@ async fn dispatch_evidence_requires_the_current_control_and_the_exact_unconfirme
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_evidence_does_not_accept_an_obligation_from_before_enforcement() {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let paid = paid(&money).await;
     assert_eq!(payout(&money, &paid, PRICE).await.0, StatusCode::OK);
     assert_eq!(
