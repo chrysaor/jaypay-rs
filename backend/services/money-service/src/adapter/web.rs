@@ -148,6 +148,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds", post(record_refund))
+        .route("/ledger/refunds/void", post(void_refund))
         .route(
             "/ledger/refund-decisions",
             post(record_refund_the_ledger_decides),
@@ -559,6 +560,10 @@ impl From<RefundFailed> for Refused {
             RefundFailed::RefundedWhole => conflict(
                 "PAYMENT_REFUNDED_OTHERWISE",
                 "The debit of this payment was given back whole through /money/refund, so the refund was not recorded.",
+            ),
+            RefundFailed::Voided => conflict(
+                "REFUND_VOIDED",
+                "The refund of this paymentId and refundId was made void, so it is never recorded.",
             ),
             RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger) => conflict(
                 "PAYMENT_DEBIT_NOT_IN_LEDGER",
@@ -4184,6 +4189,41 @@ async fn refund_recorded(
             refund_id: asked.refund_id,
             amount: asked.amount,
             fee: asked.fee,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundVoidSent {
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    refund_id: Sent<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundVoidDetail {
+    payment_id: String,
+    refund_id: String,
+    outcome: &'static str,
+}
+
+async fn void_refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        payment_caller(&headers, "POST /ledger/refunds/void")?;
+        let sent: RefundVoidSent = body::read(&headers, &body)?;
+        let payment_id = payment_id(sent.payment_id.read()?)?;
+        let refund_id = refund_id(sent.refund_id.read()?)?;
+        let voiding = money
+            .void_refund(service_named(&headers), &payment_id, &refund_id)
+            .await?;
+        Ok(RefundVoidDetail {
+            payment_id,
+            refund_id,
+            outcome: voiding.name(),
         })
     };
     answered(uri.path(), answer.await)

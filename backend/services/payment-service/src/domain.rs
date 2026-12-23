@@ -1265,6 +1265,7 @@ impl RefundRefusal {
             Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Some(Self::DebitOfAnotherPayer),
             Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Some(Self::OverThePayment),
             Some("PAYMENT_REFUNDED_OTHERWISE") => Some(Self::RefundedOtherwise),
+            Some("REFUND_VOIDED") => Some(Self::ClosedByStaff),
             _ => None,
         }
     }
@@ -1675,6 +1676,23 @@ impl Debit {
             Debit::Succeeded => Some(PaymentStatus::Paid),
             Debit::Failed => Some(PaymentStatus::Failed),
             Debit::Unconfirmed | Debit::NotPostable => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundVoiding {
+    Voided,
+    Recorded,
+    Unconfirmed,
+}
+
+impl RefundVoiding {
+    pub fn named(outcome: &str) -> Self {
+        match outcome {
+            "VOIDED" => Self::Voided,
+            "RECORDED" => Self::Recorded,
+            _ => Self::Unconfirmed,
         }
     }
 }

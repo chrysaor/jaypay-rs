@@ -27,6 +27,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0214](0214-payment-service-sends-a-refund-only-by-the-ledger-and-does-not-start-on-a-database-that-was-not-turned-to-it.md) | payment-service sends a refund only by the ledger and does not start on a database that was not turned to it | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0215](0215-the-check-of-the-payments-reads-what-is-new-and-a-pass-speaks-only-for-what-it-read.md) | The check of the payments reads what is new, and a pass speaks only for what it read | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0216](0216-a-place-in-the-journal-is-given-up-for-good-and-an-entry-without-a-payment-is-asked-for-again.md) | A place in the journal is given up for good, and an entry without a payment is asked for again | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
+| [0219](0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md) | A refund is closed only after the ledger made it void | 0.22.0 (unreleased) | proposed | [#913](https://github.com/chrysaor/jaypay-rs/issues/913) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

@@ -127,6 +127,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds` |
+| money-service | POST | `/ledger/refunds/void` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-up-records` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
@@ -3424,6 +3425,27 @@ Response body: `object`
 | `paymentId` | `string` |
 | `refundId` | `string` |
 
+### POST `/ledger/refunds/void`
+
+`POST /ledger/refunds/void` makes a refund of a payment void before the ledger recorded it, and says whether it could. Only payment-service calls it, before a staff member closes a refund.
+
+`POST /ledger/refunds/void` takes `{"paymentId":"<payment number>","refundId":"<refund number>"}` and answers 200 with both and `outcome`. `VOIDED` means that the ledger has no entry `refund:<paymentId>:<refundId>` and never will: a command `PAYMENT_REFUND_VOID` in `ledger_command` keeps the void, and every later attempt of that refund, also one that was under way, answers 409 `REFUND_VOIDED` and records nothing. `RECORDED` means that the entry is there, and nothing changes. The void takes the lock of the debit of the payment that a refund takes, so of a refund and its void at the same time the first wins and the second sees it. Sent again it answers the same. A payment without a debit in the ledger answers 409 `PAYMENT_DEBIT_NOT_IN_LEDGER` and keeps no void. A bad id answers 400 `INVALID_PAYMENT_ID` or `INVALID_REFUND_ID`, a caller other than payment-service 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The gateway does not route it. See decision [0219](decisions/0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
 ### POST `/ledger/staff-alone-actions`
 
 `POST /ledger/staff-alone-actions` counts an action a staff member takes alone toward the total of the day, Asia/Seoul, for every service, and answers `recorded` and `totalBefore`. It reads `staff`, `service`, `action`, `subject`, `amount` and `limit`, the `APPROVAL_ALONE_DAILY_LIMIT` of the caller, and records nothing once the total before is above it. Only remittance-service and payment-service call it, with `X-JayPay-Service`.
@@ -6254,6 +6276,8 @@ Response body: `object`
 | `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
 
 ### POST `/settlement/refunds/{refundId}/close`
+
+`POST /settlement/refunds/{refundId}/close` ends a `NO_WALLET_TO_RECEIVE` refund as `REFUSED` with `CLOSED_BY_STAFF`. It first asks the ledger to make the refund void with [`POST /ledger/refunds/void`](#post-ledgerrefundsvoid). A refund the ledger recorded is not closed and answers 409 `REFUND_IN_THE_LEDGER`: ask again finishes it as `SUCCEEDED`. When the ledger does not say that the refund is void, the close answers 503 `REFUND_NOT_VOIDED` and changes nothing here. The same request can be sent again.
 
 Request body: `object`
 

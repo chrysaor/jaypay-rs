@@ -697,11 +697,7 @@ pub struct PaymentRefund {
 
 impl PaymentRefund {
     pub fn key(&self) -> String {
-        format!(
-            "{}{}",
-            Entry::refunds_prefix(&self.payment_id),
-            self.refund_id
-        )
+        Entry::refund_key(&self.payment_id, &self.refund_id)
     }
 }
 
@@ -1039,6 +1035,10 @@ impl Entry {
 
     pub fn refunds_prefix(payment_id: &str) -> String {
         format!("{REFUND_PREFIX}{payment_id}:")
+    }
+
+    pub fn refund_key(payment_id: &str, refund_id: &str) -> String {
+        format!("{}{refund_id}", Self::refunds_prefix(payment_id))
     }
 
     pub fn refund(refund: &PaymentRefund) -> Self {

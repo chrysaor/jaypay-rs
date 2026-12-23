@@ -3734,6 +3734,17 @@ impl Refunds for PgStore {
         })
     }
 
+    async fn refund(&self, id: i64) -> Result<Option<Refund>, StoreFailed> {
+        sqlx::query(select_refunds_where!("refund_id = $1"))
+            .bind(id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(failed)?
+            .as_ref()
+            .map(refund)
+            .transpose()
+    }
+
     async fn note_refund_action(
         &self,
         id: i64,

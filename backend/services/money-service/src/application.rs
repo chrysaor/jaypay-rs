@@ -178,12 +178,28 @@ pub enum RefundFailed {
     PayoutRecorded,
     LineUnproven,
     RefundedWhole,
+    Voided,
     Mismatch(RefundMismatch),
     NoWalletToReceive,
     MoneyHeld,
     MembershipNotConfirmed,
     StoreFailed,
     NotPosted(NotPosted),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundVoiding {
+    Voided,
+    Recorded,
+}
+
+impl RefundVoiding {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Recorded => RECORDED,
+        }
+    }
 }
 
 impl From<NotPosted> for RefundFailed {
@@ -2598,6 +2614,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 Err(RefundFailed::RecordedOtherwise)
             };
         }
+        if books
+            .command(Scope::PaymentRefundVoid, &hinted.key())
+            .await?
+            .is_some()
+        {
+            return refused(RefundFailed::Voided);
+        }
         if line == RefundLineBy::Caller
             && !hinted.after_payout
             && books
@@ -2703,6 +2726,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 RefundFailed::RecordedOtherwise
                 | RefundFailed::PayoutRecorded
                 | RefundFailed::RefundedWhole
+                | RefundFailed::Voided
                 | RefundFailed::Mismatch(_)
                 | RefundFailed::NoWalletToReceive
                 | RefundFailed::MoneyHeld,
@@ -2718,6 +2742,45 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         work.commit().await?;
         outcome
+    }
+
+    pub async fn void_refund(
+        &self,
+        caller: Option<&str>,
+        payment_id: &str,
+        refund_id: &str,
+    ) -> Result<RefundVoiding, RefundFailed> {
+        let key = Entry::refund_key(payment_id, refund_id);
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        if books
+            .find_for_update(&Entry::debit_of_the_payment(payment_id))
+            .await?
+            .is_none()
+        {
+            return Err(RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger));
+        }
+        let voiding = if books.find_entry(&key).await?.is_some() {
+            RefundVoiding::Recorded
+        } else {
+            books
+                .record_command(
+                    &Command::payment_refund_void(caller, &key),
+                    RefundVoiding::Voided.name(),
+                    &[],
+                )
+                .await?;
+            books.forget_refund_line_unproven(&key).await?;
+            RefundVoiding::Voided
+        };
+        work.commit().await?;
+        info!(
+            payment_id,
+            refund_id,
+            outcome = voiding.name(),
+            "A refund of payment {payment_id} was asked to be void"
+        );
+        Ok(voiding)
     }
 
     async fn line_of_the_refund<B: Books>(

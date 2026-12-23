@@ -3824,6 +3824,16 @@ async fn act_on_refund<S: PaymentUseCases>(
             message: "Another operator approves a refund than the one who asked for it.",
         }
         .answer(StatusCode::CONFLICT),
+        Err(RefundRefused::InTheLedger) => Answer {
+            error: "REFUND_IN_THE_LEDGER",
+            message: "The ledger recorded this refund, so it was not closed. Ask the ledger again to finish it.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(RefundRefused::NotVoided) => Answer {
+            error: "REFUND_NOT_VOIDED",
+            message: "The ledger did not say that this refund is void, so it was not closed. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(RefundRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
