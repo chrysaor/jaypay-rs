@@ -217,6 +217,8 @@ pub enum StaffRefundAction {
     Close,
 }
 
+pub const REFUND_CLOSE_STARTED: &str = "REFUND_CLOSE_STARTED";
+
 impl StaffRefundAction {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -770,7 +772,11 @@ pub trait Refunds {
 
     fn open_refunds(&self) -> impl Future<Output = Result<OpenRefunds, StoreFailed>> + Send;
 
-    fn refund(&self, id: i64) -> impl Future<Output = Result<Option<Refund>, StoreFailed>> + Send;
+    fn start_refund_close(
+        &self,
+        id: i64,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<RefundActed, StoreFailed>> + Send;
 
     fn note_refund_action(
         &self,
@@ -1721,15 +1727,7 @@ where
         id: i64,
         reason: &Reason,
     ) -> Result<(), RefundRefused> {
-        let refund = self
-            .store
-            .refund(id)
-            .await?
-            .filter(|refund| refund.status == RefundStatus::NoWalletToReceive)
-            .ok_or(RefundRefused::NotWaiting)?;
-        if reason.reference.is_none() {
-            return Err(RefundRefused::EvidenceRequired);
-        }
+        let refund = acted(self.store.start_refund_close(id, reason).await?)?;
         match self.wallet.void_refund(&refund).await {
             RefundVoiding::Voided => Ok(()),
             RefundVoiding::Recorded => {
@@ -1737,7 +1735,7 @@ where
                     refund_id = id,
                     payment_id = refund.payment_id,
                     staff = reason.staff,
-                    "Refund {} of payment {} is not closed: the ledger recorded it, so staff ask the ledger again, which ends it as SUCCEEDED",
+                    "Refund {} of payment {} is not closed: the ledger recorded it. Asking the ledger again ends it as SUCCEEDED, and one that cannot be asked again goes to a developer",
                     id,
                     refund.payment_id
                 );

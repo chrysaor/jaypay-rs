@@ -1411,6 +1411,15 @@ async fn by_staff(service: &Payment, refund_id: i64, action: &str) -> (StatusCod
         .await
 }
 
+async fn started_closes(service: &Payment) -> i64 {
+    service
+        .count(
+            "SELECT count(*) FROM review_action WHERE action = 'REFUND_CLOSE_STARTED' \
+             AND reference = 'CASE-913' AND reason = 'The payer has no wallet' AND staff = 'operator-1'",
+        )
+        .await
+}
+
 async fn noted_closes(service: &Payment) -> i64 {
     service
         .count("SELECT count(*) FROM review_action WHERE action = 'REFUND_CLOSE'")
@@ -1473,12 +1482,15 @@ async fn staff_cannot_close_a_refund_while_the_ledger_does_not_say_that_it_is_vo
         assert_eq!(refunded_amount_of(&service, paid.payment_id).await, PRICE);
         assert_eq!(noted_closes(&service).await, 0);
     }
+    assert_eq!(started_closes(&service).await, 7);
 
     service
         .jaypay
         .with(|ledger| ledger.refund_void_answer = None);
     let (status, closed) = by_staff(&service, refund_id, "close").await;
     assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(started_closes(&service).await, 8);
+    assert_eq!(noted_closes(&service).await, 1);
     assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 0);
 }
 
@@ -1599,6 +1611,7 @@ async fn a_close_that_changes_nothing_makes_no_refund_void() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "REFUND_EVIDENCE_REQUIRED", "{refused}");
+    assert_eq!(started_closes(&service).await, 0);
     assert_eq!(
         service
             .jaypay

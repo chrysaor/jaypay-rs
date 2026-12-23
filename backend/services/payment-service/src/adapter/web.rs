@@ -3827,7 +3827,7 @@ async fn act_on_refund<S: PaymentUseCases>(
         .answer(StatusCode::CONFLICT),
         Err(RefundRefused::InTheLedger) => Answer {
             error: "REFUND_IN_THE_LEDGER",
-            message: "The ledger recorded this refund, so it was not closed. Ask the ledger again to finish it.",
+            message: "The ledger recorded this refund, so it was not closed. Ask the ledger again to finish it, and do not refund the payer another way.",
         }
         .answer(StatusCode::CONFLICT),
         Err(RefundRefused::NotVoided) => Answer {

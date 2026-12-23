@@ -9,8 +9,9 @@ use tracing::{error, info};
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
-        ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts, RefundActed,
-        Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
+        ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
+        REFUND_CLOSE_STARTED, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed,
+        Swept,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -640,6 +641,31 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
 }
 
 type Transaction<'t> = sqlx::Transaction<'t, sqlx::Postgres>;
+
+async fn keep_refund_action(
+    connection: &mut sqlx::PgConnection,
+    held: &Refund,
+    action: &str,
+    reason: &Reason,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO review_action \
+         (payment_id, refund_id, action, status_before, reason_code, reason, reference, staff) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(held.payment_id)
+    .bind(held.id)
+    .bind(action)
+    .bind(held.status.as_str())
+    .bind(reason.code.as_str())
+    .bind(&reason.note)
+    .bind(&reason.reference)
+    .bind(&reason.staff)
+    .execute(connection)
+    .await
+    .map(drop)
+    .map_err(failed)
+}
 
 async fn lock_payment_of_refund(
     transaction: &mut Transaction<'_>,
@@ -3734,15 +3760,24 @@ impl Refunds for PgStore {
         })
     }
 
-    async fn refund(&self, id: i64) -> Result<Option<Refund>, StoreFailed> {
-        sqlx::query(select_refunds_where!("refund_id = $1"))
-            .bind(id)
-            .fetch_optional(self.database.pool())
-            .await
-            .map_err(failed)?
-            .as_ref()
-            .map(refund)
-            .transpose()
+    async fn start_refund_close(
+        &self,
+        id: i64,
+        reason: &Reason,
+    ) -> Result<RefundActed, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
+            return Ok(RefundActed::NotWaiting);
+        };
+        if held.status != RefundStatus::NoWalletToReceive {
+            return Ok(RefundActed::NotWaiting);
+        }
+        if reason.reference.is_none() {
+            return Ok(RefundActed::EvidenceRequired);
+        }
+        keep_refund_action(&mut transaction, &held, REFUND_CLOSE_STARTED, reason).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(RefundActed::Acted(Box::new(held)))
     }
 
     async fn note_refund_action(
@@ -3797,22 +3832,7 @@ impl Refunds for PgStore {
             }
             _ => return Ok(RefundActed::NotWaiting),
         };
-        sqlx::query(
-            "INSERT INTO review_action \
-             (payment_id, refund_id, action, status_before, reason_code, reason, reference, staff) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(held.payment_id)
-        .bind(id)
-        .bind(action.as_str())
-        .bind(held.status.as_str())
-        .bind(reason.code.as_str())
-        .bind(&reason.note)
-        .bind(&reason.reference)
-        .bind(&reason.staff)
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
+        keep_refund_action(&mut transaction, &held, action.as_str(), reason).await?;
         webhooks::publish_refund_event(&mut transaction, Some(held.status), &acted).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(RefundActed::Acted(Box::new(acted)))
