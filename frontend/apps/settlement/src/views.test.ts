@@ -43,7 +43,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findMerchantPayoutStops(null),
     () => exportCsv(exportPaths.merchantPayoutStops),
     () => payout.stopPayouts({ ...evidence, commandKey: 'stop-1', merchantId: '1009001' }),
-    () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001' }),
+    () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001', blockId: 4 }),
   ],
   approvals: [
     () => approval.findApprovals(null),

@@ -8,7 +8,6 @@ use std::{
 use axum::Router;
 use payment_service::failpoints::{
     HANDOVER_AFTER_IMPORT, HANDOVER_BEFORE_FINALIZE, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
-    SETTLEMENT_BEFORE_PERMIT_TO_SEND, SETTLEMENT_BEFORE_TRANSFER,
 };
 use payment_service::{
     application::{HandoverTerms, PaymentUseCases, SettlementRun},
@@ -63,24 +62,17 @@ impl Handover {
     }
 
     async fn stopped_by_staff(&self, merchant: Option<&str>) -> i64 {
-        let mut body = json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-729"});
-        if let Some(merchant) = merchant {
-            body["merchantId"] = json!(merchant);
-        }
-        let (status, stop) = self
-            .service
-            .send(
-                self.service
-                    .client()
-                    .post(format!("{}/settlement/payout-stop", self.service.service))
-                    .header("x-jaypay-staff", MANAGER)
-                    .json(&body),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{stop}");
-        self.service
-            .count("SELECT max(stop_id) FROM payout_stop")
-            .await
+        sqlx::query_scalar(
+            "INSERT INTO payout_stop \
+               (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
+             VALUES ('The payouts are looked at', now(), 'STAFF', $1, $2, 'OTHER', 'CASE-729') \
+             RETURNING stop_id",
+        )
+        .bind(merchant.map(|merchant| merchant.parse::<i64>().unwrap()))
+        .bind(MANAGER)
+        .fetch_one(self.service.database.pool())
+        .await
+        .unwrap()
     }
 
     async fn paused(&self) -> Value {
@@ -563,10 +555,6 @@ struct Suspended {
 }
 
 impl Suspended {
-    async fn before_the_transfer(service: &Arc<Payment>) -> Self {
-        Self::at(service, SETTLEMENT_BEFORE_TRANSFER).await
-    }
-
     async fn at(service: &Arc<Payment>, point: &'static str) -> Self {
         let reached = Arc::new(Barrier::new(2));
         let resumed = Arc::new(Barrier::new(2));
@@ -597,23 +585,6 @@ impl Suspended {
             .unwrap();
         self.run.await.unwrap()
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_run_that_read_the_authority_before_the_handover_sends_nothing_once_it_ended() {
-    let handover = Handover::beside_money_holding(BALANCED).await;
-    let paid = handover.service.paid(&handover.merchant(), 9700).await;
-    let suspended = Suspended::at(&handover.service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
-    handover.handed_over().await;
-
-    suspended.resume(&handover.service).await;
-
-    assert_eq!(handover.service.jaypay.asked_ids(), Vec::<String>::new());
-    handover.run().await;
-    assert_eq!(
-        handover.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -742,36 +713,6 @@ async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_send_that_has_not_reported_back_keeps_money_from_enforcing_until_it_returns() {
-    let handover = Handover::beside_money_holding(BALANCED).await;
-    let paid = handover.service.paid(&handover.merchant(), 9700).await;
-    let suspended = Suspended::before_the_transfer(&handover.service).await;
-    handover.paused().await;
-
-    let (status, refused) = handover.activation(false).await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "PAYOUT_EFFECTS_NOT_DRAINED");
-    assert_eq!(refused["openPermits"][0]["effect"], "BANK_SEND");
-    assert_eq!(
-        refused["openPermits"][0]["requestId"],
-        format!("settlement-{paid}")
-    );
-    assert_eq!(
-        handover
-            .in_money("SELECT count(*) FROM payout_control_command")
-            .await,
-        0
-    );
-
-    suspended.resume(&handover.service).await;
-    let (status, activation) = handover.activation(false).await;
-
-    assert_eq!(status, StatusCode::OK, "{activation}");
-    assert_eq!(handover.authority().await["authority"], "MONEY");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_permit_whose_request_the_bank_holds_is_closed_by_asking_the_bank_under_the_same_id() {
     let handover = Handover::beside_money_holding(BALANCED).await;
     let paid = handover.service.paid(&handover.merchant(), 9700).await;
@@ -789,6 +730,14 @@ async fn a_permit_whose_request_the_bank_holds_is_closed_by_asking_the_bank_unde
     let (status, refused) = handover.activation(false).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_EFFECTS_NOT_DRAINED");
+    assert_eq!(refused["openPermits"][0]["effect"], "BANK_SEND");
+    assert_eq!(refused["openPermits"][0]["requestId"], request_id);
+    assert_eq!(
+        handover
+            .in_money("SELECT count(*) FROM payout_control_command")
+            .await,
+        0
+    );
     assert_eq!(
         handover.service.jaypay.inquired(),
         std::slice::from_ref(&request_id)
@@ -1294,7 +1243,8 @@ async fn after_the_handover_a_block_of_the_ledger_is_lifted_only_by_a_reconcilia
     handover.service.paid(&handover.merchant(), 9700).await;
     handover.paused().await;
     let during = handover.stop_now().await;
-    assert_eq!(during["authority"], "CUTOVER");
+    assert_eq!(during["authority"], "MONEY");
+    assert_eq!(during["control"]["read"], false);
     assert_eq!(during["newPayoutsStart"], false);
     let (status, activation) = handover.activation(false).await;
     assert_eq!(status, StatusCode::OK, "{activation}");

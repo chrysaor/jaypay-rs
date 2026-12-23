@@ -111,24 +111,20 @@ const controlSchema = z.object({
 })
 
 const payoutStopSchema = z.object({
-  authority: z.string().optional(),
-  blockId: z.number().nullish(),
-  newPayoutsStart: z.boolean().optional(),
+  authority: z.literal('MONEY'),
+  newPayoutsStart: z.boolean(),
   newPayoutsHeldBy: z.string().optional(),
-  control: controlSchema.optional(),
-  stopId: z.number().nullable(),
-  stopped: z.boolean(),
-  stoppedAt: z.string().nullable(),
-  reason: z.string().nullable(),
-  liftedAt: z.string().nullable(),
-  liftedBy: z.string().nullable(),
-  liftReason: z.string().nullable(),
-  liftReasonCode: z.string().nullable(),
-  liftReference: z.string().nullable(),
-  cause: z.string().nullable(),
-  merchantId: z.string().nullable(),
+  control: controlSchema,
+})
+
+const merchantPayoutStopSchema = z.object({
+  blockId: z.number(),
+  merchantId: z.string(),
+  cause: z.string(),
+  stoppedAt: z.string(),
   stoppedBy: z.string().nullable(),
   reasonCode: z.string().nullable(),
+  reason: z.string().nullable(),
   reference: z.string().nullable(),
 })
 
@@ -252,15 +248,14 @@ export function changeReconcileSchedule({ everySeconds, ...evidence }: Reconcile
   return call('payment', reconcileSchedulePath, reconcileScheduleSchema, { ...postJson(body), method: 'PUT' })
 }
 
-const currentPayoutStopSchema = payoutStopSchema.extend({
-  authority: z.enum(['LEGACY', 'CUTOVER', 'MONEY']),
-})
-
 export function findPayoutStop() {
-  return call('payment', '/settlement/payout-stop', currentPayoutStopSchema)
+  return call('payment', '/settlement/payout-stop', payoutStopSchema)
 }
 
-const merchantPayoutStopsSchema = z.object({ stops: z.array(payoutStopSchema), nextBefore: z.number().nullable() })
+const merchantPayoutStopsSchema = z.object({
+  stops: z.array(merchantPayoutStopSchema),
+  nextBefore: z.number().nullable(),
+})
 
 export function findMerchantPayoutStops(before: number | null) {
   const page = before === null ? '' : `&before=${String(before)}`
@@ -274,7 +269,7 @@ const commandedSchema = z.object({
 })
 
 export type StopPayouts = Evidence & { commandKey: string; merchantId?: string }
-export type LiftPayoutStop = StopPayouts & { blockId?: number; seen?: ControlSeen }
+export type LiftPayoutStop = StopPayouts & { blockId: number; seen?: ControlSeen }
 
 export function stopPayouts({ commandKey, merchantId, ...evidence }: StopPayouts) {
   const body = { ...bodyOf(evidence), commandKey, ...(merchantId === undefined ? {} : { merchantId }) }
@@ -286,7 +281,7 @@ export function liftPayoutStop({ commandKey, merchantId, blockId, seen, ...evide
     ...bodyOf(evidence),
     commandKey,
     ...(merchantId === undefined ? {} : { merchantId }),
-    ...(blockId === undefined ? {} : { blockId }),
+    blockId,
     ...(seen === undefined ? {} : seen),
   }
   return call('payment', '/settlement/payout-stop/lift', commandedSchema, postJson(body))

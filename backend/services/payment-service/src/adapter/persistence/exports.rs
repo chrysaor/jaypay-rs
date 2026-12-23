@@ -6,7 +6,7 @@ use super::{PgStore, failed};
 use crate::{
     application::{Exports, StoreFailed},
     domain::{
-        NegativeBalance, PayoutStop, StoredMismatch, UnpaidPayment,
+        NegativeBalance, StoredMismatch, UnpaidPayment,
         export::{ExportRecord, NewExport, Selected},
     },
 };
@@ -90,10 +90,6 @@ impl Exports for PgStore {
         self.open_mismatches(None, Some(limit)).await
     }
 
-    async fn merchant_stops_up_to(&self, limit: i64) -> Result<Vec<PayoutStop>, StoreFailed> {
-        self.merchant_stops_listed(Some(limit)).await
-    }
-
     async fn negative_balances_up_to(
         &self,
         overdue_after: Duration,
@@ -123,10 +119,6 @@ impl Exports for PgStore {
             Selected::Mismatches => sqlx::query(
                 "SELECT count(*) AS found FROM merchant_reconciliation_mismatch \
                  WHERE resolved_at IS NULL",
-            ),
-            Selected::MerchantStops => sqlx::query(
-                "SELECT count(*) AS found FROM payout_stop \
-                 WHERE merchant_id IS NOT NULL AND lifted_at IS NULL",
             ),
             Selected::NegativeBalances => sqlx::query(
                 "SELECT count(*) AS found FROM merchant WHERE negative_balance_since IS NOT NULL",

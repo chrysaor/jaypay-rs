@@ -551,14 +551,14 @@ impl Payment {
     }
 
     pub async fn naming_the_block(&self, body: Value) -> Value {
-        match &self.money {
-            Some(money) if body.is_object() => money.naming_the_block(body).await,
-            _ => body,
+        if !body.is_object() {
+            return body;
         }
+        self.money().naming_the_block(body).await
     }
 
     pub fn naming_the_stop(&self, mut body: Value) -> Value {
-        if self.money.is_some() && body.is_object() {
+        if body.is_object() {
             body["commandKey"] = Value::from(format!("stop-{}", Uuid::new_v4()));
         }
         body

@@ -8,15 +8,15 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Legacy, Payments, PayoutStops, Payouts, Refunds},
+    application::{Payments, PayoutAuthority, Payouts, Refunds},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutStatus, Price, QuoteDiscard, Reason, ReasonCode,
-        RequestId, SettlementHold,
+        PaymentStatus, PayoutAttempt, PayoutEffect, PayoutStatus, Price, QuoteDiscard, RequestId,
+        SettlementHold,
     },
 };
 use sqlx::Error;
-use support::{Postgres, decided_payouts_before_the_handover};
+use support::Postgres;
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
@@ -476,80 +476,73 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     );
 }
 
-fn lifted_by_jay(note: &str) -> Reason {
-    Reason {
-        code: ReasonCode::Other,
-        note: note.to_owned(),
-        reference: None,
-        staff: "jay".to_owned(),
-    }
-}
-
 #[tokio::test]
-async fn a_database_that_never_decided_a_payout_writes_no_stop_of_its_own() {
+async fn no_permit_of_a_payout_is_given_while_the_authority_is_not_with_money() {
     let postgres = Postgres::start().await;
-    let (database, store, gauge) = store(&postgres).await;
-
-    assert_eq!(
-        store.stop("first").await.unwrap(),
-        Legacy::BeforeTheFirstControl
-    );
-    assert_eq!(
-        store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
-        Legacy::BeforeTheFirstControl
-    );
-
-    assert_eq!(gauge.get(), 0);
-    let stops: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_stop")
+    let (database, store, _) = store(&postgres).await;
+    let payment = claim(&store, "not-with-money").await;
+    for written in [
+        "SELECT 1",
+        "INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now())",
+    ] {
+        sqlx::raw_sql(written)
+            .execute(database.pool())
+            .await
+            .unwrap();
+        for effect in [PayoutEffect::LedgerEntry, PayoutEffect::BankSend] {
+            let permit = store.permit(effect, payment, "payout-of-it").await.unwrap();
+            assert_eq!(permit, None, "{written}");
+        }
+    }
+    let permits: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_effect_permit")
         .fetch_one(database.pool())
         .await
         .unwrap();
-    assert_eq!(stops, 0);
+    assert_eq!(permits, 0);
 }
 
 #[tokio::test]
-async fn keeps_one_stop_in_force_and_lifts_it_once() {
+async fn a_stop_of_before_the_handover_is_kept_as_it_was_written_and_gets_its_lift_once() {
     let postgres = Postgres::start().await;
-    let (database, store, gauge) = store(&postgres).await;
-    decided_payouts_before_the_handover(&database).await;
+    let (database, _, _) = store(&postgres).await;
+    for written in [
+        "INSERT INTO payout_stop (reason, stopped_at, cause, stopped_by, reason_code) \
+         VALUES ('Under review', now(), 'STAFF', 'manager-kim', 'OTHER')",
+        "UPDATE payout_stop SET lifted_by = 'manager-lee', lift_reason = 'The review ended', \
+         lifted_at = now()",
+    ] {
+        sqlx::raw_sql(written)
+            .execute(database.pool())
+            .await
+            .unwrap();
+    }
 
-    assert_eq!(store.latest().await.unwrap(), None);
-    assert_eq!(
-        store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
-        Legacy::Written(None)
-    );
-    store.stop("first").await.unwrap();
-    store.stop("second").await.unwrap();
-
-    assert_eq!(gauge.get(), 1);
-    let latest = store.latest().await.unwrap().unwrap();
-    assert!(latest.active());
-    assert_eq!(latest.reason, "first");
-
-    let Legacy::Written(Some(lifted)) =
-        store.lift(None, &lifted_by_jay("corrected")).await.unwrap()
-    else {
-        panic!("the stop was not lifted");
-    };
-    assert_eq!(gauge.get(), 0);
-    assert!(!lifted.active());
-    assert_eq!(lifted.reason, "first");
-    let lift = lifted.lift.as_ref().unwrap();
-    assert_eq!(
-        (lift.lifted_by.as_str(), lift.reason.as_str()),
-        ("jay", "corrected")
-    );
-    assert_eq!(
-        store.lift(None, &lifted_by_jay("again")).await.unwrap(),
-        Legacy::Written(None)
-    );
-    assert_eq!(store.latest().await.unwrap(), Some(lifted));
-
-    store.stop("third").await.unwrap();
-    assert_eq!(store.latest().await.unwrap().unwrap().reason, "third");
-    assert_eq!(
-        scalar::<i64>(&database, "SELECT count(*) FROM payout_stop").await,
-        2
+    for change in [
+        "UPDATE payout_stop SET reason = 'other'",
+        "UPDATE payout_stop SET stopped_by = 'someone-else'",
+        "UPDATE payout_stop SET lift_reason = 'again'",
+        "DELETE FROM payout_stop",
+    ] {
+        let refused = sqlx::raw_sql(change)
+            .execute(database.pool())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("payout_stop"),
+            "{change}: {refused}"
+        );
+    }
+    let refused = sqlx::raw_sql(
+        "INSERT INTO payout_stop (reason, stopped_at, cause) VALUES ('by nobody', now(), 'STAFF')",
+    )
+    .execute(database.pool())
+    .await
+    .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("payout_stop_by_staff_names_who_and_why"),
+        "{refused}"
     );
 }
 

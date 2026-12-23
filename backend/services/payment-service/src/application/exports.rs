@@ -4,8 +4,8 @@ use super::{
     Bank, Encryption, FlowSteps, Members, PaymentService, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
-    Listed, NegativeBalance, Page, Payout, PayoutStatus, PayoutStop, Refund, RefundStatus,
-    ScheduleChange, StoredMismatch, UnpaidPayment, UnpaidReason,
+    Listed, NegativeBalance, Page, Payout, PayoutStatus, Refund, RefundStatus, ScheduleChange,
+    StoredMismatch, UnpaidPayment, UnpaidReason,
     export::{
         Bounded, EXPORT_ROW_LIMIT, EXPORT_SCAN_BATCH, ExportRecord, NewExport, Selected,
         within_the_limit,
@@ -41,11 +41,6 @@ pub trait Exports {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<StoredMismatch>, StoreFailed>> + Send;
 
-    fn merchant_stops_up_to(
-        &self,
-        limit: i64,
-    ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
-
     fn negative_balances_up_to(
         &self,
         overdue_after: Duration,
@@ -71,10 +66,6 @@ pub trait ExportUseCases: Send + Sync + 'static {
     fn schedule_changes_to_export(
         &self,
     ) -> impl Future<Output = Result<Bounded<ScheduleChange>, StoreFailed>> + Send;
-
-    fn merchant_payout_stops_to_export(
-        &self,
-    ) -> impl Future<Output = Result<Bounded<PayoutStop>, StoreFailed>> + Send;
 
     fn refunds_to_export(
         &self,
@@ -209,14 +200,6 @@ where
             .schedule_changes(None, ONE_MORE_THAN_THE_LIMIT)
             .await?;
         self.counted(rows, Selected::ScheduleChanges).await
-    }
-
-    async fn merchant_payout_stops_to_export(&self) -> Result<Bounded<PayoutStop>, StoreFailed> {
-        let rows = self
-            .store
-            .merchant_stops_up_to(ONE_MORE_THAN_THE_LIMIT)
-            .await?;
-        self.counted(rows, Selected::MerchantStops).await
     }
 
     async fn refunds_to_export(

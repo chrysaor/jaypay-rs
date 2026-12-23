@@ -41,6 +41,12 @@ INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_num
   requested_at, answered_at, public_id) \
 VALUES ('settlement-of-before', 7, 1, 'jaybank', '100-1', 'PAID', now() - interval '1 day', \
   now() - interval '1 day', gen_random_uuid())";
+const PAUSED_BY_THE_RELEASE_BEFORE: &str = "\
+UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
+  source_digest = md5('nothing in force'), environment = 'test', paused_at = now(), \
+  paused_by = 'admin-kim', pause_reason_code = 'OTHER', pause_reason = 'Handover of the stops'";
+const A_LEDGER_THAT_DOES_NOT_RECONCILE: &str =
+    r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#;
 const ENFORCED_BY_A_HANDOVER: &str = "\
 INSERT INTO payout_control_activation \
   (activation_key, cutover_id, source_digest, environment, incarnation, activation_revision, run_id, \
@@ -224,14 +230,98 @@ impl New {
         assert_eq!(payment_service::starts_under(&authority), Ok(()));
     }
 
-    async fn goes_on_as_before_the_handover(&self) {
+    async fn asked_by_a_manager(&self, path: &str) -> (StatusCode, Value) {
+        self.service
+            .send(
+                self.service
+                    .client()
+                    .post(format!("{}{path}", self.service.service))
+                    .header("x-jaypay-staff", "manager-kim")
+                    .json(&json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"})),
+            )
+            .await
+    }
+
+    async fn written(&self) -> Vec<i64> {
+        let mut written = Vec::new();
+        for table in [
+            "SELECT count(*) FROM payout",
+            "SELECT count(*) FROM payout_payment",
+            "SELECT count(*) FROM payout_effect_permit",
+            "SELECT count(*) FROM payout_stop",
+            "SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL",
+            "SELECT count(*) FROM payout_authority_change",
+        ] {
+            written.push(self.service.count(table).await);
+        }
+        written
+    }
+
+    async fn is_closed(&self) {
         let payment = self.something_to_pay().await;
+        let (authority, written) = (self.authority().await, self.written().await);
 
-        assert_eq!(self.run().await, SettlementRun::PaidOut);
+        assert_eq!(self.run().await, SettlementRun::ControlUnread);
+        assert_eq!(
+            self.service.payouts_stopped_gauge().await,
+            "jaypay_settlement_payouts_stopped 1"
+        );
 
-        assert_eq!(self.authority().await["state"], "LEGACY");
-        assert_eq!(self.adoptions().await, 0);
-        assert_eq!(self.service.status_of(payment).await, "SETTLED");
+        for (asked, (status, refused)) in [
+            ("stop", self.stop().await),
+            ("lift", self.lift().await),
+            (
+                "new attempt",
+                self.asked_by_a_manager("/settlement/payouts/1/new-attempt")
+                    .await,
+            ),
+            (
+                "settle again",
+                self.asked_by_a_manager(&format!(
+                    "/settlement/unpaid-payments/{payment}/settle-again"
+                ))
+                .await,
+            ),
+            (
+                "stopped merchants",
+                self.service.get("/settlement/payout-stop/merchants").await,
+            ),
+            (
+                "export of the stopped merchants",
+                self.service
+                    .send(
+                        self.service
+                            .client()
+                            .get(format!(
+                                "{}/settlement/payout-stop/merchants/export",
+                                self.service.service
+                            ))
+                            .header("x-jaypay-staff", "manager-kim"),
+                    )
+                    .await,
+            ),
+        ] {
+            assert_eq!(
+                (status, &refused["error"]),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!("PAYOUT_CONTROL_NOT_READ")
+                ),
+                "{asked}: {refused}"
+            );
+        }
+
+        let now = self.service.payout_stop().await;
+        assert_eq!(now["authority"], "MONEY", "{now}");
+        assert_eq!(now["stopped"], true, "{now}");
+        assert_eq!(now["newPayoutsStart"], false, "{now}");
+        assert_eq!(now["newPayoutsHeldBy"], "CONTROL_NOT_READ", "{now}");
+        assert_eq!(now["control"]["read"], false, "{now}");
+        assert_eq!(self.service.status_of(payment).await, "PAID");
+        assert_eq!(self.service.jaypay.payout_records(), Vec::<String>::new());
+        assert_eq!(self.service.jaypay.asked_ids(), Vec::<String>::new());
+        assert_eq!(self.written().await, written);
+        assert_eq!(self.authority().await, authority);
     }
 }
 
@@ -312,49 +402,82 @@ async fn a_stop_asked_of_a_new_database_is_a_block_of_money_from_the_first_one()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_stop_of_its_own_adopts_nothing() {
+async fn a_database_with_a_stop_of_its_own_adopts_nothing_and_pays_nothing() {
     let new = New::database().await;
     new.in_payment(A_STOP_THAT_WAS_LIFTED).await;
 
-    new.goes_on_as_before_the_handover().await;
+    new.is_closed().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_database_with_a_stop_of_its_own_in_force_adopts_nothing_and_keeps_the_stop() {
     let new = New::database().await;
     new.in_payment(A_STOP_IN_FORCE).await;
-    new.something_to_pay().await;
 
-    assert_eq!(new.run().await, SettlementRun::PayoutsStopped);
+    new.is_closed().await;
 
     assert_eq!(new.authority().await["state"], "LEGACY");
-    assert_eq!(new.adoptions().await, 0);
-    assert_eq!(new.service.count("SELECT count(*) FROM payout").await, 0);
-    assert_eq!(new.service.payout_stop().await["authority"], "LEGACY");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_permit_of_its_own_adopts_nothing() {
+async fn a_handover_that_the_release_before_paused_while_this_one_runs_closes_the_payouts() {
+    let new = New::database().await;
+    new.in_payment(PAUSED_BY_THE_RELEASE_BEFORE).await;
+
+    new.is_closed().await;
+
+    assert_eq!(new.authority().await["state"], "CUTOVER");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_database_with_a_permit_of_its_own_adopts_nothing_and_pays_nothing() {
     let new = New::database().await;
     new.in_payment(A_PERMIT_THAT_WAS_CLOSED).await;
 
-    new.goes_on_as_before_the_handover().await;
+    new.is_closed().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_payout_of_its_own_adopts_nothing() {
+async fn a_database_with_a_payout_of_its_own_adopts_nothing_and_pays_nothing() {
     let new = New::database().await;
     new.in_payment(A_PAYOUT_THAT_WAS_PAID).await;
 
-    new.goes_on_as_before_the_handover().await;
+    new.is_closed().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_change_of_its_authority_adopts_nothing() {
+async fn a_database_with_a_change_of_its_authority_adopts_nothing_and_pays_nothing() {
     let new = New::database().await;
     new.in_payment(A_HANDOVER_THAT_WAS_RESUMED).await;
 
-    new.goes_on_as_before_the_handover().await;
+    new.is_closed().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ledger_that_does_not_reconcile_writes_no_stop_of_this_service() {
+    let new = New::database().await;
+    new.something_to_pay().await;
+    new.service
+        .jaypay
+        .reconciliation_answers(200, A_LEDGER_THAT_DOES_NOT_RECONCILE);
+    assert_eq!(new.run().await, SettlementRun::LedgerNotReconciled);
+    assert_eq!(new.authority().await["state"], "MONEY");
+    new.nothing_of_a_payout_started().await;
+    assert_eq!(
+        new.service.count("SELECT count(*) FROM payout_stop").await,
+        0
+    );
+
+    let left = New::database().await;
+    left.in_payment(A_PERMIT_THAT_WAS_CLOSED).await;
+    left.service
+        .jaypay
+        .reconciliation_answers(200, A_LEDGER_THAT_DOES_NOT_RECONCILE);
+    left.is_closed().await;
+    assert_eq!(
+        left.service.count("SELECT count(*) FROM payout_stop").await,
+        0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -509,7 +632,7 @@ async fn the_row_of_a_birth_keeps_every_field_the_release_before_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_written_while_the_adoption_waits_keeps_the_authority_here() {
+async fn a_stop_written_while_the_adoption_waits_leaves_nothing_adopted_and_nothing_paid() {
     let new = New::database().await;
     let mut of_the_release_before = sqlx::PgConnection::connect(&new.service.postgres.url)
         .await
@@ -553,6 +676,5 @@ async fn a_stop_written_while_the_adoption_waits_keeps_the_authority_here() {
     assert_eq!(read.state, PayoutAuthorityState::Legacy);
     assert_eq!(new.authority().await["state"], "LEGACY");
     assert_eq!(new.changes().await, Vec::<Value>::new());
-    new.something_to_pay().await;
-    assert_eq!(new.run().await, SettlementRun::PayoutsStopped);
+    new.is_closed().await;
 }

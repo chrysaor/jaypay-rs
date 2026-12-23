@@ -4,12 +4,26 @@ use std::sync::{Arc, Barrier};
 
 use payment_service::application::SettlementRun;
 use payment_service::failpoints::{
-    SETTLEMENT_BEFORE_PERMIT_TO_RECORD, SETTLEMENT_BEFORE_PERMIT_TO_SEND, SETTLEMENT_BEFORE_STOP,
+    SETTLEMENT_BEFORE_PERMIT_TO_RECORD, SETTLEMENT_BEFORE_PERMIT_TO_SEND,
     SETTLEMENT_BEFORE_TRANSFER,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, error};
+
+const PAUSED_BY_THE_RELEASE_BEFORE: &str = "\
+UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
+  source_digest = md5('nothing in force'), environment = 'test', paused_at = now(), \
+  paused_by = 'admin-kim', pause_reason_code = 'OTHER', pause_reason = 'Handover of the stops', \
+  activation = NULL, finalized_at = NULL, finalized_by = NULL";
+const STOPS_OF_THE_RELEASE_BEFORE: &str = "\
+INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now()); \
+INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference, \
+  lifted_at, lifted_by, lift_reason) \
+VALUES ('The payouts are looked at', now(), 'STAFF', 987, 'manager-kim', 'OTHER', 'CASE-729', \
+  now(), 'manager-kim', 'Looked at'); \
+INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
+VALUES ('The payouts are looked at', now(), 'STAFF', 987, 'manager-kim', 'OTHER', 'CASE-729')";
 
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const ADMIN: &str = "admin-kim";
@@ -90,12 +104,11 @@ async fn manager(service: &Payment, path: &str, body: Value) -> (StatusCode, Val
         .await
 }
 
-async fn stop(service: &Payment, merchant: Option<&str>) -> (StatusCode, Value) {
-    let mut body = json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-729"});
-    if let Some(merchant) = merchant {
-        body["merchantId"] = json!(merchant);
-    }
-    manager(service, "/settlement/payout-stop", body).await
+async fn in_payment(service: &Payment, sql: &'static str) {
+    sqlx::raw_sql(sql)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
 }
 
 struct Suspended {
@@ -145,17 +158,13 @@ impl Suspended {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_send_that_was_permitted_before_the_pause_keeps_the_handover_from_being_drained_until_it_returned()
- {
-    let service = Arc::new(Payment::before_the_handover().await);
+async fn a_send_that_was_permitted_is_an_open_permit_until_it_returned() {
+    let service = Arc::new(Payment::start().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_TRANSFER).await;
 
-    paused(&service).await;
-
     let during = authority(&service).await;
-    assert_eq!(during["authority"], "CUTOVER");
-    assert_eq!(during["newEffectsAdmitted"], false);
+    assert_eq!(during["authority"], "MONEY");
     assert_eq!(during["drained"], false, "{during}");
     assert_eq!(during["openPermits"][0]["effect"], "BANK_SEND");
     assert_eq!(
@@ -171,38 +180,50 @@ async fn a_send_that_was_permitted_before_the_pause_keeps_the_handover_from_bein
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_worker_that_wakes_after_the_pause_without_a_permit_sends_nothing_to_the_bank() {
-    let service = Arc::new(Payment::before_the_handover().await);
+async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_sends_nothing_to_the_bank()
+ {
+    let service = Arc::new(Payment::start().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
 
-    paused(&service).await;
-    assert_eq!(authority(&service).await["drained"], true);
+    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
     suspended.resume().await;
 
     assert_eq!(service.jaypay.payout_records().len(), 1);
     assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
     assert_eq!(service.status_of(one).await, "PAID");
-    assert_eq!(authority(&service).await["drained"], true);
+    assert_eq!(
+        permits(&service, Some("RETURNED")).await,
+        [("LEDGER_ENTRY".to_owned(), format!("payout-{one}"))]
+    );
+    assert_eq!(permits(&service, None).await, []);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_worker_that_wakes_after_the_pause_without_a_permit_records_nothing_in_the_ledger() {
-    let service = Arc::new(Payment::before_the_handover().await);
+async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_records_nothing_in_the_ledger()
+ {
+    let service = Arc::new(Payment::start().await);
     let one = service.paid(&merchant(&service), 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_RECORD).await;
 
-    paused(&service).await;
+    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
     suspended.resume().await;
 
     assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
     assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
     assert_eq!(service.status_of(one).await, "PAID");
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_effect_permit")
+            .await,
+        0
+    );
 }
 
 #[tokio::test]
-async fn a_run_during_the_pause_starts_nothing_and_still_asks_the_bank_and_confirms_what_it_paid() {
-    let service = Payment::before_the_handover().await;
+async fn a_run_without_the_authority_with_money_starts_nothing_and_still_asks_the_bank_and_confirms_what_it_paid()
+ {
+    let service = Payment::start().await;
     let merchant = merchant(&service);
     let sent = service.paid(&merchant, 9700).await;
     service
@@ -211,13 +232,13 @@ async fn a_run_during_the_pause_starts_nothing_and_still_asks_the_bank_and_confi
     service.settle().await;
     let waiting = service.paid(&merchant, 500).await;
 
-    paused(&service).await;
+    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
     service
         .jaypay
         .transfer_becomes(&format!("settlement-{sent}"), "SUCCEEDED");
     let run = service.payments.settle_paid_payments().await.unwrap();
 
-    assert_eq!(run, SettlementRun::AuthorityInCutover);
+    assert_eq!(run, SettlementRun::ControlUnread);
     assert_eq!(service.status_of(sent).await, "SETTLED");
     assert_eq!(service.jaypay.confirmed_payouts().len(), 1);
     assert_eq!(service.status_of(waiting).await, "PAID");
@@ -226,8 +247,8 @@ async fn a_run_during_the_pause_starts_nothing_and_still_asks_the_bank_and_confi
 }
 
 #[tokio::test]
-async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
-    let service = Payment::before_the_handover().await;
+async fn a_new_attempt_by_hand_without_the_authority_with_money_is_refused_and_sends_nothing() {
+    let service = Payment::start().await;
     let one = service.paid(&merchant(&service), 9700).await;
     service.jaypay.with(|ledger| {
         ledger.refused_accounts.insert(ACCOUNT.1.to_owned());
@@ -248,7 +269,7 @@ async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
     .unwrap();
     let before = service.jaypay.asked_ids();
 
-    paused(&service).await;
+    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
     let (status, refused) = manager(
         &service,
         &format!("/settlement/payouts/{payout}/new-attempt"),
@@ -256,8 +277,8 @@ async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
     )
     .await;
 
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(error(&refused), "PAYOUT_AUTHORITY_IN_CUTOVER");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(error(&refused), "PAYOUT_CONTROL_NOT_READ");
     assert_eq!(service.jaypay.asked_ids(), before);
     assert_eq!(service.jaypay.payout_records().len(), 1);
 }
@@ -265,17 +286,7 @@ async fn a_new_attempt_by_hand_during_the_pause_is_refused_and_sends_nothing() {
 #[tokio::test]
 async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_after_it() {
     let service = Payment::before_the_handover().await;
-    let merchant = merchant(&service);
-    assert_eq!(stop(&service, None).await.0, StatusCode::OK);
-    assert_eq!(stop(&service, Some(&merchant)).await.0, StatusCode::OK);
-    let lifted = manager(
-        &service,
-        "/settlement/payout-stop/lift",
-        json!({"merchantId": merchant, "reasonCode": "OTHER", "reason": "Looked at"}),
-    )
-    .await;
-    assert_eq!(lifted.0, StatusCode::OK, "{}", lifted.1);
-    assert_eq!(stop(&service, Some(&merchant)).await.0, StatusCode::OK);
+    in_payment(&service, STOPS_OF_THE_RELEASE_BEFORE).await;
 
     let cutover = paused(&service).await;
 
@@ -287,43 +298,42 @@ async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_a
                 stop["commandKey"].as_str().unwrap(),
                 stop["cause"].as_str().unwrap(),
                 stop["merchantId"].as_str(),
-                stop["stoppedBy"].as_str().unwrap(),
-                stop["reasonCode"].as_str().unwrap(),
-                stop["reference"].as_str().unwrap(),
+                stop["stoppedBy"].as_str(),
+                stop["reasonCode"].as_str(),
+                stop["reference"].as_str(),
             ))
             .collect::<Vec<_>>(),
         [
             (
                 "payment-stop-1",
-                "STAFF",
+                "LEDGER_DOES_NOT_RECONCILE",
                 None,
-                MANAGER,
-                "OTHER",
-                "CASE-729"
+                None,
+                None,
+                None
             ),
             (
                 "payment-stop-3",
                 "STAFF",
-                Some(merchant.as_str()),
-                MANAGER,
-                "OTHER",
-                "CASE-729"
+                Some("987"),
+                Some(MANAGER),
+                Some("OTHER"),
+                Some("CASE-729")
             ),
         ]
     );
     assert_eq!(cutover["sourceDigest"].as_str().unwrap().len(), 64);
 
-    let (status, refused) = stop(&service, Some("987654")).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(error(&refused), "PAYOUT_AUTHORITY_IN_CUTOVER");
-    let (status, refused) = manager(
-        &service,
-        "/settlement/payout-stop/lift",
-        json!({"reasonCode": "OTHER", "reason": "Looked at"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(error(&refused), "PAYOUT_AUTHORITY_IN_CUTOVER");
+    for path in ["/settlement/payout-stop", "/settlement/payout-stop/lift"] {
+        let (status, refused) = manager(
+            &service,
+            path,
+            json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {refused}");
+        assert_eq!(error(&refused), "PAYOUT_CONTROL_NOT_READ", "{path}");
+    }
     assert_eq!(
         service
             .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
@@ -336,41 +346,9 @@ async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_a
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_for_the_ledger_that_wakes_after_the_pause_is_not_written_and_one_before_it_is_frozen()
- {
-    let service = Arc::new(Payment::before_the_handover().await);
-    service.paid(&merchant(&service), 9700).await;
-    service.jaypay.reconciliation_answers(
-        200,
-        r#"{"balanced":false,"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,
-    );
-    let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_STOP).await;
-
-    let cutover = paused(&service).await;
-    let run = suspended.resume().await;
-
-    assert_eq!(run, SettlementRun::LedgerNotReconciled);
-    assert_eq!(cutover["stops"], json!([]));
-    assert_eq!(service.count("SELECT count(*) FROM payout_stop").await, 0);
-    assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
-
-    let other = Payment::before_the_handover().await;
-    other.paid(&merchant(&other), 9700).await;
-    other.jaypay.reconciliation_answers(
-        200,
-        r#"{"balanced":false,"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,
-    );
-    other.settle().await;
-    let frozen = paused(&other).await;
-    assert_eq!(frozen["stops"][0]["cause"], "LEDGER_DOES_NOT_RECONCILE");
-    assert_eq!(frozen["stops"][0]["commandKey"], "payment-stop-1");
-}
-
 #[tokio::test]
 async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
     let service = Payment::before_the_handover().await;
-    assert_eq!(stop(&service, None).await.0, StatusCode::OK);
     let body = reasoned(json!({"environment": "test", "evidence": {"instances": 1}}));
 
     for (staff, roles) in [(MANAGER, "settlement-manager"), (ADMIN, "admin")] {
@@ -410,7 +388,9 @@ async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(error(&refused), "INVALID_HANDOVER");
-    assert_eq!(authority(&service).await["authority"], "LEGACY");
+    let unchanged = authority(&service).await;
+    assert_eq!(unchanged["authority"], "LEGACY");
+    assert_eq!(unchanged["newEffectsAdmitted"], false);
 
     let first = paused(&service).await;
     let (status, second) = pause_as(&service, OTHER_ADMIN).await;

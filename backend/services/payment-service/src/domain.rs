@@ -2155,15 +2155,6 @@ impl PayoutAttempt {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lift {
-    pub lifted_by: String,
-    pub reason: String,
-    pub lifted_at: OffsetDateTime,
-    pub code: Option<ReasonCode>,
-    pub reference: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopCause {
     LedgerDoesNotReconcile,
@@ -2182,37 +2173,6 @@ impl StopCause {
         [Self::LedgerDoesNotReconcile, Self::Staff]
             .into_iter()
             .find(|cause| cause.as_str() == value)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoppedBy {
-    pub staff: String,
-    pub code: ReasonCode,
-    pub reference: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PayoutStop {
-    pub id: i64,
-    pub reason: String,
-    pub stopped_at: OffsetDateTime,
-    pub lift: Option<Lift>,
-    pub merchant: Option<MembershipId>,
-    pub stopped_by: Option<StoppedBy>,
-}
-
-impl PayoutStop {
-    pub fn active(&self) -> bool {
-        self.lift.is_none()
-    }
-
-    pub fn cause(&self) -> StopCause {
-        if self.stopped_by.is_some() {
-            StopCause::Staff
-        } else {
-            StopCause::LedgerDoesNotReconcile
-        }
     }
 }
 
@@ -4063,6 +4023,12 @@ pub struct PayoutAuthorityNow {
 impl PayoutAuthorityNow {
     pub fn awaits_its_first_control(&self) -> bool {
         self.state == PayoutAuthorityState::Legacy && !self.decided_a_payout
+    }
+
+    pub fn adopted(&self) -> Option<&Activation> {
+        (self.state == PayoutAuthorityState::Money)
+            .then_some(self.activation.as_ref())
+            .flatten()
     }
 
     pub fn left_before_the_handover(&self) -> Option<LeftBeforeTheHandover> {

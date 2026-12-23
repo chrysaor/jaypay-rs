@@ -187,7 +187,7 @@ fn permits(permits: &[OpenPermit]) -> Vec<OpenPermitDetail<'_>> {
 fn detail<'a>(now: &'a PayoutAuthorityNow, permits: &'a [OpenPermit]) -> AuthorityDetail<'a> {
     AuthorityDetail {
         authority: now.state.as_str(),
-        new_effects_admitted: now.state != PayoutAuthorityState::Cutover,
+        new_effects_admitted: now.state == PayoutAuthorityState::Money,
         drained: permits.is_empty(),
         cutover: now.cutover.as_ref().map(CutoverDetail::from),
         activation: now.activation.as_ref().map(ActivationDetail::from),

@@ -8,10 +8,10 @@ use std::{
 use jaypay_common::metrics::Metrics;
 
 use payment_service::failpoints::{
-    ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT,
-    OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY,
-    PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, REVIEW_BEFORE_VOID,
-    SETTLEMENT_AFTER_CLOSE_BY_HAND, SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM,
+    ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_REQUEST,
+    OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY, PAYMENT_BEFORE_CLAIM,
+    PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, REVIEW_BEFORE_VOID, SETTLEMENT_AFTER_CLOSE_BY_HAND,
+    SETTLEMENT_AFTER_RECONCILIATION, SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM,
     SETTLEMENT_BEFORE_RECONCILIATION, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
 use payment_service::{Background, run_in_background};
@@ -851,15 +851,18 @@ async fn a_new_attempt_whose_process_dies_at_any_of_its_points_is_sent_once_and_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_run_keeps_one_stop()
-{
+async fn a_run_that_dies_around_the_read_of_a_ledger_that_is_off_sends_nothing_and_one_block_is_kept()
+ {
     let stack = Stack::start().await;
     let merchant = stack
         .payment
         .jaypay
         .merchant_with_account("jay-bank", "stopped-1");
     let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-    for point in OF_A_PAYOUT_STOP {
+    for point in [
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+    ] {
         stack.payment.jaypay.reconciliation_answers(
             200,
             r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,

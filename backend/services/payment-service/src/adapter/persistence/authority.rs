@@ -150,18 +150,16 @@ async fn changed(
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Held {
+enum Held {
     Shared,
     Alone,
 }
 
-pub(super) async fn awaits_its_first_control(
-    connection: &mut PgConnection,
-) -> Result<bool, StoreFailed> {
+async fn awaits_its_first_control(connection: &mut PgConnection) -> Result<bool, StoreFailed> {
     Ok(authority_now(connection).await?.awaits_its_first_control())
 }
 
-pub(super) async fn state_held(
+async fn state_held(
     connection: &mut PgConnection,
     held: Held,
 ) -> Result<PayoutAuthorityState, StoreFailed> {
@@ -321,11 +319,9 @@ impl PayoutAuthority for PgStore {
         effect: PayoutEffect,
         payment_id: i64,
         request_id: &str,
-        under: PayoutAuthorityState,
     ) -> Result<Option<i64>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        let now = state_held(&mut transaction, Held::Shared).await?;
-        if now == PayoutAuthorityState::Cutover || now != under {
+        if state_held(&mut transaction, Held::Shared).await? != PayoutAuthorityState::Money {
             return Ok(None);
         }
         let permit: i64 = sqlx::query_scalar(
