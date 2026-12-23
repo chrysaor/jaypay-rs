@@ -27,7 +27,8 @@ ALTER TABLE payment_ledger_finding
     );
 
 ALTER TABLE payment_ledger_pass
-    ADD COLUMN refund_entries bigint NOT NULL DEFAULT 0 CHECK (refund_entries >= 0);
+    ADD COLUMN refund_entries bigint NOT NULL DEFAULT 0 CHECK (refund_entries >= 0),
+    ADD COLUMN looked_after_payment bigint NOT NULL DEFAULT 0 CHECK (looked_after_payment >= 0);
 
 UPDATE payment_ledger_pass SET walked = false, result = 'INCOMPLETE',
     walk_stopped_by = 'this pass did not look at the entries of refunds'

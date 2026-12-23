@@ -211,6 +211,7 @@ pub struct Pass {
     refund_compare_until: i64,
     refund_compared_to: i64,
     looked_after: i64,
+    looked_after_payment: i64,
     asks_failed: i16,
     walk_from: Option<String>,
     walk_until: Option<String>,
@@ -240,6 +241,7 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             refund_compare_until: row.try_get("refund_compare_until")?,
             refund_compared_to: row.try_get("refund_compared_to")?,
             looked_after: row.try_get("looked_after")?,
+            looked_after_payment: row.try_get("looked_after_payment")?,
             asks_failed: row.try_get("asks_failed")?,
             walk_from: row.try_get("walk_from")?,
             walk_until: row.try_get("walk_until")?,
@@ -264,12 +266,22 @@ impl Pass {
                 compared_to: last,
                 ..self.clone()
             },
+            _ => Self {
+                looked_after: last,
+                ..self.clone()
+            },
+        }
+    }
+
+    fn past_refund(&self, last: RefundNamed) -> Self {
+        match self.phase {
             Phase::ComparingRefunds => Self {
-                refund_compared_to: last,
+                refund_compared_to: last.refund_id,
                 ..self.clone()
             },
             _ => Self {
-                looked_after: last,
+                looked_after: last.refund_id,
+                looked_after_payment: last.payment_id,
                 ..self.clone()
             },
         }
@@ -285,7 +297,7 @@ pub struct Ended {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stepped {
-    Moved(Pass),
+    Moved(Box<Pass>),
     Ended(Ended),
     Waits(String),
     Lost,
@@ -548,7 +560,7 @@ fn log(pass_id: i64, written: &[Written]) {
 macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, \
-         refund_compare_from, refund_compare_until, refund_compared_to, looked_after, asks_failed, \
+         refund_compare_from, refund_compare_until, refund_compared_to, looked_after, looked_after_payment, asks_failed, \
          walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
          ledger_went_back"
     };
@@ -607,7 +619,7 @@ const MOVE: &str = concat!(
      refunds_read = refunds_read + $28, refunds_matched = refunds_matched + $29, \
      refunds_open = refunds_open + $30, refunds_differing = refunds_differing + $31, \
      refunds_not_compared = refunds_not_compared + $32, \
-     refund_compare_from = $33, refund_entries = refund_entries + $34 \
+     refund_compare_from = $33, refund_entries = refund_entries + $34, looked_after_payment = $35 \
      WHERE pass_id = $1 AND lease_id = $2 AND steps = $3 AND ended_at IS NULL RETURNING ",
     leased!()
 );
@@ -753,6 +765,7 @@ impl LedgerPass {
             .bind(looked.refunds.counts.not_compared)
             .bind(next.refund_compare_from)
             .bind(looked.walked.refund_entries)
+            .bind(next.looked_after_payment)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -800,7 +813,7 @@ impl LedgerPass {
         transaction.commit().await?;
         log(next.pass_id, &written);
         log_entries(next.pass_id, &new_entries);
-        Ok(Stepped::Moved(moved))
+        Ok(Stepped::Moved(Box::new(moved)))
     }
 
     async fn kept(
@@ -946,7 +959,7 @@ impl LedgerPass {
                 ..pass.clone()
             };
             waiting = match self.commit(&silent, &Looked::default()).await? {
-                Stepped::Moved(moved) => moved,
+                Stepped::Moved(moved) => *moved,
                 other => return Ok(other),
             };
         }
@@ -998,6 +1011,7 @@ impl LedgerPass {
         };
         let next = Pass {
             looked_after: 0,
+            looked_after_payment: 0,
             asks_failed: 0,
             ..next
         };
@@ -1037,7 +1051,7 @@ impl LedgerPass {
         };
         loop {
             match self.step(&pass).await {
-                Ok(Stepped::Moved(next)) => pass = next,
+                Ok(Stepped::Moved(next)) => pass = *next,
                 Ok(Stepped::Waits(why)) => {
                     self.release(&pass).await?;
                     warn!(

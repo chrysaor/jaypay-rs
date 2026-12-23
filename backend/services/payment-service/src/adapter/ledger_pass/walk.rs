@@ -216,6 +216,7 @@ impl Pass {
             refund_compare_from: agreed_with_this_ledger(self.refund_compare_from),
             refund_compared_to: agreed_with_this_ledger(self.refund_compared_to),
             looked_after: 0,
+            looked_after_payment: 0,
             asks_failed: 0,
             walk_from: None,
             walk_until: None,
@@ -250,6 +251,7 @@ impl Pass {
             refund_compare_from: from(self.refund_compare_from),
             refund_compared_to: from(self.refund_compared_to),
             looked_after: 0,
+            looked_after_payment: 0,
             ..next
         }
     }
@@ -376,6 +378,7 @@ impl LedgerPass {
         let stopped = Pass {
             phase: Phase::LookingBack,
             looked_after: 0,
+            looked_after_payment: 0,
             asks_failed: 0,
             walk_stopped_by: Some(cut(why.clone())),
             ..pass.clone()

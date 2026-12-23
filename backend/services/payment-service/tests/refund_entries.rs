@@ -237,6 +237,31 @@ async fn a_refund_that_took_the_id_of_a_lost_one_neither_hides_nor_clears_its_en
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_entries_that_name_one_refund_number_than_the_ledger_answers_at_once_are_all_judged() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    stack.compared(&worker).await;
+    let many = 201;
+    for payment in 1..=many {
+        stack.gives_back(&format!("refund:{payment}:9")).await;
+    }
+
+    let judged = stack.ended_behind_every_entry(&worker).await;
+
+    assert_eq!(judged["result"], "MISMATCH");
+    assert_eq!(refund_counts(&judged), [many, 0, 0, many, 0]);
+    let payments: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT payment_id) FROM payment_ledger_finding WHERE cleared_at IS NULL",
+    )
+    .fetch_one(stack.pool())
+    .await
+    .unwrap();
+    assert_eq!(payments, many);
+    let again = stack.ended(&worker).await;
+    assert_eq!(refund_counts(&again), [many, 0, 0, many, 0]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_that_gives_back_under_a_key_no_refund_can_have_is_asked_for_until_it_is_gone() {
     let stack = Stack::start().await;
     let worker = stack.worker("a");
@@ -627,7 +652,7 @@ impl Longest {
             self.took.push((pass.phase, [reads, questions, written]));
             self.written = written;
             match stepped {
-                Stepped::Moved(next) => pass = next,
+                Stepped::Moved(next) => pass = *next,
                 Stepped::Ended(_) => return Some(stack.pass().await),
                 Stepped::Waits(_) => {
                     worker.release(&pass).await.unwrap();

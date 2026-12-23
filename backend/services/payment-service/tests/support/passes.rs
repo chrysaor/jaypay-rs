@@ -59,7 +59,7 @@ pub fn range(pass: &Value) -> [i64; 4] {
 
 pub fn moved(stepped: Stepped) -> Pass {
     match stepped {
-        Stepped::Moved(pass) => pass,
+        Stepped::Moved(pass) => *pass,
         other => panic!("{other:?}"),
     }
 }
@@ -428,7 +428,7 @@ impl Stack {
         timeout(ENDS_WITHIN, async {
             loop {
                 match worker.step(&pass).await.unwrap() {
-                    Stepped::Moved(next) => pass = next,
+                    Stepped::Moved(next) => pass = *next,
                     Stepped::Ended(_) => return self.pass().await,
                     other => panic!("{other:?}"),
                 }

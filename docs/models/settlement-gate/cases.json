@@ -1253,5 +1253,74 @@
       "NoRelease"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "movement_safe",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Verified",
+      "Atomic",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 7
+  },
+  {
+    "case": "movement_early",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_partial",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Partial"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_lookup",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Lookup"
+    },
+    "invariants": [
+      "Verified"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_repeat",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_progress",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
   }
 ]

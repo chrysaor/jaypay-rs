@@ -25,26 +25,26 @@ const A_REFUND_NOBODY_HAS: RefundNamed = RefundNamed {
 };
 
 const KEPT_OPEN_OR_RECORDED_LATE: &str = "(SELECT refund_id, payment_id FROM payment_ledger_finding kept \
-         WHERE cleared_at IS NULL AND refund_id > $1 AND (refund_id <= $2 \
+         WHERE cleared_at IS NULL AND (refund_id, payment_id) > ($1, $4) AND (refund_id <= $2 \
              OR NOT EXISTS (SELECT 1 FROM refund \
                  WHERE refund.refund_id = kept.refund_id AND refund.payment_id = kept.payment_id)) \
-         GROUP BY refund_id, payment_id ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES) \
+         GROUP BY refund_id, payment_id ORDER BY refund_id, payment_id LIMIT $3) \
      UNION (SELECT refund_id, payment_id FROM payment_ledger_late_refund late \
-         WHERE refund_id > $1 AND (refund_id <= $2 \
+         WHERE (refund_id, payment_id) > ($1, $4) AND (refund_id <= $2 \
              OR NOT EXISTS (SELECT 1 FROM refund \
                  WHERE refund.refund_id = late.refund_id AND refund.payment_id = late.payment_id)) \
-         ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES) \
+         ORDER BY refund_id, payment_id LIMIT $3) \
      UNION (SELECT first.refund_id, over.payment_id FROM payment_ledger_finding over \
          CROSS JOIN LATERAL (SELECT min(refund.refund_id) AS refund_id FROM refund \
              WHERE refund.payment_id = over.payment_id) first \
          WHERE over.cleared_at IS NULL AND over.kind = 'REFUNDS_OVER_THE_PAYMENT' \
-             AND first.refund_id > $1 AND first.refund_id <= $2 \
-         ORDER BY first.refund_id LIMIT $3) \
-     ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES";
+             AND (first.refund_id, over.payment_id) > ($1, $4) AND first.refund_id <= $2 \
+         ORDER BY first.refund_id, over.payment_id LIMIT $3) \
+     ORDER BY refund_id, payment_id LIMIT $3";
 
 const REFUNDS_LEFT_BY_THE_PASS: &str = "SELECT refund_id, payment_id FROM payment_ledger_finding \
-     WHERE kind = 'REFUND_NOT_COMPARED' AND cleared_at IS NULL AND refund_id > $1 AND last_pass_id = $2 \
-     ORDER BY refund_id FETCH FIRST ($3) ROWS WITH TIES";
+     WHERE kind = 'REFUND_NOT_COMPARED' AND cleared_at IS NULL AND (refund_id, payment_id) > ($1, $4) AND last_pass_id = $2 \
+     ORDER BY refund_id, payment_id LIMIT $3";
 
 const REFUND_NO_LONGER_LATE: &str = "DELETE FROM payment_ledger_late_refund late \
      USING unnest($1::bigint[], $2::bigint[]) AS looked (payment_id, refund_id) \
@@ -273,6 +273,7 @@ impl LedgerPass {
             .bind(pass.looked_after)
             .bind(within)
             .bind(i64::try_from(at_once).unwrap_or(i64::MAX))
+            .bind(pass.looked_after_payment)
             .fetch_all(&self.pool)
             .await?;
         if left.is_empty() {
@@ -296,7 +297,7 @@ impl LedgerPass {
         let Some((last, _)) = first.last() else {
             return self.next_phase(pass).await;
         };
-        let last = last.refund_id;
+        let last = *last;
         let asked: Vec<RefundNamed> = first
             .iter()
             .filter(|(_, look)| !matches!(look, Some(Err(_))))
@@ -322,7 +323,7 @@ impl LedgerPass {
         }
         let next = Pass {
             asks_failed: 0,
-            ..pass.past(last)
+            ..pass.past_refund(last)
         };
         self.commit_refunds(&next, refunds).await
     }
@@ -333,10 +334,9 @@ impl LedgerPass {
         first: First,
         why: String,
     ) -> Result<Stepped, sqlx::Error> {
-        let last = first.last().map_or(0, |(last, _)| last.refund_id);
-        if first.iter().any(|(named, _)| named.refund_id != last) {
+        let [(alone, _)] = first[..] else {
             return self.ask_for_half(pass).await;
-        }
+        };
         if !self.the_ledger_answers_about_refunds().await {
             return self.wait_for_the_ledger(pass, why).await;
         }
@@ -349,7 +349,7 @@ impl LedgerPass {
             };
             refunds.not_compared(*named, seen, cut(why.clone()));
         }
-        self.commit_refunds(&pass.past(last), refunds).await
+        self.commit_refunds(&pass.past_refund(alone), refunds).await
     }
 
     async fn commit_refunds(

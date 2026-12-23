@@ -64,7 +64,7 @@ impl From<NotPosted> for Unrecorded {
     }
 }
 
-fn posting(entry: &Entry) -> Result<Posting<'_>, NotPosted> {
+pub(crate) fn posting(entry: &Entry) -> Result<Posting<'_>, NotPosted> {
     #[cfg(feature = "failpoints")]
     if crate::failpoints::not_postable(entry.key()) {
         return Err(NotPosted {
