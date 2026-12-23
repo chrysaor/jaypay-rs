@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod beside;
 pub mod jaypay;
 pub mod money;
 
