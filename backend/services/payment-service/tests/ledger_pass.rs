@@ -1,6 +1,12 @@
 mod support;
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use jaypay_common::{metrics::Metrics, workers::Workers};
 use payment_service::{
@@ -19,10 +25,14 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use support::beside::{Beside, PRICE, Terms};
-use tokio::time::{sleep, timeout};
+use tokio::{
+    task::JoinSet,
+    time::{sleep, timeout},
+};
 
 const FEE: i64 = 250;
 const ENDS_WITHIN: Duration = Duration::from_secs(60);
+const TAKEN_FROM_EACH_OTHER: usize = 5;
 const AT_ONCE: PassTiming = PassTiming {
     start_every: Duration::ZERO,
     leased_for: Duration::from_secs(300),
@@ -546,6 +556,23 @@ async fn a_finding_is_seen_once_a_pass_cleared_once_mended_and_kept_anew_when_it
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn more_findings_than_one_question_holds_are_all_looked_at_again_by_the_next_pass() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    stack.these("PAID", 480).await;
+    assert_eq!(counts(&stack.compared(&worker).await), [480, 0, 0, 480, 0]);
+    stack.sizes_asked();
+
+    let again = stack.ended(&worker).await;
+
+    assert_eq!(counts(&again), [480, 0, 0, 480, 0]);
+    assert_eq!(stack.sizes_asked(), [200, 200, 80]);
+    let kept = stack.findings().await;
+    assert_eq!(kept.len(), 480);
+    assert!(kept.iter().all(|kept| kept.passes_seen == 2));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_finding_gives_way_to_the_kind_the_payment_shows_now() {
     let stack = Stack::start().await;
     let worker = stack.worker("a");
@@ -743,38 +770,43 @@ async fn two_instances_that_keep_taking_the_pass_from_each_other_count_and_find_
     let open = stack.these("REQUESTED", 200).await;
     stack.reads_the_ceiling(&stack.worker("a")).await;
     stack.beside.faults.take(Duration::from_millis(20));
-    let greedy = PassTiming {
+    stack.the_last_pass_was(3601).await;
+    let hourly = PassTiming {
         start_every: Duration::from_secs(3600),
-        leased_for: Duration::from_millis(60),
         ..AT_ONCE
     };
-    stack.the_last_pass_was(3601).await;
+    let lost = Arc::new(AtomicUsize::new(0));
 
-    let both = ["a", "b"].map(|instance| {
-        let worker = stack.timed(instance, greedy);
-        tokio::spawn(async move {
-            let mut lost = 0;
-            for _ in 0..2_000 {
+    let mut turning = JoinSet::new();
+    for instance in ["a", "b"] {
+        let (worker, lost) = (stack.timed(instance, hourly), lost.clone());
+        turning.spawn(async move {
+            loop {
                 match worker.turn().await.unwrap() {
-                    Some(Stepped::Ended(_)) => return (true, lost),
-                    Some(Stepped::Lost) => lost += 1,
+                    Some(Stepped::Ended(_)) => return,
+                    Some(Stepped::Lost) => _ = lost.fetch_add(1, Ordering::SeqCst),
                     None => sleep(Duration::from_millis(5)).await,
                     Some(other) => panic!("{other:?}"),
                 }
             }
-            (false, lost)
-        })
-    });
+        });
+    }
     timeout(ENDS_WITHIN, async {
-        while stack.passes().await < 2 || stack.pass().await["phase"] != "ENDED" {
-            sleep(Duration::from_millis(20)).await;
+        while lost.load(Ordering::SeqCst) < TAKEN_FROM_EACH_OTHER {
+            sqlx::query(
+                "UPDATE payment_ledger_pass SET leased_until = now() - interval '1 second' \
+                 WHERE lease_id IS NOT NULL",
+            )
+            .execute(stack.pool())
+            .await
+            .unwrap();
+            sleep(Duration::from_millis(10)).await;
         }
+        turning.join_next().await.unwrap().unwrap();
     })
     .await
     .expect("the two instances did not end the pass");
-    for turning in both {
-        turning.abort();
-    }
+    turning.abort_all();
 
     let pass = stack.pass().await;
     let all = [agreeing.len(), open.len(), differing.len()].map(|many| many as i64);

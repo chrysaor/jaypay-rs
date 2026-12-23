@@ -42,7 +42,7 @@ pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const CEILING_WAITS_FOR: Duration = Duration::from_secs(6 * 60);
 pub const LEDGER_SILENT_AT_MOST: Duration = Duration::from_secs(30 * 60);
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
-pub const LONGEST_STEP: Duration = Duration::from_secs(
+pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = Duration::from_secs(
     3 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
         + REQUEST_TIMEOUT.as_secs()
         + POOL_WAIT.as_secs()
@@ -843,9 +843,9 @@ mod tests {
     }
 
     #[test]
-    fn the_lease_of_a_pass_is_three_times_its_longest_step() {
-        assert_eq!(LONGEST_STEP, Duration::from_secs(82));
-        assert!(PASS_LEASED_FOR >= 3 * LONGEST_STEP);
+    fn the_lease_of_a_pass_is_three_times_the_longest_time_between_two_renewals() {
+        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(82));
+        assert!(PASS_LEASED_FOR >= 3 * LONGEST_BETWEEN_TWO_RENEWALS);
         assert_eq!((PAYMENTS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);
     }
