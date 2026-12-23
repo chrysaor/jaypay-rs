@@ -113,7 +113,10 @@ async fn lock_row(
     Ok(row)
 }
 
-async fn wait_at_most(connection: &mut PgConnection, wait: Duration) -> Result<(), sqlx::Error> {
+pub(super) async fn wait_at_most(
+    connection: &mut PgConnection,
+    wait: Duration,
+) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT set_config('lock_timeout', $1, true)")
         .bind(format!("{}ms", wait.as_millis()))
         .execute(&mut *connection)
@@ -343,7 +346,7 @@ pub fn lift_outcome(outcome: &str) -> &'static str {
 
 const GATE: &str = "\
 SELECT control.enforced_since IS NOT NULL, \
-  EXISTS (SELECT 1 FROM payout_block \
+  control.deciding_run_id IS NOT NULL OR EXISTS (SELECT 1 FROM payout_block \
     WHERE closed_at IS NULL AND (scope = 'GLOBAL' OR merchant_id = $1)), \
   EXISTS (SELECT 1 FROM ledger_reconciliation_run \
     WHERE outcome = 'RUNNING' AND reason = 'SCHEDULED' AND deadline_at < clock_timestamp()), \

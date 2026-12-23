@@ -1,3 +1,8 @@
+use std::time::Duration;
+
+use jaypay_common::metrics::Metrics;
+use money_service::application::{ReconciliationBooks, Unread};
+
 use super::{
     Money, PRICE, Reservation, StatusCode, approve_limit, blocked_by, control, enforcing,
     entries_of, new_member, paid_by, payout, posted, recorded_usage, reserve, stop_every_payout,
@@ -481,4 +486,231 @@ async fn a_matching_pass_from_another_run_cannot_release_the_owners_hold() {
     assert!(open);
     assert!(publish(&money, &owner).await);
     assert_eq!(rounds(&money).await, [2, 2]);
+}
+
+const YEAR: u64 = 365 * 24 * 60 * 60;
+const SLOT: Duration = Duration::from_secs(100 * YEAR);
+const OTHER_SLOT: Duration = Duration::from_secs(10 * YEAR);
+const BUDGET: Duration = Duration::from_secs(300);
+
+fn worker(money: &Money) -> money_service::Reconciliations {
+    money_service::reconciliations(
+        &money.database,
+        &money.settings,
+        &Metrics::default(),
+        &new_member(),
+        2,
+        super::support::RECONCILIATION_TIMING,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deciding_slot_holds_both_new_writes_but_keeps_inquiry_and_ledger_reads() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    let reserved = posted(&money, &merchant).await;
+    let pending = posted(&money, &merchant).await;
+    let fresh = paid_by(&money, &merchant, PRICE).await;
+    approve_limit(&money, None, 2).await;
+    approve_limit(&money, Some(&merchant), 2).await;
+    let key = new_member();
+    let db = &money.database;
+    assert_eq!(
+        reserve(db, control(&money).await, &reserved, &key)
+            .await
+            .unwrap(),
+        Reservation::Recorded
+    );
+    let claim = money
+        .reconciliations
+        .store()
+        .claim_deciding_slot(SLOT, BUDGET)
+        .await
+        .unwrap()
+        .unwrap();
+    let current = control(&money).await;
+    let first = payout(&money, &fresh, PRICE).await;
+    let second = reserve(db, current, &pending, &new_member()).await.unwrap();
+    assert_eq!(
+        (first.0, second),
+        (StatusCode::CONFLICT, Reservation::Refused)
+    );
+    assert_eq!(first.1["error"], "PAYOUTS_BLOCKED");
+    assert_eq!(entries_of(&money, &fresh).await, 0);
+    assert_eq!(
+        reserve(db, current, &reserved, &key).await.unwrap(),
+        Reservation::InquireOnly
+    );
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
+    assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
+    assert_eq!(rounds(&money).await, [1, 1]);
+    assert!(claim.left() > Duration::ZERO);
+}
+
+async fn deciding_owner(money: &Money) -> Option<i64> {
+    sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deciding_slots_compete_for_one_owner_and_a_failed_read_keeps_the_hold() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    let pending = posted(&money, &merchant).await;
+    let fresh = paid_by(&money, &merchant, PRICE).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let before = control(&money).await;
+    let peer = worker(&money);
+    let store = money.reconciliations.store();
+    let (left, right) = tokio::join!(
+        store.claim_deciding_slot(SLOT, BUDGET),
+        peer.store().claim_deciding_slot(OTHER_SLOT, BUDGET),
+    );
+    let (winner, loser, other_slot) = match (left.unwrap(), right.unwrap()) {
+        (Some(owner), None) => (owner, peer.store(), OTHER_SLOT),
+        (None, Some(owner)) => (owner, store, SLOT),
+        result => panic!("Expected a single deciding run, got {result:?}"),
+    };
+    assert_eq!(deciding_owner(&money).await, Some(winner.run_id));
+    assert_eq!(control(&money).await.revision, before.revision + 1);
+    let unread = Unread::Failed("The ledger could not be read".to_owned());
+    store.not_read(&winner, &unread).await.unwrap();
+    assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
+    assert!(
+        loser
+            .claim_deciding_slot(other_slot, BUDGET)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(deciding_owner(&money).await, Some(winner.run_id));
+    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(payout(&money, &fresh, PRICE).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        reserve(
+            &money.database,
+            control(&money).await,
+            &pending,
+            &new_member()
+        )
+        .await
+        .unwrap(),
+        Reservation::Refused
+    );
+    assert_eq!(entries_of(&money, &fresh).await, 0);
+    assert_eq!(recorded_usage(&money).await, (0, 0));
+    assert!(
+        loser
+            .claim_slot(other_slot, BUDGET)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deciding_slot_commit_failure_rolls_back_the_owner_control_and_run() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let before = control(&money).await;
+    let store = money.reconciliations.store();
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_deciding_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'deciding commit failed'; END; $$;
+         CREATE CONSTRAINT TRIGGER fail_claim AFTER UPDATE ON payout_control
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+         WHEN (NEW.deciding_run_id IS NOT NULL)
+         EXECUTE FUNCTION fail_deciding_claim()",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    assert!(store.claim_deciding_slot(SLOT, BUDGET).await.is_err());
+    assert_eq!(deciding_owner(&money).await, None);
+    assert_eq!(control(&money).await, before);
+    assert_eq!(rounds(&money).await, [1, 1]);
+    sqlx::query("DROP TRIGGER fail_claim ON payout_control")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    let retried = store
+        .claim_deciding_slot(SLOT, BUDGET)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(deciding_owner(&money).await, Some(retried.run_id));
+    assert_eq!(control(&money).await.revision, before.revision + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_payouts() {
+    use money_service::adapter::{
+        metrics::{LedgerGauges, ReconciliationMetrics},
+        reconciliation::PgReconciliations,
+    };
+    let postgres = super::support::Postgres::start().await;
+    let owner = postgres.owner().await;
+    let state = || async {
+        sqlx::query_as::<_, (uuid::Uuid, i64, Option<i64>)>(
+            "SELECT incarnation, revision, deciding_run_id FROM payout_control",
+        )
+        .fetch_one(owner.pool())
+        .await
+        .unwrap()
+    };
+    let before = state().await;
+    let metrics = Metrics::default();
+    let db = jaypay_common::database::Database::connect_sized(
+        &postgres.url,
+        None,
+        &metrics,
+        Duration::from_secs(10),
+        jaypay_common::database::Pool {
+            lock_wait: Duration::from_secs(8),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let store = PgReconciliations::new(
+        db.pool().clone(),
+        db.pool().clone(),
+        &new_member(),
+        LedgerGauges::new(&metrics),
+        ReconciliationMetrics::new(&metrics),
+    );
+    let mut blocker = owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_reconciliation_run IN SHARE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let claim = store.claim_deciding_slot(SLOT, Duration::from_secs(2));
+    tokio::pin!(claim);
+    tokio::select! {
+        result = &mut claim => panic!("The run never waited for registration {result:?}"),
+        _ = blocked_by(owner.pool(), pid) => {}
+    }
+    let result = tokio::time::timeout(Duration::from_secs(4), claim)
+        .await
+        .expect("A blocked registration kept the payout locks beyond its budget");
+    assert!(result.is_err());
+    assert_eq!(state().await, before);
+    blocker.rollback().await.unwrap();
+    assert!(
+        store
+            .claim_deciding_slot(SLOT, BUDGET)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

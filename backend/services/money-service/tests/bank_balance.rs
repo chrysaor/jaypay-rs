@@ -8158,3 +8158,35 @@ async fn a_step_whose_reason_holds_a_nul_character_is_refused_before_it_is_writt
         "{answer}"
     );
 }
+
+#[tokio::test]
+async fn a_deciding_slot_keeps_bank_statement_inquiry_and_recording_open() {
+    let books = Books::start().await;
+    let worker = money_service::reconciliations(
+        &books.database,
+        &books.settings,
+        &Metrics::default(),
+        "deciding",
+        2,
+        support::RECONCILIATION_TIMING,
+    );
+    let claim = worker
+        .store()
+        .claim_deciding_slot(Duration::from_secs(3600), Duration::from_secs(300))
+        .await
+        .unwrap()
+        .unwrap();
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 0, [0, 0, 0], [0, 0]));
+    books.compare().await;
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1);
+    assert_eq!(compared[0]["day"], "2026-01-10");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    let owner: Option<i64> = sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(owner, Some(claim.run_id));
+}
