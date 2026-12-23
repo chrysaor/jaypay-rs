@@ -56,14 +56,6 @@ groups:
         expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="not_read"}[10m])) > 0
         annotations:
           summary: money-service could not read the control row of the payouts for {{ $value | printf "%.0f" }} new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
-      - alert: PayoutAuthorityInHandoverTooLong
-        labels:
-          severity: critical
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payout_authority{state="CUTOVER"}) == 1
-        for: 30m
-        annotations:
-          summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
       - alert: PayoutAuthorityReadDifferently
         labels:
           severity: critical

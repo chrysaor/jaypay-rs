@@ -303,12 +303,9 @@ impl Payment {
     }
 
     pub async fn before_the_handover() -> Self {
-        Self::before_the_handover_beside(Postgres::start().await, Router::new()).await
-    }
-
-    pub async fn before_the_handover_beside(postgres: Postgres, beside: Router) -> Self {
+        let postgres = Postgres::start().await;
         let jaypay = JayPay::default();
-        let url = jaypay.start_beside(beside).await;
+        let url = jaypay.start_beside(Router::new()).await;
         Self::start_among(postgres, test_policy(), jaypay, all_at(url), None).await
     }
 
