@@ -28,12 +28,12 @@ The result covers one pair of saved revisions. The first saved day needs a trust
 
 ## When the bank disagrees with what is kept
 
-`BankStatementDisagreementsOpen` means that the list or a statement of the bank contradicts what banking-service keeps, and that the bank was asked again and still did. Nothing kept was replaced. Read the open rows with a read-only role on `bank_statement_disagreement`:
+`BankStatementDisagreementsOpen` means that the list or a statement of the bank contradicts what banking-service keeps, and that at least one such answer was open at every moment of the last 90 minutes. It need not be the same one. Nothing kept was replaced. Read the open rows with a read-only role on `bank_statement_disagreement`:
 
 ```sql
 SELECT day, said_by, kind, said_document, said_sequence, said_closing_balance, encode(said_digest, 'hex') AS said_digest,
        held_day, held_document, held_sequence, held_closing_balance, encode(held_digest, 'hex') AS held_digest,
-       first_seen_at, last_seen_at, times_seen
+       disagreeing_since, first_seen_at, last_seen_at, times_seen
 FROM bank_statement_disagreement WHERE resolved_at IS NULL ORDER BY day, said_by;
 ```
 
@@ -46,4 +46,6 @@ The `said` columns are what the bank said last and are empty when its list left 
 | `STATEMENT_IS_OLDER` | It answers a statement older than one it listed or gave before | To answer with the newest document |
 | `ONE_ISSUE_TWO_CONTENTS` | It gives one document or one number with two contents | Which content is right, and to issue the right one under a new number |
 
-banking-service asks the bank about such a day again every hour. The row is resolved by itself once the bank gives an answer that agrees or is newer. There is no action to close it by hand, and nothing in the table has to be changed. Until then `GET /banking/statement-reconciliation/issues` names the day in `disagreements` and not in `issues`. A day that has no kept statement also stays not reconciled, with the outcome `STATEMENT_DOES_NOT_ADD_UP`.
+banking-service asks the bank about such a day again a minute after the first time, then after a wait that grows with how long it has disagreed, up to an hour. The row is resolved by itself once the bank gives an answer that agrees or is newer. There is no action to close it by hand, and nothing in the table has to be changed. Until then `GET /banking/statement-reconciliation/issues` names the day in `disagreements` and not in `issues`, and so the `held_day`. When the same side contradicts in another way, the row ends with `resolution` `SAID_OTHERWISE` and a new one opens with the same `disagreeing_since`. A row a right answer ended has `AGREES`.
+
+The comparison of the balances goes on with the statement that is kept. If the bank says that the other content is right, compare the two closing balances: until the bank issues the day under a new number, a difference of the balances of that day and the next ones can come from the kept statement.

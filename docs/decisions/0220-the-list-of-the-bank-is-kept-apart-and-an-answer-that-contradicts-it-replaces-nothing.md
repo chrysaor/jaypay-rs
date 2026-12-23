@@ -27,10 +27,11 @@ Option 3.
 - `bank_statement_issue` keeps what the bank listed, from another call than the statement. A listed document that is not in force shows a missing or corrected day.
 - The number the bank gives each issue of a day decides which is newer. The time an answer arrived does not.
 - One document and one number have one content. An answer that breaks this is not a correction.
-- An answer that contradicts what is kept is not stored as an issue or a revision. It is one row of `bank_statement_disagreement` for the day and the side that said it, with what was said and what is held. The same side closes it with an answer that agrees or is newer.
-- The bank is asked about such a day every hour, and about a correction its list names at once. A disagreement counts no recheck.
-- An answer the bank was asked for before another instance stored a newer one is discarded and is no disagreement.
-- `GET /banking/statement-reconciliation/issues` names such a day in `disagreements` and leaves it out of `issues`.
+- An answer that contradicts what is kept does not take its place. It is one row of `bank_statement_disagreement` for the day and the side that said it, with what was said and what is held. The same side closes it with an answer that agrees or is newer. When it contradicts in another way, the open row ends as `SAID_OTHERWISE` and a new one opens, so what it said before stays readable.
+- The list supports the comparison of the balances and does not decide it. The first statement of a day is kept and reconciled as before also when the list contradicts it, and the contradiction is recorded beside it. An answer that is what the bank listed then takes its place as the next revision, also under the same number.
+- The bank is asked about such a day again a minute after the first time, then after a wait that grows with how long it has disagreed, up to an hour. A correction its list names is asked for on the next check, a minute later at most. A disagreement counts no recheck.
+- An answer that would take the place of a kept one is discarded when the bank was asked for it before another instance stored a newer answer. It is no disagreement, and the bank is asked again.
+- `GET /banking/statement-reconciliation/issues` names such a day in `disagreements` and leaves it out of `issues`, and so the day whose document the answer used.
 - A new document with the same content is kept as the next revision, and the day is not judged again. Its differences would otherwise be closed as corrected by the bank although nothing was corrected.
 
 Option 1 cannot see a missing statement. Option 2 loses the evidence that the bank changed its word, and an older answer could take the place of a newer one.
@@ -38,7 +39,7 @@ Option 1 cannot see a missing statement. Option 2 loses the evidence that the ba
 ## What we gave up
 
 - A bank that takes back a correction and means it has to issue the day again under a new number. Until then the day stays open.
-- A first statement that contradicts the list has the outcome `STATEMENT_DOES_NOT_ADD_UP`, which the previous release and the admin console know. Only the row of the disagreement says what was wrong.
+- While a day disagrees, the comparison of the balances goes on with the statement that is kept. That can be a first statement the list contradicts, or a kept one whose later answer has a lower number or another content under the same number. If the bank meant that answer, the comparison uses a wrong balance until the bank issues the day under a new number. Only the disagreement and its alert show it.
 - An operator cannot close a disagreement.
 
 ## When to decide again
