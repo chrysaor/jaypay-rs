@@ -55,6 +55,10 @@ use crate::{
         },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
+        refund_records::{
+            self, PaymentTotal, REFUNDS_ASKED_AT_ONCE, RefundAsked, RefundEvidence, RefundKept,
+            RefundNoted, RefundRecords, RefundedEvent,
+        },
         top_up_entries::{self, TopUpEntry, TopUpRecords, Walk},
     },
     application::{
@@ -4645,6 +4649,7 @@ pub fn payment_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
         .route("/ledger/payment-entries", get(payment_entries_after))
         .route("/ledger/payment-records", post(payment_records_of))
+        .route("/ledger/refund-records", post(refund_records_of))
         .with_state(pool)
 }
 
@@ -4858,6 +4863,219 @@ async fn payment_records_of(
         })?;
         let read = payment_records::records_of(&pool, caller, &ids).await?;
         Ok(PaymentRecordsRead {
+            payments: read.payments.into_iter().map(Into::into).collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundNamed {
+    payment_id: String,
+    refund_id: String,
+}
+
+#[derive(Deserialize)]
+struct RefundRecordsSent {
+    #[serde(default)]
+    refunds: Sent<Vec<RefundNamed>>,
+}
+
+fn refunds_asked(sent: Sent<Vec<RefundNamed>>) -> Option<BTreeSet<RefundAsked>> {
+    let named = sent.read().ok().flatten()?;
+    let refunds = named
+        .iter()
+        .map(|refund| RefundAsked::named(&refund.payment_id, &refund.refund_id))
+        .collect::<Option<BTreeSet<_>>>()?;
+    ((1..=REFUNDS_ASKED_AT_ONCE).contains(&named.len()) && refunds.len() == named.len())
+        .then_some(refunds)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundNotedDetail {
+    entry_key: String,
+    payment_id: String,
+    refund_id: String,
+    debit_request_id: String,
+    payer_id: String,
+    merchant_id: String,
+    amount: i64,
+    fee: i64,
+    after_payout: bool,
+    asked_after_payout: Option<bool>,
+    recorded_at: String,
+}
+
+impl From<RefundNoted> for RefundNotedDetail {
+    fn from(noted: RefundNoted) -> Self {
+        Self {
+            entry_key: noted.entry_key,
+            payment_id: noted.refund.payment_id,
+            refund_id: noted.refund.refund_id,
+            debit_request_id: noted.refund.debit_request_id,
+            payer_id: noted.refund.payer_id,
+            merchant_id: noted.refund.merchant_id,
+            amount: noted.refund.amount,
+            fee: noted.refund.fee,
+            after_payout: noted.refund.after_payout,
+            asked_after_payout: noted.asked_after_payout,
+            recorded_at: text(noted.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundedEventDetail {
+    membership_id: String,
+    debit_request_id: Option<String>,
+    amount: Option<i64>,
+    recorded_at: String,
+}
+
+impl From<RefundedEvent> for RefundedEventDetail {
+    fn from(event: RefundedEvent) -> Self {
+        Self {
+            membership_id: event.member,
+            debit_request_id: event.debit_request_id,
+            amount: event.amount,
+            recorded_at: text(event.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RefundEvidenceDetail {
+    reason: &'static str,
+    refund: Option<RefundNotedDetail>,
+    command: Option<CommandKeptDetail>,
+    entry: Option<EntryKeptDetail>,
+    event: Option<RefundedEventDetail>,
+}
+
+impl From<RefundEvidence> for RefundEvidenceDetail {
+    fn from(evidence: RefundEvidence) -> Self {
+        Self {
+            reason: evidence.reason.name(),
+            refund: evidence.noted.map(Into::into),
+            command: evidence.command.map(Into::into),
+            entry: evidence.entry.map(Into::into),
+            event: evidence.event.map(Into::into),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundRecordsDetail {
+    payment_id: String,
+    refund_id: String,
+    entry_key: String,
+    records: &'static str,
+    debit_request_id: Option<String>,
+    payer_id: Option<String>,
+    merchant_id: Option<String>,
+    amount: Option<i64>,
+    fee: Option<i64>,
+    currency: Option<&'static str>,
+    after_payout: Option<bool>,
+    asked_after_payout: Option<bool>,
+    evidence: Option<RefundEvidenceDetail>,
+}
+
+impl From<RefundRecords> for RefundRecordsDetail {
+    fn from(refund: RefundRecords) -> Self {
+        let nothing = Self {
+            payment_id: refund.asked.payment_id.to_string(),
+            refund_id: refund.asked.refund_id.to_string(),
+            entry_key: refund.asked.key(),
+            records: refund.kept.name(),
+            debit_request_id: None,
+            payer_id: None,
+            merchant_id: None,
+            amount: None,
+            fee: None,
+            currency: None,
+            after_payout: None,
+            asked_after_payout: None,
+            evidence: None,
+        };
+        match refund.kept {
+            RefundKept::Nothing => nothing,
+            RefundKept::Refunded(noted) => Self {
+                debit_request_id: Some(noted.refund.debit_request_id),
+                payer_id: Some(noted.refund.payer_id),
+                merchant_id: Some(noted.refund.merchant_id),
+                amount: Some(noted.refund.amount),
+                fee: Some(noted.refund.fee),
+                currency: Some(CURRENCY),
+                after_payout: Some(noted.refund.after_payout),
+                asked_after_payout: noted.asked_after_payout,
+                ..nothing
+            },
+            RefundKept::Disagrees(evidence) => Self {
+                evidence: Some((*evidence).into()),
+                ..nothing
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentTotalDetail {
+    payment_id: String,
+    debit_request_id: String,
+    refund_count: i64,
+    amount: i64,
+    fee: i64,
+    reversed_whole: bool,
+}
+
+impl From<PaymentTotal> for PaymentTotalDetail {
+    fn from(total: PaymentTotal) -> Self {
+        Self {
+            payment_id: total.payment_id.to_string(),
+            debit_request_id: total.debit_request_id,
+            refund_count: total.refund_count,
+            amount: total.amount,
+            fee: total.fee,
+            reversed_whole: total.reversed_whole,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundRecordsRead {
+    refunds: Vec<RefundRecordsDetail>,
+    payments: Vec<PaymentTotalDetail>,
+    read_at: String,
+    watermark: String,
+}
+
+async fn refund_records_of(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payment_caller(&headers, "POST /ledger/refund-records")?;
+        let sent: RefundRecordsSent = body::read(&headers, &body)?;
+        let asked = refunds_asked(sent.refunds).ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REFUNDS",
+                "Send refunds as 1 to 200 different pairs of a paymentId and a refundId, each the number as text without a leading zero.",
+            )
+        })?;
+        let read = refund_records::records_of(&pool, &asked).await?;
+        Ok(RefundRecordsRead {
+            refunds: read.refunds.into_iter().map(Into::into).collect(),
             payments: read.payments.into_iter().map(Into::into).collect(),
             read_at: text(read.read_at),
             watermark: read.watermark,
