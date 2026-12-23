@@ -162,26 +162,24 @@ async fn rows(money: &Money, table: &'static str) -> i64 {
     .unwrap()
 }
 
-async fn observed_after_every_run_of_the_test(money: &Money, block_id: i64) {
-    sqlx::query(
-        "UPDATE payout_block SET last_observed_revision = last_observed_revision + 1000000 \
-         WHERE block_id = $1",
-    )
-    .bind(block_id)
-    .execute(money.owner.pool())
-    .await
-    .unwrap();
+async fn open_block_of(money: &Money, cause: &str) -> i64 {
+    open_block_observed_ahead(money, cause, 0).await
 }
 
-async fn open_block_of(money: &Money, cause: &str) -> i64 {
+async fn open_gap_that_no_run_of_the_test_closes(money: &Money) -> i64 {
+    open_block_observed_ahead(money, "EVIDENCE_GAP", 1_000_000).await
+}
+
+async fn open_block_observed_ahead(money: &Money, cause: &str, ahead: i64) -> i64 {
     sqlx::query_scalar(
         "WITH control AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
          INSERT INTO payout_block (scope, cause, opened_incarnation, opened_at, opened_revision, \
            last_observed_incarnation, last_observed_revision) \
-         SELECT 'GLOBAL', $1, incarnation, now(), revision, incarnation, revision FROM control \
+         SELECT 'GLOBAL', $1, incarnation, now(), revision, incarnation, revision + $2 FROM control \
          RETURNING block_id",
     )
     .bind(cause)
+    .bind(ahead)
     .fetch_one(money.database.pool())
     .await
     .unwrap()
@@ -584,8 +582,7 @@ async fn staff_lift_their_own_stop_and_never_a_block_of_the_ledger_or_of_missing
     let paid = paid(&money).await;
     let staff = stop(&money, &generated(12), None).await;
     let ledger = open_block_of(&money, "LEDGER").await;
-    let gap = open_block_of(&money, "EVIDENCE_GAP").await;
-    observed_after_every_run_of_the_test(&money, gap).await;
+    let gap = open_gap_that_no_run_of_the_test_closes(&money).await;
     let seen = control(&money).await;
     assert_eq!(seen["blocks"].as_array().unwrap().len(), 3, "{seen}");
 
