@@ -10,7 +10,10 @@ use axum::http::HeaderMap;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover_with};
 use banking_service::{
     adapter::{
-        bank::{PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank},
+        bank::{
+            PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX,
+            REFUSED_BUT_MOVED_ACCOUNT_SUFFIX, PretendBank,
+        },
         bank_evidence::{
             MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation,
             prove_movement, prove_return,
@@ -1138,7 +1141,7 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
 }
 
 #[tokio::test]
-async fn unanswered_and_never_received_inquiries_are_absent_movement_evidence() {
+async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;
     let payout = posted(&money, &new_member()).await;
@@ -1156,6 +1159,18 @@ async fn unanswered_and_never_received_inquiries_are_absent_movement_evidence() 
             MovementEvidence::Absent
         ));
     }
+    let transfer = mock_transfer(&bank, &request, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX).await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert!(matches!(mock.send(&transfer).await, BankAnswer::Refused(_)));
+    let refused_but_moved = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &request, Some(&refused_but_moved))
+        .await
+        .unwrap());
+    assert!(matches!(
+        inspect_movement(&bank, &request, company).await.unwrap(),
+        MovementEvidence::Held(MovementHold::Contradictory)
+    ));
 }
 
 async fn return_receipt(mock: &PretendBank, original: &BankTransfer, amount: i64) -> String {

@@ -156,6 +156,8 @@ pub async fn inspect_movement<'a>(
                              WHERE attempt_key = $2 AND answer = 'LANDED')
                      AND EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $2
                                  AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED')))
+                 OR EXISTS (SELECT 1 FROM bank_evidence
+                            WHERE attempt_key = $2 AND answer = 'REFUSED_BUT_MOVED')
                  OR (EXISTS (SELECT 1 FROM bank_evidence
                              WHERE attempt_key = $2 AND answer = 'LANDED')
                      AND EXISTS (SELECT 1 FROM pretend_bank_received_transfer
