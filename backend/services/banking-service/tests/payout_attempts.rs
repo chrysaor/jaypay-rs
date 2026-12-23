@@ -1,7 +1,7 @@
 mod support;
 
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
-use support::{Banking, Reply, new_request_id, registration};
+use support::{Banking, Postgres, Reply, new_request_id, registration};
 
 fn payment(key: &str) -> Attempt<'_> {
     Attempt {
@@ -55,6 +55,54 @@ async fn row_count(banking: &Banking) -> i64 {
 }
 
 #[tokio::test]
+async fn upgrading_an_existing_attempt_removes_the_trigger_and_keeps_the_binding() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let mut connection = database.pool().acquire().await.unwrap();
+    postgres
+        .migrations()
+        .run_to(12, &mut *connection)
+        .await
+        .unwrap();
+    let objects = "SELECT EXISTS (SELECT 1 FROM pg_trigger
+        WHERE tgrelid = 'payout_attempt'::regclass AND tgname = 'payout_attempt_is_kept'),
+        to_regprocedure('payout_attempt_is_kept()') IS NOT NULL";
+    let before: (bool, bool) = sqlx::query_as(objects)
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!(before, (true, true));
+    sqlx::raw_sql(
+        "INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid)
+         VALUES (1,'1','KB bank','100-1',true);
+         INSERT INTO bank_account_change (membership_id,account_before,account_after,changed_by)
+         VALUES ('1',NULL,1,'MEMBER')",
+    ).execute(&mut *connection).await.unwrap();
+    drop(connection);
+    let key = new_request_id();
+    let original = payment(&key);
+    assert_eq!(
+        record(&database, &original).await.unwrap(),
+        Outcome::Recorded
+    );
+    database.migrate(postgres.migrations()).await.unwrap();
+    let after: (bool, bool) = sqlx::query_as(objects)
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(after, (false, false));
+    let changed = Attempt {
+        amount: 4999,
+        ..payment(&key)
+    };
+    assert_eq!(record(&database, &changed).await.unwrap(), Outcome::Refused);
+    assert_eq!(
+        record(&database, &original).await.unwrap(),
+        Outcome::InquireOnly
+    );
+}
+
+#[tokio::test]
 async fn payout_attempt_replays_the_original_binding_after_a_destination_change() {
     let banking = registered().await;
     let peer = banking.postgres.database().await;
@@ -103,20 +151,10 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
     ] {
         assert_eq!(record(&peer, &changed).await.unwrap(), Outcome::Refused);
     }
-    for sql in [
-        "UPDATE payout_attempt SET account_id = $1 WHERE payment_id = 10",
-        "DELETE FROM payout_attempt WHERE payment_id = 10 AND account_id <> $1",
-    ] {
-        let error = sqlx::query(sql)
-            .bind(next)
-            .execute(banking.database.pool())
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.as_database_error().unwrap().code().as_deref(),
-            Some("P0001")
-        );
-    }
+    assert_eq!(
+        record(&banking.database, &original).await.unwrap(),
+        Outcome::InquireOnly
+    );
     assert_eq!(row_count(&banking).await, 1);
     let saved: (i64, String, i64, i64, i64, String) = sqlx::query_as(
         "SELECT payment_id,attempt_key,merchant_id,account_id,amount,currency FROM payout_attempt",
