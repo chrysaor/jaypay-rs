@@ -908,7 +908,7 @@ impl Collector for ReconciliationMetrics {
             gauge(
                 &mut encoder,
                 "jaypay_payout_runs_past_their_deadline",
-                "Scheduled reconciliations of the ledger still running past their deadline, each of which closes the gate of the payouts once it is enforced",
+                "Scheduled reconciliations of the ledger still running past their deadline, each of which closes the gate of the payouts",
                 control.runs_past_their_deadline as f64,
             )?;
         }
