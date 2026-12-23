@@ -3,6 +3,13 @@ use super::{PaymentStatus, Price};
 pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
 
+pub fn cut(evidence: String) -> String {
+    match evidence.char_indices().nth(LONGEST_LEDGER_EVIDENCE) {
+        Some((end, _)) => evidence[..end].to_owned(),
+        None => evidence,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Debit {
     payer: String,
@@ -48,6 +55,26 @@ pub enum Finding {
     DebitDiffers,
     DebitWithoutAPayment,
     LedgerEvidenceBroken,
+}
+
+impl Finding {
+    pub const ALL: [Self; 5] = [
+        Self::PaymentWithoutADebit,
+        Self::DebitOfAFailedPayment,
+        Self::DebitDiffers,
+        Self::DebitWithoutAPayment,
+        Self::LedgerEvidenceBroken,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PaymentWithoutADebit => "PAYMENT_WITHOUT_A_DEBIT",
+            Self::DebitOfAFailedPayment => "DEBIT_OF_A_FAILED_PAYMENT",
+            Self::DebitDiffers => "DEBIT_DIFFERS",
+            Self::DebitWithoutAPayment => "DEBIT_WITHOUT_A_PAYMENT",
+            Self::LedgerEvidenceBroken => "LEDGER_EVIDENCE_BROKEN",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +134,7 @@ impl NotDebited {
 }
 
 impl Kept {
-    fn evidence(&self) -> String {
+    pub fn evidence(&self) -> String {
         let shown = match self {
             Self::Nothing => "NOTHING".to_owned(),
             Self::Debited(debit) => format!("DEBITED, {}", debit.evidence()),
@@ -117,15 +144,12 @@ impl Kept {
                 format!("DISAGREES, {reason}, {shown}")
             }
         };
-        match shown.char_indices().nth(LONGEST_LEDGER_EVIDENCE) {
-            Some((end, _)) => shown[..end].to_owned(),
-            None => shown,
-        }
+        cut(shown)
     }
 }
 
 impl PaymentSeen {
-    fn evidence(&self) -> String {
+    pub fn evidence(&self) -> String {
         format!("{}, {}", self.status.as_str(), self.debit.evidence())
     }
 
