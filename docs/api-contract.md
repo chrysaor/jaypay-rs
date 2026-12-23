@@ -436,9 +436,13 @@ Response body: `object`
 
 ### GET `/banking/statement-reconciliation/issues`
 
-`GET /banking/statement-reconciliation/issues?from=<day>&to=<day>` lists the statements the bank says it issued for the days from `from` to `to`, both included: for each day the newest one it listed, oldest day first. banking-service keeps the list from another call to the bank than the statement itself, so a day in the list whose document is not in force is a statement that is missing or was corrected. A day the bank did not list is not in `issues`. Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven.
+`GET /banking/statement-reconciliation/issues?from=<day>&to=<day>` lists the statements the bank says it issued for the days from `from` to `to`, both included: for each day the newest one it listed, oldest day first. banking-service keeps the list from another call to the bank than the statement itself, so a day in the list whose document is not in force is a statement that is missing or was corrected. A day the bank did not list is not in `issues`.
 
-`sequence` counts the statements the bank issued for the day, from 1. `digest` is the digest the bank gives of the statement, 64 lowercase hexadecimal digits, in the encoding of decision [0201](decisions/0201-cash-matching-checks-the-expected-bank-statements.md) with the source `pretend-bank`, the currency `KRW` and `sequence` as the revision. `listedAt` is when the bank last gave a list with this day in it. banking-service reads the list of the watched days, the last day due and `BANKING_STATEMENT_RECHECK_DAYS` before it, at least once a day, so a `listedAt` older than a day on one of them means that the bank did not answer or that its list was not kept. A day that is not watched any longer keeps its last `listedAt`. A missing, repeated or unreadable `from` or `to`, or a `from` after `to`, answers 400 `INVALID_DAY`.
+A day on which the bank contradicts what banking-service keeps is not in `issues` either. It is in `disagreements`, with one entry for each side that contradicts: `saidBy` is `LIST` for the list and `STATEMENT` for the statement itself, `kind` is what is wrong, as [the runbook](runbooks/statement-continuity.md#when-the-bank-disagrees-with-what-is-kept) explains, and `firstSeenAt` is when it was first seen. The entry is there until the bank gives a right answer. A caller must not take a day in `disagreements`, or one that is in neither, as confirmed.
+
+Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven.
+
+`sequence` counts the statements the bank issued for the day, from 1. `digest` is the digest the bank gives of the statement, 64 lowercase hexadecimal digits, in the encoding of decision [0201](decisions/0201-cash-matching-checks-the-expected-bank-statements.md) with the source `pretend-bank`, the currency `KRW` and `sequence` as the revision. `listedAt` is when banking-service began to ask the bank for the last list with this day in it. banking-service reads the list of the watched days, the last day due and `BANKING_STATEMENT_RECHECK_DAYS` before it, at least once a day, so a `listedAt` older than a day on one of them means that the bank did not answer or that its list could not be read. A day that is not watched any longer keeps its last `listedAt`. A missing, repeated or unreadable `from` or `to`, or a `from` after `to`, answers 400 `INVALID_DAY`.
 
 Query parameters:
 
@@ -454,6 +458,10 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `account` | `string` |
+| `disagreements[].day` | `date` |
+| `disagreements[].firstSeenAt` | `instant` |
+| `disagreements[].kind` | `one of LIST_WITHOUT_OUR_STATEMENT, LIST_TAKES_BACK, STATEMENT_IS_OLDER, ONE_ISSUE_TWO_CONTENTS` |
+| `disagreements[].saidBy` | `one of LIST, STATEMENT` |
 | `issues[].closingBalance` | `int64` |
 | `issues[].day` | `date` |
 | `issues[].digest` | `string` |

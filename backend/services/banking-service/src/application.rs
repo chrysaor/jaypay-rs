@@ -3,12 +3,12 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
-use time::{Date, PrimitiveDateTime, Time};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 use crate::domain::{
     AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
     ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
-    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, LinesInForce, ListedIssue,
+    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, IssuesInForce, LinesInForce,
     RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome,
     Settlement, StaffReason, Statement, StatementControls, StatementInForce, StatementIssue,
     StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
@@ -660,7 +660,11 @@ pub trait Statements: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetched {
     Kept,
-    Issued(Statement, StatementControls),
+    Issued {
+        statement: Statement,
+        controls: StatementControls,
+        asked_at: OffsetDateTime,
+    },
     Missing(RunOutcome),
 }
 
@@ -716,14 +720,17 @@ pub trait StatementBooks: Send + Sync {
         from: Date,
         to: Date,
         issues: &[StatementIssue],
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+        asked_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn clock(&self) -> impl Future<Output = Result<OffsetDateTime, StoreFailed>> + Send;
 
     fn issues(
         &self,
         account: &str,
         from: Date,
         to: Date,
-    ) -> impl Future<Output = Result<Vec<ListedIssue>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<IssuesInForce, StoreFailed>> + Send;
 
     fn in_force(
         &self,
@@ -891,6 +898,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             .days_to_list(&self.account, last_due, self.schedule.recheck_days)
             .await?
         {
+            let asked_at = self.store.clock().await?;
             let answer = timeout(
                 self.schedule.bank_answer,
                 self.bank.issues(&self.account, from, to),
@@ -898,20 +906,18 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             .await
             .ok()
             .flatten();
-            let kept = match answer {
+            match answer {
                 Some(issues) if lists_each_day_once(&issues, from, to) => {
                     self.store
-                        .keep_issues(&self.account, from, to, &issues)
-                        .await?
+                        .keep_issues(&self.account, from, to, &issues, asked_at)
+                        .await?;
                 }
-                Some(_) => false,
+                Some(issues) => {
+                    error!(%from, %to, ?issues, "The bank gave a list that does not name each day once with a document and a number, so it is not read and the bank is asked again later");
+                }
                 None => {
                     warn!(%from, %to, "The bank did not list the statements it issued, so it is asked again later");
-                    continue;
                 }
-            };
-            if !kept {
-                error!(%from, %to, "The bank listed its statements otherwise than before or not one for each day, so the list is not kept and it is asked again later");
             }
         }
         Ok(())
@@ -926,6 +932,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         let fetched = if !recheck && self.store.has_statement(day).await? {
             Fetched::Kept
         } else {
+            let asked_at = self.store.clock().await?;
             let answer = timeout(
                 self.schedule.bank_answer,
                 self.bank.statement(&self.account, day),
@@ -936,7 +943,11 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 StatementAnswer::Issued(statement, controls)
                     if statement.verified_by(&controls, &self.account, day) =>
                 {
-                    Fetched::Issued(statement, controls)
+                    Fetched::Issued {
+                        statement,
+                        controls,
+                        asked_at,
+                    }
                 }
                 StatementAnswer::Issued(statement, _) => {
                     error!(
@@ -976,7 +987,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         &self.account
     }
 
-    pub async fn issues(&self, from: Date, to: Date) -> Result<Vec<ListedIssue>, StoreFailed> {
+    pub async fn issues(&self, from: Date, to: Date) -> Result<IssuesInForce, StoreFailed> {
         self.store.issues(&self.account, from, to).await
     }
 

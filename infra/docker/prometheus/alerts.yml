@@ -617,6 +617,14 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up'
+      - alert: BankStatementDisagreementsOpen
+        labels:
+          severity: warning
+          service: banking-service
+        expr: max by (namespace) (jaypay_bank_statement_disagreements_open) > 0
+        for: 90m
+        annotations:
+          summary: '{{ $value }} answers of the bank about its statements disagree with what banking-service keeps, and the bank gave no right answer for 90 minutes, so the days they name are not listed'
       - alert: BankBalanceDifferencesUnresolved
         labels:
           severity: critical

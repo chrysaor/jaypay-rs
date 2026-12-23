@@ -85,6 +85,9 @@ pub const STATEMENT_DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 pub const DIFFERENCES_UNRESOLVED: &str = "jaypay_bank_statement_differences_unresolved";
 pub const DIFFERENCES_UNRESOLVED_HELP: &str =
     "Differences between the statement of the bank and the bank transfers that nobody has resolved";
+pub const DISAGREEMENTS_OPEN: &str = "jaypay_bank_statement_disagreements_open";
+pub const DISAGREEMENTS_OPEN_HELP: &str =
+    "Open disagreements between what the bank said of its statements and what is kept";
 pub const DAYS_NOT_RECONCILED: &str = "jaypay_bank_statement_days_not_reconciled";
 pub const DAYS_NOT_RECONCILED_HELP: &str =
     "Closed days whose statement of the bank has not been reconciled with the bank transfers";
@@ -167,6 +170,7 @@ pub fn reconciliation<T: Statements>(
             StatementGauges {
                 differences_open: metrics
                     .gauge(DIFFERENCES_UNRESOLVED, DIFFERENCES_UNRESOLVED_HELP),
+                disagreements_open: metrics.gauge(DISAGREEMENTS_OPEN, DISAGREEMENTS_OPEN_HELP),
                 days_not_reconciled: metrics.gauge(DAYS_NOT_RECONCILED, DAYS_NOT_RECONCILED_HELP),
             },
         ),
