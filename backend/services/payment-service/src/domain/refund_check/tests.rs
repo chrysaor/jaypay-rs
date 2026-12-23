@@ -307,3 +307,31 @@ fn what_the_ledger_shows_of_a_broken_refund_is_cut_at_what_the_table_takes() {
     });
     assert_eq!(kept.evidence().chars().count(), 4_000);
 }
+
+#[test]
+fn only_the_key_payment_service_gives_a_refund_names_one() {
+    assert_eq!(RefundNamed::by("refund:7:3"), Some(NAMED));
+    assert_eq!(RefundNamed::by(&NAMED.entry_key()), Some(NAMED));
+    let largest = RefundNamed {
+        payment_id: LARGEST_NUMBER_OF_A_REFUND,
+        refund_id: LARGEST_NUMBER_OF_A_REFUND,
+    };
+    assert_eq!(RefundNamed::by(&largest.entry_key()), Some(largest));
+    for key in [
+        "refund:7",
+        "refund:7:",
+        "refund::3",
+        "refund:7:3:1",
+        "refund:07:3",
+        "refund:7:+3",
+        "refund:0:3",
+        "refund:7:0",
+        "refund:-7:3",
+        "refund:7:1000000000000000000",
+        "refund:1000000000000000000:3",
+        "payment-7-decrease",
+        "Refund:7:3",
+    ] {
+        assert_eq!(RefundNamed::by(key), None, "{key}");
+    }
+}
