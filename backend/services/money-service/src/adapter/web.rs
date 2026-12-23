@@ -44,17 +44,21 @@ use crate::{
         holds,
         membership::MembershipService,
         new_entries::{self, NotWalked, Place},
-        payment_entries::{self, PaymentEntry},
+        payment_entries::{self, EntryShown},
         payment_records::{
             self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
             PaymentRecords,
         },
         payout_control::{
-            self, Activate, Activated, Activation, Commanded, Control, Covered, Import,
-            ImportedCause, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop, WholeControl,
+            self, Activation, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt,
+            Stop, WholeControl,
         },
         persistence::{PgMoney, retired_until_the_commit},
         reconciliation::PgReconciliations,
+        refund_records::{
+            self, PaymentTotal, REFUNDS_ASKED_AT_ONCE, RefundAsked, RefundEvidence, RefundKept,
+            RefundNoted, RefundRecords, RefundedEvent,
+        },
         top_up_entries::{self, TopUpEntry, TopUpRecords, Walk},
     },
     application::{
@@ -522,7 +526,7 @@ impl From<PayoutFailed> for Refused {
             )),
             PayoutFailed::PayoutsBlocked => Self::Conflict(Rejection::new(
                 PAYOUTS_BLOCKED,
-                "A block of the payouts of this merchant or of every payout is open, so the payout was not recorded. Send the same request again after the block is lifted.",
+                "The payout control lets no payout of this merchant through, because a block is open or because the control is not enforced, so the payout was not recorded. Send the same request again once it does.",
             )),
             PayoutFailed::ControlNotRead => Self::Unavailable(payout_control_not_read()),
             PayoutFailed::NotPosted(defect) => Self::Defect(defect),
@@ -2116,11 +2120,7 @@ pub const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 const PAYOUT_CONTROL_ROUTE: &str = "GET /ledger/payout-control";
 const PAYOUT_STOP_ROUTE: &str = "POST /ledger/payout-blocks";
 const PAYOUT_LIFT_ROUTE: &str = "POST /ledger/payout-blocks/{blockId}/lift";
-const PAYOUT_IMPORT_ROUTE: &str = "POST /ledger/payout-blocks/imported";
 const PAYOUT_COMMAND_ROUTE: &str = "GET /ledger/payout-control/commands/{commandKey}";
-const PAYOUT_ACTIVATION_ROUTE: &str = "POST /ledger/payout-control/activation";
-const PAYOUT_HANDOVER_RECONCILIATION_ROUTE: &str =
-    "POST /ledger/payout-control/handover-reconciliations";
 const PAYOUT_LEDGER_LIFT_ROUTE: &str =
     "POST /ledger/payout-blocks/{blockId}/lift-by-reconciliation";
 
@@ -2144,14 +2144,9 @@ pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
             "/ledger/payout-blocks/{blockId}/lift",
             post(lift_payout_block),
         )
-        .route("/ledger/payout-blocks/imported", post(import_payout_block))
         .route(
             "/ledger/payout-control/commands/{commandKey}",
             get(payout_command_read),
-        )
-        .route(
-            "/ledger/payout-control/activation",
-            post(activate_payout_control),
         )
         .with_state(pool)
 }
@@ -2161,10 +2156,6 @@ pub fn payout_ledger_lift_routes(reconciliations: Arc<Reconciliations>) -> Route
         .route(
             "/ledger/payout-blocks/{blockId}/lift-by-reconciliation",
             post(lift_ledger_block),
-        )
-        .route(
-            "/ledger/payout-control/handover-reconciliations",
-            post(reconcile_for_a_handover),
         )
         .with_state(reconciliations)
 }
@@ -2262,7 +2253,6 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
             )));
         }
         Commanded::NoControl => return Err(Refused::Unavailable(payout_control_not_read())),
-        Commanded::Enforced => return Err(Refused::Conflict(already_enforced())),
     };
     let Receipt {
         block_id,
@@ -2324,10 +2314,6 @@ fn payout_command_answer(commanded: Commanded) -> Result<PayoutCommandDetail, Re
         (payout_control::BLOCK_NOT_OF_STAFF, _) => Err(Refused::Conflict(Rejection::new(
             "PAYOUT_BLOCK_NOT_OF_STAFF",
             "Staff lift only a block that staff opened. A block of the ledger or of missing evidence is lifted by a reconciliation of the ledger. Nothing changed.",
-        ))),
-        (payout_control::HELD_FOR_THE_HANDOVER, _) => Err(Refused::Conflict(Rejection::new(
-            "PAYOUT_BLOCK_HELD_FOR_THE_HANDOVER",
-            "The block came from a stop that is handed over, and the payout control is not enforced yet, so it is not lifted before the handover ends. Nothing changed.",
         ))),
         (payout_control::BLOCK_NOT_FOUND, _) => Err(Refused::NotFound(Rejection::new(
             "PAYOUT_BLOCK_NOT_FOUND",
@@ -2453,86 +2439,6 @@ async fn lift_ledger_block(
     answered(uri.path(), answer.await)
 }
 
-fn already_enforced() -> Rejection {
-    Rejection::new(
-        "PAYOUT_CONTROL_ALREADY_ENFORCED",
-        "The payout control is enforced already, so nothing is imported and no other handover activates it. Nothing changed.",
-    )
-}
-
-fn handover_field(name: &str) -> Rejection {
-    Rejection::new(
-        "INVALID_HANDOVER",
-        format!("Send a well-formed {name} of the handover."),
-    )
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportSent {
-    cause: Option<String>,
-    source: Option<serde_json::Value>,
-}
-
-fn key_of_a_legacy_stop(key: &str) -> bool {
-    key.strip_prefix("payment-stop-").is_some_and(|stop| {
-        !stop.is_empty() && !stop.starts_with('0') && stop.bytes().all(|byte| byte.is_ascii_digit())
-    })
-}
-
-async fn import_payout_block(
-    State(pool): State<sqlx::PgPool>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        payout_control_caller(&headers, PAYOUT_IMPORT_ROUTE)?;
-        let PayoutCommand { key, by, sent } = payout_command(&headers, &body)?;
-        if !key_of_a_legacy_stop(&key) {
-            return Err(Refused::Rejected(Rejection::new(
-                "INVALID_COMMAND_KEY",
-                "Send the commandKey of an imported stop as payment-stop-<stopId>.",
-            )));
-        }
-        let ImportSent { cause, source } = body::read(&headers, &body)?;
-        let cause = cause
-            .as_deref()
-            .and_then(ImportedCause::named)
-            .ok_or_else(|| handover_field("cause, STAFF or LEDGER,"))?;
-        let source = source
-            .filter(serde_json::Value::is_object)
-            .ok_or_else(|| handover_field("source"))?;
-        let merchant_id = match sent.merchant_id.read()? {
-            Some(merchant) => Some(member_number(Some(merchant), "merchantId")?),
-            None => None,
-        };
-        if cause == ImportedCause::Ledger && merchant_id.is_some() {
-            return Err(Refused::Rejected(handover_field(
-                "cause: a stop of the ledger covers every merchant, so it names none,",
-            )));
-        }
-        let imported = async {
-            let mut transaction = pool.begin().await?;
-            let imported = payout_control::import(
-                &mut transaction,
-                &Import {
-                    key: &key,
-                    cause,
-                    merchant_id: merchant_id.as_deref(),
-                    by: &by,
-                    source: &source,
-                },
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>(imported)
-        };
-        payout_command_answer(imported.await.map_err(store_failed)?)
-    };
-    answered(uri.path(), answer.await)
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutReceiptDetail {
@@ -2584,218 +2490,6 @@ async fn payout_command_read(
             revision: receipt.revision,
             run_id: receipt.run_id,
         })
-    };
-    answered(uri.path(), answer.await)
-}
-
-const SHORTEST_EVIDENCE_AGE: i32 = 60;
-const LONGEST_EVIDENCE_AGE: i32 = 86_400;
-const LONGEST_HANDOVER_TEXT: usize = 128;
-const MOST_COVERED: usize = 10_000;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HandoverSent {
-    cutover_id: Option<String>,
-    source_digest: Option<String>,
-}
-
-fn handover_of(sent: HandoverSent) -> Result<crate::domain::HandoverOf, Rejection> {
-    let cutover_id = sent
-        .cutover_id
-        .as_deref()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(|| handover_field("cutoverId"))?;
-    let source_digest = sent
-        .source_digest
-        .filter(|digest| {
-            (1..=LONGEST_HANDOVER_TEXT).contains(&digest.len())
-                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .ok_or_else(|| handover_field("sourceDigest"))?;
-    Ok(crate::domain::HandoverOf {
-        cutover_id,
-        source_digest,
-    })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HandoverRunDetail {
-    run_id: i64,
-    outcome: &'static str,
-    result: &'static str,
-}
-
-async fn reconcile_for_a_handover(
-    State(reconciliations): ReconciliationService,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        payout_control_caller(&headers, PAYOUT_HANDOVER_RECONCILIATION_ROUTE)?;
-        let handover = handover_of(body::read(&headers, &body)?)?;
-        let Some(seat) = reconciliations.lift_seat() else {
-            return Err(Refused::Overloaded(
-                Rejection::new(
-                    "PAYOUT_LIFT_IN_PROGRESS",
-                    "A lift of a block of the ledger reads the ledger on this instance, so the ledger was not read for the handover. Send it again after the seconds of Retry-After.",
-                ),
-                reconciliations.timing().on_demand_budget,
-            ));
-        };
-        let read = tokio::spawn(async move {
-            let read = reconciliations.read_for_a_handover(&handover).await;
-            drop(seat);
-            read
-        });
-        let (run_id, ended) = read
-            .await
-            .map_err(|_| Refused::Failed)?
-            .map_err(|_| Refused::Failed)?;
-        Ok(match ended {
-            crate::application::Ended::Kept(outcome, result) => HandoverRunDetail {
-                run_id,
-                outcome: outcome.name(),
-                result: result.name(),
-            },
-            crate::application::Ended::Fenced => HandoverRunDetail {
-                run_id,
-                outcome: crate::domain::RunOutcome::Abandoned.name(),
-                result: crate::domain::ControlResult::Incomplete.name(),
-            },
-        })
-    };
-    answered(uri.path(), answer.await)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CoveredSent {
-    command_key: String,
-    block_id: i64,
-    scope: String,
-    merchant_id: Option<String>,
-    cause: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ActivationSent {
-    #[serde(flatten)]
-    handover: HandoverSent,
-    environment: Option<String>,
-    run_id: Option<i64>,
-    evidence_max_age_seconds: Option<i32>,
-    #[serde(default)]
-    empty_ledger_accepted: bool,
-    covered: Option<Vec<CoveredSent>>,
-    preflight: Option<serde_json::Value>,
-}
-
-async fn activate_payout_control(
-    State(pool): State<sqlx::PgPool>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        payout_control_caller(&headers, PAYOUT_ACTIVATION_ROUTE)?;
-        let PayoutCommand { key, by, .. } = payout_command(&headers, &body)?;
-        let ActivationSent {
-            handover,
-            environment,
-            run_id,
-            evidence_max_age_seconds,
-            empty_ledger_accepted,
-            covered,
-            preflight,
-        } = body::read(&headers, &body)?;
-        let handover = handover_of(handover)?;
-        let environment = environment
-            .filter(|environment| {
-                (1..=64).contains(&environment.len())
-                    && environment
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            })
-            .ok_or_else(|| handover_field("environment"))?;
-        let run_id = run_id
-            .filter(|run| *run > 0)
-            .ok_or_else(|| handover_field("runId"))?;
-        let evidence_max_age_seconds = evidence_max_age_seconds
-            .filter(|age| (SHORTEST_EVIDENCE_AGE..=LONGEST_EVIDENCE_AGE).contains(age))
-            .ok_or_else(|| {
-                Rejection::new(
-                    "INVALID_EVIDENCE_MAX_AGE",
-                    format!(
-                        "Send evidenceMaxAgeSeconds from {SHORTEST_EVIDENCE_AGE} to {LONGEST_EVIDENCE_AGE}."
-                    ),
-                )
-            })?;
-        let covered: Vec<Covered> = covered
-            .filter(|covered| covered.len() <= MOST_COVERED)
-            .ok_or_else(|| handover_field("covered"))?
-            .into_iter()
-            .map(|item| Covered {
-                key: item.command_key,
-                block_id: item.block_id,
-                scope: item.scope,
-                merchant_id: item.merchant_id,
-                cause: item.cause,
-            })
-            .collect();
-        let preflight = preflight
-            .filter(serde_json::Value::is_object)
-            .ok_or_else(|| handover_field("preflight"))?;
-        let activated = async {
-            let mut transaction = pool.begin().await?;
-            let activated = payout_control::activate(
-                &mut transaction,
-                &Activate {
-                    key: &key,
-                    cutover_id: handover.cutover_id,
-                    source_digest: &handover.source_digest,
-                    environment: &environment,
-                    run_id,
-                    evidence_max_age_seconds,
-                    empty_ledger_accepted,
-                    by: &by,
-                    covered: &covered,
-                    preflight: &preflight,
-                },
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok::<_, sqlx::Error>(activated)
-        };
-        match activated.await.map_err(store_failed)? {
-            Activated::Enforced(kept) => Ok(ActivationDetail::from(kept)),
-            Activated::OtherActivation => Err(Refused::Conflict(already_enforced())),
-            Activated::NotCurrent(why) => Err(Refused::Conflict(Rejection::new(
-                "ACTIVATION_NEEDS_A_CURRENT_RECONCILIATION",
-                format!(
-                    "The run named is not a reconciliation of the ledger that this handover asked for, that saw the payout control as it is now and that is young enough ({}). Nothing changed. Ask for a new reconciliation of the handover and send its runId.",
-                    why.name()
-                ),
-            ))),
-            Activated::NotCovered(command) => Err(Refused::Conflict(Rejection::new(
-                "HANDOVER_NOT_COVERED",
-                format!(
-                    "The imported stop {command} is not covered by an open block of the same scope and cause that the list names. Nothing changed."
-                ),
-            ))),
-            Activated::NotInForce => Err(Refused::Conflict(Rejection::new(
-                "ACTIVATION_NOT_IN_FORCE",
-                "This handover enforced the payout control, and the control is not enforced now or has another incarnation, so the activation that was kept is not answered as done. Nothing changed. Follow the recovery of the payout control.",
-            ))),
-            Activated::NotCommitted => Err(Refused::Unavailable(Rejection::new(
-                "PAYOUT_COMMAND_NOT_COMMITTED",
-                "The control row of the payouts was not given in time, so the command was not committed and nothing changed. Send it again under the same commandKey.",
-            ))),
-            Activated::NoControl => Err(Refused::Unavailable(payout_control_not_read())),
-        }
     };
     answered(uri.path(), answer.await)
 }
@@ -4645,6 +4339,7 @@ pub fn payment_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
         .route("/ledger/payment-entries", get(payment_entries_after))
         .route("/ledger/payment-records", post(payment_records_of))
+        .route("/ledger/refund-records", post(refund_records_of))
         .with_state(pool)
 }
 
@@ -4866,9 +4561,224 @@ async fn payment_records_of(
     answered(uri.path(), answer.await)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundNamed {
+    payment_id: String,
+    refund_id: String,
+}
+
+#[derive(Deserialize)]
+struct RefundRecordsSent {
+    #[serde(default)]
+    refunds: Sent<Vec<RefundNamed>>,
+}
+
+fn refunds_asked(sent: Sent<Vec<RefundNamed>>) -> Option<BTreeSet<RefundAsked>> {
+    let named = sent.read().ok().flatten()?;
+    let refunds = named
+        .iter()
+        .map(|refund| RefundAsked::named(&refund.payment_id, &refund.refund_id))
+        .collect::<Option<BTreeSet<_>>>()?;
+    ((1..=REFUNDS_ASKED_AT_ONCE).contains(&named.len()) && refunds.len() == named.len())
+        .then_some(refunds)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PaymentEntryDetail {
+struct RefundNotedDetail {
+    entry_key: String,
+    payment_id: String,
+    refund_id: String,
+    debit_request_id: String,
+    payer_id: String,
+    merchant_id: String,
+    amount: i64,
+    fee: i64,
+    after_payout: bool,
+    asked_after_payout: Option<bool>,
+    recorded_at: String,
+}
+
+impl From<RefundNoted> for RefundNotedDetail {
+    fn from(noted: RefundNoted) -> Self {
+        Self {
+            entry_key: noted.entry_key,
+            payment_id: noted.refund.payment_id,
+            refund_id: noted.refund.refund_id,
+            debit_request_id: noted.refund.debit_request_id,
+            payer_id: noted.refund.payer_id,
+            merchant_id: noted.refund.merchant_id,
+            amount: noted.refund.amount,
+            fee: noted.refund.fee,
+            after_payout: noted.refund.after_payout,
+            asked_after_payout: noted.asked_after_payout,
+            recorded_at: text(noted.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundedEventDetail {
+    membership_id: String,
+    request_id: Option<String>,
+    debit_request_id: Option<String>,
+    amount: Option<i64>,
+    recorded_at: String,
+}
+
+impl From<RefundedEvent> for RefundedEventDetail {
+    fn from(event: RefundedEvent) -> Self {
+        Self {
+            membership_id: event.member,
+            request_id: event.request_id,
+            debit_request_id: event.debit_request_id,
+            amount: event.amount,
+            recorded_at: text(event.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct RefundEvidenceDetail {
+    reason: &'static str,
+    refund: Option<RefundNotedDetail>,
+    command: Option<CommandKeptDetail>,
+    entry: Option<EntryKeptDetail>,
+    event: Option<RefundedEventDetail>,
+}
+
+impl From<RefundEvidence> for RefundEvidenceDetail {
+    fn from(evidence: RefundEvidence) -> Self {
+        Self {
+            reason: evidence.reason.name(),
+            refund: evidence.noted.map(Into::into),
+            command: evidence.command.map(Into::into),
+            entry: evidence.entry.map(Into::into),
+            event: evidence.event.map(Into::into),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundRecordsDetail {
+    payment_id: String,
+    refund_id: String,
+    entry_key: String,
+    records: &'static str,
+    debit_request_id: Option<String>,
+    payer_id: Option<String>,
+    merchant_id: Option<String>,
+    amount: Option<i64>,
+    fee: Option<i64>,
+    currency: Option<&'static str>,
+    after_payout: Option<bool>,
+    asked_after_payout: Option<bool>,
+    evidence: Option<RefundEvidenceDetail>,
+}
+
+impl From<RefundRecords> for RefundRecordsDetail {
+    fn from(refund: RefundRecords) -> Self {
+        let nothing = Self {
+            payment_id: refund.asked.payment_id.to_string(),
+            refund_id: refund.asked.refund_id.to_string(),
+            entry_key: refund.asked.key(),
+            records: refund.kept.name(),
+            debit_request_id: None,
+            payer_id: None,
+            merchant_id: None,
+            amount: None,
+            fee: None,
+            currency: None,
+            after_payout: None,
+            asked_after_payout: None,
+            evidence: None,
+        };
+        match refund.kept {
+            RefundKept::Nothing => nothing,
+            RefundKept::Refunded(noted) => Self {
+                debit_request_id: Some(noted.refund.debit_request_id),
+                payer_id: Some(noted.refund.payer_id),
+                merchant_id: Some(noted.refund.merchant_id),
+                amount: Some(noted.refund.amount),
+                fee: Some(noted.refund.fee),
+                currency: Some(CURRENCY),
+                after_payout: Some(noted.refund.after_payout),
+                asked_after_payout: noted.asked_after_payout,
+                ..nothing
+            },
+            RefundKept::Disagrees(evidence) => Self {
+                evidence: Some((*evidence).into()),
+                ..nothing
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentTotalDetail {
+    payment_id: String,
+    debit_request_id: String,
+    refund_count: i64,
+    amount: i64,
+    fee: i64,
+    reversed_whole: bool,
+}
+
+impl From<PaymentTotal> for PaymentTotalDetail {
+    fn from(total: PaymentTotal) -> Self {
+        Self {
+            payment_id: total.payment_id.to_string(),
+            debit_request_id: total.debit_request_id,
+            refund_count: total.refund_count,
+            amount: total.amount,
+            fee: total.fee,
+            reversed_whole: total.reversed_whole,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundRecordsRead {
+    refunds: Vec<RefundRecordsDetail>,
+    payments: Vec<PaymentTotalDetail>,
+    read_at: String,
+    watermark: String,
+}
+
+async fn refund_records_of(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        payment_caller(&headers, "POST /ledger/refund-records")?;
+        let sent: RefundRecordsSent = body::read(&headers, &body)?;
+        let asked = refunds_asked(sent.refunds).ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REFUNDS",
+                "Send refunds as 1 to 200 different pairs of a paymentId and a refundId, each the number as text without a leading zero.",
+            )
+        })?;
+        let read = refund_records::records_of(&pool, &asked).await?;
+        Ok(RefundRecordsRead {
+            refunds: read.refunds.into_iter().map(Into::into).collect(),
+            payments: read.payments.into_iter().map(Into::into).collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryShownDetail {
     entry_key: String,
     posting_xid: String,
     recorded_at: String,
@@ -4876,14 +4786,14 @@ struct PaymentEntryDetail {
     line_count: i64,
 }
 
-impl From<PaymentEntry> for PaymentEntryDetail {
-    fn from(payment: PaymentEntry) -> Self {
+impl From<EntryShown> for EntryShownDetail {
+    fn from(shown: EntryShown) -> Self {
         Self {
-            entry_key: payment.entry.key,
-            posting_xid: payment.entry.posting_xid.text(),
-            recorded_at: text(payment.entry.recorded_at),
-            lines: payment.lines,
-            line_count: payment.line_count,
+            entry_key: shown.entry.key,
+            posting_xid: shown.entry.posting_xid.text(),
+            recorded_at: text(shown.entry.recorded_at),
+            lines: shown.lines,
+            line_count: shown.line_count,
         }
     }
 }
@@ -4891,7 +4801,8 @@ impl From<PaymentEntry> for PaymentEntryDetail {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaymentEntriesPage {
-    entries: Vec<PaymentEntryDetail>,
+    entries: Vec<EntryShownDetail>,
+    refund_entries: Vec<EntryShownDetail>,
     of_another_flow: usize,
     after: Option<String>,
     until: String,
@@ -4899,6 +4810,7 @@ struct PaymentEntriesPage {
     read: usize,
     counted: i64,
     counted_of_payments: i64,
+    counted_of_refunds: i64,
     watermark: String,
     incarnation: Option<String>,
     entries_without_a_transaction_id: bool,
@@ -4957,14 +4869,16 @@ async fn payment_entries_after(
                 NotWalked::StoreFailed => StoreFailed.into(),
             })?;
         Ok(PaymentEntriesPage {
-            entries: read.entries.into_iter().map(Into::into).collect(),
+            entries: read.of_payments.into_iter().map(Into::into).collect(),
+            refund_entries: read.of_refunds.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,
             after: asked.after.as_ref().map(Place::text),
             until: read.walked.until.text(),
             next: read.walked.next.as_ref().map(Place::text),
             read: read.read,
-            counted: read.counted,
-            counted_of_payments: read.counted_of_payments,
+            counted: read.counted.entries,
+            counted_of_payments: read.counted.of_payments,
+            counted_of_refunds: read.counted.of_refunds,
             watermark: read.walked.watermark.text(),
             incarnation: read.walked.incarnation,
             entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
