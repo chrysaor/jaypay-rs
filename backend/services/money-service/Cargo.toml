@@ -30,6 +30,8 @@ failpoints = [
 ]
 
 [dev-dependencies]
+base64.workspace = true
+ring.workspace = true
 jsonschema.workspace = true
 banking-service.workspace = true
 outlast = { workspace = true, features = ["inbox"] }

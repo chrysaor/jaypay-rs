@@ -2,6 +2,10 @@
 mod bank_binding;
 #[path = "payout_obligations/first_grant.rs"]
 mod first_grant;
+#[path = "payout_obligations/grant_identity.rs"]
+mod grant_identity;
+#[path = "payout_obligations/recovery_grant.rs"]
+mod recovery_grant;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;

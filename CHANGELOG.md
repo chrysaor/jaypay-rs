@@ -15,6 +15,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Operators can calculate the 28-day decision and latency budgets from daily payment counts with `make payment-budget` ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - Money migration `0067` adds tables for recording cash reconciliation allocations and preventing reuse of bank transactions and ledger postings. Money-service 0.21.x can run on the resulting schema ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - Operators can check adjacent bank statement revisions for a missing or mismatched prior balance using a read-only query ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
+- Money migration `0071` adds an optional destination account to payout reservations. New first grants in the isolated recovery path bind the original account. Reservations without a stored account cannot establish a first grant ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 
 ### Changed
 
