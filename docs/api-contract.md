@@ -1775,9 +1775,11 @@ Response body: `object`
 
 ### GET `/ledger/payment-entries`
 
-`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, see below, and a server that only reads, such as a standby, cannot answer it. The [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) walks with it, and asks for one entry again with the transaction of the entry as `after` and the next number as `until`.
+`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment in `entries` and those that are of a refund in `refundEntries`, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, see below, and a server that only reads, such as a standby, cannot answer it. The [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) walks with it, and asks for one entry again with the transaction of the entry as `after` and the next number as `until`. It does not read `refundEntries` yet.
 
 An entry is of a payment when its key is that of the debit of a payment, `payment-<number>-decrease`, whatever its lines are, or when it takes from a wallet and gives to a merchant or to the fee revenue, whatever its key is. An entry with such lines under another key is left out and counted in `ofAnotherFlow` when it is the capture of a hold or an adjustment and its command names it. When that link is broken, the entry is answered.
+
+An entry is of a refund when its key is `refund:<number>:<number>`, whatever its lines are, or when it takes from a merchant, its payables or its receivables, or from the fee revenue and gives to a wallet, whatever its key is, as when `POST /money/refund` takes back the whole debit of a payment. An adjustment with such lines is left out and counted in `ofAnotherFlow` in the same way. No entry is in both lists: one that is of a payment by the rule above is in `entries` only, also when its key is that of a refund.
 
 The walk goes in the order of the transactions that posted the entries, `postingXid`, and of the keys within one transaction. A place in it is a string that the caller keeps and sends back:
 
@@ -1803,9 +1805,10 @@ A page is read in one transaction that sees one state of the ledger, and tells w
 - `read` is how many entries of the journal the page read, before it left any out.
 - `counted` is how many entries the journal has from `after` up to `next`, or up to `until` when `next` is `null`. The ledger counts them with a query of its own, so a page that lost or repeated entries shows. It does not show a rule that takes an entry for the wrong flow, which both queries share, nor an `after` that is not the one the caller meant: compare the `after` of the answer with the place that was kept.
 - `countedOfPayments` is how many of the counted ones are of a payment and not of another flow, which is how many `entries` must hold.
+- `countedOfRefunds` is the same for `refundEntries`.
 - `entriesWithoutATransactionId` is `true` when the journal has entries from before 0.21.0, which carry no transaction id. No page reads or counts them, see the [limitations](limitations.md#money-service).
 
-`lines` shows at most 4 lines of an entry, and `lineCount` tells how many there are. An entry with the key of a payment and no line to or from a merchant or the fee revenue may be of another flow, so its `lines` is empty.
+`lines` shows at most 4 lines of an entry, and `lineCount` tells how many there are. An entry with the key of a payment or of a refund and no line to or from a merchant or the fee revenue may be of another flow, so its `lines` is empty.
 
 Query parameters:
 
@@ -1824,6 +1827,7 @@ Response body: `object`
 | `after` | `string` |
 | `counted` | `int64` |
 | `countedOfPayments` | `int64` |
+| `countedOfRefunds` | `int64` |
 | `entries` | `list of object` |
 | `entries[].entryKey` | `string` |
 | `entries[].lineCount` | `int64` |
@@ -1839,6 +1843,16 @@ Response body: `object`
 | `next` | `string` |
 | `ofAnotherFlow` | `int32` |
 | `read` | `int32` |
+| `refundEntries` | `list of object` |
+| `refundEntries[].entryKey` | `string` |
+| `refundEntries[].lineCount` | `int64` |
+| `refundEntries[].lines` | `list of object` |
+| `refundEntries[].lines[].accountOwner` | `string` |
+| `refundEntries[].lines[].accountType` | `string` |
+| `refundEntries[].lines[].amount` | `int64` |
+| `refundEntries[].lines[].currency` | `string` |
+| `refundEntries[].postingXid` | `string` |
+| `refundEntries[].recordedAt` | `instant` |
 | `until` | `string` |
 | `watermark` | `string` |
 

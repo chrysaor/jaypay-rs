@@ -228,7 +228,7 @@ pub async fn counted(
     counts_between: &'static str,
     from: &Place,
     to: &Place,
-) -> Result<(i64, i64), StoreFailed> {
+) -> Result<(i64, i64, i64), StoreFailed> {
     sqlx::query_as(counts_between)
         .bind(from.transaction.text())
         .bind(&from.entry_key)
