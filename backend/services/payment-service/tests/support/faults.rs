@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    ops::Deref,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,8 +20,10 @@ use serde_json::{Value, json};
 use tokio::{sync::Semaphore, time::sleep};
 
 const RECORDS: &str = "/ledger/payment-records";
+const REFUNDS: &str = "/ledger/refund-records";
 const ENTRIES: &str = "/ledger/payment-entries";
 
+pub type AnswerRule = Arc<dyn Fn(&mut Value) + Send + Sync>;
 pub type PageRule = Arc<dyn Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync>;
 
 pub fn went_back() -> Value {
@@ -66,25 +69,58 @@ impl Gate {
 }
 
 #[derive(Clone, Default)]
-pub struct Faults {
+pub struct Questions {
     pub answered: Gate,
     fails_with: Arc<Mutex<Option<StatusCode>>>,
     fails_for: Arc<Mutex<BTreeSet<String>>>,
     slow_by: Arc<Mutex<Duration>>,
     asked: Arc<Mutex<Vec<Vec<String>>>>,
+    rule: Arc<Mutex<Option<AnswerRule>>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Faults {
+    payments: Questions,
+    pub refunds: Questions,
     pub page_answered: Gate,
     page_rule: Arc<Mutex<Option<PageRule>>>,
     walked: Arc<Mutex<Vec<String>>>,
     page_slow_by: Arc<Mutex<Duration>>,
 }
 
-impl Faults {
+impl Deref for Faults {
+    type Target = Questions;
+
+    fn deref(&self) -> &Questions {
+        &self.payments
+    }
+}
+
+fn debits_named(sent: &Value) -> Vec<String> {
+    sent["debitRequestIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn refunds_named(sent: &Value) -> Vec<String> {
+    sent["refunds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|refund| refund["refundId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+impl Questions {
     pub fn fail_with(&self, status: Option<StatusCode>) {
         *self.fails_with.lock().unwrap() = status;
     }
 
-    pub fn fail_for(&self, debits: impl IntoIterator<Item = String>) {
-        *self.fails_for.lock().unwrap() = debits.into_iter().collect();
+    pub fn fail_for(&self, named: impl IntoIterator<Item = String>) {
+        *self.fails_for.lock().unwrap() = named.into_iter().collect();
     }
 
     pub fn take(&self, each: Duration) {
@@ -95,6 +131,51 @@ impl Faults {
         std::mem::take(&mut self.asked.lock().unwrap())
     }
 
+    pub fn answers_follow(&self, rule: impl Fn(&mut Value) + Send + Sync + 'static) {
+        *self.rule.lock().unwrap() = Some(Arc::new(rule));
+    }
+
+    pub fn answers_are_right(&self) {
+        *self.rule.lock().unwrap() = None;
+    }
+
+    async fn answer(
+        &self,
+        request: Request,
+        next: Next,
+        named: fn(&Value) -> Vec<String>,
+    ) -> Response {
+        let (parts, body) = request.into_parts();
+        let sent = to_bytes(body, usize::MAX).await.unwrap();
+        let named = named(&serde_json::from_slice(&sent).unwrap());
+        self.asked.lock().unwrap().push(named.clone());
+        let each = *self.slow_by.lock().unwrap();
+        sleep(each).await;
+        let failing = *self.fails_with.lock().unwrap();
+        if let Some(status) = failing {
+            return status.into_response();
+        }
+        if named
+            .iter()
+            .any(|id| self.fails_for.lock().unwrap().contains(id))
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
+        self.answered.pass().await;
+        let rule = self.rule.lock().unwrap().clone();
+        let Some(rule) = rule else {
+            return answer;
+        };
+        let status = answer.status();
+        let sent = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let mut answer: Value = serde_json::from_slice(&sent).unwrap();
+        rule(&mut answer);
+        (status, Json(answer)).into_response()
+    }
+}
+
+impl Faults {
     pub fn pages_follow(
         &self,
         rule: impl Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync + 'static,
@@ -131,39 +212,14 @@ impl Faults {
         let status = rule(&query, &mut page).unwrap_or(status);
         (status, Json(page)).into_response()
     }
-
-    async fn records(&self, request: Request, next: Next) -> Response {
-        let (parts, body) = request.into_parts();
-        let sent = to_bytes(body, usize::MAX).await.unwrap();
-        let named: Value = serde_json::from_slice(&sent).unwrap();
-        let debits: Vec<String> = named["debitRequestIds"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|id| id.as_str().unwrap().to_owned())
-            .collect();
-        self.asked.lock().unwrap().push(debits.clone());
-        let each = *self.slow_by.lock().unwrap();
-        sleep(each).await;
-        let failing = *self.fails_with.lock().unwrap();
-        if let Some(status) = failing {
-            return status.into_response();
-        }
-        if debits
-            .iter()
-            .any(|id| self.fails_for.lock().unwrap().contains(id))
-        {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
-        self.answered.pass().await;
-        answer
-    }
 }
 
 pub async fn with_faults(State(faults): State<Faults>, request: Request, next: Next) -> Response {
     if request.uri().path() == RECORDS {
-        return faults.records(request, next).await;
+        return faults.payments.answer(request, next, debits_named).await;
+    }
+    if request.uri().path() == REFUNDS {
+        return faults.refunds.answer(request, next, refunds_named).await;
     }
     if request.uri().path() == ENTRIES {
         return faults.entries(request, next).await;

@@ -12,7 +12,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
-| [payments-against-the-ledger.md](payments-against-the-ledger.md) | A payment differs from its debit in the ledger, or the check does not end, `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` |
+| [payments-against-the-ledger.md](payments-against-the-ledger.md) | A payment differs from its debit in the ledger or a refund from its entry, or the check does not end, `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen`, `RefundStaysOpen` |
 | [revgate.md](revgate.md) | Check revision comparisons with synthetic traces and counter snapshots |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, the limits of the refunds of a merchant change, or payment-service logs `REFUND_SENT_BEFORE_THE_TURN` |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |

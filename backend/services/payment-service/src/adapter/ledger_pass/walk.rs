@@ -262,11 +262,7 @@ impl LedgerPass {
 
     async fn walk_not_answered(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
         if pass.asks_failed < ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS {
-            let half = Pass {
-                asks_failed: pass.asks_failed + 1,
-                ..pass.clone()
-            };
-            return self.commit(&half, &Looked::default()).await;
+            return self.ask_for_half(pass).await;
         }
         if self.the_ledger_answers().await {
             self.stop_the_walk(pass, why).await
