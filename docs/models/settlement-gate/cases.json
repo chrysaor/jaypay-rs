@@ -1138,5 +1138,51 @@
       "NoRevision"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "inquiry_safe",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "AllAnswers",
+      "NoRelease"
+    ],
+    "expected": "PASS",
+    "distinct": 13
+  },
+  {
+    "case": "inquiry_overwrite",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Replace"
+    },
+    "invariants": [
+      "AllAnswers"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "inquiry_release",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Trust"
+    },
+    "invariants": [
+      "NoRelease"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "inquiry_conflict",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoConflict"
+    ],
+    "expected": "WITNESS"
   }
 ]
