@@ -2386,7 +2386,11 @@ async fn a_completed_run_keeps_the_revisions_it_was_published_between() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_passed_keeps_no_scope_that_is_not_clean() {
-    let bare = Bare::start().await;
+    let bare = Bare::holding(LOPSIDED).await;
+    sqlx::raw_sql(BALANCED_AGAIN)
+        .execute(bare.postgres.owner().await.pool())
+        .await
+        .unwrap();
     bare.completed().await;
     let passed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM ledger_reconciliation_run WHERE result = 'PASS'")
