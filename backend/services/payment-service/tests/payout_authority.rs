@@ -388,7 +388,9 @@ async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(error(&refused), "INVALID_HANDOVER");
-    assert_eq!(authority(&service).await["authority"], "LEGACY");
+    let unchanged = authority(&service).await;
+    assert_eq!(unchanged["authority"], "LEGACY");
+    assert_eq!(unchanged["newEffectsAdmitted"], false);
 
     let first = paused(&service).await;
     let (status, second) = pause_as(&service, OTHER_ADMIN).await;

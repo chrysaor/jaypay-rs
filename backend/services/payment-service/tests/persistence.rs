@@ -8,10 +8,11 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, Payouts, Refunds},
+    application::{Payments, PayoutAuthority, Payouts, Refunds},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutStatus, Price, QuoteDiscard, RequestId, SettlementHold,
+        PaymentStatus, PayoutAttempt, PayoutEffect, PayoutStatus, Price, QuoteDiscard, RequestId,
+        SettlementHold,
     },
 };
 use sqlx::Error;
@@ -473,6 +474,31 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn no_permit_of_a_payout_is_given_while_the_authority_is_not_with_money() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    let payment = claim(&store, "not-with-money").await;
+    for written in [
+        "SELECT 1",
+        "INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now())",
+    ] {
+        sqlx::raw_sql(written)
+            .execute(database.pool())
+            .await
+            .unwrap();
+        for effect in [PayoutEffect::LedgerEntry, PayoutEffect::BankSend] {
+            let permit = store.permit(effect, payment, "payout-of-it").await.unwrap();
+            assert_eq!(permit, None, "{written}");
+        }
+    }
+    let permits: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_effect_permit")
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(permits, 0);
 }
 
 #[tokio::test]

@@ -273,18 +273,6 @@ pub struct LiftCommand {
     pub seen: Option<ControlSeen>,
 }
 
-fn adopted_by(authority: &PayoutAuthorityNow) -> Option<&Activation> {
-    if let Some(left) = authority.left_before_the_handover() {
-        let left = left.as_str();
-        error!(
-            authority = authority.state.as_str(),
-            left,
-            "The database of this service holds payouts or stops of before the handover, for {left}, so nothing new of a payout starts here and the stops of payout_stop are not followed. This service does not start again on it until 0.21.0 ended the handover"
-        );
-    }
-    authority.adopted()
-}
-
 #[derive(Clone, Copy)]
 enum Moved {
     Payout(i64),
@@ -2929,6 +2917,14 @@ where
         &self,
     ) -> Result<PayoutAuthorityNow, StoreFailed> {
         let now = self.store.authority().await?;
+        if let Some(left) = now.left_before_the_handover() {
+            let left = left.as_str();
+            error!(
+                authority = now.state.as_str(),
+                left,
+                "The database of this service holds payouts or stops of before the handover, for {left}, so nothing new of a payout starts here and the stops of payout_stop are not followed. This service does not start again on it until 0.21.0 ended the handover"
+            );
+        }
         if !now.awaits_its_first_control() {
             return Ok(now);
         }
@@ -3018,7 +3014,7 @@ where
     }
 
     async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
-        let activation = adopted_by(authority)?;
+        let activation = authority.adopted()?;
         match self.wallet.control().await {
             Asked::Answered(control) if control.in_force(activation) => Some(control),
             Asked::Answered(control) => {
@@ -4014,7 +4010,7 @@ where
         command_key: Option<String>,
     ) -> Result<ControlReceipt, StopRefused> {
         let authority = self.authority_after_its_first_control().await?;
-        if adopted_by(&authority).is_none() {
+        if authority.adopted().is_none() {
             return Err(StopRefused::ControlNotRead);
         }
         let key = command_key.ok_or(StopRefused::CommandNotNamed)?;
@@ -4132,7 +4128,7 @@ where
         command: LiftCommand,
     ) -> Result<ControlReceipt, LiftRefused> {
         let authority = self.authority_after_its_first_control().await?;
-        if adopted_by(&authority).is_none() {
+        if authority.adopted().is_none() {
             return Err(LiftRefused::ControlNotRead);
         }
         let (Some(key), Some(block_id)) = (command.key, command.block_id) else {
