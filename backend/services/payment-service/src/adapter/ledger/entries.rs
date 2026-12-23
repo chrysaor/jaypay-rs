@@ -62,6 +62,7 @@ pub struct EntriesRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryAskedFor {
     pub entry: Option<EntryRead>,
+    pub next: Option<String>,
     pub incarnation: Option<String>,
 }
 
@@ -256,25 +257,25 @@ impl Ledger {
         told(&reply, walk)
     }
 
-    pub async fn entry(&self, key: &str, posting_xid: u64) -> Result<EntryAskedFor, NotWalked> {
+    pub async fn entry(
+        &self,
+        key: &str,
+        posting_xid: u64,
+        after: Option<&str>,
+    ) -> Result<EntryAskedFor, NotWalked> {
         let behind = posting_xid
             .checked_add(1)
             .ok_or_else(|| NotWalked::Wrong(format!("no transaction follows {posting_xid}")))?;
         let page = self
             .entries_after(&Walk {
-                after: Some(&posting_xid.to_string()),
+                after: Some(after.unwrap_or(&posting_xid.to_string())),
                 until: Some(&behind.to_string()),
                 size: ENTRIES_READ_AT_ONCE,
             })
             .await?;
-        let entry = page.entries.into_iter().find(|entry| entry.key == key);
-        if entry.is_none() && page.next.is_some() {
-            return Err(NotWalked::Wrong(format!(
-                "the transaction {posting_xid} posted more entries than a page reads, and {key} is not among the first"
-            )));
-        }
         Ok(EntryAskedFor {
-            entry,
+            entry: page.entries.into_iter().find(|entry| entry.key == key),
+            next: page.next,
             incarnation: page.incarnation,
         })
     }

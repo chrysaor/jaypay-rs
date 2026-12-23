@@ -114,7 +114,7 @@ async fn a_ceiling_is_used_six_minutes_after_it_was_read_so_a_lower_id_committed
             late = stack.pool().begin().await.unwrap();
         }
         stack.the_last_pass_was(seconds).await;
-        let pass = stack.ended(&worker).await;
+        let pass = stack.ended_as_it_is(&worker).await;
         let until = if compares { higher } else { 0 };
         assert_eq!(range(&pass), [0, until, until, higher], "{seconds}");
         assert_eq!(count(&pass, "payments_read"), i64::from(compares) * 2);

@@ -7,6 +7,7 @@ ALTER TABLE payment_ledger_pass
     ADD COLUMN walk_from text CHECK (walk_from ~ '^[0-9]{1,20}$'),
     ADD COLUMN walk_until text CHECK (walk_until ~ '^[0-9]{1,20}$'),
     ADD COLUMN walk_after text CHECK (length(walk_after) BETWEEN 1 AND 2100),
+    ADD COLUMN entry_asked_after text CHECK (length(entry_asked_after) BETWEEN 1 AND 2100),
     ADD COLUMN walk_bound_since timestamptz,
     ADD COLUMN ledger_incarnation text CHECK (length(ledger_incarnation) BETWEEN 1 AND 200),
     ADD COLUMN walked boolean NOT NULL DEFAULT false,
@@ -31,6 +32,7 @@ ALTER TABLE payment_ledger_pass
     ADD CONSTRAINT payment_ledger_pass_result_says_what_was_shown CHECK (
         result IS NULL OR result = CASE
             WHEN gave_up OR not_compared > 0 OR entries_not_asked > 0 OR NOT walked OR ledger_went_back
+                    OR walk_until = walk_from
                 THEN 'INCOMPLETE'
             WHEN findings > 0 THEN 'MISMATCH'
             ELSE 'PASS'

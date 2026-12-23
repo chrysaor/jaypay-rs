@@ -159,6 +159,13 @@ groups:
         for: 5m
         annotations:
           summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+      - alert: PaymentLedgerWentBack
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace) (max_over_time(jaypay_payment_ledger_went_back[1h])) > 0
+        annotations:
+          summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and payment_ledger_pass of the database payment holds what the check of the payments saw
       - alert: PaymentLedgerWalkHeldBack
         labels:
           severity: warning
@@ -166,7 +173,7 @@ groups:
         expr: max by (namespace) (jaypay_payment_ledger_walk_held_back_seconds) > 3600
         for: 5m
         annotations:
-          summary: A transaction on the server of the ledger has held back the walk of its new entries for {{ $value | humanizeDuration }}, so the check of the payments does not look for late debits and debits without a payment meanwhile
+          summary: A transaction on the server of the ledger has held back the walk of its new entries for {{ $value | humanizeDuration }}, so no pass of the check of the payments ends whole and nothing looks for late debits and debits without a payment meanwhile
       - alert: PaymentStaysOpen
         labels:
           severity: warning

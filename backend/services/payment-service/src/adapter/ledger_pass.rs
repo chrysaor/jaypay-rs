@@ -43,6 +43,9 @@ pub const OLDEST_OPEN_HELP: &str = "Time since the request of the oldest payment
 pub const WALK_HELD_BACK: &str = "jaypay_payment_ledger_walk_held_back_seconds";
 pub const WALK_HELD_BACK_HELP: &str = "Time since the ledger first told the walk of its new entries the bound that the newest pass over the payments was told again, because a transaction there stays open, 0 when the bound moved";
 
+pub const WENT_BACK: &str = "jaypay_payment_ledger_went_back";
+pub const WENT_BACK_HELP: &str = "1 when the newest pass over the payments saw that the ledger is behind its journal or has another incarnation, as after a restore, else 0";
+
 pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
@@ -140,6 +143,7 @@ pub struct Pass {
     walk_from: Option<String>,
     walk_until: Option<String>,
     walk_after: Option<String>,
+    entry_asked_after: Option<String>,
     ledger_incarnation: Option<String>,
     walked: bool,
     walk_stopped_by: Option<String>,
@@ -165,6 +169,7 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             walk_from: row.try_get("walk_from")?,
             walk_until: row.try_get("walk_until")?,
             walk_after: row.try_get("walk_after")?,
+            entry_asked_after: row.try_get("entry_asked_after")?,
             ledger_incarnation: row.try_get("ledger_incarnation")?,
             walked: row.try_get("walked")?,
             walk_stopped_by: row.try_get("walk_stopped_by")?,
@@ -372,7 +377,8 @@ fn log(pass_id: i64, written: &[Written]) {
 macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, looked_after, asks_failed, \
-         walk_from, walk_until, walk_after, ledger_incarnation, walked, walk_stopped_by, ledger_went_back"
+         walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
+         ledger_went_back"
     };
 }
 
@@ -391,11 +397,11 @@ const START: &str = concat!(
          CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.payment_id, before.ceiling_id, 0) \
              ELSE before.ceiling_id END, \
          CASE WHEN before.waited IS NOT FALSE THEN now() ELSE before.ceiling_read_at END, \
-         before.place, CASE WHEN before.walked THEN before.walk_bound_since END, \
+         before.place, CASE WHEN before.place IS NOT NULL THEN before.walk_bound_since END, \
          CASE WHEN before.place IS NOT NULL THEN before.ledger_incarnation END \
      FROM (SELECT max(payment_id) AS payment_id FROM payment) newest \
      LEFT JOIN (SELECT compared_to, compare_until, ceiling_id, ceiling_read_at, \
-             walked, walk_bound_since, ledger_incarnation, CASE WHEN walked THEN walk_until ELSE walk_from END AS place, \
+             walk_bound_since, ledger_incarnation, CASE WHEN walked THEN walk_until ELSE walk_from END AS place, \
              ceiling_read_at <= now() - make_interval(secs => $5) AS waited \
          FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1) before ON true \
      WHERE NOT EXISTS (SELECT 1 FROM payment_ledger_pass WHERE started_at > now() - make_interval(secs => $4)) \
@@ -417,7 +423,8 @@ const MOVE: &str = concat!(
          ELSE coalesce(walk_bound_since, now()) END, \
      entries_read = entries_read + $22, payment_entries = payment_entries + $23, \
      entries_not_asked = entries_not_asked + $24, \
-     entries_without_a_transaction_id = entries_without_a_transaction_id OR $25 \
+     entries_without_a_transaction_id = entries_without_a_transaction_id OR $25, \
+     entry_asked_after = $26 \
      WHERE pass_id = $1 AND lease_id = $2 AND steps = $3 AND ended_at IS NULL RETURNING ",
     leased!()
 );
@@ -425,7 +432,7 @@ const MOVE: &str = concat!(
 const END: &str = "UPDATE payment_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
      lease_id = NULL, leased_by = NULL, leased_until = NULL, gave_up = $4, findings = seen.findings, \
      result = CASE WHEN $4 OR pass.not_compared > 0 OR pass.entries_not_asked > 0 \
-             OR NOT pass.walked OR pass.ledger_went_back THEN 'INCOMPLETE' \
+             OR NOT pass.walked OR pass.ledger_went_back OR pass.walk_until = pass.walk_from THEN 'INCOMPLETE' \
          WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
      FROM (SELECT count(*) AS findings FROM payment_ledger_finding \
          WHERE last_pass_id = $1 AND kind NOT IN ('STILL_OPEN', 'NOT_COMPARED')) seen \
@@ -548,6 +555,7 @@ impl LedgerPass {
             .bind(looked.walked.payment_entries)
             .bind(looked.walked.entries_not_asked)
             .bind(looked.walked.some_have_no_transaction_id)
+            .bind(&next.entry_asked_after)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -869,6 +877,7 @@ pub struct PassGauges {
     checked: Gauge,
     oldest_open: Gauge,
     walk_held_back: Gauge,
+    went_back: Gauge,
 }
 
 impl PassGauges {
@@ -880,6 +889,7 @@ impl PassGauges {
             checked: metrics.gauge(CHECKED, CHECKED_HELP),
             oldest_open: metrics.gauge(OLDEST_OPEN, OLDEST_OPEN_HELP),
             walk_held_back: metrics.gauge(WALK_HELD_BACK, WALK_HELD_BACK_HELP),
+            went_back: metrics.gauge(WENT_BACK, WENT_BACK_HELP),
         }
     }
 
@@ -891,7 +901,7 @@ impl PassGauges {
         .bind(Finding::ALL.map(Finding::name))
         .fetch_all(pool)
         .await?;
-        let (checked, oldest_open, walk_held_back): (i64, i64, i64) = sqlx::query_as(
+        let (checked, oldest_open, walk_held_back, went_back): (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT floor(coalesce( \
                  (SELECT extract(epoch FROM max(ended_at)) FROM payment_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
                  (SELECT extract(epoch FROM min(started_at)) FROM payment_ledger_pass), 0))::bigint, \
@@ -901,7 +911,8 @@ impl PassGauges {
                  AND payment.payment_status = 'REQUESTED'), \
              coalesce((SELECT CASE WHEN walk_until = walk_from \
                      THEN floor(extract(epoch FROM now() - walk_bound_since)) ELSE 0 END \
-                 FROM payment_ledger_pass WHERE walk_until IS NOT NULL ORDER BY pass_id DESC LIMIT 1), 0)::bigint",
+                 FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1), 0)::bigint, \
+             coalesce((SELECT ledger_went_back::int FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1), 0)::bigint",
         )
         .fetch_one(pool)
         .await?;
@@ -914,6 +925,7 @@ impl PassGauges {
         self.checked.set(checked);
         self.oldest_open.set(oldest_open);
         self.walk_held_back.set(walk_held_back);
+        self.went_back.set(went_back);
         Ok(())
     }
 

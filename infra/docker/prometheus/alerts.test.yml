@@ -884,6 +884,30 @@ tests:
             exp_annotations:
               summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
 
+  - name: a ledger that went back is told at once, and for an hour after a pass found it where it was
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_went_back{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x4 1x1 0x90'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: &went_back
+          - exp_labels:
+              severity: critical
+              service: payment-service
+            exp_annotations:
+              summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and payment_ledger_pass of the database payment holds what the check of the payments saw
+      - eval_time: 60m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: *went_back
+      - eval_time: 70m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: []
+
   - name: a walk of the ledger that is held back for more than an hour raises the alert until its bound moves
     interval: 1m
     input_series:
@@ -903,7 +927,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: A transaction on the server of the ledger has held back the walk of its new entries for 1h 1m 40s, so the check of the payments does not look for late debits and debits without a payment meanwhile
+              summary: A transaction on the server of the ledger has held back the walk of its new entries for 1h 1m 40s, so no pass of the check of the payments ends whole and nothing looks for late debits and debits without a payment meanwhile
       - eval_time: 24m
         alertname: PaymentLedgerWalkHeldBack
         exp_alerts: []

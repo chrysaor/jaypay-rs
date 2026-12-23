@@ -33,12 +33,13 @@ Option 2 of both.
 - **An incarnation that appears where there was none is another one.** The migration that made the control row is older than the ids of the transactions, so a ledger that can be walked has one. `null` says that the row is missing, and nobody can tell what else is. The price of being wrong is one more walk.
 - **What agreed, agreed with the ledger of before.** With the place the pass also gives up `compared_to`, so it compares every payment again. A walk that began at the first entry sets it back too, once it ends. An entry of a payment the pass compares later then needs no second question.
 - **While a walk from the start is refused as well**, as after a dump was loaded into another server, the payments are compared like before, every pass ends `INCOMPLETE` and its row says why. Payments have no walk in the order of the keys. [#899](https://github.com/chrysaor/jaypay-rs/issues/899) decides whether they get one.
-- **An entry is asked for by its transaction**, with the same endpoint and the same rule that found it. A walk of new entries never shows an old one again, so its silence proves nothing.
+- **An entry is asked for by its transaction**, with the same endpoint and the same rule that found it. A walk of new entries never shows an old one again, so its silence proves nothing. When the transaction posted more than a page, the pass follows `next` to its end, a page a step. It does not work out the place just before the key, because the ledger orders the keys as its database sorts text, and another order would clear a finding whose entry is there.
+- **A walk that is told the same bound as the walk before is held back**, and its pass is `INCOMPLETE`, whatever it found. Each page uses a transaction id, so the bound of a quiet ledger moves, and only a transaction that was open at both walks, an hour apart, keeps it. One that is open for a single pass does not change its result.
 - **Entries without a transaction id** are noted in the pass and do not hold its result. They are fixed in number and older than 0.21.0, and a `PASS` speaks for what the pass read, as 0215 says.
 
 ## What we gave up
 
-After a restore the first pass reads everything, which takes as long as the first pass of all. A finding of an entry costs one question in every pass. One whose transaction the ledger did not reach again after a restore cannot be asked for, stays open and holds the passes `INCOMPLETE` until the ids pass it. A walk that a transaction holds back still ends `PASS` for what it read, and an alert tells how long it is held.
+After a restore the first pass reads everything, which takes as long as the first pass of all. A finding of an entry costs one question in every pass. One whose transaction the ledger did not reach again after a restore cannot be asked for, stays open and holds the passes `INCOMPLETE` until the ids pass it. A transaction that somebody leaves open on the server of the ledger keeps every pass from `PASS`, also when nothing is wrong.
 
 ## When to decide again
 

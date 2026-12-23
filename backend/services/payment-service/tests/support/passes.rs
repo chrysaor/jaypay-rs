@@ -7,7 +7,7 @@ use payment_service::{
     ledger_pass,
 };
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::{sleep, timeout};
 
 use super::beside::{Beside, PRICE, Terms};
@@ -236,7 +236,25 @@ impl Stack {
             .unwrap()
     }
 
+    pub async fn a_transaction_that_stays_open(&self) -> Transaction<'static, Postgres> {
+        let mut open = self.beside.money.pool().begin().await.unwrap();
+        for limit in ["idle_in_transaction_session_timeout", "transaction_timeout"] {
+            sqlx::query("SELECT set_config($1, '0', true)")
+                .bind(limit)
+                .execute(&mut *open)
+                .await
+                .unwrap();
+        }
+        open
+    }
+
     pub async fn fills_the_journal(&self, entries: i64) {
+        let mut together = self.beside.money.pool().begin().await.unwrap();
+        self.fills(&mut together, entries).await;
+        together.commit().await.unwrap();
+    }
+
+    pub async fn fills(&self, to: &mut PgConnection, entries: i64) {
         sqlx::query(
             "WITH entry AS (INSERT INTO ledger_entry (entry_key, recorded_at) \
                  SELECT gen_random_uuid()::text, now() FROM generate_series(1, $1) RETURNING entry_key) \
@@ -245,7 +263,7 @@ impl Stack {
              CROSS JOIN (VALUES ('BANK', 1), ('FEE_REVENUE', -1)) AS line (account, amount)",
         )
         .bind(entries)
-        .execute(self.beside.money.pool())
+        .execute(to)
         .await
         .unwrap();
     }
@@ -335,8 +353,47 @@ impl Stack {
         .unwrap()
     }
 
+    async fn the_bound_moves_on(&self) {
+        let last: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT walk_until FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1",
+        )
+        .fetch_optional(self.pool())
+        .await
+        .unwrap();
+        let Some(bound) = last.flatten() else {
+            return;
+        };
+        timeout(ENDS_WITHIN, async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT pg_snapshot_xmin(pg_current_snapshot()) > $1::text::xid8",
+            )
+            .bind(&bound)
+            .fetch_one(self.beside.money.pool())
+            .await
+            .unwrap()
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a transaction holds the bound of the ledger");
+    }
+
+    pub async fn leased(&self, worker: &LedgerPass) -> Pass {
+        self.the_bound_moves_on().await;
+        worker.leased().await.unwrap().unwrap()
+    }
+
     pub async fn ended(&self, worker: &LedgerPass) -> Value {
-        let turned = worker.turn().await.unwrap();
+        self.the_bound_moves_on().await;
+        self.ended_as_it_is(worker).await
+    }
+
+    pub async fn ended_as_it_is(&self, worker: &LedgerPass) -> Value {
+        let turned = timeout(ENDS_WITHIN, worker.turn())
+            .await
+            .expect("the pass did not end")
+            .unwrap();
         assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
         let pass = self.pass().await;
         assert_eq!(pass["phase"], "ENDED");
@@ -359,7 +416,7 @@ impl Stack {
     }
 
     pub async fn begun_comparing(&self, worker: &LedgerPass) -> Pass {
-        let mut pass = worker.leased().await.unwrap().unwrap();
+        let mut pass = self.leased(worker).await;
         while pass.phase != Phase::Comparing {
             pass = moved(worker.step(&pass).await.unwrap());
         }
@@ -367,13 +424,17 @@ impl Stack {
     }
 
     pub async fn finished(&self, worker: &LedgerPass, mut pass: Pass) -> Value {
-        loop {
-            match worker.step(&pass).await.unwrap() {
-                Stepped::Moved(next) => pass = next,
-                Stepped::Ended(_) => return self.pass().await,
-                other => panic!("{other:?}"),
+        timeout(ENDS_WITHIN, async {
+            loop {
+                match worker.step(&pass).await.unwrap() {
+                    Stepped::Moved(next) => pass = next,
+                    Stepped::Ended(_) => return self.pass().await,
+                    other => panic!("{other:?}"),
+                }
             }
-        }
+        })
+        .await
+        .expect("the pass did not end")
     }
 
     pub async fn step_while_they_become(

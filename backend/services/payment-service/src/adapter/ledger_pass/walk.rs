@@ -12,7 +12,10 @@ use crate::{
     domain::ledger_check::{Finding, cut, payment_of},
 };
 
-const ASKS_FAILED_AND_THE_PAGE_IS_AT_ITS_SMALLEST: i16 = ASKS_FAILED_AND_THE_LEDGER_IS_SILENT - 1;
+const ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS: i16 =
+    ASKS_FAILED_AND_THE_LEDGER_IS_SILENT - 1;
+const OF_ANOTHER_LEDGER: &str =
+    "the incarnation of the ledger is not the one its place was told with";
 const NO_PAYMENT_CAN_HAVE_IT: &str =
     "no payment, because payment-service gives no debit this key, so the entry names none";
 
@@ -151,6 +154,7 @@ impl Pass {
             walk_from: None,
             walk_until: None,
             walk_after: None,
+            entry_asked_after: None,
             ledger_incarnation: None,
             walked: false,
             walk_stopped_by: (!walks_again).then(|| cut(why)),
@@ -196,7 +200,9 @@ impl LedgerPass {
         };
         let page = match self.ledger.entries_after(&asked).await {
             Ok(page) if pass.is_of_another_ledger(page.incarnation.as_ref()) => {
-                return self.of_another_ledger(pass).await;
+                return self
+                    .give_up_the_place(pass, OF_ANOTHER_LEDGER.to_owned())
+                    .await;
             }
             Ok(page) => page,
             Err(why @ NotWalked::WentBack) => {
@@ -255,7 +261,7 @@ impl LedgerPass {
     }
 
     async fn walk_not_answered(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
-        if pass.asks_failed < ASKS_FAILED_AND_THE_PAGE_IS_AT_ITS_SMALLEST {
+        if pass.asks_failed < ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS {
             let half = Pass {
                 asks_failed: pass.asks_failed + 1,
                 ..pass.clone()
@@ -288,14 +294,6 @@ impl LedgerPass {
         Ok(stepped)
     }
 
-    async fn of_another_ledger(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
-        self.give_up_the_place(
-            pass,
-            "the incarnation of the ledger is not the one its place was told with".to_owned(),
-        )
-        .await
-    }
-
     async fn give_up_the_place(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
         let stepped = self
             .commit(&pass.without_its_place(why.clone()), &Looked::default())
@@ -324,7 +322,11 @@ impl LedgerPass {
         let bound = pass.walk_until.as_deref().and_then(number);
         let posted = number(&kept.posting_xid).filter(|posted| Some(*posted) < bound);
         let asked = match posted {
-            Some(posted) => self.ledger.entry(&kept.entry_key, posted).await,
+            Some(posted) => {
+                self.ledger
+                    .entry(&kept.entry_key, posted, pass.entry_asked_after.as_deref())
+                    .await
+            }
             None => Err(NotWalked::Wrong(format!(
                 "the ledger did not get to the transaction {} again",
                 kept.posting_xid
@@ -333,11 +335,21 @@ impl LedgerPass {
         let mut walked = Walked::default();
         match asked {
             Ok(told) if pass.is_of_another_ledger(told.incarnation.as_ref()) => {
-                return self.of_another_ledger(pass).await;
+                return self
+                    .give_up_the_place(pass, OF_ANOTHER_LEDGER.to_owned())
+                    .await;
             }
-            Ok(told) => match told.entry {
-                Some(entry) => walked.of_no_payment.push(entry),
-                None => walked.gone = Some(kept.finding_id),
+            Ok(told) => match (told.entry, told.next) {
+                (Some(entry), _) => walked.of_no_payment.push(entry),
+                (None, None) => walked.gone = Some(kept.finding_id),
+                (None, next) => {
+                    let goes_on = Pass {
+                        asks_failed: 0,
+                        entry_asked_after: next,
+                        ..pass.clone()
+                    };
+                    return self.commit(&goes_on, &Looked::default()).await;
+                }
             },
             Err(why @ NotWalked::WentBack) => {
                 return self.give_up_the_place(pass, why.to_string()).await;
@@ -357,6 +369,7 @@ impl LedgerPass {
         }
         let next = Pass {
             asks_failed: 0,
+            entry_asked_after: None,
             ..pass.past(kept.finding_id)
         };
         self.commit(

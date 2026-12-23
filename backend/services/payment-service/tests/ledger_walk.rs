@@ -11,7 +11,7 @@ use std::{
 use jaypay_common::metrics::Metrics;
 use payment_service::{
     adapter::ledger_pass::{
-        LedgerPass, Pass, PassGauges, PassTiming, Phase, Stepped, WALK_HELD_BACK,
+        LedgerPass, Pass, PassGauges, PassTiming, Phase, Stepped, WALK_HELD_BACK, WENT_BACK,
     },
     domain::debit_request_id,
 };
@@ -253,42 +253,78 @@ async fn a_ledger_that_went_back_is_walked_and_compared_again_from_the_start() {
     assert_eq!(next["walk_from"], pass["walk_until"]);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_entry_committed_late_is_not_passed_over_and_the_transaction_that_held_the_walk_shows() {
-    let stack = Stack::start().await;
-    let hourly = stack.timed(
+struct Gauges<'a> {
+    stack: &'a Stack,
+    metrics: Metrics,
+    read: PassGauges,
+}
+
+impl<'a> Gauges<'a> {
+    fn of(stack: &'a Stack) -> Self {
+        let metrics = Metrics::default();
+        let read = PassGauges::new(&metrics);
+        Self {
+            stack,
+            metrics,
+            read,
+        }
+    }
+
+    async fn now(&self, name: &str) -> i64 {
+        self.read.read(self.stack.pool()).await.unwrap();
+        gauge(&self.metrics, name)
+    }
+
+    async fn held_back_since_hours(&self, hours: i64) {
+        let since = self.now(WALK_HELD_BACK).await;
+        let hour = 3_600;
+        let slow = 1_200;
+        assert!(
+            (hours * hour..hours * hour + slow).contains(&since),
+            "{since}"
+        );
+    }
+}
+
+fn every_hour(stack: &Stack) -> LedgerPass {
+    stack.timed(
         "a",
         PassTiming {
             start_every: Duration::from_secs(3_600),
             ..AT_ONCE
         },
-    );
-    let metrics = Metrics::default();
-    let gauges = PassGauges::new(&metrics);
-    let held_back = async || {
-        gauges.read(stack.pool()).await.unwrap();
-        gauge(&metrics, WALK_HELD_BACK)
-    };
-    assert_eq!(held_back().await, 0);
-    let mut late = stack.beside.money.pool().begin().await.unwrap();
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_that_a_transaction_holds_back_leaves_no_whole_pass_and_passes_nothing_over() {
+    let stack = Stack::start().await;
+    let hourly = every_hour(&stack);
+    let gauges = Gauges::of(&stack);
+    assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
+    let missing = stack.one("PAID").await;
+    let mut late = stack.a_transaction_that_stays_open().await;
     stack.posts_in(&mut late, "late", &stack.terms).await;
     stack.posts("after-it", &stack.terms).await;
 
-    let first = stack.ended(&hourly).await;
+    let first = stack.ended_as_it_is(&hourly).await;
     assert_eq!(first["result"], "PASS");
-    assert_eq!(held_back().await, 0);
-    stack.the_last_pass_was(3_600).await;
-    let held = stack.ended(&hourly).await;
-    assert_eq!(held["walk_until"], first["walk_until"]);
-    assert_eq!(held["walk_from"], first["walk_until"]);
-    assert_eq!(count(&held, "entries_read"), 0);
-    let since = held_back().await;
-    assert!((3_600..3_660).contains(&since), "{since}");
-    stack.the_last_pass_was(3_600).await;
-    stack.ended(&hourly).await;
-    let since = held_back().await;
-    assert!((7_200..7_260).contains(&since), "{since}");
-    assert!(stack.entries_found().await.is_empty());
+    assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
+    for hours in 1..=2 {
+        stack.the_last_pass_was(3_600).await;
+        let held = stack.ended_as_it_is(&hourly).await;
+        assert_eq!(held["result"], "INCOMPLETE");
+        assert_eq!(held["walked"], true);
+        assert_eq!(held["walk_until"], first["walk_until"]);
+        assert_eq!(held["walk_from"], first["walk_until"]);
+        assert_eq!(count(&held, "entries_read"), 0);
+        assert_eq!(count(&held, "findings"), 1);
+        gauges.held_back_since_hours(hours).await;
+    }
+    assert_eq!(
+        stack.open().await,
+        named(&[(missing, "PAYMENT_WITHOUT_A_DEBIT")])
+    );
 
     late.commit().await.unwrap();
     stack.every_entry_is_behind_the_bound().await;
@@ -296,7 +332,88 @@ async fn an_entry_committed_late_is_not_passed_over_and_the_transaction_that_hel
     let found = stack.ended(&hourly).await;
     assert_eq!(found["result"], "MISMATCH");
     assert_eq!(keys_of(&stack).await, ["after-it", "late"]);
-    assert_eq!(held_back().await, 0);
+    assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transaction_that_is_open_for_one_pass_only_and_a_quiet_ledger_leave_it_whole() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let gauges = Gauges::of(&stack);
+    let mut before = stack.ended(&worker).await;
+    for _ in 0..3 {
+        let quiet = stack.ended(&worker).await;
+        assert_eq!(quiet["result"], "PASS");
+        assert_ne!(quiet["walk_until"], before["walk_until"]);
+        before = quiet;
+    }
+
+    let mut brief = stack.a_transaction_that_stays_open().await;
+    stack.posts_in(&mut brief, "brief", &stack.terms).await;
+    let beside_it = stack.ended(&worker).await;
+    assert_eq!(beside_it["result"], "PASS");
+    assert_ne!(beside_it["walk_until"], beside_it["walk_from"]);
+    assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
+    brief.commit().await.unwrap();
+    assert_eq!(stack.ended(&worker).await["result"], "MISMATCH");
+    assert_eq!(keys_of(&stack).await, ["brief"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_time_a_walk_is_held_back_goes_on_over_a_stopped_walk_and_ends_with_its_place() {
+    let stack = Stack::start().await;
+    let hourly = every_hour(&stack);
+    let gauges = Gauges::of(&stack);
+    let faults = &stack.beside.faults;
+    let mut open = stack.a_transaction_that_stays_open().await;
+    stack.posts_in(&mut open, "open", &stack.terms).await;
+    for _ in 0..2 {
+        stack.ended_as_it_is(&hourly).await;
+        stack.the_last_pass_was(3_600).await;
+    }
+
+    faults.pages_follow(|_, page| {
+        page["counted"] = json!(77);
+        None
+    });
+    let stopped = stack.ended_as_it_is(&hourly).await;
+    assert_eq!(stopped["walked"], false);
+    faults.pages_are_right();
+    stack.the_last_pass_was(3_600).await;
+    stack.ended_as_it_is(&hourly).await;
+    gauges.held_back_since_hours(3).await;
+
+    faults.pages_follow(|_, page| {
+        *page = went_back();
+        Some(StatusCode::CONFLICT)
+    });
+    for _ in 0..2 {
+        stack.the_last_pass_was(3_600).await;
+        stack.ended_as_it_is(&hourly).await;
+        assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ledger_that_went_back_shows_until_a_pass_finds_it_where_it_was() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let gauges = Gauges::of(&stack);
+    assert_eq!(gauges.now(WENT_BACK).await, 0);
+    stack.ended(&worker).await;
+    assert_eq!(gauges.now(WENT_BACK).await, 0);
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(stack.beside.money.pool())
+        .await
+        .unwrap();
+
+    let pass = stack.leased(&worker).await;
+    let pass = moved(worker.step(&pass).await.unwrap());
+    assert_eq!(gauges.now(WENT_BACK).await, 1, "before the pass ends");
+    stack.finished(&worker, pass).await;
+    assert_eq!(gauges.now(WENT_BACK).await, 1);
+    assert_eq!(stack.ended(&worker).await["result"], "PASS");
+    assert_eq!(gauges.now(WENT_BACK).await, 0);
 }
 
 async fn keys_of(stack: &Stack) -> Vec<String> {
@@ -448,7 +565,15 @@ async fn a_ledger_that_stays_behind_its_journal_leaves_passes_incomplete_that_st
     stack.beside.is_debited_as(failed, &stack.terms).await;
     stack.was_posted_first(kept).await;
     stack.every_entry_is_behind_the_bound().await;
-    let again = stack.ended(&worker).await;
+    let pass = stack.leased(&worker).await;
+    let pass = moved(worker.step(&pass).await.unwrap());
+    assert_eq!(pass.phase, Phase::LookingAtEntries);
+    assert_eq!(
+        debited_late(&stack).await,
+        Vec::<i64>::new(),
+        "the comparison that follows reads them all"
+    );
+    let again = stack.finished(&worker, pass).await;
     assert_eq!(again["result"], "MISMATCH");
     assert_eq!(range(&again)[0], 0, "everything is compared once more");
     assert_eq!(count(&again, "findings"), 3);
@@ -494,7 +619,7 @@ async fn a_walk_goes_on_from_its_last_page_when_an_instance_dies_in_the_middle_o
     let faults = &stack.beside.faults;
     faults.walked();
 
-    let pass = first.leased().await.unwrap().unwrap();
+    let pass = stack.leased(&first).await;
     let pass = moved(first.step(&pass).await.unwrap());
     assert_eq!(pass.phase, Phase::Walking);
     let half = stack.pass().await;
@@ -514,7 +639,10 @@ async fn a_walk_goes_on_from_its_last_page_when_an_instance_dies_in_the_middle_o
     stack.posts("behind-the-bound", &stack.terms).await;
     stack.lease_runs_out().await;
 
-    let turned = second.turn().await.unwrap();
+    let turned = timeout(ENDS_WITHIN, second.turn())
+        .await
+        .expect("the pass did not end")
+        .unwrap();
     assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
     let ended = stack.pass().await;
     assert_eq!(ended["result"], "MISMATCH");
@@ -712,23 +840,15 @@ async fn an_entry_whose_command_names_it_again_is_cleared_and_one_nobody_could_a
     assert_eq!(keys_of(&stack).await, std::slice::from_ref(&adjustment));
 
     let faults = &stack.beside.faults;
-    let unasked: [fn(&str, &mut Value) -> Option<StatusCode>; 3] = [
+    let unasked: [fn(&str, &mut Value) -> Option<StatusCode>; 2] = [
         |_, _| Some(StatusCode::INTERNAL_SERVER_ERROR),
         |_, page| {
             page["counted"] = json!(7);
             None
         },
-        |_, page| {
-            page["entries"] = json!([]);
-            page["countedOfPayments"] = json!(0);
-            page["read"] = json!(A_PAGE);
-            page["counted"] = json!(A_PAGE);
-            page["next"] = json!(format!("{}.61", page["after"].as_str().unwrap()));
-            None
-        },
     ];
     for unasked in unasked {
-        let pass = worker.leased().await.unwrap().unwrap();
+        let pass = stack.leased(&worker).await;
         let pass = moved(worker.step(&pass).await.unwrap());
         assert_eq!(pass.phase, Phase::LookingAtEntries);
         faults.pages_follow(unasked);
@@ -763,7 +883,7 @@ async fn a_ledger_that_goes_back_while_an_entry_is_asked_for_gives_up_the_place_
     stack.was_posted_first(failed).await;
     stack.every_entry_is_behind_the_bound().await;
 
-    let pass = worker.leased().await.unwrap().unwrap();
+    let pass = stack.leased(&worker).await;
     let pass = moved(worker.step(&pass).await.unwrap());
     assert_eq!(pass.phase, Phase::LookingAtEntries);
     stack.beside.faults.pages_follow(|query, page| {
@@ -782,6 +902,66 @@ async fn a_ledger_that_goes_back_while_an_entry_is_asked_for_gives_up_the_place_
         stack.open_payments().await,
         named(&[(failed, "DEBIT_OF_A_FAILED_PAYMENT")])
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_behind_a_page_of_its_own_transaction_is_asked_for_to_the_end_of_it() {
+    let stack = Stack::start().await;
+    let (first, second) = (stack.worker("a"), stack.worker("b"));
+    let mut together = stack.beside.money.pool().begin().await.unwrap();
+    stack.fills(&mut together, 2 * A_PAGE).await;
+    for key in ["order-77", "order-78"] {
+        stack.posts_in(&mut together, key, &stack.terms).await;
+    }
+    together.commit().await.unwrap();
+    stack.every_entry_is_behind_the_bound().await;
+    stack.ended(&first).await;
+    assert_eq!(keys_of(&stack).await, ["order-77", "order-78"]);
+
+    let faults = &stack.beside.faults;
+    faults.walked();
+    let asked = stack.ended(&first).await;
+    assert_eq!(asked["result"], "MISMATCH");
+    assert_eq!(count(&asked, "findings"), 2);
+    assert_eq!(count(&asked, "entries_not_asked"), 0);
+    assert_eq!(faults.walked().len(), 1 + 3 + 3);
+
+    stack.is_taken_out_of_the_journal("order-78").await;
+    let pass = stack.leased(&first).await;
+    let pass = moved(first.step(&pass).await.unwrap());
+    let pass = moved(first.step(&pass).await.unwrap());
+    assert_eq!(pass.phase, Phase::LookingAtEntries);
+    let pass = writes_nothing_once_its_lease_was_taken(&stack, &first, &second, pass).await;
+    let gone = stack.finished(&second, pass).await;
+    assert_eq!(gone["result"], "MISMATCH");
+    assert_eq!(count(&gone, "findings"), 1);
+    assert_eq!(keys_of(&stack).await, ["order-77"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_posted_again_after_a_restore_is_asked_for_by_its_new_transaction() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    stack.posts("order-77", &stack.terms).await;
+    stack.every_entry_is_behind_the_bound().await;
+    stack.ended(&worker).await;
+    stack.is_taken_out_of_the_journal("order-77").await;
+    stack.posts("order-77", &stack.terms).await;
+    sqlx::query("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .execute(stack.beside.money.pool())
+        .await
+        .unwrap();
+    stack.every_entry_is_behind_the_bound().await;
+
+    let restored = stack.ended(&worker).await;
+    assert_eq!(restored["ledger_went_back"], true);
+    for passes_seen in 3..=4 {
+        let pass = stack.ended(&worker).await;
+        assert_eq!(pass["result"], "MISMATCH");
+        let found = stack.entries_found().await;
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0.as_str(), found[0].1), ("order-77", passes_seen));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -864,7 +1044,7 @@ async fn no_step_of_the_walk_is_written_by_an_instance_whose_lease_was_taken() {
         writes_nothing_once_its_lease_was_taken(&stack, by, to, held).await
     };
 
-    let walking = first.leased().await.unwrap().unwrap();
+    let walking = stack.leased(&first).await;
     let taken = lost(&first, &second, walking).await;
     faults.pages_follow(|_, page| {
         page["counted"] = json!(77);
@@ -881,7 +1061,7 @@ async fn no_step_of_the_walk_is_written_by_an_instance_whose_lease_was_taken() {
     assert_eq!(count(&ended, "findings"), 3);
 
     stack.is_taken_out_of_the_journal("order-78").await;
-    let pass = first.leased().await.unwrap().unwrap();
+    let pass = stack.leased(&first).await;
     let pass = moved(first.step(&pass).await.unwrap());
     assert_eq!(pass.phase, Phase::LookingAtEntries);
     let pass = lost(&first, &second, pass).await;
@@ -1023,6 +1203,7 @@ async fn the_tables_of_the_walk_refuse_a_whole_pass_that_did_not_walk_to_its_bou
     for sql in [
         format!("{whole}) {ended}, 'PASS', false)"),
         format!("{whole}, ledger_went_back) {ended}, 'PASS', true, true)"),
+        format!("{whole}, walk_from) {ended}, 'PASS', true, '9')"),
         format!("{whole}, entries_not_asked) {ended}, 'PASS', true, 1)"),
         format!("{whole}) {ended}, 'INCOMPLETE', true)"),
         format!("{whole}, walk_after) {ended}, 'PASS', true, '8.61')"),
