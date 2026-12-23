@@ -50,6 +50,7 @@ flowchart LR
 | 前のリリースが新しいスキーマで動く | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes) の規則です。前のイメージを新しいスキーマで起動してみる検査はありません |
 | 元帳の応答と仕訳の事実のどちらが先に来ても、チャージは一度だけ進み、同じ事実が再び来ても何も変えない | Verified | PostgreSQL で動く wallet-service の `tests/top_up_saga.rs`。レコードは money-service が書く型で作る |
 | wallet-service のチャージごとに元帳が持つ記録と比べ、仕訳帳のチャージの仕訳ごとにチャージと比べる。一巡は毎時始まり、複数のインスタンスが引き継ぐ | Partial | PostgreSQL と money-service の経路を相手に動く wallet-service の `tests/ledger_pass.rs`。一巡には共通の基準時点がなく、元帳の復元は watermark が戻ったときだけ気づきます。[制限](../../limitations.md#wallet-service)を参照。[0208](../../decisions/0208-a-top-up-is-compared-with-the-ledger-only-when-it-did-not-move-between-two-reads.md) と [0209](../../decisions/0209-a-pass-over-the-top-ups-goes-on-across-instances-and-a-finding-is-cleared-only-when-seen-mended.md) で決定。[#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
+| payment-service の決済ごとに元帳が持つ引き落としの記録と一度比べ、開いている間と食い違う間は再び比べ、仕訳帳に新しく増えた決済の仕訳ごとに決済と比べる。一巡は毎時始まり、複数のインスタンスが引き継ぐ | Partial | PostgreSQL 上で money-service とともに動く payment-service の `tests/ledger_pass.rs` と `tests/ledger_walk.rs`。一巡の結果はその一巡が読んだ決済と仕訳だけを語り、dump で別のサーバーに移した後はしばらく仕訳帳をたどれません。[制限](../../limitations.md#payment-service)を参照。[0215](../../decisions/0215-the-check-of-the-payments-reads-what-is-new-and-a-pass-speaks-only-for-what-it-read.md) と [0216](../../decisions/0216-a-place-in-the-journal-is-given-up-for-good-and-an-entry-without-a-payment-is-asked-for-again.md) で決定。[#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | 元帳が発行したイベントを読み手が漏れなく反映した | Planned | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) で決定。[#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
 | データベースを特定の時点へ復元する | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)。今はデータボリュームを複製するものがありません。[クラスターの状態](../../cluster-state.md#gaps)を参照 |
 
@@ -59,6 +60,7 @@ flowchart LR
 - money-service は銀行取引を予定された資金移動と元帳行に結び付ける不変の割当記録を保存できます。割当処理はテストで検証します。 [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - money-service のテストは、初回の支払い試行に PostgreSQL の共有上限を適用します。各予約は通貨と加盟店の上限内で支払い債務と試行を一度だけ記録します。 [0203](../../decisions/0203-payout-reservations-share-a-durable-budget.md)
 - banking-service のテストは、初回の支払い試行に加盟店の受取口座の登録 ID を変更できない参照として記録します。再試行でも最初の受取口座を維持します。 [0204](../../decisions/0204-banking-keeps-the-first-payout-attempt.md)
+- banking-service のテストでは、照会結果を元の支払い試行に追記します。台帳で資金移動を確定したり未確定分の枠を解放したりするには、別途検証した証拠が必要です。 [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
 - projection runner が位置一つ、lease、停止のない再構築でイベントを追い([#219](https://github.com/chrysaor/jaypay-rs/issues/219))、会員は自分のお金を動かしたすべてをその読み取りモデルの一覧で見ます([#218](https://github.com/chrysaor/jaypay-rs/issues/218))。
 - 元帳が発行した id と、各読み手が反映した id を比べる検査を置きます。[#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 提案の段階で、決まっていないもの: メッセージを outbox の worker が運ぶか、change data capture が運ぶか。[#417](https://github.com/chrysaor/jaypay-rs/issues/417)

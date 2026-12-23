@@ -789,6 +789,173 @@ tests:
         alertname: WalletTopUpWaitsForAPerson
         exp_alerts: []
 
+  - name: a payment that differs from the ledger raises the warning of its kind until none is open
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="DEBIT_DIFFERS", service="payment-service"}'
+        values: '0x5 2x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="PAYMENT_WITHOUT_A_DEBIT", service="payment-service"}'
+        values: '0x20'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="DEBIT_OF_A_FAILED_PAYMENT", service="payment-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentsDifferFromTheLedger
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PaymentsDifferFromTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+              kind: DEBIT_DIFFERS
+            exp_annotations:
+              summary: 2 payments or entries differ between payment-service and the ledger, kind DEBIT_DIFFERS, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed
+      - eval_time: 8m
+        alertname: FailedPaymentWasDebited
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PaymentsDifferFromTheLedger
+        exp_alerts: []
+
+  - name: a failed payment whose wallet was debited raises the critical alert and not the warning
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="DEBIT_OF_A_FAILED_PAYMENT", service="payment-service"}'
+        values: '0x5 1x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FailedPaymentWasDebited
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FailedPaymentWasDebited
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+            exp_annotations:
+              summary: 1 payments ended as FAILED although the ledger took their price from the wallet of the payer, so a customer may be owed money, and payment_ledger_finding of the database payment holds what both sides showed
+      - eval_time: 8m
+        alertname: PaymentsDifferFromTheLedger
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: FailedPaymentWasDebited
+        exp_alerts: []
+
+  - name: a last whole pass over the payments and the ledger older than 2 hours raises the alert until a pass ends whole
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_checked_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '-7100+60x10 -6500x20 1860+60x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+      - eval_time: 33m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts: []
+
+  - name: no payment-service reporting its last whole pass raises the alert after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_checked_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x5 stale'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+
+  - name: a ledger that went back is told at once, and for an hour after a pass found it where it was
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_went_back{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x4 1x1 0x90'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: &went_back
+          - exp_labels:
+              severity: critical
+              service: payment-service
+            exp_annotations:
+              summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and payment_ledger_pass of the database payment holds what the check of the payments saw
+      - eval_time: 60m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: *went_back
+      - eval_time: 70m
+        alertname: PaymentLedgerWentBack
+        exp_alerts: []
+
+  - name: a walk of the ledger that is held back for more than an hour raises the alert until its bound moves
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_walk_held_back_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 3590x2 3700x12 0x5'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: A transaction on the server of the ledger has held back the walk of its new entries for 1h 1m 40s, so no pass of the check of the payments ends whole and nothing looks for late debits and debits without a payment meanwhile
+      - eval_time: 24m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
+
+  - name: a payment still open an hour after its request raises the alert after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_oldest_open_payment_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3500x5 3700x20 0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PaymentStaysOpen
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: PaymentStaysOpen
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PaymentStaysOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: A payment that a pass over the payments and the ledger left open was requested 1h 1m 40s ago and has not ended, and payment_ledger_finding of the database payment shows what the ledger keeps of its debit
+      - eval_time: 28m
+        alertname: PaymentStaysOpen
+        exp_alerts: []
+
   - name: findings of the passes over the top-ups of wallet-service and the ledger raise the alert until none is open
     interval: 1m
     input_series:

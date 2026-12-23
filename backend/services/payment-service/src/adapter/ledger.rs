@@ -12,6 +12,9 @@ use crate::domain::{
     ledger_check::{Debit, Evidence, Kept, NotDebited},
 };
 
+mod entries;
+pub use entries::{ENTRIES_READ_AT_ONCE, EntriesRead, EntryAskedFor, EntryRead, NotWalked, Walk};
+
 pub const PAYMENTS_ASKED_AT_ONCE: usize = 200;
 
 const PAYMENT_RECORDS: &str = "/ledger/payment-records";

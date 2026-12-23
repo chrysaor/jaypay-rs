@@ -2,7 +2,7 @@ mod support;
 
 use payment_service::{
     adapter::{
-        payment_reads::{read_after, read_these},
+        payment_reads::{Look, read_after, read_these},
         persistence::migrations,
     },
     domain::{
@@ -44,8 +44,8 @@ async fn change(pool: &PgPool, id: i64, set: &str) {
     assert_eq!(done.rows_affected(), 1);
 }
 
-fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> PaymentSeen {
-    PaymentSeen {
+fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> (i64, Look) {
+    let payment = PaymentSeen {
         id,
         status,
         debit: Debit::new(
@@ -56,7 +56,8 @@ fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> PaymentSeen {
             CURRENCY.to_owned(),
         )
         .unwrap(),
-    }
+    };
+    (id, Ok(payment))
 }
 
 #[tokio::test]
@@ -105,7 +106,7 @@ async fn the_payments_asked_for_are_read_with_their_status_and_one_that_is_not_t
         ("FAILED", PaymentStatus::Failed, 3),
     ] {
         let id = stored(&pool, name, 100, fee).await;
-        expected.push((id, seen(id, status, 100, fee)));
+        expected.push(seen(id, status, 100, fee));
     }
     stored(&pool, "PAID", 900, 9).await;
     let mut asked: Vec<i64> = expected.iter().map(|(id, _)| *id).collect();
@@ -151,19 +152,25 @@ async fn only_a_change_of_what_is_judged_makes_a_payment_read_differently() {
 }
 
 #[tokio::test]
-async fn a_payment_with_a_status_nobody_knows_is_an_error_that_names_it() {
+async fn a_payment_with_a_status_nobody_knows_is_told_by_name_and_the_others_are_read() {
     let postgres = Postgres::start().await;
     let pool = migrated(&postgres).await;
-    let id = stored(&pool, "PAID", 100, 3).await;
-    change(&pool, id, "payment_status = 'LOST'").await;
+    let first = stored(&pool, "PAID", 100, 3).await;
+    let unknown = stored(&pool, "PAID", 100, 3).await;
+    let last = stored(&pool, "FAILED", 100, 3).await;
+    change(&pool, unknown, "payment_status = 'LOST'").await;
 
-    for failure in [
-        read_these(&pool, &[id]).await.unwrap_err(),
-        read_after(&pool, 0, id, 1).await.unwrap_err(),
-    ] {
-        assert!(
-            failure.to_string().contains(&format!("payment {id} ")),
-            "{failure}"
-        );
-    }
+    let of_the_range = read_after(&pool, 0, last, 10).await.unwrap();
+    let of_the_ids = read_these(&pool, &[first, unknown, last]).await.unwrap();
+
+    assert_eq!(of_the_ids.into_iter().collect::<Vec<_>>(), of_the_range);
+    let [before, (id, look), after] = &of_the_range[..] else {
+        panic!("{of_the_range:?}");
+    };
+    assert_eq!(*before, seen(first, PaymentStatus::Paid, 100, 3));
+    assert_eq!(*after, seen(last, PaymentStatus::Failed, 100, 3));
+    assert_eq!(*id, unknown);
+    let why = look.as_ref().unwrap_err().to_string();
+    assert!(why.contains(&format!("payment {unknown} ")), "{why}");
+    assert!(why.contains("\"LOST\""), "{why}");
 }

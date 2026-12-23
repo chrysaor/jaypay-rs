@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use sqlx::{FromRow, PgPool};
 
@@ -17,6 +17,17 @@ macro_rules! payments_where {
     };
 }
 
+pub type Look = Result<PaymentSeen, Unreadable>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable(String);
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(FromRow)]
 struct Row {
     payment_id: i64,
@@ -28,12 +39,14 @@ struct Row {
 }
 
 impl Row {
-    fn seen(self) -> Result<PaymentSeen, sqlx::Error> {
+    fn look(self) -> (i64, Look) {
         let id = self.payment_id;
-        let unreadable =
-            |what: &str| sqlx::Error::Decode(format!("the payment {id} has {what}").into());
-        let status = PaymentStatus::parse(&self.payment_status)
-            .ok_or_else(|| unreadable("a status nobody knows"))?;
+        let status = PaymentStatus::parse(&self.payment_status).ok_or_else(|| {
+            Unreadable(format!(
+                "the payment {id} has the status {:?}, which this build does not know",
+                self.payment_status
+            ))
+        });
         let debit = Price::new(self.request_price)
             .and_then(|price| {
                 Debit::new(
@@ -44,8 +57,14 @@ impl Row {
                     CURRENCY.to_owned(),
                 )
             })
-            .ok_or_else(|| unreadable("a price or a fee that cannot be"))?;
-        Ok(PaymentSeen { id, status, debit })
+            .ok_or_else(|| {
+                Unreadable(format!(
+                    "the payment {id} has the price {} and the fee {}, which cannot be",
+                    self.request_price, self.fee
+                ))
+            });
+        let look = status.and_then(|status| debit.map(|debit| PaymentSeen { id, status, debit }));
+        (id, look)
     }
 }
 
@@ -54,7 +73,7 @@ pub async fn read_after(
     after: i64,
     until: i64,
     size: usize,
-) -> Result<Vec<PaymentSeen>, sqlx::Error> {
+) -> Result<Vec<(i64, Look)>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(payments_where!(
         "payment_id > $1 AND payment_id <= $2 ORDER BY payment_id LIMIT $3"
     ))
@@ -63,18 +82,16 @@ pub async fn read_after(
     .bind(i64::try_from(size).unwrap_or(i64::MAX))
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(Row::seen).collect()
+    Ok(rows.into_iter().map(Row::look).collect())
 }
 
 pub async fn read_these(
     pool: &PgPool,
     payment_ids: &[i64],
-) -> Result<BTreeMap<i64, PaymentSeen>, sqlx::Error> {
+) -> Result<BTreeMap<i64, Look>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(payments_where!("payment_id = ANY($1)"))
         .bind(payment_ids)
         .fetch_all(pool)
         .await?;
-    rows.into_iter()
-        .map(|row| Ok((row.payment_id, row.seen()?)))
-        .collect()
+    Ok(rows.into_iter().map(Row::look).collect())
 }

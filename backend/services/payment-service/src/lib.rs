@@ -207,6 +207,8 @@ use crate::{
         banking::BankingService,
         encryption::Aes,
         flow::Flow,
+        ledger::Ledger,
+        ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
@@ -558,6 +560,19 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { dispatcher.run(std::future::pending::<()>()).await }
         },
     );
+    check_payments_against_the_ledger(
+        &workers,
+        ledger_pass(
+            database.pool().clone(),
+            money.clone(),
+            &metrics,
+            instance(),
+            PassTiming::default(),
+        )?,
+        PassGauges::new(&metrics),
+        database.pool().clone(),
+        LOOK_FOR_THE_PASS_EVERY,
+    );
     let approving = approvals(
         payments.clone(),
         database.pool().clone(),
@@ -626,6 +641,49 @@ pub fn payments(
     .with_refund_policy(policy.refund)
     .with_negative_balance_overdue_after(policy.negative_balance_overdue_after)
     .with_payouts(policy.payouts))
+}
+
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn ledger_pass(
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+    instance: String,
+    timing: PassTiming,
+) -> Result<LedgerPass, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
+    Ok(LedgerPass::new(
+        pool,
+        Ledger::new(client, money),
+        instance,
+        timing,
+    ))
+}
+
+pub fn check_payments_against_the_ledger(
+    workers: &Workers,
+    pass: LedgerPass,
+    gauges: PassGauges,
+    pool: sqlx::PgPool,
+    every: Duration,
+) {
+    workers.start(
+        "check-payments-against-the-ledger",
+        RESTART_AFTER,
+        move || pass.clone().turn_every(every),
+    );
+    workers.start(
+        "watch-the-check-against-the-ledger",
+        RESTART_AFTER,
+        move || gauges.clone().read_every(pool.clone(), every),
+    );
 }
 
 pub type PaymentApprovals = Approvals<PaymentCarry<Payments>>;
