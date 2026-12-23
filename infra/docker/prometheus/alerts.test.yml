@@ -810,7 +810,7 @@ tests:
               service: payment-service
               kind: DEBIT_DIFFERS
             exp_annotations:
-              summary: 2 payments or entries differ between payment-service and the ledger, kind DEBIT_DIFFERS, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed
+              summary: 2 payments or entries differ between payment-service and the ledger and are not accepted as they are now, kind DEBIT_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
       - eval_time: 8m
         alertname: FailedPaymentWasDebited
         exp_alerts: []
@@ -834,7 +834,7 @@ tests:
               severity: critical
               service: payment-service
             exp_annotations:
-              summary: 1 payments ended as FAILED although the ledger took their price from the wallet of the payer, so a customer may be owed money, and payment_ledger_finding of the database payment holds what both sides showed
+              summary: 1 payments ended as FAILED although the ledger took their price from the wallet of the payer, so a customer may be owed money, nobody accepted them as they are now, and GET /payment/ledger-findings lists them with what both sides showed
       - eval_time: 8m
         alertname: PaymentsDifferFromTheLedger
         exp_alerts: []
@@ -861,7 +861,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
       - eval_time: 33m
         alertname: PaymentsNotCheckedAgainstTheLedger
         exp_alerts: []
@@ -882,7 +882,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
 
   - name: a ledger that went back is told at once, and for an hour after a pass found it where it was
     interval: 1m
@@ -900,7 +900,7 @@ tests:
               severity: critical
               service: payment-service
             exp_annotations:
-              summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and payment_ledger_pass of the database payment holds what the check of the payments saw
+              summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and GET /payment/ledger-passes shows what the check of the payments saw
       - eval_time: 60m
         alertname: PaymentLedgerWentBack
         exp_alerts: *went_back
@@ -951,7 +951,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: A payment that a pass over the payments and the ledger left open was requested 1h 1m 40s ago and has not ended, and payment_ledger_finding of the database payment shows what the ledger keeps of its debit
+              summary: A payment that a pass over the payments and the ledger left open was requested 1h 1m 40s ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger keeps of its debit
       - eval_time: 28m
         alertname: PaymentStaysOpen
         exp_alerts: []

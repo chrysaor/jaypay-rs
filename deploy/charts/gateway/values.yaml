@@ -148,6 +148,11 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/close" }
+    - { role: viewer, service: payment, method: GET, path: /payment/ledger-findings }
+    - { role: viewer, service: payment, method: GET, path: "/payment/ledger-findings/[0-9]+/actions" }
+    - { role: operator, service: payment, method: POST, path: "/payment/ledger-findings/[0-9]+/accept" }
+    - { role: operator, service: payment, method: POST, path: "/payment/ledger-findings/[0-9]+/withdraw" }
+    - { role: viewer, service: payment, method: GET, path: /payment/ledger-passes }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }

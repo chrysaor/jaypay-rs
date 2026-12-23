@@ -2,29 +2,22 @@
 
 `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack` and `PaymentStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, and looks for the payment of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
 
-No endpoint and no page lists the passes and the findings yet. Read them in the database `payment`:
+No page lists them yet. Read them through the gateway of the admin console:
 
-```sql
-SELECT finding_id, payment_id, entry_key, kind, passes_seen, first_seen_at, last_seen_at, payment_service, ledger
-FROM payment_ledger_finding WHERE cleared_at IS NULL AND kind <> 'STILL_OPEN' ORDER BY finding_id DESC LIMIT 50;
+- `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
+- `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
 
-SELECT pass_id, phase, result, gave_up, compare_from, compared_to, compare_until, payments_read, matched, still_open,
-       differing, not_compared, findings, asks_failed, started_at, moved_at, ended_at, walk_from, walk_until, walked,
-       walk_stopped_by, ledger_went_back, entries_read, payment_entries, entries_not_asked, entries_without_a_transaction_id
-FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 10;
-```
-
-Do not change or delete a row of the two tables or of `payment_ledger_late_debit`. A finding is cleared only by a pass that reads the same payment or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. Nothing accepts a finding that cannot be mended yet, so its alert stays.
+Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action` or `payment_ledger_late_debit`. A finding is cleared only by a pass that reads the same payment or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A payment differs
 
-`payment_service` and `ledger` hold what each side showed when the pass looked. The debit of the payment `<id>` is `payment-<id>-decrease` in the ledger.
+`paymentService` and `ledger` hold what each side showed when the pass looked. A finding with a `lastAction` `ACCEPT` was accepted before and shows something else now: compare it with the values in `lastAction`. The debit of the payment `<id>` is `payment-<id>-decrease` in the ledger.
 
 1. `PAYMENT_WITHOUT_A_DEBIT`: the payment is `PAID` or `SETTLED` and the ledger keeps no debit, a refused one or a voided one. The merchant is owed money that no wallet gave. The ledger refuses its payout.
 2. `DEBIT_DIFFERS`: the payer, the merchant, the price, the fee or the currency is not the same. When two payments show it at once, compare them with each other: the ledger may hold them the other way around.
 3. `LEDGER_EVIDENCE_BROKEN`: the records the ledger keeps of the debit contradict each other or one is missing. `ledger` names the reason, see [the contract](../api-contract.md#post-ledgerpayment-records). `NO_COMMAND` for a debit from before 0.18.0 and `NO_EVENT` for one from before 0.13.0 say only that the release of that time did not write the record.
-4. `DEBIT_WITHOUT_A_PAYMENT` with a `payment_id`: the ledger has the debit of a payment that does not exist. No code of payment-service deletes a payment, so ask what changed the database, such as a restore of `payment` to an earlier state.
-   With an `entry_key`: an entry takes from a wallet and gives to a merchant or the fee revenue, or has a key like that of a debit, and no payment can have that key. `ledger` holds its lines, so the owner of `WALLET` was debited and that of `MERCHANT_PAYABLES` credited. Find in money-service what posted it by the key. It is also the entry of a hold or an adjustment whose command no longer names it, and the finding clears once the command does.
+4. `DEBIT_WITHOUT_A_PAYMENT` with a `paymentId`: the ledger has the debit of a payment that does not exist. No code of payment-service deletes a payment, so ask what changed the database, such as a restore of `payment` to an earlier state.
+   With an `entryKey` and no `paymentId`: an entry takes from a wallet and gives to a merchant or the fee revenue, or has a key like that of a debit, and no payment can have that key. `ledger` holds its lines, so the owner of `WALLET` was debited and that of `MERCHANT_PAYABLES` credited. Find in money-service what posted it by the key. It is also the entry of a hold or an adjustment whose command no longer names it, and the finding clears once the command does.
 5. Keep both values of the finding and report the payment id. Correct the ledger only through an [adjustment](approval-by-amount.md), never by a change of its rows.
 
 After a restore of either database, find out what was lost before anything is corrected.
@@ -36,6 +29,19 @@ After a restore of either database, find out what was lost before anything is co
 1. Check that the payment is still `FAILED` and that the ledger still has the entry `payment-<id>-decrease`.
 2. Check that nobody gave the money back already, such as with an adjustment that names the payment.
 3. Give the price back to the payer with an [adjustment](approval-by-amount.md) that names the payment. The finding stays open afterwards, because the debit and the payment are still what they were.
+4. Only then [accept](#accept-a-finding-nothing-can-mend) the finding, with the id of the adjustment request as `reference`. An acceptance gives nothing back and only ends the alert, and nothing checks that the reference names a refund. When step 2 found that the money was given back before, the reference is that adjustment.
+
+## Accept a finding nothing can mend
+
+An operator accepts a finding whose cause is known and that stays as it is, such as the debit of a failed payment after the money was given back, or a debit an old release recorded without a command. It changes no payment, no entry and no payout. It says that a person looked at exactly these two values, and it takes the finding out of the alert until a pass sees another value.
+
+1. Do not accept a finding whose cause is not known, one with money that still has to be moved or booked, or one that the next pass may clear. After a restore of a database, find out what was lost instead of accepting what the pass finds.
+2. Keep the evidence where others find it, such as the issue with the entries of the journal and the id of the adjustment.
+3. Send `POST /payment/ledger-findings/<findingId>/accept` with `reasonCode`, `reason`, `reference`, where the evidence is, and `paymentService` and `ledger` exactly as the list showed them. 409 `FINDING_CHANGED` means that a pass saw another value meanwhile: read the finding again and judge it anew. A repeat after a lost answer gets 409 `FINDING_ALREADY_ACCEPTED`, and `lastAction` names who accepted it.
+4. 409 `FINDING_NOT_ACCEPTABLE` means that the payment was not compared or has not ended, so there is no difference yet. 409 `FINDING_EVIDENCE_CUT` cannot be accepted: what `ledger` shows is cut, and a change behind the cut would not be seen.
+5. An acceptance made by mistake is taken back with `POST /payment/ledger-findings/<findingId>/withdraw`, and the alert counts the finding again within a minute. `GET /payment/ledger-findings/<findingId>/actions` keeps both.
+
+The status of the payment is part of what is accepted. A `LEDGER_EVIDENCE_BROKEN` accepted while the payment was `PAID` counts again after its payout, when it is `SETTLED`. Look whether anything else changed and accept it again.
 
 ## The ledger went back
 

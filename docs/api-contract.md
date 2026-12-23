@@ -173,6 +173,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
+| payment-service | GET | `/payment/ledger-findings` |
+| payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
+| payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/payments/{paymentId}/refunds` |
@@ -213,6 +216,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
+| payment-service | POST | `/payment/ledger-findings/{findingId}/accept` |
+| payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
@@ -277,7 +282,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | wallet-service | POST | `/wallet/reviews/{requestId}/resolve` |
 | wallet-service | POST | `/wallet/top-ups` |
 
-154 endpoints.
+159 endpoints.
 
 ## banking-service
 
@@ -4628,6 +4633,137 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 
+### GET `/payment/ledger-findings`
+
+`GET /payment/ledger-findings` lists what the [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `PaymentsDifferFromTheLedger` and `FailedPaymentWasDebited` count, `accepted` what a person accepted and that still shows the same, `not-compared` the payments a pass could not compare, `still-open` the payments that had not ended, and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`.
+
+A finding names either a payment or an entry of the journal. `paymentId` is null for a `DEBIT_WITHOUT_A_PAYMENT` whose entry has a key that no payment can have, and `entryKey` and `postingXid`, the transaction that posted the entry, are null for every other finding. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `state` | `one of open, accepted, not-compared, still-open, all` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `findings` | `list of object` |
+| `findings[].clearedAt` | `instant` |
+| `findings[].clearedPassId` | `int64` |
+| `findings[].entryKey` | `string` |
+| `findings[].findingId` | `int64` |
+| `findings[].firstPassId` | `int64` |
+| `findings[].firstSeenAt` | `instant` |
+| `findings[].kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED` |
+| `findings[].lastAction` | `object, null` |
+| `findings[].lastAction.actedAt` | `instant` |
+| `findings[].lastAction.actionId` | `int64` |
+| `findings[].lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `findings[].lastAction.ledger` | `string` |
+| `findings[].lastAction.paymentService` | `string` |
+| `findings[].lastAction.reason` | `string` |
+| `findings[].lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `findings[].lastAction.reference` | `string` |
+| `findings[].lastAction.staff` | `string` |
+| `findings[].lastPassId` | `int64` |
+| `findings[].lastSeenAt` | `instant` |
+| `findings[].ledger` | `string` |
+| `findings[].passesSeen` | `int64` |
+| `findings[].paymentId` | `int64` |
+| `findings[].paymentService` | `string` |
+| `findings[].postingXid` | `string` |
+| `findings[].state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
+| `nextBefore` | `int64` |
+
+### GET `/payment/ledger-findings/{findingId}/actions`
+
+`GET /payment/ledger-findings/{findingId}/actions` lists every action on a finding, newest first, and names the staff member only to the admin console. An `ACCEPT` holds the `paymentService` and the `ledger` it accepted, a `WITHDRAW` neither. An id no finding has answers 404 `FINDING_NOT_FOUND`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `actions` | `list of object` |
+| `actions[].actedAt` | `instant` |
+| `actions[].actionId` | `int64` |
+| `actions[].action` | `one of ACCEPT, WITHDRAW` |
+| `actions[].ledger` | `string` |
+| `actions[].paymentService` | `string` |
+| `actions[].reason` | `string` |
+| `actions[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `actions[].reference` | `string` |
+| `actions[].staff` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/payment/ledger-passes`
+
+`GET /payment/ledger-passes` lists the passes of that check, newest first, with what each read and counted. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
+
+A pass speaks only for what it read, not for every payment: the payments after `compareFrom` up to `comparedTo`, of the ones up to `compareUntil` it set out to read, the payments and entries that earlier passes left with an open finding, and the entries of the journal from `walkFrom` up to `walkUntil`. A `compareFrom` of 0 begins with the first payment and a null `walkFrom` with the first entry. The places of the walk are transaction ids of the ledger, sent as strings.
+
+A pass that is `INCOMPLETE` says why: `gaveUp`, the ledger was silent too long, `notCompared` above 0, `walked` false, with the reason in `walkStoppedBy`, `ledgerWentBack`, `entriesNotAsked` above 0, or `walkUntil` equal to `walkFrom`, the walk was held back since `walkBoundSince`. `entriesWithoutATransactionId` says that the journal has entries of before 0.21.0 that the walk does not see, and does not keep a pass from `PASS`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `passes` | `list of object` |
+| `passes[].asksFailed` | `int32` |
+| `passes[].comparedTo` | `int64` |
+| `passes[].compareFrom` | `int64` |
+| `passes[].compareUntil` | `int64` |
+| `passes[].differing` | `int64` |
+| `passes[].endedAt` | `instant` |
+| `passes[].entriesNotAsked` | `int64` |
+| `passes[].entriesRead` | `int64` |
+| `passes[].entriesWithoutATransactionId` | `boolean` |
+| `passes[].findings` | `int64` |
+| `passes[].gaveUp` | `boolean` |
+| `passes[].leasedBy` | `string` |
+| `passes[].leasedUntil` | `instant` |
+| `passes[].ledgerWentBack` | `boolean` |
+| `passes[].matched` | `int64` |
+| `passes[].movedAt` | `instant` |
+| `passes[].notCompared` | `int64` |
+| `passes[].passId` | `int64` |
+| `passes[].paymentEntries` | `int64` |
+| `passes[].paymentsRead` | `int64` |
+| `passes[].phase` | `one of WALKING, LOOKING_AT_ENTRIES, LOOKING_BACK, COMPARING, LOOKING_AGAIN, ENDED` |
+| `passes[].result` | `one of PASS, MISMATCH, INCOMPLETE` |
+| `passes[].startedAt` | `instant` |
+| `passes[].stillOpen` | `int64` |
+| `passes[].walkAfter` | `string` |
+| `passes[].walkBoundSince` | `instant` |
+| `passes[].walked` | `boolean` |
+| `passes[].walkFrom` | `string` |
+| `passes[].walkStoppedBy` | `string` |
+| `passes[].walkUntil` | `string` |
+
 ### GET `/payment/normal-status`
 
 `GET /payment/normal-status` returns the paid payments that wait for settlement.
@@ -5447,6 +5583,94 @@ Response body: `object`
 | `alreadySettled` | `boolean` |
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+
+### POST `/payment/ledger-findings/{findingId}/accept`
+
+`POST /payment/ledger-findings/{findingId}/accept` records that a person looked at the difference a finding shows and leaves it as it is, with `reasonCode`, `reason` and `reference`, where the evidence is kept, and answers the finding. Without `reference` it answers 400 `EVIDENCE_REQUIRED`. It moves no money, gives none back, and changes no payment, no entry, no payout, no finding and no pass. `paymentService` and `ledger` are the values of the finding as `GET /payment/ledger-findings` showed them. When the finding shows something else by now, it answers 409 `FINDING_CHANGED` and keeps nothing. The finding counts again for its alert as soon as a pass sees it with another value.
+
+It answers 404 `FINDING_NOT_FOUND` for an id no finding has, 409 `FINDING_CLEARED` for a cleared finding, 409 `FINDING_NOT_ACCEPTABLE` for a payment that was not compared or has not ended, 409 `FINDING_EVIDENCE_CUT` when `ledger` reached 4,000 characters, and 409 `FINDING_ALREADY_ACCEPTED` when the finding is accepted as it is, also for a repeat of a request whose answer was lost.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `ledger` | `string` |
+| `paymentService` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `entryKey` | `string` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.paymentService` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.staff` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `passesSeen` | `int64` |
+| `paymentId` | `int64` |
+| `paymentService` | `string` |
+| `postingXid` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
+
+### POST `/payment/ledger-findings/{findingId}/withdraw`
+
+`POST /payment/ledger-findings/{findingId}/withdraw` takes the acceptance of a finding back with `reasonCode` and `reason`, so that the finding counts again, and answers the finding. The acceptance stays in the list of the actions. It answers 409 `FINDING_NOT_ACCEPTED` when the last action on the finding is not an acceptance, and 404 `FINDING_NOT_FOUND` and 409 `FINDING_CLEARED` as [`accept`](#post-paymentledger-findingsfindingidaccept) does.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `entryKey` | `string` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.paymentService` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.staff` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `passesSeen` | `int64` |
+| `paymentId` | `int64` |
+| `paymentService` | `string` |
+| `postingXid` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
 
 ### POST `/payment/request`
 
