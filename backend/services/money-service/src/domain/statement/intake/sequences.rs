@@ -324,7 +324,9 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
                 })
         }
         Incomplete::FinalDayCorrected => {
-            bank.names(day) && money.kept(day).is_some_and(|kept| *kept != bank.issue(day))
+            (day == money.start.day || day < bank.back(i64::from(WATCH.days)))
+                && bank.names(day)
+                && money.kept(day).is_some_and(|kept| *kept != bank.issue(day))
         }
         Incomplete::ChainNotVerified => {
             bank.left_out.contains(&day) || bank.left_out.contains(&before)
@@ -378,15 +380,23 @@ fn played(days: &[Drawn]) -> Result<(), String> {
     bank.left_out.clear();
     bank.now += Duration::days(1);
     bank.close_a_day(1, true);
-    let looked = money.looked(&bank)?;
-    as_it_is(&bank, &money, looked)?;
-    match looked {
-        Looked::Whole | Looked::Stopped(Incomplete::FinalDayCorrected, _) => Ok(()),
-        Looked::Stopped(reason, day) => Err(format!(
-            "a quiet bank that agrees is not pinned up to its newest day: {} of {day}",
-            reason.name()
-        )),
+    for _ in 0..=bank.documents.len() {
+        let looked = money.looked(&bank)?;
+        as_it_is(&bank, &money, looked)?;
+        match looked {
+            Looked::Whole => return Ok(()),
+            Looked::Stopped(Incomplete::FinalDayCorrected, day) => {
+                money.takes_the_correction_as_the_owner_would(&bank, day);
+            }
+            Looked::Stopped(reason, day) => {
+                return Err(format!(
+                    "a quiet bank that agrees is not pinned up to its newest day: {} of {day}",
+                    reason.name()
+                ));
+            }
+        }
     }
+    Err("the corrections the owner took do not end".to_owned())
 }
 
 #[test]

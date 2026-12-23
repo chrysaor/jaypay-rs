@@ -35,7 +35,7 @@ pub const CASH_PASS_LEASED_FOR: Duration = Duration::from_secs(180);
 pub const THE_LIST_STAYS_FRESH_FOR: time::Duration = time::Duration::hours(26);
 pub const WATCHED_DAYS: u32 = 5;
 pub const MOST_WATCHED_DAYS: u32 = 31;
-pub const MOST_LINES_OF_A_DAY: usize = 20_000;
+pub const MOST_LINES_OF_A_DAY: usize = 50_000;
 pub const READS_AGAIN_AFTER: Duration = Duration::from_secs(60);
 pub const READS_AGAIN_AT_MOST_AFTER: Duration = Duration::from_secs(3600);
 
