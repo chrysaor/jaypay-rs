@@ -1402,5 +1402,62 @@
       "NoRetry"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "evidence_case_safe",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Assigned",
+      "Deadline"
+    ],
+    "expected": "PASS",
+    "distinct": 10
+  },
+  {
+    "case": "evidence_case_split",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_replace",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Replace"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_delay",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Delay"
+    },
+    "invariants": [
+      "Deadline"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_retry",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
   }
 ]
