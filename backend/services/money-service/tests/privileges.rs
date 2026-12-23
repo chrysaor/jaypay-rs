@@ -83,11 +83,7 @@ const DELETED_FROM: &[&str] = &[
     "refund_line_unproven",
 ];
 
-const READ_ONLY: &[&str] = &[
-    "_sqlx_migrations",
-    "bank_balance_checkpoint_activation",
-    "payout_budget_limit",
-];
+const READ_ONLY: &[&str] = &["_sqlx_migrations", "bank_balance_checkpoint_activation"];
 
 const COLUMNS: &[(&str, &str, &[&str])] = &[
     ("ledger_entry", "INSERT", &["entry_key", "recorded_at"]),
@@ -119,9 +115,15 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         &["status", "approved_at", "ended_at", "outcome"],
     ),
     ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
+    ("payout_budget_limit", "UPDATE", &["round_id"]),
 ];
 
-const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
+const SELECTED_WITH_COLUMNS: &[&str] = &[
+    "ledger_entry",
+    "ledger_line",
+    "approval_request",
+    "payout_budget_limit",
+];
 
 const FUNCTIONS: &[&str] = &[
     "approval_decision_is_kept",
@@ -376,6 +378,8 @@ async fn the_service_is_refused_what_would_rewrite_the_journal_or_widen_what_it_
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES ('kept', 'CASH', 'bank', 0, 'KRW')",
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) VALUES ('kept', 'CASH', 'bank', 0, pg_current_xact_id())",
         "UPDATE approval_request SET amount = amount",
+        "UPDATE payout_budget_limit SET round_amount = 1",
+        "UPDATE payout_budget_limit SET unresolved_count = 1",
         "UPDATE bank_balance_checkpoint SET watermark = watermark",
         "SET ROLE money_owner",
         "CREATE TABLE widened (id int)",
