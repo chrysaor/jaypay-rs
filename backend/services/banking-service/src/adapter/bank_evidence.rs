@@ -123,10 +123,12 @@ pub async fn prove_movement<'a>(
     attempt: &'a Attempt<'a>,
     company_account: &str,
 ) -> Result<Option<Movement<'a>>, sqlx::Error> {
-    Ok(match inspect_movement(database, attempt, company_account).await? {
-        MovementEvidence::Proven(movement) => Some(movement),
-        MovementEvidence::Absent | MovementEvidence::Held(_) => None,
-    })
+    Ok(
+        match inspect_movement(database, attempt, company_account).await? {
+            MovementEvidence::Proven(movement) => Some(movement),
+            MovementEvidence::Absent | MovementEvidence::Held(_) => None,
+        },
+    )
 }
 
 pub async fn inspect_movement<'a>(
