@@ -73,5 +73,5 @@ For when the old way is removed:
 ## Links
 
 - [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#748](https://github.com/chrysaor/jaypay-rs/issues/748)
-- [Runbook](../../../runbooks/refund-line-by-ledger.md)
+- [Runbook](https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md)
 - [0072](../0.15.0/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md), [0176](0176-a-payout-is-asked-by-the-generation-of-its-quote.md)

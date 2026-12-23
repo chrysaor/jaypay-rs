@@ -17,8 +17,8 @@ use crate::{
         RefundControlChange, RefundControls, RefundUsage,
     },
     domain::{
-        AskedRefund, NegativeBalance, OpenRefunds, Refund, RefundAsked, RefundAttempt,
-        RefundDispatch, RefundLedgerAnswer, RefundLineActivation, RefundLineMode, RefundLineWaits,
+        AskedRefund, LeftBeforeTheTurn, NegativeBalance, OpenRefunds, REFUNDS_SENT_BEFORE_LISTED,
+        Refund, RefundAsked, RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundLineNow,
         RefundPolicy, RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester,
         StartedPayout,
     },
@@ -805,43 +805,26 @@ async fn hold_the_payment_the_ledger_paid_out(
     Ok(())
 }
 
-async fn line_dispatched(
+async fn withheld_from_the_ledger(
     transaction: &mut Transaction<'_>,
     refund_id: i64,
-) -> Result<(Option<RefundLineMode>, Option<bool>, i32), StoreFailed> {
-    let (mode, asked, attempts): (Option<String>, Option<bool>, i32) = sqlx::query_as(
-        "SELECT line_mode, asked_after_payout, ledger_attempts FROM refund WHERE refund_id = $1",
+) -> Result<Option<LeftBeforeTheTurn>, StoreFailed> {
+    let (sent, by_the_ledger): (bool, bool) = sqlx::query_as(
+        "SELECT ledger_attempts > 0, line_mode IS NOT DISTINCT FROM 'LEDGER' \
+         FROM refund WHERE refund_id = $1",
     )
     .bind(refund_id)
     .fetch_one(&mut **transaction)
     .await
     .map_err(failed)?;
-    let mode = mode
-        .map(|mode| RefundLineMode::parse(&mode).ok_or_else(|| unreadable("line_mode")))
-        .transpose()?;
-    Ok((mode, asked, attempts))
-}
-
-#[derive(Clone, Copy)]
-enum AuthorityRead {
-    Unlocked,
-    Shared,
-    ToChange,
-}
-
-async fn refund_line_authority(
-    transaction: &mut Transaction<'_>,
-    read: AuthorityRead,
-) -> Result<RefundLineMode, StoreFailed> {
-    let mode: String = sqlx::query_scalar(match read {
-        AuthorityRead::Unlocked => "SELECT mode FROM refund_line_authority",
-        AuthorityRead::Shared => "SELECT mode FROM refund_line_authority FOR SHARE",
-        AuthorityRead::ToChange => "SELECT mode FROM refund_line_authority FOR UPDATE",
-    })
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(failed)?;
-    RefundLineMode::parse(&mode).ok_or_else(|| unreadable("mode"))
+    if sent {
+        return Ok((!by_the_ledger).then_some(LeftBeforeTheTurn::RefundSentBefore));
+    }
+    let turned: bool = sqlx::query_scalar("SELECT mode = 'LEDGER' FROM refund_line_authority")
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(failed)?;
+    Ok((!turned).then_some(LeftBeforeTheTurn::NotTurned))
 }
 
 async fn give_back(transaction: &mut Transaction<'_>, held: &Refund) -> Result<(), StoreFailed> {
@@ -2918,7 +2901,6 @@ impl From<StoredMismatchUnread> for StoreFailed {
     }
 }
 
-const REFUND_LINE_WAITS_LISTED: i64 = 20;
 const MERCHANT_RECONCILIATION_LOCK: i64 = 283;
 const MOVED_MONEY: [&str; 3] = ["PAID", "PAID_DESPITE_REFUSAL", "CLOSED_AS_PAID"];
 
@@ -3477,79 +3459,43 @@ impl Refunds for PgStore {
         if held.status != RefundStatus::Requested {
             return Ok(RefundAttempt::NotRequested(Box::new(held)));
         }
-        let (kept, _, attempts) = line_dispatched(&mut transaction, id).await?;
-        let mode = match kept {
-            Some(kept) => kept,
-            None if attempts > 0 => RefundLineMode::Legacy,
-            None => refund_line_authority(&mut transaction, AuthorityRead::Shared).await?,
-        };
+        if let Some(left) = withheld_from_the_ledger(&mut transaction, id).await? {
+            return Ok(RefundAttempt::Withheld(Box::new(held), left));
+        }
         let (attempt, asked_after_payout): (i32, bool) = sqlx::query_as(
             "UPDATE refund SET ledger_attempts = ledger_attempts + 1, ledger_defect_at = NULL, \
-             last_tried_at = now(), line_mode = $2, \
+             last_tried_at = now(), line_mode = 'LEDGER', \
              asked_after_payout = COALESCE(asked_after_payout, after_payout) \
              WHERE refund_id = $1 RETURNING ledger_attempts, asked_after_payout",
         )
         .bind(id)
-        .bind(mode.as_str())
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(RefundAttempt::Begun(RefundDispatch {
             attempt,
-            mode,
             asked_after_payout,
         }))
     }
 
-    async fn activate_refund_line(&self) -> Result<RefundLineActivation, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        if refund_line_authority(&mut transaction, AuthorityRead::ToChange).await?
-            == RefundLineMode::Ledger
-        {
-            return Ok(RefundLineActivation::Active);
-        }
-        let refunds: Vec<i64> = sqlx::query_scalar(
-            "SELECT refund_id FROM refund \
-             WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE') AND ledger_attempts > 0 \
-               AND line_mode IS DISTINCT FROM 'LEDGER' \
-             ORDER BY refund_id LIMIT $1",
+    async fn refund_line(&self) -> Result<RefundLineNow, StoreFailed> {
+        let (by_the_ledger, open_sent_before): (bool, Vec<i64>) = sqlx::query_as(
+            "SELECT mode = 'LEDGER', \
+                    ARRAY(SELECT refund_id FROM refund \
+                          WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE') AND ledger_attempts > 0 \
+                            AND line_mode IS DISTINCT FROM 'LEDGER' \
+                          ORDER BY refund_id LIMIT $1) \
+             FROM refund_line_authority",
         )
-        .bind(REFUND_LINE_WAITS_LISTED)
-        .fetch_all(&mut *transaction)
+        .bind(REFUNDS_SENT_BEFORE_LISTED)
+        .fetch_one(self.database.pool())
         .await
         .map_err(failed)?;
-        let payments: Vec<i64> = sqlx::query_scalar(
-            "SELECT payment_id FROM payment \
-             WHERE payment_status = 'PAID' AND payout_owed IS NOT NULL AND payout_posted_at IS NULL \
-               AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
-               AND EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
-                             AND refund.after_payout AND refund.ledger_attempts > 0 \
-                             AND refund.line_mode IS DISTINCT FROM 'LEDGER' \
-                             AND refund.refund_status IN ('REQUESTED', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')) \
-             ORDER BY payment_id LIMIT $1",
-        )
-        .bind(REFUND_LINE_WAITS_LISTED)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        if !refunds.is_empty() || !payments.is_empty() {
-            return Ok(RefundLineActivation::Waits(RefundLineWaits {
-                refunds,
-                payments,
-            }));
-        }
-        sqlx::query("UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()")
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        Ok(RefundLineActivation::Activated)
-    }
-
-    async fn refund_line_mode(&self) -> Result<RefundLineMode, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        refund_line_authority(&mut transaction, AuthorityRead::Unlocked).await
+        Ok(RefundLineNow {
+            by_the_ledger,
+            open_sent_before,
+        })
     }
 
     async fn conclude_refund(
@@ -3583,22 +3529,17 @@ impl Refunds for PgStore {
                 )
                 .await;
             }
-            RefundLedgerAnswer::Recorded(entry_key, decided) => {
-                let (mode, asked, _) = line_dispatched(&mut transaction, id).await?;
-                let after_payout = match (mode, decided) {
-                    (Some(RefundLineMode::Ledger), Some(decided)) => *decided,
-                    (Some(RefundLineMode::Ledger), None) => {
-                        error!(
-                            refund_id = id,
-                            payment_id = held.payment_id,
-                            "The ledger answered refund {} of payment {} as recorded without the side it recorded it on, and the ledger decides that side for this refund, so the refund is not concluded on this answer",
-                            id,
-                            held.payment_id
-                        );
-                        return Ok(Some((held, false)));
-                    }
-                    (Some(RefundLineMode::Legacy) | None, _) => held.after_payout,
-                };
+            RefundLedgerAnswer::Recorded {
+                entry_key,
+                after_payout,
+            } => {
+                let asked: bool = sqlx::query_scalar(
+                    "SELECT asked_after_payout FROM refund WHERE refund_id = $1",
+                )
+                .bind(id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
                 let moved = refund_moved(
                     &mut transaction,
                     sqlx::query(concat!(
@@ -3612,11 +3553,10 @@ impl Refunds for PgStore {
                     .bind(after_payout),
                 )
                 .await?;
-                let asked = asked.unwrap_or(held.after_payout);
-                if asked && !after_payout {
+                if asked && !*after_payout {
                     drop_the_quote_the_ledger_does_not_hold(&mut transaction, &moved).await?;
                 }
-                if !asked && after_payout {
+                if !asked && *after_payout {
                     hold_the_payment_the_ledger_paid_out(&mut transaction, &moved).await?;
                 }
                 moved
@@ -3810,6 +3750,13 @@ impl Refunds for PgStore {
         };
         if held.status == RefundStatus::NoWalletToReceive && reason.reference.is_none() {
             return Ok(RefundActed::EvidenceRequired);
+        }
+        if action == StaffRefundAction::AskAgain
+            && withheld_from_the_ledger(&mut transaction, id)
+                .await?
+                .is_some()
+        {
+            return Ok(RefundActed::NotWaiting);
         }
         let acted = match (action, held.status) {
             (

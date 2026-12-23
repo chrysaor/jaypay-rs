@@ -270,6 +270,23 @@ impl Books {
                 .sum::<i64>()
     }
 
+    fn stale_quote(&self, asked: &Recorded) -> bool {
+        let Some(debit) = self.debits.get(&asked.debit) else {
+            return false;
+        };
+        let original = debit.amount - debit.fee;
+        let returned: i64 = self
+            .refunds
+            .values()
+            .filter(|refund| refund.debit == asked.debit && !refund.after_payout)
+            .map(|refund| refund.amount - refund.fee)
+            .sum();
+        debit.applied
+            && debit.merchant == asked.merchant
+            && asked.amount <= original
+            && asked.amount > original - returned
+    }
+
     fn record(&mut self, payment: &str, asked: Recorded) -> bool {
         if !self.recorded.contains_key(payment)
             && (asked.offset < 0
@@ -687,9 +704,13 @@ async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -
             return refused(StatusCode::BAD_REQUEST, "INVALID_OFFSET");
         }
         let before = books.recorded.contains_key(&payment);
-        let recorded = books.record(&payment, asked);
+        let stale = !before && books.stale_quote(&asked);
+        let recorded = !stale && books.record(&payment, asked);
         if books.recording == Answering::LosesTheAnswer {
             return unavailable();
+        }
+        if stale {
+            return refused(StatusCode::CONFLICT, "PAYOUT_QUOTE_STALE");
         }
         if recorded {
             let kept = &books.recorded[&payment];
@@ -1606,7 +1627,7 @@ impl Stack {
             )
             .unwrap(),
         );
-        control.is_adopted_by(&payments, &database).await;
+        control.is_adopted_by(&payments).await;
         let (router, _) =
             support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
         let app = App::with_database(router, metrics, database.clone());
@@ -3272,4 +3293,30 @@ fn a_payout_closed_without_the_bank_gets_no_new_attempt_from_the_runs_before_the
             "ACKNOWLEDGE_CLOSED_BUT_PAID -"
         ]
     );
+}
+
+#[test]
+fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
+    let (attempts, landings, _) = runs_in_order(&[
+        Event::Pay {
+            payer: 0,
+            merchant: 0,
+            price: 1,
+            copies: 1,
+            dies_at: None,
+        },
+        Event::LedgerRecords(Answering::DoesNotAnswer),
+        Event::Settles { runs: 1 },
+        Event::LedgerRefunds(Answering::LosesTheAnswer),
+        Event::StaffRefund {
+            payment: 0,
+            amount: None,
+            copies: 1,
+            dies_at: None,
+        },
+        Event::LedgerRecords(Answering::LosesTheAnswer),
+        Event::Settles { runs: 1 },
+    ]);
+    assert!(attempts.is_empty());
+    assert_eq!(landings, 0);
 }

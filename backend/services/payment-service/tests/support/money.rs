@@ -213,7 +213,7 @@ impl Money {
         body
     }
 
-    pub async fn is_adopted_by(&self, payments: &Payments, payment: &Database) {
+    pub async fn is_adopted_by(&self, payments: &Payments) {
         self.reconciles().await;
         let authority = payments.authority_after_its_first_control().await.unwrap();
         assert_eq!(
@@ -224,9 +224,5 @@ impl Money {
             (PayoutAuthorityState::Money, Some(0)),
             "the payout control of a new database was not adopted"
         );
-        sqlx::query("UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()")
-            .execute(payment.pool())
-            .await
-            .unwrap();
     }
 }

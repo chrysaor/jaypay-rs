@@ -29,10 +29,9 @@ use crate::domain::{
     Posted, QuoteDiscard, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
     ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
     RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundLineActivation, RefundLineMode, RefundPolicy, RefundStatus, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
-    webhook::WebhookPolicy,
+    RefundLineNow, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
+    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
+    TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -723,11 +722,7 @@ pub trait Refunds {
         id: i64,
     ) -> impl Future<Output = Result<RefundAttempt, StoreFailed>> + Send;
 
-    fn activate_refund_line(
-        &self,
-    ) -> impl Future<Output = Result<RefundLineActivation, StoreFailed>> + Send;
-
-    fn refund_line_mode(&self) -> impl Future<Output = Result<RefundLineMode, StoreFailed>> + Send;
+    fn refund_line(&self) -> impl Future<Output = Result<RefundLineNow, StoreFailed>> + Send;
 
     fn conclude_refund(
         &self,
@@ -1435,6 +1430,11 @@ impl Default for PayoutPolicy {
     }
 }
 
+enum AskedAbout {
+    Sent(Refund),
+    Withheld(Refund),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SweepPolicy {
     pub retry_after: Duration,
@@ -1656,7 +1656,12 @@ where
                 break;
             };
             swept.push(refund.id);
-            match self.send_refund(refund).await {
+            let sent = match self.ask_the_ledger_about(refund).await {
+                Ok(AskedAbout::Withheld(_)) => continue,
+                Ok(AskedAbout::Sent(sent)) => Ok(sent),
+                Err(StoreFailed) => Err(StoreFailed),
+            };
+            match sent {
                 Ok(sent) if sent.ledger_defect_at.is_some() => error!(
                     refund_id = sent.id,
                     payment_id = sent.payment_id,
@@ -1667,7 +1672,7 @@ where
                 Ok(sent) if sent.status == RefundStatus::Requested => warn!(
                     refund_id = sent.id,
                     payment_id = sent.payment_id,
-                    "Refund {} of payment {} stays REQUESTED after {} sweeps: money-service did not answer, so the next sweep asks again",
+                    "Refund {} of payment {} stays REQUESTED after {} sweeps: the ledger did not conclude it, so the next sweep tries again",
                     sent.id,
                     sent.payment_id,
                     sent.sweep_attempts
@@ -1696,24 +1701,8 @@ where
         }
     }
 
-    pub async fn activate_refund_line(&self) -> Result<RefundLineActivation, StoreFailed> {
-        let activation = self.store.activate_refund_line().await?;
-        match &activation {
-            RefundLineActivation::Activated => info!(
-                "The ledger decides whether a refund is before or after the payout from now on: every refund that was not sent to the ledger yet is asked on the route of the ledger, and this is not turned back"
-            ),
-            RefundLineActivation::Active => {}
-            RefundLineActivation::Waits(waits) => error!(
-                refunds = ?waits.refunds,
-                payments = ?waits.payments,
-                "The ledger does not decide the side of a refund yet, although this instance was started to turn that on: refunds that were sent with the side this service chose are not concluded, or payments hold such a refund after a payout the ledger did not answer as recorded, so refunds go on as before until those are concluded and this service is started again"
-            ),
-        }
-        Ok(activation)
-    }
-
-    pub async fn refund_line_mode(&self) -> Result<RefundLineMode, StoreFailed> {
-        self.store.refund_line_mode().await
+    pub async fn refund_line(&self) -> Result<RefundLineNow, StoreFailed> {
+        self.store.refund_line().await
     }
 
     pub async fn open_refunds(&self) -> Result<OpenRefunds, StoreFailed> {
@@ -1721,6 +1710,12 @@ where
     }
 
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
+        match self.ask_the_ledger_about(refund).await? {
+            AskedAbout::Sent(refund) | AskedAbout::Withheld(refund) => Ok(refund),
+        }
+    }
+
+    async fn ask_the_ledger_about(&self, refund: Refund) -> Result<AskedAbout, StoreFailed> {
         let dispatch = match self.store.begin_refund_attempt(refund.id).await? {
             RefundAttempt::Begun(dispatch) => dispatch,
             RefundAttempt::NotRequested(left) => {
@@ -1733,7 +1728,19 @@ where
                     left.payment_id,
                     left.status.as_str()
                 );
-                return Ok(*left);
+                return Ok(AskedAbout::Sent(*left));
+            }
+            RefundAttempt::Withheld(held, left) => {
+                error!(
+                    refund_id = held.id,
+                    payment_id = held.payment_id,
+                    left = left.as_str(),
+                    "Refund {} of payment {} is not sent to the ledger: {}, so it stays REQUESTED and a person looks",
+                    held.id,
+                    held.payment_id,
+                    left.as_str()
+                );
+                return Ok(AskedAbout::Withheld(*held));
             }
         };
         let attempt = dispatch.attempt;
@@ -1763,7 +1770,7 @@ where
                 );
             }
         }
-        Ok(concluded)
+        Ok(AskedAbout::Sent(concluded))
     }
 
     pub async fn settle_paid_payments(&self) -> Result<SettlementRun, StoreFailed> {
