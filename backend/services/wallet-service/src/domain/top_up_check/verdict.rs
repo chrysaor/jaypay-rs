@@ -60,6 +60,40 @@ pub enum Verdict {
     Differs(Found),
 }
 
+impl Found {
+    pub fn moved_between_the_two_looks() -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            wallet_service: "moved between the look before the ledger was asked and the look after"
+                .to_owned(),
+            ledger: "asked between the two looks, so its answer is not judged".to_owned(),
+        }
+    }
+
+    pub fn not_answered_for(why: &str) -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            wallet_service: "asked about alone".to_owned(),
+            ledger: at_most(
+                LONGEST_LEDGER_EVIDENCE,
+                format!("answers for other top-ups and not for this one: {why}"),
+            ),
+        }
+    }
+
+    pub fn entries_without_a_top_up(entries: &[&Entry]) -> Self {
+        let entries: Vec<String> = entries.iter().map(|entry| entry.evidence()).collect();
+        Self {
+            finding: Finding::EntryWithoutATopUp,
+            wallet_service: "no top-up of its own under this id".to_owned(),
+            ledger: at_most(
+                LONGEST_LEDGER_EVIDENCE,
+                format!("entries {}", entries.join("; ")),
+            ),
+        }
+    }
+}
+
 impl TopUpResult {
     pub const ALL: [Self; 4] = [
         Self::Failed,

@@ -436,6 +436,7 @@ impl Stack {
             approval_waits_at_most: Duration::from_secs(3600),
             compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
             confirm_a_difference_after: std::time::Duration::ZERO,
+            ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let pool = database.pool().clone();
         let steps =

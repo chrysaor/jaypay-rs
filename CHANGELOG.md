@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- wallet-service checks every top-up it runs against what the ledger keeps of it, and every entry of a top-up in the journal against its top-ups, in a pass that starts every hour and that any instance goes on with. Migration `0011` adds the tables `top_up_ledger_pass` and `top_up_ledger_finding`, which an operator reads with SQL, and wallet-service 0.21.x can run on the resulting schema. `WalletTopUpsDifferFromTheLedger`, `WalletTopUpsNotCheckedAgainstTheLedger` and `WalletTopUpRunsTooLong` are new alerts. The pass stops and mends nothing ([#688](https://github.com/chrysaor/jaypay-rs/issues/688))
 - Money migration `0069` adds tables for payout budget limits and first-attempt reservations. Money-service 0.21.x can run on the resulting schema ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Banking migration `0012` adds a table for first payout attempts and their destination registrations ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Operators can check fresh Dev rollout evidence against a stage plan and both image identities with `make rollout-dev-stage` ([#32](https://github.com/chrysaor/jaypay-rs/issues/32))

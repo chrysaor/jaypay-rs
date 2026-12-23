@@ -1,10 +1,15 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use axum::{
     Json,
+    body::{Body, to_bytes},
     extract::{Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
@@ -27,9 +32,9 @@ use money_service::{
     },
     application::MoneyService,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, time::sleep};
 use wallet_service::{NAME, adapter::ledger::Ledger};
 
 use super::{Postgres, serve};
@@ -81,9 +86,91 @@ impl Gate {
     }
 }
 
+const RECORDS: &str = "/ledger/top-up-records";
+const ENTRIES: &str = "/ledger/top-up-entries";
+
+#[derive(Clone, Default)]
+pub struct Reads {
+    pub asked: Gate,
+    pub answered: Gate,
+    records_fail: Arc<AtomicBool>,
+    entries_fail: Arc<AtomicBool>,
+    failing_for: Arc<Mutex<BTreeSet<String>>>,
+    slow_by: Arc<Mutex<Duration>>,
+    watermark: Arc<Mutex<Option<u64>>>,
+    records: Arc<AtomicUsize>,
+    entries: Arc<AtomicUsize>,
+}
+
+impl Reads {
+    pub fn records_fail(&self, fail: bool) {
+        self.records_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn entries_fail(&self, fail: bool) {
+        self.entries_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn fail_for(&self, request_ids: &[String]) {
+        *self.failing_for.lock().unwrap() = request_ids.iter().cloned().collect();
+    }
+
+    pub fn take(&self, each: Duration) {
+        *self.slow_by.lock().unwrap() = each;
+    }
+
+    pub fn tell_the_watermark(&self, watermark: Option<u64>) {
+        *self.watermark.lock().unwrap() = watermark;
+    }
+
+    pub fn asked_for_records(&self) -> usize {
+        self.records.load(Ordering::SeqCst)
+    }
+
+    pub fn asked_for_entries(&self) -> usize {
+        self.entries.load(Ordering::SeqCst)
+    }
+
+    async fn read(&self, request: Request, next: Next) -> Response {
+        let of_records = request.uri().path() == RECORDS;
+        let (asked, fails) = if of_records {
+            (&self.records, &self.records_fail)
+        } else {
+            (&self.entries, &self.entries_fail)
+        };
+        asked.fetch_add(1, Ordering::SeqCst);
+        let (parts, body) = request.into_parts();
+        let sent = to_bytes(body, usize::MAX).await.unwrap();
+        let named = String::from_utf8_lossy(&sent).into_owned();
+        let each = *self.slow_by.lock().unwrap();
+        sleep(each).await;
+        let refused = self
+            .failing_for
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| named.contains(id.as_str()));
+        if refused || fails.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        self.asked.pass().await;
+        let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
+        self.answered.pass().await;
+        let Some(watermark) = *self.watermark.lock().unwrap() else {
+            return answer;
+        };
+        let status = answer.status();
+        let told = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let mut told: Value = serde_json::from_slice(&told).unwrap();
+        told["watermark"] = json!(watermark.to_string());
+        (status, Json(told)).into_response()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Faults {
     pub steps: Gate,
+    pub reads: Reads,
     lose_the_next_answer: Arc<AtomicBool>,
     refuse_the_next_step: Arc<AtomicBool>,
 }
@@ -99,6 +186,9 @@ impl Faults {
 }
 
 async fn with_faults(State(faults): State<Faults>, request: Request, next: Next) -> Response {
+    if [RECORDS, ENTRIES].contains(&request.uri().path()) {
+        return faults.reads.read(request, next).await;
+    }
     if request.method() != Method::POST || !request.uri().path().starts_with("/ledger/top-ups/") {
         return next.run(request).await;
     }

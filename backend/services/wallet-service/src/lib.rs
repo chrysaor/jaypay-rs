@@ -29,6 +29,7 @@ use crate::adapter::{
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
+    ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
     old_top_ups::OldTopUps,
@@ -67,6 +68,7 @@ pub struct Settings {
     pub approval_waits_at_most: Duration,
     pub compare_the_handover_every: Duration,
     pub confirm_a_difference_after: Duration,
+    pub ledger_pass: PassTiming,
 }
 
 impl Settings {
@@ -82,6 +84,7 @@ impl Settings {
             copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
             compare_the_handover_every: COMPARE_THE_HANDOVER_EVERY,
             confirm_a_difference_after: CONFIRM_A_DIFFERENCE_AFTER,
+            ledger_pass: PassTiming::default(),
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
@@ -204,6 +207,16 @@ pub fn running(
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
+    let pass = ledger_pass(database.pool().clone(), settings, &metrics, instance())?;
+    let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
+    workers.start(
+        "check-top-ups-against-the-ledger",
+        RESTART_AFTER,
+        move || {
+            pass.clone()
+                .turn_every(LOOK_FOR_THE_PASS_EVERY, checked.clone())
+        },
+    );
     served(metrics, database, settings, flow, Some(wake), staff)
 }
 
@@ -240,6 +253,29 @@ pub fn staff(
             settings.confirm_a_difference_after,
         ),
     })
+}
+
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn ledger_pass(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: &Metrics,
+    instance: String,
+) -> Result<LedgerPass, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), settings.request_timeout)?;
+    Ok(LedgerPass::new(
+        pool,
+        Ledger::new(client, settings.money.clone()),
+        instance,
+        settings.ledger_pass,
+    ))
 }
 
 pub fn old_top_ups(

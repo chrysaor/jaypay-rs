@@ -18,6 +18,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0205](0205-the-rules-for-agents-state-the-outcome-and-the-limits.md) | The rules for agents state the outcome and the limits | 0.22.0 (unreleased) | accepted | [#867](https://github.com/chrysaor/jaypay-rs/issues/867) |
 | [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) | Recover a prepared payout without repeating permission to send | 0.22.0 (unreleased) | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731), [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | [0207](0207-a-reader-without-an-offset-starts-at-the-earliest-record-and-tells-what-kafka-removed.md) | A reader without an offset starts at the earliest record and tells what Kafka removed | 0.22.0 (unreleased) | accepted | [#837](https://github.com/chrysaor/jaypay-rs/issues/837) |
+| [0208](0208-a-top-up-is-compared-with-the-ledger-only-when-it-did-not-move-between-two-reads.md) | A top-up is compared with the ledger only when it did not move between two reads | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
+| [0209](0209-a-pass-over-the-top-ups-goes-on-across-instances-and-a-finding-is-cleared-only-when-seen-mended.md) | A pass over the top-ups goes on across instances, and a finding is cleared only when seen mended | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

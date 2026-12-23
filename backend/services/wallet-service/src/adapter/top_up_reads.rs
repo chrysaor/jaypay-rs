@@ -4,7 +4,6 @@ use jaypay_top_up_review::Resolution;
 use outlast::saga::Saga;
 use serde_json::Value;
 use sqlx::{FromRow, PgPool};
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -15,18 +14,17 @@ use super::{
 use crate::domain::top_up_check::{Look, Mark, Seen, TopUp};
 
 #[derive(FromRow)]
-pub(super) struct Row {
+struct Row {
     request_id: String,
     membership_id: String,
     amount: i64,
-    requested_at: OffsetDateTime,
     state: Option<Value>,
     pending: Option<String>,
     settled: Vec<String>,
 }
 
 impl Row {
-    pub(super) fn top_up(self) -> Result<TopUp, String> {
+    fn top_up(self) -> Result<TopUp, String> {
         let id = self.request_id;
         let state = self
             .state
@@ -61,7 +59,6 @@ impl Row {
             member: self.membership_id,
             amount: self.amount,
             standing,
-            requested_at: self.requested_at,
         })
     }
 }
@@ -96,11 +93,11 @@ impl MarkedRow {
 macro_rules! looks_at {
     ($own:literal) => {
         concat!(
-            "SELECT own.request_id, own.membership_id, own.amount, own.requested_at, saga.state, saga.version, \
+            "SELECT own.request_id, own.membership_id, own.amount, saga.state, saga.version, \
              pending.action AS pending, pending.lease_id, \
              ARRAY(SELECT outcome FROM top_up_review_action action WHERE action.request_id = own.request_id \
              AND action.observed IS NULL ORDER BY action_id) AS settled \
-             FROM (SELECT request_id, membership_id, amount, requested_at FROM top_up \
+             FROM (SELECT request_id, membership_id, amount FROM top_up \
              WHERE copied_status IS NULL AND ",
             $own,
             ") own LEFT JOIN outlast_saga saga ON saga.kind = $1 AND saga.id = own.request_id \
@@ -113,6 +110,11 @@ macro_rules! looks_at {
 pub const READ_AFTER: &str =
     looks_at!("request_id > $2 AND request_id <= $3 ORDER BY request_id LIMIT $4");
 const READ_THESE: &str = looks_at!("request_id = ANY($2)");
+const READ_LEFT: &str = looks_at!(
+    "request_id IN (SELECT request_id FROM top_up_ledger_finding \
+     WHERE kind = 'NOT_COMPARED' AND cleared_at IS NULL AND last_pass_id = $2 AND request_id > $3 \
+     ORDER BY request_id LIMIT $4)"
+);
 
 pub async fn read_after(
     pool: &PgPool,
@@ -124,6 +126,22 @@ pub async fn read_after(
         .bind(TopUpSaga::KIND)
         .bind(after.unwrap_or_default())
         .bind(until)
+        .bind(i64::try_from(size).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(MarkedRow::look).collect())
+}
+
+pub async fn read_left(
+    pool: &PgPool,
+    pass_id: i64,
+    after: Option<&str>,
+    size: usize,
+) -> Result<Vec<(String, Look)>, sqlx::Error> {
+    let rows: Vec<MarkedRow> = sqlx::query_as(READ_LEFT)
+        .bind(TopUpSaga::KIND)
+        .bind(pass_id)
+        .bind(after.unwrap_or_default())
         .bind(i64::try_from(size).unwrap_or(i64::MAX))
         .fetch_all(pool)
         .await?;
