@@ -19,7 +19,7 @@ A retry after an uncertain result must keep the original payout destination. Acc
 
 ## Decision
 
-On 2026-12-23 the owner accepted option 2 for the existing PostgreSQL test path only. A first attempt binds one payment and one attempt key to a merchant, a positive KRW amount and an account registration ID. The record is immutable and stores only the registration ID for the destination.
+On 2026-12-23 the owner accepted option 2 for the existing PostgreSQL test path only. A first attempt binds one payment and one attempt key to a merchant, a positive KRW amount and an account registration ID. The service never updates or deletes this record. It stores only the registration ID for the destination.
 
 Use the existing member registration lock before checking the destination. The greatest registration ID and the account named by the last change must agree with the requested registration. Require a valid account with populated bank and account fields and reject missing or conflicting history. Refuse new attempts whose key already appears in a committed bank transfer. An exact repeat can only inquire and keeps the original registration after an account change.
 
@@ -27,7 +27,7 @@ Use the existing member registration lock before checking the destination. The g
 
 A disagreement between the account records delays a first attempt until the records agree. Tests use a separate attempt table that grants no dispatch permission and creates no pending transfer. The generic transfer writer can still commit the same key after this check because it does not share the lock or the unique constraint. Keep the two paths disconnected. Migration 0012 adds the table. Application rollback retains the record.
 
-The owner approved a follow-up forward migration under [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) to remove the `payout_attempt_is_kept` trigger and its function. Keep migration 0012 and existing attempt records as history. Preserve the attempt identity and destination in the service's write path.
+The owner approved a follow-up forward migration under [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) to remove the `payout_attempt_is_kept` trigger and its function. Keep migration 0012 and existing attempt records as history. After that migration a database role with write privileges can change the row directly. The service must preserve the attempt identity and destination.
 
 ## When to decide again
 

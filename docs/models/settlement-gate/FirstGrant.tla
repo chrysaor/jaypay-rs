@@ -18,7 +18,7 @@ BeginVerification ==
  /\ ~checking /\ checking' = TRUE
  /\ UNCHANGED <<ready, grants, legacy, unsafe, held, postings, reversals, lost>>
 LegacyConfirmation ==
- /\ ~legacy /\ grants = {} /\ legacy' = TRUE
+ /\ ~legacy /\ (grants = {} \/ Rule = "LegacyAfter") /\ legacy' = TRUE
  /\ UNCHANGED <<ready, grants, checking, unsafe, held, postings, reversals, lost>>
 Commit(i) ==
  /\ i \in ready /\ i \notin grants
@@ -48,6 +48,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 Unique == Cardinality(grants) <= 1
 Rechecked == ~unsafe
+Exclusive == ~(legacy /\ grants # {})
 Exposure == held = (grants # {} /\ postings = 0)
 OnePosting == postings <= 1
 OneReversal == reversals <= 1

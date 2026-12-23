@@ -949,7 +949,8 @@
       "Rechecked",
       "Exposure",
       "OnePosting",
-      "OneReversal"
+      "OneReversal",
+      "Exclusive"
     ],
     "expected": "PASS",
     "distinct": 64
@@ -975,5 +976,16 @@
       "NoEvidenceUnderHold"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_legacy_after",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "LegacyAfter"
+    },
+    "invariants": [
+      "Exclusive"
+    ],
+    "expected": "FAIL"
   }
 ]
