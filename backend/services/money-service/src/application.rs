@@ -4257,6 +4257,7 @@ impl Claim {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Read {
+    pub(crate) run_id: i64,
     pub ledger: LedgerRead,
     pub read_at: OffsetDateTime,
     pub snapshot_xmin: i64,
