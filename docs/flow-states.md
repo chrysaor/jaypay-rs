@@ -204,6 +204,24 @@ payment-service. The truth is the `payment` row and the ledger.
 
 The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` to `SETTLED`.
 
+### Check of the payments against the ledger
+
+One pass at a time compares the payments with what the ledger keeps of their debits, decision [0215](decisions/0215-the-check-of-the-payments-reads-what-is-new-and-a-pass-speaks-only-for-what-it-read.md). The truth is the one open row of `payment_ledger_pass` and the rows of `payment_ledger_finding`. Every instance goes on with the open pass, a step at a time under a lease of 5 minutes. A step is one transaction whose first statement checks the lease and the number of the step, so a step of an instance that lost the lease, and a step taken twice, write nothing. Nothing here stops or changes a payment.
+
+| State | Row | What moves it on | What a person can do |
+| --- | --- | --- | --- |
+| Looks back | `phase` is `LOOKING_BACK`, `looked_after` is the last payment looked at | A step reads up to 200 payments that an earlier pass left with an open row in `payment_ledger_finding`, of any kind, and judges them like new ones | Nothing is needed |
+| Compares | `phase` is `COMPARING`. The pass covers the payments after `compare_from` up to `compare_until`, and `compared_to` is the last one judged | A step reads up to 200 payments, asks [`POST /ledger/payment-records`](api-contract.md#post-ledgerpayment-records) about them, reads them again and judges each that did not move in between. One that moved, such as one that was settled, and one that cannot be read are kept as `NOT_COMPARED` | Nothing is needed |
+| Looks again | `phase` is `LOOKING_AGAIN` | The same step over the payments this pass kept as `NOT_COMPARED`, once | Nothing is needed |
+| Waits for the ledger | The open row with `asks_failed` above 0, and no lease between two turns | The next turn, a minute later, with half as many payments after each failure. A question about one payment that fails while the ledger answers about another keeps that payment as `NOT_COMPARED` and goes on. At 8 the ledger answers nothing. After 30 minutes without a step the pass ends with `gave_up` | Read `why` in the log, see [the runbook](runbooks/payments-against-the-ledger.md#no-pass-ends-whole) |
+| Ended | `phase` is `ENDED` with `result`: `INCOMPLETE` when the pass gave up or a payment stayed `NOT_COMPARED`, else `MISMATCH` when it saw a finding, else `PASS` | The next pass starts an hour after this one started and goes on from `compared_to` | `PaymentsNotCheckedAgainstTheLedger` when no pass ended as `PASS` or `MISMATCH` for two hours |
+| A payment is open | A row of `payment_ledger_finding` of the kind `STILL_OPEN` without `cleared_at`. It is no finding of the result | A pass that reads the payment after it ended clears the row and judges it. `PaymentStaysOpen` an hour after the request | Finish the payment on the Reviews page |
+| A finding is open | A row of another kind without `cleared_at`. `passes_seen` counts the passes that saw it. `PaymentsDifferFromTheLedger`, or `FailedPaymentWasDebited` for `DEBIT_OF_A_FAILED_PAYMENT`, unless its kind is `NOT_COMPARED` | Every pass reads the payment again. One that judges it and no longer finds that kind clears the row in the same transaction. A payment that is not judged keeps its rows | [The runbook](runbooks/payments-against-the-ledger.md) |
+| A finding is cleared | The row with `cleared_at` and `cleared_pass_id`. It is kept | Nothing. The same difference seen later is a new row | Nothing is needed |
+
+- A pass takes the newest id as `ceiling_id` when it starts, and a later pass compares up to it once 6 minutes have passed since `ceiling_read_at`. A payment gets its id before its transaction commits, and no transaction of the service stays open longer than 5 minutes, so by then no lower id can still appear. The first pass so compares nothing, and the second begins with the first payment there is.
+- The counts of a pass add up in every transaction: `payments_read` is `matched`, `still_open`, `differing` and `not_compared` together.
+
 ## Settlement and payout
 
 payment-service settles `PAID` payments every 30 seconds. The truth is `payment`, `payout`, `payout_payment`, `payout_stop` and the ledger. Since [#279](https://github.com/chrysaor/jaypay-rs/issues/279) every situation of a payout has a state of its own in `payout.payout_status` and a handling, decision [0067](decisions/archive/0.14.0/0067-every-situation-of-a-payout-has-a-state-and-its-handling.md). A run asks the bank about an open payout with `POST /banking/firmbanking/inquire` and never sends it again, and a new attempt under a new request id follows only `NOT_SENT`, `REFUSED` or `CLOSED_AS_NOT_PAID`. Every action of a person writes a row of `review_action` with the reason code, the reason, the reference and the staff member in the transaction of the change, and no route changes or deletes those rows.
