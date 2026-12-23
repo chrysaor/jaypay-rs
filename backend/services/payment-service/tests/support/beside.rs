@@ -104,6 +104,26 @@ impl Beside {
         answer
     }
 
+    pub async fn asks(&self, path: &str, body: Value) -> Value {
+        let (status, answer) = self
+            .service
+            .send(
+                self.service
+                    .client()
+                    .post(format!(
+                        "{}{path}",
+                        self.ledger.as_str().trim_end_matches('/')
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-jaypay-service", "payment-service")
+                    .header("x-jaypay-staff", "operator-kim")
+                    .body(body.to_string()),
+            )
+            .await;
+        assert!(status.is_success(), "{path}: {answer}");
+        answer
+    }
+
     pub async fn payer_with(&self, balance: i64) -> String {
         let payer = self.service.jaypay.member_with_balance(0);
         self.ledger(
