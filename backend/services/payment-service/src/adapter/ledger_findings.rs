@@ -26,7 +26,8 @@ macro_rules! with_the_last_action {
 macro_rules! state {
     () => {
         "CASE WHEN finding.cleared_at IS NOT NULL THEN 'CLEARED' \
-         WHEN finding.kind IN ('NOT_COMPARED', 'STILL_OPEN') THEN finding.kind \
+         WHEN finding.kind IN ('NOT_COMPARED', 'REFUND_NOT_COMPARED') THEN 'NOT_COMPARED' \
+         WHEN finding.kind IN ('STILL_OPEN', 'REFUND_STILL_OPEN') THEN 'STILL_OPEN' \
          WHEN latest.action = 'ACCEPT' AND latest.accepted_payment_service = finding.payment_service \
              AND latest.accepted_ledger = finding.ledger \
          THEN 'ACCEPTED' ELSE 'OPEN' END"
@@ -36,7 +37,7 @@ macro_rules! state {
 macro_rules! findings {
     () => {
         concat!(
-            "SELECT finding.finding_id, finding.payment_id, finding.entry_key, finding.posting_xid, finding.kind, ",
+            "SELECT finding.finding_id, finding.payment_id, finding.refund_id, finding.entry_key, finding.posting_xid, finding.kind, ",
             state!(),
             " AS state, finding.passes_seen, finding.first_pass_id, finding.last_pass_id, \
              finding.first_seen_at, finding.last_seen_at, finding.payment_service, finding.ledger, \
@@ -155,6 +156,7 @@ impl ActionTaken {
 pub struct Finding {
     finding_id: i64,
     payment_id: Option<i64>,
+    refund_id: Option<i64>,
     entry_key: Option<String>,
     posting_xid: Option<String>,
     kind: String,
@@ -287,6 +289,14 @@ pub struct PassKept {
     still_open: i64,
     differing: i64,
     not_compared: i64,
+    refund_compare_from: i64,
+    refund_compared_to: i64,
+    refund_compare_until: i64,
+    refunds_read: i64,
+    refunds_matched: i64,
+    refunds_open: i64,
+    refunds_differing: i64,
+    refunds_not_compared: i64,
     findings: Option<i64>,
 }
 
@@ -368,7 +378,9 @@ impl LedgerFindings {
              leased_by, leased_until, walk_from, walk_until, walk_after, walk_bound_since, walked, \
              walk_stopped_by, ledger_went_back, entries_read, payment_entries, entries_not_asked, \
              entries_without_a_transaction_id, compare_from, compared_to, compare_until, \
-             payments_read, matched, still_open, differing, not_compared, findings \
+             payments_read, matched, still_open, differing, not_compared, refund_compare_from, \
+             refund_compared_to, refund_compare_until, refunds_read, refunds_matched, refunds_open, \
+             refunds_differing, refunds_not_compared, findings \
              FROM payment_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2",
         )
         .bind(page.before)
@@ -436,6 +448,7 @@ impl LedgerFindings {
         info!(
             finding_id,
             payment_id = acted.payment_id,
+            refund_id = acted.refund_id,
             entry_key = acted.entry_key,
             kind = acted.kind,
             action,

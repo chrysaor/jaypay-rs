@@ -20,7 +20,7 @@ macro_rules! payments_where {
 pub type Look = Result<PaymentSeen, Unreadable>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unreadable(String);
+pub struct Unreadable(pub(super) String);
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

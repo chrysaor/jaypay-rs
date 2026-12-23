@@ -13,13 +13,19 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
 };
-use money_service::adapter::web::{PAYMENTS_ASKED_AT_ONCE as ANSWERED, payment_routes};
+use money_service::adapter::{
+    refund_records::REFUNDS_ASKED_AT_ONCE as REFUNDS_ANSWERED,
+    web::{PAYMENTS_ASKED_AT_ONCE as ANSWERED, payment_routes},
+};
 use payment_service::{
     NAME,
-    adapter::ledger::{Ledger, PAYMENTS_ASKED_AT_ONCE, RecordsRead},
+    adapter::ledger::{
+        Ledger, PAYMENTS_ASKED_AT_ONCE, REFUNDS_ASKED_AT_ONCE, RecordsRead, RefundsRead,
+    },
     domain::{
         Price,
         ledger_check::{Debit, Kept, NotDebited},
+        refund_check::{RefundKept, RefundNamed, RefundPosted, RefundTerms, RefundTotal},
     },
 };
 use serde_json::{Value, json};
@@ -366,4 +372,275 @@ async fn as_many_debits_are_asked_at_once_as_money_service_answers_and_no_more()
     let (ledger, sent) = answering(StatusCode::OK, answer(&[])).await;
     assert!(ledger.records(&asked).await.is_err());
     assert_eq!(sent.load(Ordering::SeqCst), 0);
+}
+
+const REFUND: RefundNamed = RefundNamed {
+    payment_id: 1,
+    refund_id: 3,
+};
+const NEXT_REFUND: RefundNamed = RefundNamed {
+    payment_id: 1,
+    refund_id: 4,
+};
+const REFUND_OF_ANOTHER: RefundNamed = RefundNamed {
+    payment_id: 2,
+    refund_id: 5,
+};
+
+async fn refunds_told(body: Value, asked: &[RefundNamed]) -> Result<RefundsRead, String> {
+    answering(StatusCode::OK, body)
+        .await
+        .0
+        .refund_records(asked)
+        .await
+        .map_err(|failure| failure.to_string())
+}
+
+fn refunds_answer(refunds: &[Value], payments: &[Value]) -> Value {
+    json!({
+        "refunds": refunds, "payments": payments,
+        "readAt": "2026-12-23T01:02:03Z", "watermark": "812",
+    })
+}
+
+fn no_refund(of: RefundNamed) -> Value {
+    json!({
+        "paymentId": of.payment_id.to_string(), "refundId": of.refund_id.to_string(),
+        "entryKey": of.entry_key(), "records": "NOTHING", "debitRequestId": null, "payerId": null,
+        "merchantId": null, "amount": null, "fee": null, "currency": null, "afterPayout": null,
+        "askedAfterPayout": null, "evidence": null,
+    })
+}
+
+fn refunded(of: RefundNamed) -> Value {
+    let mut refund = no_refund(of);
+    for (field, value) in [
+        ("records", json!("REFUNDED")),
+        ("debitRequestId", json!(DEBIT)),
+        ("payerId", json!("7")),
+        ("merchantId", json!("8")),
+        ("amount", json!(100)),
+        ("fee", json!(3)),
+        ("currency", json!("KRW")),
+        ("afterPayout", json!(true)),
+        ("askedAfterPayout", json!(false)),
+    ] {
+        refund[field] = value;
+    }
+    refund
+}
+
+fn refund_disagrees(of: RefundNamed) -> Value {
+    let mut refund = no_refund(of);
+    refund["records"] = json!("DISAGREES");
+    refund["evidence"] = json!({
+        "reason": "NO_COMMAND", "refund": {"amount": 100}, "command": null, "entry": null, "event": null,
+    });
+    refund
+}
+
+fn sums(payment_id: i64) -> Value {
+    json!({
+        "paymentId": payment_id.to_string(), "debitRequestId": format!("payment-{payment_id}-decrease"),
+        "refundCount": 2, "amount": 200, "fee": 6, "reversedWhole": false,
+    })
+}
+
+#[tokio::test]
+async fn each_refund_asked_for_is_read_with_what_the_ledger_recorded_and_the_sums_of_its_payment() {
+    let answer = refunds_answer(
+        &[
+            refunded(REFUND),
+            refund_disagrees(NEXT_REFUND),
+            no_refund(REFUND_OF_ANOTHER),
+        ],
+        &[sums(1), with(sums(2), "/reversedWhole", json!(true))],
+    );
+    let read = refunds_told(answer, &[REFUND_OF_ANOTHER, REFUND, NEXT_REFUND])
+        .await
+        .unwrap();
+
+    let terms = RefundTerms::new("7".to_owned(), "8".to_owned(), 100, 3, "KRW".to_owned());
+    assert_eq!(
+        read.refunds[&REFUND],
+        RefundKept::Refunded(RefundPosted {
+            debit: DEBIT.to_owned(),
+            terms: terms.unwrap(),
+            after_payout: true,
+            asked_after_payout: Some(false),
+        })
+    );
+    let RefundKept::Disagrees(evidence) = &read.refunds[&NEXT_REFUND] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(evidence.reason, "NO_COMMAND");
+    assert!(evidence.shown.contains("100"), "{evidence:?}");
+    assert_eq!(read.refunds[&REFUND_OF_ANOTHER], RefundKept::Nothing);
+    let total = RefundTotal {
+        refunds: 2,
+        amount: 200,
+        fee: 6,
+        reversed_whole: false,
+    };
+    assert_eq!(read.payments[&1], total);
+    assert_eq!(
+        read.payments[&2],
+        RefundTotal {
+            reversed_whole: true,
+            ..total
+        }
+    );
+
+    let old = with(refunded(REFUND), "/askedAfterPayout", Value::Null);
+    let read = refunds_told(refunds_answer(&[old], &[sums(1)]), &[REFUND])
+        .await
+        .unwrap();
+    assert!(
+        matches!(&read.refunds[&REFUND], RefundKept::Refunded(posted) if posted.asked_after_payout.is_none()),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_about_other_refunds_or_payments_than_were_asked_for_is_no_answer() {
+    let (one, next, other) = (
+        no_refund(REFUND),
+        no_refund(NEXT_REFUND),
+        no_refund(REFUND_OF_ANOTHER),
+    );
+    for (why, refunds, payments) in [
+        ("a refund is left out", vec![one.clone()], vec![sums(1)]),
+        (
+            "a refund came twice",
+            vec![one.clone(), one.clone(), next.clone()],
+            vec![sums(1)],
+        ),
+        (
+            "a refund was not asked for",
+            vec![one.clone(), next.clone(), other],
+            vec![sums(1)],
+        ),
+        (
+            "the sums are left out",
+            vec![one.clone(), next.clone()],
+            vec![],
+        ),
+        (
+            "the sums came twice",
+            vec![one.clone(), next.clone()],
+            vec![sums(1), sums(1)],
+        ),
+        (
+            "the sums of another payment",
+            vec![one.clone(), next.clone()],
+            vec![sums(1), sums(2)],
+        ),
+        (
+            "the key of another refund",
+            vec![with(one, "/entryKey", json!("refund:1:4")), next],
+            vec![sums(1)],
+        ),
+    ] {
+        let read = refunds_told(refunds_answer(&refunds, &payments), &[REFUND, NEXT_REFUND]).await;
+        assert!(read.is_err(), "{why}: {read:?}");
+    }
+}
+
+#[tokio::test]
+async fn refund_records_that_break_the_contract_are_no_answer_and_not_a_finding() {
+    let fields = [
+        ("debitRequestId", json!(DEBIT)),
+        ("payerId", json!("7")),
+        ("merchantId", json!("8")),
+        ("amount", json!(100)),
+        ("fee", json!(3)),
+        ("currency", json!("KRW")),
+        ("afterPayout", json!(true)),
+    ];
+    let mut broken = vec![
+        with(refunded(REFUND), "/fee", json!(101)),
+        with(refunded(REFUND), "/fee", json!(-1)),
+        with(refunded(REFUND), "/payerId", json!("")),
+        with(
+            refunded(REFUND),
+            "/evidence",
+            refund_disagrees(REFUND)["evidence"].clone(),
+        ),
+        with(no_refund(REFUND), "/records", json!("UNSURE")),
+        with(no_refund(REFUND), "/askedAfterPayout", json!(true)),
+        with(refund_disagrees(REFUND), "/evidence", Value::Null),
+        with(refund_disagrees(REFUND), "/evidence/reason", json!("")),
+    ];
+    for (field, value) in &fields {
+        let at = format!("/{field}");
+        broken.push(with(refunded(REFUND), &at, Value::Null));
+        broken.push(with(no_refund(REFUND), &at, value.clone()));
+        broken.push(with(refund_disagrees(REFUND), &at, value.clone()));
+    }
+    for refund in [
+        no_refund(REFUND),
+        refunded(REFUND),
+        refund_disagrees(REFUND),
+    ] {
+        for field in fields.iter().map(|(field, _)| *field).chain([
+            "askedAfterPayout",
+            "evidence",
+            "entryKey",
+        ]) {
+            broken.push(without(refund.clone(), "", field));
+        }
+    }
+    for refund in broken {
+        let answer = refunds_answer(std::slice::from_ref(&refund), &[sums(1)]);
+        let read = refunds_told(answer, &[REFUND]).await;
+        assert!(read.is_err(), "{refund}: {read:?}");
+    }
+    for total in [
+        with(sums(1), "/debitRequestId", json!(OTHER)),
+        with(sums(1), "/refundCount", json!(-1)),
+        with(sums(1), "/amount", json!(-1)),
+        with(sums(1), "/fee", json!(-1)),
+        without(sums(1), "", "reversedWhole"),
+        without(sums(1), "", "amount"),
+    ] {
+        let answer = refunds_answer(&[no_refund(REFUND)], std::slice::from_ref(&total));
+        let read = refunds_told(answer, &[REFUND]).await;
+        assert!(read.is_err(), "{total}: {read:?}");
+    }
+}
+
+#[tokio::test]
+async fn as_many_refunds_are_asked_at_once_as_money_service_answers_and_no_more() {
+    assert_eq!(REFUNDS_ASKED_AT_ONCE, REFUNDS_ANSWERED);
+    let postgres = Postgres::start().await;
+    let money = Money::beside(&postgres, EMPTY).await;
+    let routes = payment_routes(money.database.pool().clone());
+    let ledger = asking(url(serve(routes).await), REQUEST_TIMEOUT);
+    let mut asked: Vec<RefundNamed> = (1..)
+        .take(REFUNDS_ASKED_AT_ONCE)
+        .map(|refund_id| RefundNamed {
+            payment_id: 1 + refund_id % 7,
+            refund_id,
+        })
+        .collect();
+
+    let read = ledger.refund_records(&asked).await.unwrap();
+    assert_eq!(read.refunds.len(), REFUNDS_ASKED_AT_ONCE);
+    assert!(
+        read.refunds
+            .values()
+            .all(|kept| *kept == RefundKept::Nothing)
+    );
+    assert_eq!(read.payments.len(), 7);
+
+    asked.push(RefundNamed {
+        payment_id: 1,
+        refund_id: 999,
+    });
+    let (ledger, sent) = answering(StatusCode::OK, refunds_answer(&[], &[])).await;
+    assert!(ledger.refund_records(&asked).await.is_err());
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    let (ledger, _) = answering(StatusCode::NOT_FOUND, json!({})).await;
+    let failure = ledger.refund_records(&[REFUND]).await.unwrap_err();
+    assert!(failure.to_string().contains("404"), "{failure}");
 }
