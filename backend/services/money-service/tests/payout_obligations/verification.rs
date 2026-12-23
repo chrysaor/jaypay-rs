@@ -23,21 +23,78 @@ async fn begin_run(money: &Money) -> Run {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    let id = sqlx::query_scalar(
-        "INSERT INTO ledger_reconciliation_run
-         (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at)
-         SELECT 'SCHEDULED', now(), algorithm_version, $1, 'RUNNING', now(),
-         now() + interval '10 minutes' FROM payout_control RETURNING run_id",
+    sqlx::query(
+        "CREATE TABLE verification_owner (
+            block_id bigint PRIMARY KEY REFERENCES payout_block,
+            run_id bigint UNIQUE NOT NULL REFERENCES ledger_reconciliation_run
+        )",
     )
-    .bind(format!("verification-{block}"))
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await
     .unwrap();
+    let id = register(&mut tx, block).await;
+    sqlx::query("INSERT INTO verification_owner (block_id, run_id) VALUES ($1, $2)")
+        .bind(block)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     Run { id, block }
 }
 
+async fn register(tx: &mut sqlx::PgConnection, block: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO ledger_reconciliation_run
+         (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at)
+         SELECT 'SCHEDULED', date_trunc('milliseconds', now()) +
+             (SELECT count(*) + 1 FROM ledger_reconciliation_run WHERE instance = $1) * interval '1 microsecond',
+         algorithm_version, $1, 'RUNNING', now(),
+         now() + interval '10 minutes' FROM payout_control RETURNING run_id",
+    )
+    .bind(format!("verification-{block}"))
+    .fetch_one(tx)
+    .await
+    .unwrap()
+}
+
+async fn recover(money: &Money, old: &Run) -> Option<Run> {
+    let mut tx = money.owner.begin().await.unwrap();
+    let block: Option<i64> = sqlx::query_scalar(
+        "SELECT v.block_id FROM verification_owner v
+         JOIN ledger_reconciliation_run r USING (run_id)
+         JOIN payout_block b USING (block_id)
+         CROSS JOIN payout_control c
+         WHERE v.block_id = $1 AND v.run_id = $2 AND r.outcome = 'ABANDONED'
+         AND b.closed_at IS NULL AND b.opened_incarnation = c.incarnation
+         AND b.opened_revision = c.revision
+         FOR UPDATE OF v",
+    )
+    .bind(old.block)
+    .bind(old.id)
+    .fetch_optional(&mut *tx)
+    .await
+    .unwrap();
+    let Some(block) = block else {
+        tx.rollback().await.unwrap();
+        return None;
+    };
+    let id = register(&mut tx, block).await;
+    sqlx::query("UPDATE verification_owner SET run_id = $1 WHERE block_id = $2")
+        .bind(id)
+        .bind(block)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    Some(Run { id, block })
+}
+
 async fn complete(money: &Money, run: &Run, result: &str) {
+    assert!(try_complete(money, run, result).await);
+}
+
+async fn try_complete(money: &Money, run: &Run, result: &str) -> bool {
     let changed = sqlx::query(
         "UPDATE ledger_reconciliation_run SET outcome = 'COMPLETED', result = $2,
          scope = CASE WHEN $2 = 'PASS' THEN 'CLEAN' ELSE 'GLOBAL' END,
@@ -52,24 +109,26 @@ async fn complete(money: &Money, run: &Run, result: &str) {
     .execute(money.owner.pool())
     .await
     .unwrap();
-    assert_eq!(changed.rows_affected(), 1);
+    changed.rows_affected() == 1
 }
 
 async fn publish(money: &Money, run: &Run) -> bool {
-    let mut tx = money.owner.begin().await.unwrap();
+    try_publish(money, run).await.unwrap()
+}
+
+async fn try_publish(money: &Money, run: &Run) -> Result<bool, sqlx::Error> {
+    let mut tx = money.owner.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext('KRW'))")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     sqlx::query("SELECT revision FROM payout_control FOR UPDATE")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     let changed = sqlx::query(
         "UPDATE payout_block b SET closed_incarnation = c.incarnation, closed_at = now(),
          closed_revision = c.revision + 1
-         FROM ledger_reconciliation_run r, payout_control c
-         WHERE b.block_id = $1 AND b.closed_at IS NULL AND b.cause = 'LEDGER'
+         FROM ledger_reconciliation_run r JOIN verification_owner v USING (run_id), payout_control c
+         WHERE b.block_id = $1 AND v.block_id = b.block_id AND b.closed_at IS NULL AND b.cause = 'LEDGER'
          AND b.opened_revision = c.revision AND b.opened_incarnation = c.incarnation
          AND r.run_id = $2 AND r.instance = 'verification-' || b.block_id::text AND r.reason = 'SCHEDULED'
          AND r.outcome = 'COMPLETED' AND r.result = 'PASS'
@@ -80,26 +139,23 @@ async fn publish(money: &Money, run: &Run) -> bool {
     .bind(run.block)
     .bind(run.id)
     .execute(&mut *tx)
-    .await
-    .unwrap();
+    .await?;
     if changed.rows_affected() == 0 {
-        tx.rollback().await.unwrap();
-        return false;
+        tx.rollback().await?;
+        return Ok(false);
     }
     sqlx::query("UPDATE payout_control SET revision = revision + 1, changed_at = now()")
         .execute(&mut *tx)
-        .await
-        .unwrap();
+        .await?;
     let limits = sqlx::query(
         "UPDATE payout_budget_limit SET round_id = round_id + 1
          WHERE incarnation = (SELECT incarnation FROM payout_control) AND currency = 'KRW'",
     )
     .execute(&mut *tx)
-    .await
-    .unwrap();
+    .await?;
     assert_eq!(limits.rows_affected(), 2);
-    tx.commit().await.unwrap();
-    true
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn rounds(money: &Money) -> Vec<i64> {
@@ -243,4 +299,186 @@ async fn competing_publishers_advance_once_and_do_not_release_outstanding_usage(
         Reservation::Recorded
     );
     assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_run_keeps_the_gate_until_a_fresh_verification_publishes_once() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    let first = posted(&money, &merchant).await;
+    let second = paid_by(&money, &merchant, PRICE).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let old = begin_run(&money).await;
+    let abandoned = sqlx::query(
+        "UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE',
+         ended_at = now(), failure = 'interrupted' WHERE run_id = $1 AND outcome = 'RUNNING'",
+    )
+    .bind(old.id)
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    assert_eq!(abandoned.rows_affected(), 1);
+    assert!(!publish(&money, &old).await);
+    assert_eq!(rounds(&money).await, [1, 1]);
+    let mut hold = money.owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE verification_owner IN SHARE MODE")
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let blocker = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let one = recover(&money, &old);
+    tokio::pin!(one);
+    let worker = tokio::select! {
+        _ = &mut one => panic!("recovery bypassed the ownership update lock"),
+        pid = blocked_by(money.database.pool(), blocker) => pid,
+    };
+    let two = recover(&money, &old);
+    tokio::pin!(two);
+    tokio::select! {
+        _ = &mut two => panic!("peer bypassed the owner of the abandoned run"),
+        _ = blocked_by(money.database.pool(), worker) => {}
+    }
+    hold.commit().await.unwrap();
+    let next = one.await.unwrap();
+    assert!(two.await.is_none());
+    assert!(recover(&money, &old).await.is_none());
+    assert!(!try_complete(&money, &old, "PASS").await);
+    let abandoned: bool = sqlx::query_scalar(
+        "SELECT outcome = 'ABANDONED' AND result = 'INCOMPLETE' FROM ledger_reconciliation_run WHERE run_id = $1",
+    )
+    .bind(old.id)
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap();
+    assert!(abandoned);
+    assert_eq!(next.block, old.block);
+    assert_ne!(next.id, old.id);
+    assert!(!publish(&money, &old).await);
+    assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::CONFLICT);
+    assert_eq!(entries_of(&money, &second).await, 0);
+    let key = new_member();
+    assert_eq!(
+        reserve(&money.database, control(&money).await, &first, &key)
+            .await
+            .unwrap(),
+        Reservation::Refused
+    );
+    assert_eq!(recorded_usage(&money).await, (0, 0));
+    complete(&money, &next, "PASS").await;
+    assert!(publish(&money, &next).await);
+    assert!(!publish(&money, &old).await);
+    assert!(!publish(&money, &next).await);
+    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::OK);
+    assert_eq!(
+        reserve(&money.database, control(&money).await, &first, &key)
+            .await
+            .unwrap(),
+        Reservation::Recorded
+    );
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publication_commit_preserves_the_hold_and_usage_until_retry() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    let first = posted(&money, &merchant).await;
+    let second = posted(&money, &merchant).await;
+    approve_limit(&money, None, 2).await;
+    approve_limit(&money, Some(&merchant), 2).await;
+    assert_eq!(
+        reserve(
+            &money.database,
+            control(&money).await,
+            &first,
+            &new_member()
+        )
+        .await
+        .unwrap(),
+        Reservation::Recorded
+    );
+    let run = begin_run(&money).await;
+    complete(&money, &run, "PASS").await;
+    let before = control(&money).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'publication commit failed'; END; $$;
+         CREATE CONSTRAINT TRIGGER fail_publication AFTER UPDATE ON payout_budget_limit
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_publication()",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    let error = try_publish(&money, &run).await.unwrap_err();
+    let db = error.as_database_error().unwrap();
+    assert_eq!(db.code().as_deref(), Some("P0001"));
+    assert_eq!(db.message(), "publication commit failed");
+    let open: bool =
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM payout_block WHERE block_id = $1")
+            .bind(run.block)
+            .fetch_one(money.owner.pool())
+            .await
+            .unwrap();
+    assert!(open);
+    assert_eq!(control(&money).await, before);
+    assert_eq!(rounds(&money).await, [1, 1]);
+    let key = new_member();
+    assert_eq!(
+        reserve(&money.database, before, &second, &key)
+            .await
+            .unwrap(),
+        Reservation::Refused
+    );
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    sqlx::query("DROP TRIGGER fail_publication ON payout_budget_limit")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert!(publish(&money, &run).await);
+    assert!(!publish(&money, &run).await);
+    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    assert_eq!(
+        reserve(&money.database, control(&money).await, &second, &key)
+            .await
+            .unwrap(),
+        Reservation::Recorded
+    );
+    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_matching_pass_from_another_run_cannot_release_the_owners_hold() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let owner = begin_run(&money).await;
+    let before = control(&money).await;
+    complete(&money, &owner, "PASS").await;
+    let mut tx = money.owner.begin().await.unwrap();
+    let other = Run {
+        id: register(&mut tx, owner.block).await,
+        block: owner.block,
+    };
+    tx.commit().await.unwrap();
+    assert_ne!(other.id, owner.id);
+    complete(&money, &other, "PASS").await;
+    assert!(!publish(&money, &other).await);
+    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(control(&money).await, before);
+    let open: bool =
+        sqlx::query_scalar("SELECT closed_at IS NULL FROM payout_block WHERE block_id = $1")
+            .bind(owner.block)
+            .fetch_one(money.owner.pool())
+            .await
+            .unwrap();
+    assert!(open);
+    assert!(publish(&money, &owner).await);
+    assert_eq!(rounds(&money).await, [2, 2]);
 }
