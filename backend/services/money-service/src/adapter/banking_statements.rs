@@ -28,6 +28,7 @@ pub enum Asked<T> {
 pub struct IssueList {
     pub account: String,
     pub issues: Vec<Listed>,
+    pub disputed: Vec<Date>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,9 +85,15 @@ impl IssueAnswer {
 }
 
 #[derive(Deserialize)]
+struct DisagreementAnswer {
+    day: String,
+}
+
+#[derive(Deserialize)]
 struct IssuesAnswer {
     account: String,
     issues: Vec<IssueAnswer>,
+    disagreements: Vec<DisagreementAnswer>,
 }
 
 #[derive(Deserialize)]
@@ -254,6 +261,11 @@ impl StatementReads {
                 &[("from", &from), ("to", &to)],
                 |answer: IssuesAnswer| {
                     Some(IssueList {
+                        disputed: answer
+                            .disagreements
+                            .iter()
+                            .map(|disagreement| day_named(&disagreement.day))
+                            .collect::<Option<_>>()?,
                         account: answer.account,
                         issues: answer
                             .issues

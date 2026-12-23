@@ -45,7 +45,7 @@ CREATE TABLE cash_pass (
     looked_at timestamptz,
     incomplete_reason text CHECK (incomplete_reason IN (
         'BANKING_DID_NOT_ANSWER', 'LIST_IS_STALE', 'STATEMENT_NOT_KEPT', 'CHAIN_NOT_VERIFIED',
-        'FINAL_DAY_CORRECTED', 'NO_ANCHOR', 'STORE_FAILED'
+        'FINAL_DAY_CORRECTED', 'NO_ANCHOR', 'STORE_FAILED', 'BANK_DISAGREES', 'DAY_NOT_LISTED'
     )),
     incomplete_day date,
     incomplete_since timestamptz,

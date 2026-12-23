@@ -137,6 +137,8 @@ struct BankState {
     head_says: HashMap<String, (&'static str, Value)>,
     lines_never_end: bool,
     lists_the_account: Option<&'static str>,
+    disagrees_about: BTreeMap<String, &'static str>,
+    lists_as_before_disagreements: bool,
     slow: Duration,
     asked: Vec<String>,
 }
@@ -256,6 +258,7 @@ async fn issues(State(bank): State<Bank>, Query(pairs): Query<Vec<(String, Strin
         .listed
         .iter()
         .filter(|(day, _)| **day >= from && **day <= to)
+        .filter(|(day, _)| !state.disagrees_about.contains_key(*day))
         .map(|(day, document)| {
             let listed_at = if state.listed_long_ago.contains(day) {
                 OffsetDateTime::now_utc() - time::Duration::hours(27)
@@ -273,7 +276,24 @@ async fn issues(State(bank): State<Bank>, Query(pairs): Query<Vec<(String, Strin
         })
         .collect();
     let account = state.lists_the_account.unwrap_or(ACCOUNT);
-    Json(json!({ "account": account, "issues": issues })).into_response()
+    if state.lists_as_before_disagreements {
+        return Json(json!({ "account": account, "issues": issues })).into_response();
+    }
+    let disagreements: Vec<Value> = state
+        .disagrees_about
+        .iter()
+        .filter(|(day, _)| **day >= from && **day <= to)
+        .map(|(day, kind)| {
+            json!({
+                "day": day,
+                "saidBy": "LIST",
+                "kind": kind,
+                "firstSeenAt": instant::text(OffsetDateTime::now_utc()),
+            })
+        })
+        .collect();
+    Json(json!({ "account": account, "issues": issues, "disagreements": disagreements }))
+        .into_response()
 }
 
 async fn in_force(State(bank): State<Bank>, Path(day): Path<String>) -> Response {
@@ -666,7 +686,7 @@ async fn the_start_holds_the_close_of_the_bank_and_the_ledger_of_the_newest_comp
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(Looked::Whole { pinned: 0 })
+        Some(incomplete(0, Incomplete::DayNotListed, Some(D1)))
     );
 
     let start: (String, String, String, i32, String, i64, i64, bool) = sqlx::query_as(
@@ -951,6 +971,114 @@ async fn a_day_the_list_leaves_out_is_not_an_empty_day() {
     assert_eq!(
         pass.turn().await.unwrap(),
         Some(Looked::Whole { pinned: 2 })
+    );
+    assert_eq!(books.state().await, (None, None, false, false));
+}
+
+#[tokio::test]
+async fn a_day_the_bank_disagrees_about_is_named_and_no_day_from_it_on_is_pinned() {
+    for kind in ["LIST_TAKES_BACK", "A_KIND_NOT_KNOWN_YET"] {
+        let books = Books::started_on(&[D1, D2, D3]).await;
+        books.bank.state().disagrees_about.insert(D2.into(), kind);
+        let pass = books.pass(QUICK);
+
+        assert_eq!(
+            pass.turn().await.unwrap(),
+            Some(incomplete(1, Incomplete::BankDisagrees, Some(D2))),
+            "{kind}"
+        );
+        assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+        books.incomplete_for("BANK_DISAGREES", Some(D2)).await;
+        books.bank.forget_what_was_asked();
+        assert_eq!(
+            pass.turn().await.unwrap(),
+            Some(incomplete(0, Incomplete::BankDisagrees, Some(D2)))
+        );
+        assert_eq!(books.bank.state().asked, ["issues"]);
+
+        books.bank.state().disagrees_about.clear();
+        assert_eq!(
+            pass.turn().await.unwrap(),
+            Some(Looked::Whole { pinned: 2 })
+        );
+        assert_eq!(books.state().await, (None, None, false, false));
+    }
+}
+
+#[tokio::test]
+async fn the_newest_day_and_a_pinned_day_the_bank_disagrees_about_are_not_nothing_new() {
+    let (books, pass) = Books::pinned_on(&[D1, D2]).await;
+    books.bank.issue(D3, 1, OPENING + 400, &[300, -100]);
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D3.into(), "LIST_WITHOUT_OUR_STATEMENT");
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D3)))
+    );
+    books.incomplete_for("BANK_DISAGREES", Some(D3)).await;
+
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D1.into(), "ONE_ISSUE_TWO_CONTENTS");
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D1)))
+    );
+    books.incomplete_for("BANK_DISAGREES", Some(D1)).await;
+    assert_eq!(books.pins().await.len(), 2);
+
+    books.bank.state().disagrees_about.clear();
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+}
+
+#[tokio::test]
+async fn a_list_without_its_disagreements_is_not_an_answer() {
+    let (books, pass) = Books::pinned_on(&[D1]).await;
+    books.bank.state().lists_as_before_disagreements = true;
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankingDidNotAnswer, None))
+    );
+}
+
+#[tokio::test]
+async fn a_compared_day_the_bank_says_nothing_about_is_not_nothing_new() {
+    let (books, pass) = Books::pinned_on(&[D1]).await;
+    books.compared(D1).await;
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 0 })
+    );
+
+    books.compared(D2).await;
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::DayNotListed, Some(D2)))
+    );
+    books.incomplete_for("DAY_NOT_LISTED", Some(D2)).await;
+
+    books.compared(D3).await;
+    books.bank.issue(D2, 1, OPENING + 200, &[300, -100]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::DayNotListed, Some(D3)))
+    );
+    books.incomplete_for("DAY_NOT_LISTED", Some(D3)).await;
+
+    books.bank.issue(D3, 1, OPENING + 400, &[300, -100]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
     );
     assert_eq!(books.state().await, (None, None, false, false));
 }

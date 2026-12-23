@@ -15,10 +15,12 @@ pub enum Incomplete {
     FinalDayCorrected,
     NoAnchor,
     StoreFailed,
+    BankDisagrees,
+    DayNotListed,
 }
 
 impl Incomplete {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::BankingDidNotAnswer,
         Self::ListIsStale,
         Self::StatementNotKept,
@@ -26,6 +28,8 @@ impl Incomplete {
         Self::FinalDayCorrected,
         Self::NoAnchor,
         Self::StoreFailed,
+        Self::BankDisagrees,
+        Self::DayNotListed,
     ];
 
     pub fn name(self) -> &'static str {
@@ -37,6 +41,8 @@ impl Incomplete {
             Self::FinalDayCorrected => "FINAL_DAY_CORRECTED",
             Self::NoAnchor => "NO_ANCHOR",
             Self::StoreFailed => "STORE_FAILED",
+            Self::BankDisagrees => "BANK_DISAGREES",
+            Self::DayNotListed => "DAY_NOT_LISTED",
         }
     }
 }
@@ -54,6 +60,13 @@ pub struct Issue {
 pub struct Listed {
     pub issue: Issue,
     pub listed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Said<'a> {
+    pub listed: &'a [Listed],
+    pub disputed: &'a [Date],
+    pub owed_through: Option<Date>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,19 +99,38 @@ pub enum Plan {
 pub fn plan(
     start: &Issue,
     pins: &[Issue],
-    listed: &[Listed],
+    said: Said<'_>,
     watch: &Watch,
     now: OffsetDateTime,
 ) -> Plan {
+    let after = |day: Date| day.next_day().unwrap_or(day);
+    let disputed = said
+        .disputed
+        .iter()
+        .copied()
+        .filter(|day| *day >= start.day);
     let mut days = BTreeMap::new();
-    for found in listed {
+    for found in said.listed {
         let day = found.issue.day;
         if day >= start.day && days.insert(day, found).is_some() {
             return Plan::Incomplete(Incomplete::ChainNotVerified, day);
         }
     }
-    let Some(newest) = days.keys().next_back().copied() else {
-        return Plan::NothingNew;
+    let newest = days.keys().next_back().copied();
+    let said_through = newest.unwrap_or(start.day);
+    let stop = disputed
+        .min()
+        .map(|day| (Incomplete::BankDisagrees, day))
+        .or_else(|| {
+            said.owed_through
+                .filter(|owed| *owed > said_through)
+                .map(|_| (Incomplete::DayNotListed, after(said_through)))
+        });
+    let until = stop.map_or(Date::MAX, |(_, day)| day);
+    let incomplete_or_nothing =
+        || stop.map_or(Plan::NothingNew, |(why, day)| Plan::Incomplete(why, day));
+    let Some(newest) = newest else {
+        return incomplete_or_nothing();
     };
     let pinned: BTreeMap<Date, &Issue> = pins.iter().map(|pin| (pin.day, pin)).collect();
     let kept = |day: Date| {
@@ -109,15 +141,18 @@ pub fn plan(
         }
     };
     let watched_from = watch.from(newest);
+    let looked_at = |day: &Date| *day < until;
     for (day, found) in days.range(watched_from..) {
-        if now - found.listed_at > watch.fresh_for {
+        if looked_at(day) && now - found.listed_at > watch.fresh_for {
             return Plan::Incomplete(Incomplete::ListIsStale, *day);
         }
     }
     let settled = pinned.keys().next_back().copied().unwrap_or(start.day);
-    let after = |day: Date| day.next_day().unwrap_or(day);
     let from = watched_from.min(after(settled)).max(after(start.day));
     for (day, found) in days.range(..from) {
+        if !looked_at(day) {
+            break;
+        }
         match kept(*day) {
             Some(pin) if *pin == found.issue => {}
             Some(_) => return Plan::Incomplete(Incomplete::FinalDayCorrected, *day),
@@ -126,13 +161,17 @@ pub fn plan(
     }
     if let Some(unlisted) = pinned
         .range(from..)
-        .find(|(day, _)| !days.contains_key(*day))
+        .map(|(day, _)| day)
+        .find(|day| looked_at(day) && !days.contains_key(*day))
     {
-        return Plan::Incomplete(Incomplete::ChainNotVerified, *unlisted.0);
+        return Plan::Incomplete(Incomplete::ChainNotVerified, *unlisted);
     }
     let mut changed = false;
     let mut chain = Vec::new();
     for (day, found) in days.range(from..) {
+        if !looked_at(day) {
+            break;
+        }
         match kept(*day) {
             Some(pin) if *pin == found.issue => {}
             Some(pin) if pin.revision >= found.issue.revision => {
@@ -143,7 +182,7 @@ pub fn plan(
         chain.push((*found).clone());
     }
     if !changed {
-        return Plan::NothingNew;
+        return incomplete_or_nothing();
     }
     let Some(anchor) = from.previous_day().and_then(kept) else {
         return Plan::Incomplete(Incomplete::ChainNotVerified, from);

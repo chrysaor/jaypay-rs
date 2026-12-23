@@ -22,7 +22,7 @@ use crate::domain::{
     CURRENCY,
     statement::{
         Controls, Issued, Line, Statement, StatementId,
-        intake::{Incomplete, Issue, Listed, Plan, Watch, plan, verified_through},
+        intake::{Incomplete, Issue, Listed, Plan, Said, Watch, plan, verified_through},
     },
 };
 
@@ -145,6 +145,8 @@ const NEWEST_PINS: &str = "SELECT DISTINCT ON (statement_day) statement_day, rev
 
 const COMPARED_DAYS: &str =
     "SELECT DISTINCT day FROM bank_balance_accepted_basis ORDER BY day DESC LIMIT $1";
+
+const OWED_THROUGH: &str = "SELECT max(day) FROM bank_balance_comparison";
 
 const LOCK_DAY: &str = "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
      hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))";
@@ -347,11 +349,17 @@ impl CashPass {
         let Some(start) = self.start().await? else {
             return self.begin(lease).await;
         };
+        if !self.renewed(lease).await? {
+            return Ok(Step::LeaseLost);
+        }
         let watch = &self.timing.watch;
         let kept = i64::try_from(watch.days_at_once())
             .unwrap_or(i64::MAX)
             .saturating_add(FINAL_DAYS_ASKED_AGAIN);
         let pins = self.newest_pins(&start.account, kept).await?;
+        let owed_through: Option<Date> = self
+            .within(sqlx::query_scalar(OWED_THROUGH).fetch_one(&self.pool))
+            .await?;
         let settled = pins.first().map_or(start.issue.day, |pin| pin.day);
         let from = days_before(settled, kept).max(start.issue.day);
         let to = OffsetDateTime::now_utc()
@@ -367,13 +375,13 @@ impl CashPass {
         if list.account != start.account {
             return Ok(stopped(Incomplete::ChainNotVerified, None));
         }
-        let (anchor, days) = match plan(
-            &start.issue,
-            &pins,
-            &list.issues,
-            watch,
-            OffsetDateTime::now_utc(),
-        ) {
+        let said = Said {
+            listed: &list.issues,
+            disputed: &list.disputed,
+            owed_through,
+        };
+        let (anchor, days) = match plan(&start.issue, &pins, said, watch, OffsetDateTime::now_utc())
+        {
             Plan::NothingNew => return Ok(Step::Settled),
             Plan::Incomplete(reason, day) => return Ok(stopped(reason, Some(day))),
             Plan::Verify { anchor, days } => (anchor, days),
