@@ -27,6 +27,7 @@ pub mod persistence;
 pub mod recharge;
 pub mod reconciliation;
 mod recount;
+pub mod refund_records;
 mod repair;
 pub mod revision;
 pub mod schema;
