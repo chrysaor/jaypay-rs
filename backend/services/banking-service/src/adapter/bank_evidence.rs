@@ -33,3 +33,60 @@ pub async fn observe(
     .await?;
     Ok(inserted.rows_affected() == 1)
 }
+
+pub struct Cancellation<'a> {
+    attempt: &'a Attempt<'a>,
+    transaction_number: i64,
+}
+
+impl Cancellation<'_> {
+    pub fn transaction_number(&self) -> i64 {
+        self.transaction_number
+    }
+
+    pub fn attempt(&self) -> &Attempt<'_> {
+        self.attempt
+    }
+}
+
+pub async fn prove_cancellation<'a>(
+    database: &Database,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<Option<Cancellation<'a>>, sqlx::Error> {
+    if company_account.trim().is_empty() {
+        return Ok(None);
+    }
+    let number = sqlx::query_scalar(
+        "SELECT r.transaction_number FROM payout_attempt a
+         JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
+         JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
+         WHERE a.payment_id = $1 AND a.attempt_key = $2 AND a.merchant_id = $3
+           AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6
+           AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
+           AND r.from_account = $7 AND r.amount = a.amount AND r.transaction_number > 0
+           AND r.bank_decision = 'ACCEPTED' AND r.cancelled AND NOT r.money_moved
+           AND r.answers_cancel AND NOT r.pays_late
+           AND r.refusal_code IS NULL AND r.refusal_message IS NULL
+           AND EXISTS (SELECT 1 FROM bank_evidence
+                       WHERE attempt_key = a.attempt_key AND answer = 'CANCELLED')
+           AND NOT EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = a.attempt_key
+                           AND answer IN ('LANDED', 'REFUSED_BUT_MOVED'))
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = a.attempt_key)
+           AND NOT EXISTS (SELECT 1 FROM bank_statement_line
+                           WHERE request_id = a.attempt_key OR transaction_number = r.transaction_number)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .bind(company_account)
+    .fetch_optional(database.pool())
+    .await?;
+    Ok(number.map(|transaction_number| Cancellation {
+        attempt,
+        transaction_number,
+    }))
+}
