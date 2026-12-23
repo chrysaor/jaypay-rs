@@ -29,6 +29,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- The settlement site shows the newest stopped merchants first, 50 at a time, after the handover of the payout stops too. `GET /settlement/payout-stop/merchants` ignored `size` and `before` there and answered every stop, the oldest first ([#884](https://github.com/chrysaor/jaypay-rs/issues/884))
 - Payment-service holds a payout when the ledger returns only the payment ID, omits the recording status or gives inconsistent amounts. It sends nothing to the bank on that reply ([#830](https://github.com/chrysaor/jaypay-rs/issues/830))
 - Banking-service keeps the committed bank statement revision when an overlapping lookup returns late and counts concurrent rechecks of the same revision once ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
 - Banking-service checks bank statement identities, booking count and separate credit and debit totals before keeping a revision, so duplicate transactions and missing bookings that cancel out cannot pass on the closing balance alone ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))

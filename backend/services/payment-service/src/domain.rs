@@ -749,6 +749,12 @@ impl Page {
             next_before,
         }
     }
+
+    pub fn of_every<T>(&self, mut every: Vec<T>, id: impl Fn(&T) -> i64) -> Listed<T> {
+        every.retain(|item| self.before.is_none_or(|before| id(item) < before));
+        every.sort_unstable_by_key(|item| std::cmp::Reverse(id(item)));
+        self.cut(every, id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

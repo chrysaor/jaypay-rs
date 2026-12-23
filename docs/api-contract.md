@@ -4856,7 +4856,7 @@ Response body: `object`
 
 ### GET `/settlement/payout-stop/merchants`
 
-`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time. In `MONEY` the rows are the open blocks of one merchant that money-service answers, with `authority` and `blockId`, and 503 `PAYOUT_CONTROL_NOT_READ` answers when its control was not read. [`GET /settlement/payout-stop/merchants/export`](#get-settlementpayout-stopmerchantsexport) exports the same rows and answers the same 503. `merchantId` of a stop goes to money-service as the member number without leading zeros.
+`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force, newest first, a page at a time. In `MONEY` the rows are the open blocks of one merchant that money-service answers, with `authority` and `blockId`, `before` and `nextBefore` are a `blockId`, and 503 `PAYOUT_CONTROL_NOT_READ` answers when its control was not read. [`GET /settlement/payout-stop/merchants/export`](#get-settlementpayout-stopmerchantsexport) exports the same rows and answers the same 503. `merchantId` of a stop goes to money-service as the member number without leading zeros.
 
 Query parameters:
 
