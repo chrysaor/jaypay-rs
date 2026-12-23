@@ -2,7 +2,7 @@ mod support;
 
 use std::{process::Stdio, time::Duration};
 
-use payment_service::domain::digest_of_the_stops;
+use payment_service::domain::digest_of_no_stops;
 use support::{
     Postgres, decided_payouts_before_the_handover,
     money::{BALANCED, Money},
@@ -144,7 +144,7 @@ async fn the_service_on_a_database_that_decided_a_payout_before_the_handover_doe
 async fn the_service_in_the_middle_of_a_handover_does_not_start() {
     let postgres = migrated().await;
     sqlx::query(PAUSED)
-        .bind(digest_of_the_stops(&[]))
+        .bind(digest_of_no_stops())
         .execute(postgres.database().await.pool())
         .await
         .unwrap();

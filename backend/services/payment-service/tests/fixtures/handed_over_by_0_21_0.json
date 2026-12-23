@@ -1,0 +1,196 @@
+{
+  "payout_authority": [
+    {
+      "activation": {
+        "activatedAt": "2026-12-23T03:19:49.179645Z",
+        "activationRevision": 4,
+        "cutoverId": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+        "environment": "test",
+        "evidenceMaxAgeSeconds": 300,
+        "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+        "runId": 1,
+        "sourceDigest": "65bf12fc6cb17459092745a88207613bf48c994dcf136a44b568d8fb1ea45f83"
+      },
+      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+      "environment": "test",
+      "evidence": {
+        "instances": 1
+      },
+      "finalized_at": "2026-12-23T03:19:49.191506+00:00",
+      "finalized_by": "admin-kim",
+      "held_at": null,
+      "held_by": null,
+      "hold_reason": null,
+      "only_row": true,
+      "pause_reason": "The stops of the payouts move to money-service",
+      "pause_reason_code": "OTHER",
+      "pause_reference": "CHANGE-729",
+      "paused_at": "2026-12-23T03:19:49.085539+00:00",
+      "paused_by": "admin-kim",
+      "source": [
+        {
+          "cause": "STAFF",
+          "merchantId": null,
+          "reason": "The payouts are looked at",
+          "reasonCode": "OTHER",
+          "reference": "CASE-729",
+          "stopId": 1,
+          "stoppedAt": "2026-12-23T03:19:49.067362Z",
+          "stoppedBy": "manager-kim"
+        },
+        {
+          "cause": "STAFF",
+          "merchantId": 9001,
+          "reason": "The payouts are looked at",
+          "reasonCode": "OTHER",
+          "reference": "CASE-729",
+          "stopId": 2,
+          "stoppedAt": "2026-12-23T03:19:49.078788Z",
+          "stoppedBy": "manager-kim"
+        }
+      ],
+      "source_digest": "65bf12fc6cb17459092745a88207613bf48c994dcf136a44b568d8fb1ea45f83",
+      "state": "MONEY"
+    }
+  ],
+  "payout_authority_change": [
+    {
+      "change": "PAUSED",
+      "change_id": 1,
+      "changed_at": "2026-12-23T03:19:49.085539+00:00",
+      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+      "detail": {
+        "environment": "test",
+        "evidence": {
+          "instances": 1
+        },
+        "reason": "The stops of the payouts move to money-service",
+        "reasonCode": "OTHER",
+        "reference": "CHANGE-729",
+        "sourceDigest": "65bf12fc6cb17459092745a88207613bf48c994dcf136a44b568d8fb1ea45f83",
+        "stops": [
+          {
+            "cause": "STAFF",
+            "merchantId": null,
+            "reason": "The payouts are looked at",
+            "reasonCode": "OTHER",
+            "reference": "CASE-729",
+            "stopId": 1,
+            "stoppedAt": "2026-12-23T03:19:49.067362Z",
+            "stoppedBy": "manager-kim"
+          },
+          {
+            "cause": "STAFF",
+            "merchantId": 9001,
+            "reason": "The payouts are looked at",
+            "reasonCode": "OTHER",
+            "reference": "CASE-729",
+            "stopId": 2,
+            "stoppedAt": "2026-12-23T03:19:49.078788Z",
+            "stoppedBy": "manager-kim"
+          }
+        ]
+      },
+      "staff": "admin-kim"
+    },
+    {
+      "change": "FINALIZED",
+      "change_id": 2,
+      "changed_at": "2026-12-23T03:19:49.191506+00:00",
+      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+      "detail": {
+        "activation": {
+          "activatedAt": "2026-12-23T03:19:49.179645Z",
+          "activationRevision": 4,
+          "cutoverId": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+          "environment": "test",
+          "evidenceMaxAgeSeconds": 300,
+          "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+          "runId": 1,
+          "sourceDigest": "65bf12fc6cb17459092745a88207613bf48c994dcf136a44b568d8fb1ea45f83"
+        },
+        "reason": "The stops of the payouts move to money-service",
+        "reasonCode": "OTHER",
+        "receipts": [
+          {
+            "blockId": 1,
+            "cause": "STAFF",
+            "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+            "merchantId": null,
+            "outcome": "OPENED",
+            "revision": 2,
+            "scope": "GLOBAL"
+          },
+          {
+            "blockId": 2,
+            "cause": "STAFF",
+            "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+            "merchantId": "9001",
+            "outcome": "OPENED",
+            "revision": 3,
+            "scope": "MERCHANT"
+          }
+        ],
+        "reference": "CHANGE-729",
+        "sourceDigest": "65bf12fc6cb17459092745a88207613bf48c994dcf136a44b568d8fb1ea45f83"
+      },
+      "staff": "admin-kim"
+    }
+  ],
+  "payout_handover_receipt": [
+    {
+      "block_id": 1,
+      "cause": "STAFF",
+      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+      "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+      "kept_at": "2026-12-23T03:19:49.126548+00:00",
+      "merchant_id": null,
+      "outcome": "OPENED",
+      "revision": 2,
+      "scope": "GLOBAL"
+    },
+    {
+      "block_id": 2,
+      "cause": "STAFF",
+      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
+      "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
+      "kept_at": "2026-12-23T03:19:49.13678+00:00",
+      "merchant_id": "9001",
+      "outcome": "OPENED",
+      "revision": 3,
+      "scope": "MERCHANT"
+    }
+  ],
+  "payout_stop": [
+    {
+      "cause": "STAFF",
+      "lift_reason": null,
+      "lift_reason_code": null,
+      "lift_reference": null,
+      "lifted_at": null,
+      "lifted_by": null,
+      "merchant_id": null,
+      "reason": "The payouts are looked at",
+      "reason_code": "OTHER",
+      "reference": "CASE-729",
+      "stop_id": 1,
+      "stopped_at": "2026-12-23T03:19:49.067362+00:00",
+      "stopped_by": "manager-kim"
+    },
+    {
+      "cause": "STAFF",
+      "lift_reason": null,
+      "lift_reason_code": null,
+      "lift_reference": null,
+      "lifted_at": null,
+      "lifted_by": null,
+      "merchant_id": 9001,
+      "reason": "The payouts are looked at",
+      "reason_code": "OTHER",
+      "reference": "CASE-729",
+      "stop_id": 2,
+      "stopped_at": "2026-12-23T03:19:49.078788+00:00",
+      "stopped_by": "manager-kim"
+    }
+  ]
+}

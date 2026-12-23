@@ -6,11 +6,10 @@ use tracing::{error, warn};
 use crate::{
     application::{LedgerPage, PayoutControl, Wallet},
     domain::{
-        Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
-        Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
-        MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Posted, Reason,
-        Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer, RefundRefusal, SettlementHold,
-        StopCause,
+        Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
+        ENTRY_NOT_POSTABLE, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl, PaidTwice,
+        Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
+        RefundRefusal, SettlementHold,
     },
 };
 
@@ -714,7 +713,7 @@ impl Wallet for MoneyService {
     }
 }
 
-const HANDOVER_WAITS_AT_MOST: std::time::Duration = std::time::Duration::from_secs(15);
+const COMMAND_WAITS_AT_MOST: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -770,14 +769,6 @@ impl KeptReceiptAnswer {
             .of(command_key),
         )
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RunAnswer {
-    run_id: i64,
-    outcome: String,
-    result: String,
 }
 
 #[derive(Deserialize)]
@@ -901,63 +892,6 @@ struct CommandSent<'a> {
     by: ByStaff<'a>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportSource<'a> {
-    stop_id: i64,
-    stopped_at: &'a str,
-    stopped_by: Option<&'a str>,
-    reason_code: Option<&'a str>,
-    reason: &'a str,
-    reference: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportAsked<'a> {
-    command_key: &'a str,
-    cause: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    merchant_id: Option<String>,
-    source: ImportSource<'a>,
-    #[serde(flatten)]
-    by: ByStaff<'a>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct HandoverNamed<'a> {
-    cutover_id: String,
-    source_digest: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CoveredStop<'a> {
-    command_key: &'a str,
-    block_id: i64,
-    scope: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    merchant_id: Option<&'a str>,
-    cause: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ActivationSent<'a> {
-    command_key: &'a str,
-    #[serde(flatten)]
-    handover: HandoverNamed<'a>,
-    environment: &'a str,
-    run_id: i64,
-    evidence_max_age_seconds: i32,
-    empty_ledger_accepted: bool,
-    covered: Vec<CoveredStop<'a>>,
-    preflight: serde_json::Value,
-    #[serde(flatten)]
-    by: ByStaff<'a>,
-}
-
 impl MoneyService {
     async fn control_asked<T: serde::de::DeserializeOwned>(
         &self,
@@ -973,7 +907,7 @@ impl MoneyService {
                 let builder = if read {
                     builder
                 } else {
-                    builder.timeout(HANDOVER_WAITS_AT_MOST)
+                    builder.timeout(COMMAND_WAITS_AT_MOST)
                 };
                 match request {
                     Some(request) => builder.json(request),
@@ -1096,37 +1030,6 @@ impl PayoutControl for MoneyService {
         }
     }
 
-    async fn import(&self, stop: &FrozenStop, by: &Reason) -> Asked<ControlReceipt> {
-        let command_key = stop.command_key();
-        let asked = ImportAsked {
-            command_key: &command_key,
-            cause: match stop.cause {
-                StopCause::Staff => "STAFF",
-                StopCause::LedgerDoesNotReconcile => "LEDGER",
-            },
-            merchant_id: stop.merchant_id.map(|id| id.to_string()),
-            source: ImportSource {
-                stop_id: stop.stop_id,
-                stopped_at: &stop.stopped_at,
-                stopped_by: stop.stopped_by.as_deref(),
-                reason_code: stop.reason_code.as_deref(),
-                reason: &stop.reason,
-                reference: stop.reference.as_deref(),
-            },
-            by: ByStaff::of(by),
-        };
-        mapped(
-            self.control_asked::<ReceiptAnswer>(
-                Method::POST,
-                "/ledger/payout-blocks/imported",
-                &[],
-                Some(&asked),
-            )
-            .await,
-            |answer| answer.of(&command_key),
-        )
-    }
-
     async fn stop(
         &self,
         command_key: &str,
@@ -1189,66 +1092,6 @@ impl PayoutControl for MoneyService {
             }
         };
         mapped(asked, |answer| answer.of(command_key))
-    }
-
-    async fn reconcile_for(&self, cutover: &Cutover) -> Asked<HandoverRun> {
-        mapped(
-            self.control_asked::<RunAnswer>(
-                Method::POST,
-                "/ledger/payout-control/handover-reconciliations",
-                &[],
-                Some(&HandoverNamed {
-                    cutover_id: cutover.id.to_string(),
-                    source_digest: &cutover.source_digest,
-                }),
-            )
-            .await,
-            |answer| HandoverRun {
-                run_id: answer.run_id,
-                outcome: answer.outcome,
-                result: answer.result,
-            },
-        )
-    }
-
-    async fn activate(&self, asked: &ActivationAsked<'_>) -> Asked<Activation> {
-        let Ok(preflight) = serde_json::from_str::<serde_json::Value>(asked.preflight) else {
-            return Asked::NotAnswered;
-        };
-        let sent = ActivationSent {
-            command_key: asked.command_key,
-            handover: HandoverNamed {
-                cutover_id: asked.cutover.id.to_string(),
-                source_digest: &asked.cutover.source_digest,
-            },
-            environment: &asked.cutover.environment,
-            run_id: asked.run_id,
-            evidence_max_age_seconds: asked.evidence_max_age_seconds,
-            empty_ledger_accepted: asked.empty_ledger_accepted,
-            covered: asked
-                .covered
-                .iter()
-                .map(|receipt| CoveredStop {
-                    command_key: &receipt.command_key,
-                    block_id: receipt.block_id,
-                    scope: &receipt.scope,
-                    merchant_id: receipt.merchant_id.as_deref(),
-                    cause: &receipt.cause,
-                })
-                .collect(),
-            preflight,
-            by: ByStaff::of(asked.by),
-        };
-        read(mapped(
-            self.control_asked::<ActivationAnswer>(
-                Method::POST,
-                "/ledger/payout-control/activation",
-                &[],
-                Some(&sent),
-            )
-            .await,
-            ActivationAnswer::read,
-        ))
     }
 }
 

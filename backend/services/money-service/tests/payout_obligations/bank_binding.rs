@@ -13,7 +13,7 @@ use banking_service::{
 };
 use jaypay_common::{database::Database, metrics::Metrics};
 
-async fn register(bank: &Database, merchant: &str) -> i64 {
+pub(super) async fn register(bank: &Database, merchant: &str) -> i64 {
     PgBanking::new(
         bank.clone(),
         Metrics::default().gauge("refused_but_moved", "Refused transfers that moved"),
@@ -32,7 +32,7 @@ async fn register(bank: &Database, merchant: &str) -> i64 {
     .registered_bank_account_id
 }
 
-fn attempt<'a>(payout: &PayoutObligation, account_id: i64, key: &'a str) -> Attempt<'a> {
+pub(super) fn attempt<'a>(payout: &PayoutObligation, account_id: i64, key: &'a str) -> Attempt<'a> {
     Attempt {
         payment_id: payout.payment_id.parse().unwrap(),
         merchant_id: payout.merchant_id.parse().unwrap(),
@@ -43,7 +43,7 @@ fn attempt<'a>(payout: &PayoutObligation, account_id: i64, key: &'a str) -> Atte
     }
 }
 
-async fn limits(money: &Money, payout: &PayoutObligation) {
+pub(super) async fn limits(money: &Money, payout: &PayoutObligation) {
     approve_limit(money, None, 1).await;
     approve_limit(money, Some(&payout.merchant_id), 1).await;
 }

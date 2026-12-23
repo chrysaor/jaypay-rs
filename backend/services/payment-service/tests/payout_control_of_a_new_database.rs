@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use payment_service::{
     application::SettlementRun,
-    domain::{PayoutAuthorityState, digest_of_the_stops},
+    domain::{PayoutAuthorityState, digest_of_no_stops},
 };
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -603,7 +603,7 @@ async fn the_row_of_a_birth_keeps_every_field_the_release_before_reads() {
         assert_ne!(kept[never_null], Value::Null, "{never_null} of {kept}");
     }
     assert_eq!(kept["source"], json!([]));
-    assert_eq!(kept["source_digest"], digest_of_the_stops(&[]).as_str());
+    assert_eq!(kept["source_digest"], digest_of_no_stops().as_str());
     assert_eq!(kept["held_by"], Value::Null);
     let activation: ActivationReadByTheReleaseBefore =
         serde_json::from_value(kept["activation"].clone()).unwrap();

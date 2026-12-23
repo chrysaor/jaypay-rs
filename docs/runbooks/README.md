@@ -8,7 +8,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [rollout-dev.md](rollout-dev.md) | Rehearse a Dev rollout on synthetic payment counts |
 | [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |
 | [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
-| [payout-authority-cutover.md](payout-authority-cutover.md) | The stops of the payouts are handed over to money-service, once in each environment, `PayoutAuthorityInHandoverTooLong` |
+| [payout-authority-cutover.md](payout-authority-cutover.md) | An environment is upgraded to 0.22.0, or payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED` |
 | [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |

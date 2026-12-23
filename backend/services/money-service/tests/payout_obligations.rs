@@ -2,6 +2,10 @@
 mod bank_binding;
 #[path = "payout_obligations/first_grant.rs"]
 mod first_grant;
+#[path = "payout_obligations/grant_identity.rs"]
+mod grant_identity;
+#[path = "payout_obligations/recovery_grant.rs"]
+mod recovery_grant;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;
@@ -672,8 +676,12 @@ async fn a_payout_key_written_with_a_leading_zero_is_kept_apart_and_takes_the_pl
     let paid = paid(&money).await;
     money
         .execute(&format!(
-            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('payout:0{}', now())",
-            paid.payment_id
+            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('payout:0{payment}', now()); \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES \
+             ('payout:0{payment}', 'MERCHANT_PAYABLES', '{merchant}', 1), \
+             ('payout:0{payment}', 'MERCHANT_PAYABLES', '{merchant}', -1)",
+            payment = paid.payment_id,
+            merchant = paid.merchant
         ))
         .await;
 

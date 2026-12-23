@@ -196,22 +196,16 @@ describe('the registry of the views of the settlement site', () => {
     }
   })
 
-  it('keeps the handover of the payout authority for a settlement admin, and no screen calls it', async () => {
-    const handover = everyRoute().filter((route) => route.role === 'settlement-admin')
-    expect(handover.map((route) => route.key)).toEqual([
-      'GET /settlement/payout-authority',
-      'POST /settlement/payout-authority/pause',
-      'POST /settlement/payout-authority/activation',
-      'POST /settlement/payout-authority/hold',
-      'POST /settlement/payout-authority/hold/release',
-      'POST /settlement/payout-authority/permits/[0-9]+/retirement',
-    ])
-    expect(handover.map((route) => route.view)).toEqual(handover.map(() => 'payout-stop'))
+  it('lets a settlement admin alone read the payout authority, routes nothing else to that role, and no screen calls it', async () => {
+    const authority = everyRoute().filter((route) => route.role === 'settlement-admin')
+    expect(authority.map((route) => route.key)).toEqual(['GET /settlement/payout-authority'])
+    expect(everyRoute().filter((route) => route.key.includes('/settlement/payout-authority'))).toEqual(authority)
+    expect(authority.map((route) => route.view)).toEqual(authority.map(() => 'payout-stop'))
     for (const request of await requestsOf(Object.values(screenCalls).flat())) {
-      expect(handover.filter((route) => route.pattern.test(request)), request).toEqual([])
+      expect(authority.filter((route) => route.pattern.test(request)), request).toEqual([])
     }
     for (const role of settlementRoles) {
-      for (const route of handover) {
+      for (const route of authority) {
         expect(admits(route, role, [...groups]), `${role} ${route.key}`).toBe(role === 'settlement-admin')
       }
     }

@@ -3950,32 +3950,8 @@ impl FrozenStop {
     }
 }
 
-const BETWEEN_FIELDS: char = '\u{1f}';
-const BETWEEN_STOPS: char = '\u{1e}';
-
-pub fn digest_of_the_stops(stops: &[FrozenStop]) -> String {
-    let mut hasher = Sha256::new();
-    for stop in stops {
-        let fields = [
-            stop.stop_id.to_string(),
-            stop.cause.as_str().to_owned(),
-            stop.merchant_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            stop.stopped_at.clone(),
-            stop.stopped_by.clone().unwrap_or_default(),
-            stop.reason_code.clone().unwrap_or_default(),
-            stop.reason.clone(),
-            stop.reference.clone().unwrap_or_default(),
-        ];
-        for field in fields {
-            hasher.update(field.as_bytes());
-            hasher.update(BETWEEN_FIELDS.to_string().as_bytes());
-        }
-        hasher.update(BETWEEN_STOPS.to_string().as_bytes());
-    }
-    hasher
-        .finalize()
+pub fn digest_of_no_stops() -> String {
+    Sha256::digest([])
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -4060,19 +4036,6 @@ pub struct ControlReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HandoverRun {
-    pub run_id: i64,
-    pub outcome: String,
-    pub result: String,
-}
-
-impl HandoverRun {
-    pub fn completed(&self) -> bool {
-        self.outcome == "COMPLETED"
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activation {
     pub activation_key: String,
     pub cutover_id: uuid::Uuid,
@@ -4083,14 +4046,6 @@ pub struct Activation {
     pub run_id: i64,
     pub evidence_max_age_seconds: i32,
     pub activated_at: String,
-}
-
-impl Activation {
-    pub fn of(&self, cutover: &Cutover) -> bool {
-        self.cutover_id == cutover.id
-            && self.source_digest == cutover.source_digest
-            && self.environment == cutover.environment
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4246,15 +4201,4 @@ pub enum Asked<T> {
         message: String,
     },
     NotAnswered,
-}
-
-pub struct ActivationAsked<'a> {
-    pub command_key: &'a str,
-    pub cutover: &'a Cutover,
-    pub run_id: i64,
-    pub evidence_max_age_seconds: i32,
-    pub empty_ledger_accepted: bool,
-    pub covered: &'a [ControlReceipt],
-    pub preflight: &'a str,
-    pub by: &'a Reason,
 }

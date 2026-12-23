@@ -9,25 +9,34 @@ use payment_service::failpoints::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, error};
+use support::{
+    Payment, Postgres, error,
+    money::{BALANCED, Money},
+};
 
 const PAUSED_BY_THE_RELEASE_BEFORE: &str = "\
 UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
   source_digest = md5('nothing in force'), environment = 'test', paused_at = now(), \
   paused_by = 'admin-kim', pause_reason_code = 'OTHER', pause_reason = 'Handover of the stops', \
   activation = NULL, finalized_at = NULL, finalized_by = NULL";
-const STOPS_OF_THE_RELEASE_BEFORE: &str = "\
-INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now()); \
-INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference, \
-  lifted_at, lifted_by, lift_reason) \
-VALUES ('The payouts are looked at', now(), 'STAFF', 987, 'manager-kim', 'OTHER', 'CASE-729', \
-  now(), 'manager-kim', 'Looked at'); \
-INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
-VALUES ('The payouts are looked at', now(), 'STAFF', 987, 'manager-kim', 'OTHER', 'CASE-729')";
+const HANDED_OVER_BY_THE_RELEASE_BEFORE: &str = include_str!("fixtures/handed_over_by_0_21_0.json");
+const TABLES_OF_A_HANDOVER: [&str; 4] = [
+    "payout_authority",
+    "payout_authority_change",
+    "payout_handover_receipt",
+    "payout_stop",
+];
+const ENFORCED_FOR_THE_HANDOVER: &str = "\
+INSERT INTO payout_control_activation \
+  (activation_key, cutover_id, source_digest, environment, incarnation, activation_revision, run_id, \
+   evidence_max_age_seconds, staff, reason_code, covered, preflight, activated_at) \
+SELECT $1 ->> 'activationKey', ($1 ->> 'cutoverId')::uuid, $1 ->> 'sourceDigest', $1 ->> 'environment', \
+  incarnation, revision, (SELECT max(run_id) FROM ledger_reconciliation_run), \
+  ($1 ->> 'evidenceMaxAgeSeconds')::int, 'admin-kim', 'OTHER', '[]', '{}', now() \
+FROM payout_control";
 
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const ADMIN: &str = "admin-kim";
-const OTHER_ADMIN: &str = "admin-lee";
 const MANAGER: &str = "manager-kim";
 
 fn merchant(service: &Payment) -> String {
@@ -58,23 +67,6 @@ async fn as_staff(
                 .json(body),
         )
         .await
-}
-
-async fn pause_as(service: &Payment, staff: &str) -> (StatusCode, Value) {
-    as_staff(
-        service,
-        staff,
-        "settlement-admin",
-        "/settlement/payout-authority/pause",
-        &reasoned(json!({"environment": "test", "evidence": {"instances": 1}})),
-    )
-    .await
-}
-
-async fn paused(service: &Payment) -> Value {
-    let (status, cutover) = pause_as(service, ADMIN).await;
-    assert_eq!(status, StatusCode::OK, "{cutover}");
-    cutover
 }
 
 async fn authority(service: &Payment) -> Value {
@@ -284,154 +276,45 @@ async fn a_new_attempt_by_hand_without_the_authority_with_money_is_refused_and_s
 }
 
 #[tokio::test]
-async fn the_pause_freezes_the_stops_in_force_and_no_stop_is_written_or_lifted_after_it() {
+async fn only_an_admin_of_the_settlement_site_reads_the_authority() {
     let service = Payment::before_the_handover().await;
-    in_payment(&service, STOPS_OF_THE_RELEASE_BEFORE).await;
+    let asked = |headers: &[(&str, &str)]| {
+        let request = reqwest::Client::new()
+            .get(format!("{}/settlement/payout-authority", service.service))
+            .header("x-jaypay-staff-groups", "finance,risk");
+        headers.iter().fold(request, |request, (name, value)| {
+            request.header(*name, *value)
+        })
+    };
 
-    let cutover = paused(&service).await;
-
-    let stops = cutover["stops"].as_array().unwrap();
-    assert_eq!(
-        stops
-            .iter()
-            .map(|stop| (
-                stop["commandKey"].as_str().unwrap(),
-                stop["cause"].as_str().unwrap(),
-                stop["merchantId"].as_str(),
-                stop["stoppedBy"].as_str(),
-                stop["reasonCode"].as_str(),
-                stop["reference"].as_str(),
-            ))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "payment-stop-1",
-                "LEDGER_DOES_NOT_RECONCILE",
-                None,
-                None,
-                None,
-                None
-            ),
-            (
-                "payment-stop-3",
-                "STAFF",
-                Some("987"),
-                Some(MANAGER),
-                Some("OTHER"),
-                Some("CASE-729")
-            ),
-        ]
-    );
-    assert_eq!(cutover["sourceDigest"].as_str().unwrap().len(), 64);
-
-    for path in ["/settlement/payout-stop", "/settlement/payout-stop/lift"] {
-        let (status, refused) = manager(
-            &service,
-            path,
-            json!({"reasonCode": "OTHER", "reason": "The payouts are looked at"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {refused}");
-        assert_eq!(error(&refused), "PAYOUT_CONTROL_NOT_READ", "{path}");
-    }
-    assert_eq!(
-        service
-            .count("SELECT count(*) FROM payout_stop WHERE lifted_at IS NULL")
-            .await,
-        2
-    );
-    assert_eq!(
-        authority(&service).await["cutover"]["stops"],
-        cutover["stops"]
-    );
-}
-
-#[tokio::test]
-async fn only_an_admin_pauses_and_a_second_admin_resumes_the_same_handover() {
-    let service = Payment::before_the_handover().await;
-    let body = reasoned(json!({"environment": "test", "evidence": {"instances": 1}}));
-
-    for (staff, roles) in [(MANAGER, "settlement-manager"), (ADMIN, "admin")] {
-        let (status, refused) = as_staff(
-            &service,
-            staff,
-            roles,
-            "/settlement/payout-authority/pause",
-            &body,
-        )
-        .await;
+    for (headers, refusal) in [
+        (
+            [
+                ("x-jaypay-staff", MANAGER),
+                ("x-jaypay-staff-roles", "settlement-manager"),
+            ],
+            "VIEW_NOT_OPEN",
+        ),
+        (
+            [("x-jaypay-staff", ADMIN), ("x-jaypay-staff-roles", "admin")],
+            "VIEW_NOT_OPEN",
+        ),
+        (
+            [
+                ("x-jaypay-service", "smoke"),
+                ("x-jaypay-staff-roles", "settlement-admin"),
+            ],
+            "HANDOVER_NEEDS_AN_ADMIN",
+        ),
+    ] {
+        let (status, refused) = service.send(asked(&headers)).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-        assert_eq!(error(&refused), "VIEW_NOT_OPEN");
+        assert_eq!(error(&refused), refusal);
     }
-    let (status, refused) = service
-        .send(
-            reqwest::Client::new()
-                .post(format!(
-                    "{}/settlement/payout-authority/pause",
-                    service.service
-                ))
-                .header("x-jaypay-service", "smoke")
-                .header("x-jaypay-staff-roles", "settlement-admin")
-                .header("x-jaypay-staff-groups", "finance")
-                .json(&body),
-        )
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(error(&refused), "HANDOVER_NEEDS_AN_ADMIN");
-    let (status, refused) = as_staff(
-        &service,
-        ADMIN,
-        "settlement-admin",
-        "/settlement/payout-authority/pause",
-        &reasoned(json!({"environment": "test"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(error(&refused), "INVALID_HANDOVER");
-    let unchanged = authority(&service).await;
-    assert_eq!(unchanged["authority"], "LEGACY");
-    assert_eq!(unchanged["newEffectsAdmitted"], false);
 
-    let first = paused(&service).await;
-    let (status, second) = pause_as(&service, OTHER_ADMIN).await;
-
-    assert_eq!(status, StatusCode::OK, "{second}");
-    assert_eq!(second, first);
-    assert_eq!(second["pausedBy"], ADMIN);
-    let changes: Vec<(String, String)> =
-        sqlx::query_as("SELECT change, staff FROM payout_authority_change ORDER BY change_id")
-            .fetch_all(service.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(
-        changes,
-        [
-            ("PAUSED".to_owned(), ADMIN.to_owned()),
-            ("RESUMED".to_owned(), OTHER_ADMIN.to_owned())
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_pause_under_a_name_money_would_refuse_is_refused_and_only_an_admin_reads_the_authority()
-{
-    let service = Payment::before_the_handover().await;
-
-    let (status, refused) = as_staff(
-        &service,
-        ADMIN,
-        "settlement-admin",
-        "/settlement/payout-authority/pause",
-        &reasoned(json!({"environment": "prod.tokyo", "evidence": {"instances": 1}})),
-    )
-    .await;
-    let unnamed = service.get("/settlement/payout-authority").await;
-
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["error"], "INVALID_HANDOVER");
-    assert_eq!(authority(&service).await["authority"], "LEGACY");
-    assert_eq!(unnamed.0, StatusCode::FORBIDDEN, "{}", unnamed.1);
-    assert_eq!(unnamed.1["error"], "HANDOVER_NEEDS_AN_ADMIN");
+    let read = authority(&service).await;
+    assert_eq!(read["authority"], "LEGACY");
+    assert_eq!(read["newEffectsAdmitted"], false);
 }
 
 async fn permits(service: &Payment, closed_as: Option<&str>) -> Vec<(String, String)> {
@@ -488,4 +371,215 @@ async fn a_permit_stays_open_while_its_receiver_has_not_answered_and_a_later_ans
         Some(&("BANK_SEND".to_owned(), send))
     );
     assert_eq!(permits(&service, None).await, []);
+}
+
+#[tokio::test]
+async fn the_requests_that_moved_a_handover_answer_404_to_an_admin_and_change_nothing() {
+    let service = Payment::before_the_handover().await;
+    let permit: i64 = sqlx::query_scalar(
+        "INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor) \
+         VALUES ('BANK_SEND', 7, 'settlement-7', 'an-instance-that-died') RETURNING permit_id",
+    )
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    let before = authority(&service).await;
+    assert_eq!(before["authority"], "LEGACY");
+    assert_eq!(before["openPermits"][0]["permitId"], permit);
+
+    for (path, body) in [
+        (
+            "pause",
+            json!({"environment": "test", "evidence": {"instances": 1}}),
+        ),
+        (
+            "activation",
+            json!({"evidenceMaxAgeSeconds": 300, "preflight": {"instances": 1}}),
+        ),
+        ("hold", json!({})),
+        ("hold/release", json!({})),
+        (&format!("permits/{permit}/retirement"), json!({})),
+    ] {
+        let (status, answer) = as_staff(
+            &service,
+            ADMIN,
+            "settlement-admin",
+            &format!("/settlement/payout-authority/{path}"),
+            &reasoned(body),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
+    }
+
+    assert_eq!(authority(&service).await, before);
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_authority_change")
+            .await,
+        0
+    );
+}
+
+async fn rows_of(service: &Payment, table: &'static str) -> Value {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(to_jsonb(kept)), '[]') FROM {table} kept"
+    )))
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap()
+}
+
+fn rows_of_the_release_before() -> Value {
+    let mut kept: Value = serde_json::from_str(HANDED_OVER_BY_THE_RELEASE_BEFORE).unwrap();
+    let handover = |activation: &Value| {
+        json!(format!(
+            "payment-handover-{}",
+            activation["cutoverId"].as_str().unwrap()
+        ))
+    };
+    for activation in [
+        "/payout_authority/0/activation",
+        "/payout_authority_change/1/detail/activation",
+    ] {
+        let activation = kept.pointer_mut(activation).unwrap();
+        activation["activationKey"] = handover(activation);
+    }
+    for (receipts, block, command) in [
+        (
+            "/payout_authority_change/1/detail/receipts",
+            "blockId",
+            "commandKey",
+        ),
+        ("/payout_handover_receipt", "block_id", "command_key"),
+    ] {
+        for receipt in kept.pointer_mut(receipts).unwrap().as_array_mut().unwrap() {
+            receipt[command] = json!(format!("payment-stop-{}", receipt[block]));
+        }
+    }
+    kept
+}
+
+async fn handed_over_by_the_release_before() -> (Payment, Value) {
+    let handed_over = rows_of_the_release_before();
+    let activation = &handed_over["payout_authority"][0]["activation"];
+    let postgres = Postgres::start().await;
+    let money = Arc::new(Money::beside(&postgres, BALANCED).await);
+    sqlx::query("UPDATE payout_control SET incarnation = $1::uuid")
+        .bind(activation["incarnation"].as_str().unwrap())
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    money.reconciles().await;
+    sqlx::query(ENFORCED_FOR_THE_HANDOVER)
+        .bind(activation)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    let service = Payment::as_its_database_is_beside(postgres, money, true).await;
+    in_payment(&service, "DELETE FROM payout_authority").await;
+    for table in TABLES_OF_A_HANDOVER {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} OVERRIDING SYSTEM VALUE \
+             SELECT * FROM jsonb_populate_recordset(NULL::{table}, $1)"
+        )))
+        .bind(&handed_over[table])
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    }
+    (service, handed_over)
+}
+
+#[tokio::test]
+async fn a_database_that_the_release_before_handed_over_pays_by_money_and_its_own_stops_are_history()
+ {
+    let (service, handed_over) = handed_over_by_the_release_before().await;
+    let kept = &handed_over["payout_authority"][0];
+    let now = service
+        .payments
+        .authority_after_its_first_control()
+        .await
+        .unwrap();
+    assert_eq!(payment_service::starts_under(&now), Ok(()));
+
+    let read = authority(&service).await;
+    assert_eq!(read["authority"], "MONEY");
+    assert_eq!(read["newEffectsAdmitted"], true);
+    assert_eq!(read["activation"], kept["activation"]);
+    assert_eq!(read["cutover"]["cutoverId"], kept["cutover_id"]);
+    assert_eq!(read["cutover"]["sourceDigest"], kept["source_digest"]);
+    assert_eq!(
+        read["cutover"]["stops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stop| (
+                stop["commandKey"].as_str().unwrap(),
+                stop["cause"].as_str().unwrap(),
+                stop["merchantId"].as_str(),
+                stop["stoppedBy"].as_str(),
+                stop["reference"].as_str(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "payment-stop-1",
+                "STAFF",
+                None,
+                Some(MANAGER),
+                Some("CASE-729")
+            ),
+            (
+                "payment-stop-2",
+                "STAFF",
+                Some("9001"),
+                Some(MANAGER),
+                Some("CASE-729")
+            ),
+        ]
+    );
+
+    let paid = service.paid(&merchant(&service), 9700).await;
+    service.settle().await;
+
+    assert_eq!(service.status_of(paid).await, "SETTLED");
+    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{paid}")]);
+    assert_eq!(service.payout_stop().await["stopped"], false);
+    for table in TABLES_OF_A_HANDOVER {
+        assert_eq!(
+            rows_of(&service, table).await,
+            handed_over[table],
+            "{table}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_control_that_was_adopted_is_kept_in_the_fields_that_a_handover_of_the_release_before_filled()
+ {
+    let handed_over = rows_of_the_release_before();
+    let service = Payment::start().await;
+    let filled = |row: &Value| -> Vec<String> {
+        row.as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, kept)| !kept.is_null())
+            .map(|(field, _)| field.clone())
+            .collect()
+    };
+    let adopted = &rows_of(&service, "payout_authority").await[0];
+    let handed_over = &handed_over["payout_authority"][0];
+
+    assert_eq!(
+        filled(&adopted["activation"]),
+        filled(&handed_over["activation"])
+    );
+    let only_a_person_fills = ["evidence", "pause_reference"];
+    assert_eq!(
+        filled(adopted),
+        filled(handed_over)
+            .into_iter()
+            .filter(|field| !only_a_person_fills.contains(&field.as_str()))
+            .collect::<Vec<_>>()
+    );
 }

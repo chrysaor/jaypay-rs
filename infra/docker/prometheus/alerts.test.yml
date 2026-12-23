@@ -196,31 +196,14 @@ tests:
         alertname: PayoutControlNotRead
         exp_alerts: []
 
-  - name: a handover that stays paused raises the alert after 30 minutes, and an authority money does not enforce at once
+  - name: an authority that money does not enforce raises the alert at once
     interval: 1m
     input_series:
-      - series: 'jaypay_settlement_payout_authority{state="CUTOVER", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
-        values: '0x5 1x40 0x20'
       - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service:9080", job="jaypay", namespace="prod", service="payment-service"}'
         values: '0x46 1x20'
       - series: 'jaypay_payout_control_enforced{instance="money-service:9080", job="jaypay", namespace="prod", service="money-service"}'
         values: '0x50 1x16'
     alert_rule_test:
-      - eval_time: 30m
-        alertname: PayoutAuthorityInHandoverTooLong
-        exp_alerts: []
-      - eval_time: 40m
-        alertname: PayoutAuthorityInHandoverTooLong
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              service: payment-service
-              namespace: prod
-            exp_annotations:
-              summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
-      - eval_time: 48m
-        alertname: PayoutAuthorityInHandoverTooLong
-        exp_alerts: []
       - eval_time: 48m
         alertname: PayoutAuthorityWithoutEnforcement
         exp_alerts:

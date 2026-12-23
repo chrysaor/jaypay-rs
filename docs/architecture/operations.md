@@ -34,7 +34,7 @@ Current.
 | Every alert rule fires when it should | Verified | `promtool` runs a test for each rule in the `charts` step |
 | An alert is delivered by severity | Verified | `scripts/verify/check-alert-delivery.sh` against a local server that records the messages. No check sends to a real workspace |
 | Every state a flow can stop in has a list and an action | Partial | The Gaps of [flow states](../flow-states.md#gaps): one is open, [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
-| The payout control is recovered after a restore of money-service | Partial | The statement that adopts the new incarnation runs in `tests/payout_handover.rs` of payment-service. Nothing was rehearsed on a restored database, [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
+| The payout control is recovered after a restore of money-service | Partial | The statement that adopts the new incarnation runs in `tests/payout_control_of_money.rs` of payment-service. Nothing was rehearsed on a restored database, [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | The stack follows 300 top-ups a second | Verified | The measurement of 2026-12-11 in [load](../load.md): one instance of each service, Compose, one machine |
 | A database that stops for 5 seconds fails no request | Verified | The same page, at 160 top-ups a second, with a caller that tries again |
 | Payments to one merchant at 500 a second | Partial | Not followed, [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |

@@ -36,12 +36,6 @@ pub mod failpoints {
     pub const SETTLEMENT_BEFORE_PERMIT_TO_RECORD: &str = "settlement-before-permit-to-record";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_SEND: &str = "settlement-before-permit-to-send";
     pub const SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND: &str = "settlement-before-control-of-the-send";
-    pub const HANDOVER_BEFORE_IMPORT: &str = "handover-before-import";
-    pub const HANDOVER_AFTER_IMPORT: &str = "handover-after-import";
-    pub const HANDOVER_BEFORE_RECONCILIATION: &str = "handover-before-reconciliation";
-    pub const HANDOVER_BEFORE_ACTIVATION: &str = "handover-before-activation";
-    pub const HANDOVER_AFTER_ACTIVATION: &str = "handover-after-activation";
-    pub const HANDOVER_BEFORE_FINALIZE: &str = "handover-before-finalize";
     pub const SETTLEMENT_BEFORE_RECORD: &str = "settlement-before-record";
     pub const SETTLEMENT_AFTER_RECORD: &str = "settlement-after-record";
     pub const SETTLEMENT_BEFORE_ATTEMPT: &str = "settlement-before-attempt";
