@@ -7,7 +7,7 @@ use money_service::adapter::web::reconciliation_routes;
 use payment_service::{
     Neighbours,
     application::SettlementRun,
-    failpoints::{REFUND_AFTER_LEDGER, SETTLEMENT_BEFORE_RECORD},
+    failpoints::{REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER, SETTLEMENT_BEFORE_RECORD},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -107,7 +107,7 @@ impl Beside {
         answer
     }
 
-    async fn paid(&self) -> Paid {
+    async fn payer_with_the_price(&self) -> String {
         let service = &self.service;
         let payer = service.jaypay.member_with_balance(0);
         self.ledger(
@@ -122,19 +122,31 @@ impl Beside {
             )
             .await;
         assert_eq!(credited["moneyChangingResultStatus"], 1, "{credited}");
-        let merchant = service
-            .jaypay
-            .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()));
-        let answer = service
+        payer
+    }
+
+    async fn paid_to(&self, merchant: &str) -> i64 {
+        let payer = self.payer_with_the_price().await;
+        let answer = self
+            .service
             .pay(&payment(
                 &request_id(),
                 &payer,
-                &merchant,
+                merchant,
                 &PRICE.to_string(),
             ))
             .await;
         assert_eq!(answer["paymentStatus"], "PAID", "{answer}");
         assert_eq!(answer["fee"], FEE, "{answer}");
+        answer["paymentId"].as_i64().unwrap()
+    }
+
+    async fn paid(&self) -> Paid {
+        let service = &self.service;
+        let merchant = service
+            .jaypay
+            .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()));
+        let payment_id = self.paid_to(&merchant).await;
         let (status, issued) = service
             .send(
                 service.by_staff(
@@ -148,7 +160,7 @@ impl Beside {
         Paid {
             merchant,
             credential: issued["key"].as_str().unwrap().to_owned(),
-            payment_id: answer["paymentId"].as_i64().unwrap(),
+            payment_id,
         }
     }
 
@@ -511,4 +523,225 @@ async fn a_refund_the_ledger_took_before_a_started_payout_whose_answer_was_lost_
 
     assert_eq!(beside.sides(&paid).await, before_the_payout());
     assert_eq!(beside.service.status_of(paid.payment_id).await, "SETTLED");
+}
+
+const FIRST_SENT_THE_EARLIER_WAY: &str =
+    "UPDATE refund SET line_mode = 'LEGACY' WHERE refund_status = 'REQUESTED'";
+const FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT: &str = "UPDATE refund SET line_mode = NULL, asked_after_payout = NULL WHERE refund_status = 'REQUESTED'";
+const EARLIER_WAYS: [(Ledger, &str); 4] = [
+    (Ledger::HoldsIt, FIRST_SENT_THE_EARLIER_WAY),
+    (Ledger::NeverGotIt, FIRST_SENT_THE_EARLIER_WAY),
+    (Ledger::HoldsIt, FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT),
+    (Ledger::NeverGotIt, FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ledger {
+    HoldsIt,
+    NeverGotIt,
+}
+
+impl Beside {
+    async fn refund_sent_the_earlier_way(
+        &self,
+        paid: &Paid,
+        ledger: Ledger,
+        earlier_way: &str,
+    ) -> i64 {
+        let failpoints = self.service.payments.failpoints();
+        fail_parallel::cfg(failpoints.clone(), REFUND_BEFORE_LEDGER, "panic").unwrap();
+        let died = self
+            .service
+            .client()
+            .post(format!(
+                "{}/payments/{}/refunds",
+                self.service.service, paid.payment_id
+            ))
+            .bearer_auth(&paid.credential)
+            .header("Idempotency-Key", Uuid::new_v4().to_string())
+            .json(&json!({"amount": REFUNDED, "reason": "DUPLICATE"}))
+            .send()
+            .await;
+        assert!(died.is_err(), "the refund did not die before the ledger");
+        fail_parallel::remove(failpoints, REFUND_BEFORE_LEDGER);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(earlier_way))
+            .execute(self.service.database.pool())
+            .await
+            .unwrap();
+        let (refund_id, payer, fee, after_payout): (i64, i64, i64, bool) = sqlx::query_as(
+            "SELECT refund_id, payer_id, fee_back, after_payout FROM refund \
+             WHERE payment_id = $1 AND line_mode IS DISTINCT FROM 'LEDGER'",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(self.service.database.pool())
+        .await
+        .unwrap();
+        if ledger == Ledger::HoldsIt {
+            self.ledger(
+                "/ledger/refunds",
+                json!({
+                    "paymentId": paid.payment_id.to_string(),
+                    "refundId": refund_id.to_string(),
+                    "debitRequestId": format!("payment-{}-decrease", paid.payment_id),
+                    "payerId": payer.to_string(),
+                    "merchantId": paid.merchant,
+                    "amount": REFUNDED,
+                    "fee": fee,
+                    "afterPayout": after_payout,
+                }),
+            )
+            .await;
+        }
+        refund_id
+    }
+
+    async fn settles_and_a_person_settles_again(&self, paid: &Paid) {
+        for _ in 0..2 {
+            self.service.sweep_refunds().await;
+            self.service.settle().await;
+            self.service
+                .send(
+                    self.service
+                        .client()
+                        .post(format!(
+                            "{}/settlement/unpaid-payments/{}/settle-again",
+                            self.service.service, paid.payment_id
+                        ))
+                        .header("x-jaypay-staff", "operator-1")
+                        .json(&json!({"reasonCode": "OTHER", "reason": "The payment waits", "reference": "CASE-748"})),
+                )
+                .await;
+        }
+    }
+
+    async fn kept_quote(&self, paid: &Paid) -> (Option<i64>, Option<String>, String) {
+        sqlx::query_as(
+            "SELECT payout_owed, settlement_hold, payment_status FROM payment WHERE payment_id = $1",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(self.service.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn counts_after_the_payout(&self, refund_id: i64) -> (String, bool) {
+        sqlx::query_as("SELECT refund_status, after_payout FROM refund WHERE refund_id = $1")
+            .bind(refund_id)
+            .fetch_one(self.service.database.pool())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_refund_sent_the_earlier_way_before_the_payout_keeps_its_payment_from_being_paid_out()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let refund = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            beside.service.jaypay.sent(),
+            Vec::<String>::new(),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (None, None, "PAID".to_owned()),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(refund).await,
+            ("REQUESTED".to_owned(), false),
+            "{ledger:?} {earlier_way}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_refund_sent_the_earlier_way_after_a_started_payout_leaves_its_amount_and_holds_the_next_payout_of_the_merchant()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let run = Suspended::before_the_ledger_is_asked(&beside.service).await;
+        let refund = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        run.resume(&beside.service).await;
+        let next = beside.paid_to(&paid.merchant).await;
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            beside.service.status_of(next).await,
+            "PAID",
+            "{ledger:?} {earlier_way}"
+        );
+        let sent = beside.service.jaypay.sent();
+        assert_eq!(sent.len(), 1, "{ledger:?} {earlier_way}: {sent:?}");
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (Some(PRICE - FEE), None, "SETTLED".to_owned()),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(refund).await,
+            ("REQUESTED".to_owned(), true),
+            "{ledger:?} {earlier_way}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_later_refund_before_the_payout_beside_an_open_one_sent_the_earlier_way_after_it_keeps_the_quote_and_sends_nothing()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let run = Suspended::before_the_ledger_is_asked(&beside.service).await;
+        let earlier = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        let later = beside.refunded(&paid).await;
+        let once_decided = beside.kept_quote(&paid).await;
+        run.resume(&beside.service).await;
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            (&later["refundStatus"], &later["afterPayout"]),
+            (&json!("SUCCEEDED"), &json!(false)),
+            "{ledger:?} {earlier_way}: {later}"
+        );
+        assert_eq!(
+            once_decided.0,
+            Some(PRICE - FEE),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(earlier).await,
+            ("REQUESTED".to_owned(), true),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.service.jaypay.sent(),
+            Vec::<String>::new(),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (
+                Some(PRICE - FEE),
+                Some("LEDGER_REFUSED".to_owned()),
+                "PAID".to_owned()
+            ),
+            "{ledger:?} {earlier_way}"
+        );
+    }
 }

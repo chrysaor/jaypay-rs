@@ -1597,19 +1597,12 @@ pub enum RefundAttempt {
     Withheld(Box<Refund>, LeftBeforeTheTurn),
 }
 
+pub const REFUNDS_SENT_BEFORE_LISTED: i64 = 20;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefundLineNow {
     pub by_the_ledger: bool,
     pub open_sent_before: Vec<i64>,
-}
-
-impl RefundLineNow {
-    pub fn left_before_the_turn(&self) -> Option<LeftBeforeTheTurn> {
-        if !self.by_the_ledger {
-            return Some(LeftBeforeTheTurn::NotTurned);
-        }
-        (!self.open_sent_before.is_empty()).then_some(LeftBeforeTheTurn::RefundSentBefore)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

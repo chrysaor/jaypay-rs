@@ -1885,6 +1885,24 @@ async fn a_refund_first_sent_while_the_ledger_does_not_decide_waits_and_is_asked
     assert_eq!(service.jaypay.recorded_refunds(), 1);
 }
 
+async fn asked_again_by_staff(service: &Payment, refund_id: i64) -> (StatusCode, Value) {
+    service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{refund_id}/ask-again",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The ledger did not answer", "reference": "CASE-748"})),
+        )
+        .await
+}
+
+const MARKED_AS_A_DEFECT: &str = "UPDATE refund SET ledger_defect_at = now()";
+const WITHOUT_A_WALLET: &str = "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE'";
+
 #[tokio::test]
 async fn a_refund_first_sent_the_earlier_way_is_not_sent_again_and_its_row_is_left_to_the_release_before()
  {
@@ -1903,27 +1921,13 @@ async fn a_refund_first_sent_the_earlier_way_is_not_sent_again_and_its_row_is_le
         let before = kept_of_refund(&service, refund_id).await;
 
         let ((), said) = logged(service.sweep_refunds()).await;
-        let (status, answer) = service
-            .send(
-                service
-                    .client()
-                    .post(format!(
-                        "{}/settlement/refunds/{refund_id}/ask-again",
-                        service.service
-                    ))
-                    .header("x-jaypay-staff", STAFF)
-                    .json(&json!({"reasonCode": "OTHER", "reason": "The ledger did not answer"})),
-            )
-            .await;
 
-        assert_eq!(status, StatusCode::OK, "{sent}: {answer}");
+        let said = said.lines().join("\n");
         assert!(
-            said.lines()
-                .join("\n")
-                .contains("REFUND_SENT_BEFORE_THE_TURN"),
-            "{sent}: {}",
-            said.lines().join("\n")
+            said.contains("REFUND_SENT_BEFORE_THE_TURN"),
+            "{sent}: {said}"
         );
+        assert!(!said.contains("WARN"), "{sent}: {said}");
         assert_eq!(service.jaypay.refund_calls().len(), 1, "{sent}");
         assert_eq!(kept_of_refund(&service, refund_id).await, before, "{sent}");
         assert_eq!(
@@ -1932,6 +1936,84 @@ async fn a_refund_first_sent_the_earlier_way_is_not_sent_again_and_its_row_is_le
             "{sent}"
         );
     }
+}
+
+#[tokio::test]
+async fn staff_who_ask_again_for_a_refund_that_is_not_sent_are_refused_and_nothing_of_it_changes() {
+    for left in [
+        [SENT_THE_EARLIER_WAY, MARKED_AS_A_DEFECT],
+        [SENT_THE_EARLIER_WAY, WITHOUT_A_WALLET],
+        [SENT_BEFORE_THE_MODE_WAS_KEPT, MARKED_AS_A_DEFECT],
+        [NEVER_SENT, BEFORE_THE_TURN],
+    ] {
+        let service = Payment::start().await;
+        let paid = paid(&service).await;
+        service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+        let (_, lost) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 2000, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let refund_id = lost["refundId"].as_i64().unwrap();
+        for sql in left {
+            in_database(&service, sql).await;
+        }
+        let before = kept_of_refund(&service, refund_id).await;
+
+        let (status, answer) = asked_again_by_staff(&service, refund_id).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{left:?}: {answer}");
+        assert_eq!(answer["error"], "REFUND_NOT_WAITING", "{left:?}: {answer}");
+        assert_eq!(
+            kept_of_refund(&service, refund_id).await,
+            before,
+            "{left:?}"
+        );
+        assert_eq!(service.jaypay.refund_calls().len(), 1, "{left:?}");
+        assert_eq!(
+            service
+                .count("SELECT count(*) FROM review_action WHERE refund_id IS NOT NULL")
+                .await,
+            0,
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refund_without_a_wallet_that_was_sent_the_earlier_way_is_closed_by_staff_and_given_back()
+{
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.payers_without_wallet.insert(paid.payer.clone()));
+    let (_, waiting) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(waiting["refundStatus"], "NO_WALLET_TO_RECEIVE", "{waiting}");
+    in_database(&service, SENT_THE_EARLIER_WAY).await;
+
+    let (status, closed) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{}/close",
+                    service.service, waiting["refundId"]
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The ledger holds no entry", "reference": "CASE-748"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["refundStatus"], "REFUSED", "{closed}");
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 0);
 }
 
 #[tokio::test]

@@ -228,8 +228,9 @@ use crate::{
         SettlementRun, StoreFailed, SweepPolicy,
     },
     domain::{
-        FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow, REFUND_LIMIT,
-        REFUND_WINDOW_DAYS, ReconcileEvery, RefundLineNow, RefundPolicy, webhook::WebhookPolicy,
+        FeeRate, LeftBeforeTheTurn, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
+        REFUND_LIMIT, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED, ReconcileEvery,
+        RefundLineNow, RefundPolicy, webhook::WebhookPolicy,
     },
 };
 
@@ -453,14 +454,26 @@ pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
 }
 
 pub fn refunds_start_by(line: &RefundLineNow) -> Result<(), String> {
-    match line.left_before_the_turn() {
-        None => Ok(()),
-        Some(left) => Err(format!(
-            "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database holds refunds of before that. The open refunds that were sent the earlier way, at most 20 of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
-            left.as_str(),
-            line.open_sent_before
-        )),
+    if line.by_the_ledger {
+        return Ok(());
     }
+    Err(format!(
+        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
+        LeftBeforeTheTurn::NotTurned.as_str(),
+        line.open_sent_before
+    ))
+}
+
+fn name_the_refunds_sent_before(line: &RefundLineNow) {
+    if line.open_sent_before.is_empty() {
+        return;
+    }
+    error!(
+        left = LeftBeforeTheTurn::RefundSentBefore.as_str(),
+        "{}: open refunds of this database were sent to the ledger the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them are {:?}. This release does not send them again and nothing ends them by itself, so a person looks at each as docs/runbooks/refund-controls.md says",
+        LeftBeforeTheTurn::RefundSentBefore.as_str(),
+        line.open_sent_before
+    );
 }
 
 pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
@@ -533,6 +546,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         .await
         .map_err(|StoreFailed| "the store failed while the side of the refunds was read")?;
     refunds_start_by(&line)?;
+    name_the_refunds_sent_before(&line);
     let authority = payments
         .authority_after_its_first_control()
         .await

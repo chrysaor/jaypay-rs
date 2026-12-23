@@ -4,7 +4,7 @@ use jaypay_common::{approval_book::carried_out_in, database::Database, metrics::
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use time::OffsetDateTime;
-use tracing::error;
+use tracing::{error, info};
 
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
@@ -17,9 +17,10 @@ use crate::{
         RefundControlChange, RefundControls, RefundUsage,
     },
     domain::{
-        AskedRefund, LeftBeforeTheTurn, NegativeBalance, OpenRefunds, Refund, RefundAsked,
-        RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundLineNow, RefundPolicy,
-        RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester, StartedPayout,
+        AskedRefund, LeftBeforeTheTurn, NegativeBalance, OpenRefunds, REFUNDS_SENT_BEFORE_LISTED,
+        Refund, RefundAsked, RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundLineNow,
+        RefundPolicy, RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester,
+        StartedPayout,
     },
     domain::{
         BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
@@ -696,7 +697,9 @@ async fn discard_the_quote(
            AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
                              AND refund.after_payout \
                              AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE') \
-                             AND (NOT $2 OR refund.refund_status = 'SUCCEEDED'))",
+                             AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' \
+                                  OR refund.line_mode = 'LEGACY' \
+                                  OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))",
     )
     .bind(payment_id)
     .bind(by_refund)
@@ -731,8 +734,8 @@ async fn drop_the_quote_the_ledger_does_not_hold(
     {
         return Ok(());
     }
-    let (status, proven): (String, bool) = sqlx::query_as(
-        "SELECT payment_status, \
+    let (status, quoted, proven): (String, bool, bool) = sqlx::query_as(
+        "SELECT payment_status, payout_owed IS NOT NULL, \
                 payment_status = 'SETTLED' OR payout_posted_at IS NOT NULL \
                 OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
                 OR EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
@@ -743,7 +746,17 @@ async fn drop_the_quote_the_ledger_does_not_hold(
     .fetch_one(&mut **transaction)
     .await
     .map_err(failed)?;
+    if !quoted && !proven {
+        return Ok(());
+    }
     if !proven {
+        info!(
+            payment_id = refund.payment_id,
+            refund_id = refund.id,
+            "The ledger recorded refund {} of payment {} as one before the payout, and the quote of that payout is kept for now, because another refund that was sent with the side this service chose counts on it",
+            refund.id,
+            refund.payment_id
+        );
         return Ok(());
     }
     hold_for_the_side_of_a_refund(transaction, refund.payment_id).await?;
@@ -807,11 +820,10 @@ async fn withheld_from_the_ledger(
     if sent {
         return Ok((!by_the_ledger).then_some(LeftBeforeTheTurn::RefundSentBefore));
     }
-    let turned: bool =
-        sqlx::query_scalar("SELECT mode = 'LEDGER' FROM refund_line_authority FOR SHARE")
-            .fetch_one(&mut **transaction)
-            .await
-            .map_err(failed)?;
+    let turned: bool = sqlx::query_scalar("SELECT mode = 'LEDGER' FROM refund_line_authority")
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(failed)?;
     Ok((!turned).then_some(LeftBeforeTheTurn::NotTurned))
 }
 
@@ -2889,7 +2901,6 @@ impl From<StoredMismatchUnread> for StoreFailed {
     }
 }
 
-const REFUNDS_SENT_BEFORE_LISTED: i64 = 20;
 const MERCHANT_RECONCILIATION_LOCK: i64 = 283;
 const MOVED_MONEY: [&str; 3] = ["PAID", "PAID_DESPITE_REFUSAL", "CLOSED_AS_PAID"];
 
@@ -3739,6 +3750,13 @@ impl Refunds for PgStore {
         };
         if held.status == RefundStatus::NoWalletToReceive && reason.reference.is_none() {
             return Ok(RefundActed::EvidenceRequired);
+        }
+        if action == StaffRefundAction::AskAgain
+            && withheld_from_the_ledger(&mut transaction, id)
+                .await?
+                .is_some()
+        {
+            return Ok(RefundActed::NotWaiting);
         }
         let acted = match (action, held.status) {
             (

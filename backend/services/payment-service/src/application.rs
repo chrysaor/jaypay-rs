@@ -1579,6 +1579,11 @@ impl Default for PayoutPolicy {
     }
 }
 
+enum AskedAbout {
+    Sent(Refund),
+    Withheld(Refund),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SweepPolicy {
     pub retry_after: Duration,
@@ -1800,7 +1805,12 @@ where
                 break;
             };
             swept.push(refund.id);
-            match self.send_refund(refund).await {
+            let sent = match self.ask_the_ledger_about(refund).await {
+                Ok(AskedAbout::Withheld(_)) => continue,
+                Ok(AskedAbout::Sent(sent)) => Ok(sent),
+                Err(StoreFailed) => Err(StoreFailed),
+            };
+            match sent {
                 Ok(sent) if sent.ledger_defect_at.is_some() => error!(
                     refund_id = sent.id,
                     payment_id = sent.payment_id,
@@ -1849,6 +1859,12 @@ where
     }
 
     async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
+        match self.ask_the_ledger_about(refund).await? {
+            AskedAbout::Sent(refund) | AskedAbout::Withheld(refund) => Ok(refund),
+        }
+    }
+
+    async fn ask_the_ledger_about(&self, refund: Refund) -> Result<AskedAbout, StoreFailed> {
         let dispatch = match self.store.begin_refund_attempt(refund.id).await? {
             RefundAttempt::Begun(dispatch) => dispatch,
             RefundAttempt::NotRequested(left) => {
@@ -1861,19 +1877,19 @@ where
                     left.payment_id,
                     left.status.as_str()
                 );
-                return Ok(*left);
+                return Ok(AskedAbout::Sent(*left));
             }
             RefundAttempt::Withheld(held, left) => {
                 error!(
                     refund_id = held.id,
                     payment_id = held.payment_id,
                     left = left.as_str(),
-                    "Refund {} of payment {} is not sent to the ledger: this database holds refunds the way of before the ledger decided their side, {}, which only payment-service 0.21.0 ends, so the refund stays REQUESTED",
+                    "Refund {} of payment {} is not sent to the ledger: {}, so it stays REQUESTED, nothing ends it by itself, and a person looks",
                     held.id,
                     held.payment_id,
                     left.as_str()
                 );
-                return Ok(*held);
+                return Ok(AskedAbout::Withheld(*held));
             }
         };
         let attempt = dispatch.attempt;
@@ -1903,7 +1919,7 @@ where
                 );
             }
         }
-        Ok(concluded)
+        Ok(AskedAbout::Sent(concluded))
     }
 
     pub async fn settle_paid_payments(&self) -> Result<SettlementRun, StoreFailed> {
