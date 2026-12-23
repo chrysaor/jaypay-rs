@@ -2,7 +2,7 @@
 
 `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack` and `PaymentStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, and looks for the payment of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
 
-No page lists them yet. Read them through the gateway of the admin console:
+Read it on the Payment ledger check page of the admin console, which shows the passes with what each read and why one is not whole, and the findings, or through the gateway:
 
 - `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
 - `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
@@ -37,9 +37,9 @@ An operator accepts a finding whose cause is known and that stays as it is, such
 
 1. Do not accept a finding whose cause is not known, one with money that still has to be moved or booked, or one that the next pass may clear. After a restore of a database, find out what was lost instead of accepting what the pass finds.
 2. Keep the evidence where others find it, such as the issue with the entries of the journal and the id of the adjustment.
-3. Send `POST /payment/ledger-findings/<findingId>/accept` with `reasonCode`, `reason`, `reference`, where the evidence is, and `paymentService` and `ledger` exactly as the list showed them. 409 `FINDING_CHANGED` means that a pass saw another value meanwhile: read the finding again and judge it anew. A repeat after a lost answer gets 409 `FINDING_ALREADY_ACCEPTED`, and `lastAction` names who accepted it.
+3. On the page, read both sides of the finding, give the reason and the evidence and press Accept, which sends the two values as the page shows them. Without the page, send `POST /payment/ledger-findings/<findingId>/accept` with `reasonCode`, `reason`, `reference`, where the evidence is, and `paymentService` and `ledger` exactly as the list showed them. 409 `FINDING_CHANGED` means that a pass saw another value meanwhile: read the finding again and judge it anew. The page reads it again itself and empties the reason, and accepts the new values only after a new reason and a new press. After a lost answer or a 503 the page sends nothing again: read the state and the history of the finding first. A repeat after a lost answer gets 409 `FINDING_ALREADY_ACCEPTED`, and `lastAction` names who accepted it.
 4. 409 `FINDING_NOT_ACCEPTABLE` means that the payment was not compared or has not ended, so there is no difference yet. 409 `FINDING_EVIDENCE_CUT` cannot be accepted: what `ledger` shows is cut, and a change behind the cut would not be seen.
-5. An acceptance made by mistake is taken back with `POST /payment/ledger-findings/<findingId>/withdraw`, and the alert counts the finding again within a minute. `GET /payment/ledger-findings/<findingId>/actions` keeps both.
+5. An acceptance made by mistake is taken back with Withdraw on the page or `POST /payment/ledger-findings/<findingId>/withdraw`, and the alert counts the finding again within a minute. `GET /payment/ledger-findings/<findingId>/actions` keeps both.
 
 The status of the payment is part of what is accepted. A `LEDGER_EVIDENCE_BROKEN` accepted while the payment was `PAID` counts again after its payout, when it is `SETTLED`. Look whether anything else changed and accept it again.
 
