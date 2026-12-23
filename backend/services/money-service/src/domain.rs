@@ -4424,22 +4424,16 @@ pub struct LiftOf {
     pub block_id: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HandoverOf {
-    pub cutover_id: uuid::Uuid,
-    pub source_digest: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutGate {
     Open,
-    NotEnforced,
     Blocked(PayoutBlockedBy),
     NotRead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutBlockedBy {
+    NotEnforced,
     Block,
     RunPastItsDeadline,
     EvidenceTooOld,
@@ -4448,6 +4442,7 @@ pub enum PayoutBlockedBy {
 impl PayoutBlockedBy {
     pub fn name(self) -> &'static str {
         match self {
+            Self::NotEnforced => "NOT_ENFORCED",
             Self::Block => "BLOCK",
             Self::RunPastItsDeadline => "RUN_PAST_ITS_DEADLINE",
             Self::EvidenceTooOld => "EVIDENCE_TOO_OLD",
@@ -4458,7 +4453,6 @@ impl PayoutBlockedBy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObligationProvenance {
     Live,
-    PreEnforcement,
     VerifiedLegacy,
 }
 
@@ -4466,7 +4460,6 @@ impl ObligationProvenance {
     pub fn name(self) -> &'static str {
         match self {
             Self::Live => "LIVE",
-            Self::PreEnforcement => "PRE_ENFORCEMENT",
             Self::VerifiedLegacy => "VERIFIED_LEGACY",
         }
     }

@@ -888,7 +888,7 @@ async fn recover_with_gap(another_closes: bool) {
     assert_eq!(held().await, Some(fresh.run_id));
     let fresh = if another_closes {
         let snapshot = store.read(&fresh).await.unwrap();
-        let ordinary = peer.start(BUDGET, None).await.unwrap();
+        let ordinary = peer.start(BUDGET).await.unwrap();
         checked_pass(&peer, &ordinary).await;
         assert_eq!(gaps().await, 0);
         assert_eq!(
