@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -19,7 +19,7 @@ proposed
 
 ## Decision
 
-Option 2.
+Option 2. The owner confirmed it on 2026-12-23.
 
 - A payout, a further attempt and an action of a person start only when `payout_authority` is `MONEY` and money-service answers a control that is in force. Otherwise a run ends as `CONTROL_UNREAD` and an action answers 503 `PAYOUT_CONTROL_NOT_READ`.
 - The permit before an entry in the ledger and before a send to the bank is given only while the state is `MONEY`, read under a lock in the transaction that writes the permit.
