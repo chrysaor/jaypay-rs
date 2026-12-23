@@ -838,13 +838,11 @@ async fn the_entries_of_one_top_up_alone_on_three_pages_are_one_finding_seen_onc
     .await
     .unwrap();
     assert_eq!(keys.len(), 3, "{keys:?}");
-    for key in &keys {
-        assert_eq!(
-            shown.matches(&format!("{key} ")).count(),
-            1,
-            "{key} in {shown}"
-        );
-    }
+    let shown_keys: Vec<&str> = shown
+        .split("; ")
+        .filter_map(|entry| entry.split_once(" [").map(|(key, _)| key))
+        .collect();
+    assert_eq!(shown_keys, keys, "{shown}");
 
     stack.ended(&worker).await;
     assert_eq!(evidence().await, shown);
