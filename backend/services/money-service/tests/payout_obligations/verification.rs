@@ -650,16 +650,24 @@ async fn deciding_slot_commit_failure_rolls_back_the_owner_control_and_run() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_payouts() {
-    let money = enforcing().await;
-    let before = control(&money).await;
-    let mut blocker = money.owner.begin().await.unwrap();
-    sqlx::query("LOCK TABLE ledger_reconciliation_run IN SHARE MODE")
-        .execute(&mut *blocker)
+    use money_service::adapter::{
+        metrics::{LedgerGauges, ReconciliationMetrics},
+        reconciliation::PgReconciliations,
+    };
+    let postgres = super::support::Postgres::start().await;
+    let owner = postgres.owner().await;
+    let state = || async {
+        sqlx::query_as::<_, (i64, Option<i64>)>(
+            "SELECT revision, deciding_run_id FROM payout_control",
+        )
+        .fetch_one(owner.pool())
         .await
-        .unwrap();
+        .unwrap()
+    };
+    let before = state().await;
     let metrics = Metrics::default();
     let db = jaypay_common::database::Database::connect_sized(
-        &money.postgres.url,
+        &postgres.url,
         None,
         &metrics,
         Duration::from_secs(10),
@@ -670,24 +678,33 @@ async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_pay
     )
     .await
     .unwrap();
-    let worker = money_service::reconciliations(
-        &db,
-        &money.settings,
-        &metrics,
+    let store = PgReconciliations::new(
+        db.pool().clone(),
+        db.pool().clone(),
         &new_member(),
-        2,
-        super::support::RECONCILIATION_TIMING,
+        LedgerGauges::new(&metrics),
+        ReconciliationMetrics::new(&metrics),
     );
-    let store = worker.store();
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        store.claim_deciding_slot(SLOT, Duration::from_millis(300)),
-    )
-    .await
-    .expect("A blocked registration kept the payout locks beyond its budget");
+    let mut blocker = owner.begin().await.unwrap();
+    sqlx::query("LOCK TABLE ledger_reconciliation_run IN SHARE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let claim = store.claim_deciding_slot(SLOT, Duration::from_secs(2));
+    tokio::pin!(claim);
+    tokio::select! {
+        result = &mut claim => panic!("The run never waited for registration {result:?}"),
+        _ = blocked_by(owner.pool(), pid) => {}
+    }
+    let result = tokio::time::timeout(Duration::from_secs(4), claim)
+        .await
+        .expect("A blocked registration kept the payout locks beyond its budget");
     assert!(result.is_err());
-    assert_eq!(control(&money).await, before);
-    assert_eq!(deciding_owner(&money).await, None);
+    assert_eq!(state().await, before);
     blocker.rollback().await.unwrap();
     assert!(
         store
