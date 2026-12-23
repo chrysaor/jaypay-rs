@@ -80,3 +80,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-23 | [A Kafka reader could skip records below an offset past the end](2026-12-23-a-kafka-reader-could-skip-records-below-an-offset-past-the-end.md) | [#837](https://github.com/chrysaor/jaypay-rs/issues/837) |
 | 2026-12-23 | [The stopped merchants ignored the page after the handover](2026-12-23-the-stopped-merchants-ignored-the-page-after-the-handover.md) | [#884](https://github.com/chrysaor/jaypay-rs/issues/884) |
 | 2026-12-23 | [An entry without a top-up kept only the last page of its evidence](2026-12-23-an-entry-without-a-top-up-kept-only-the-last-page-of-its-evidence.md) | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
+| 2026-12-23 | [A test left an entry without lines beside the reconciliation](2026-12-23-a-test-left-an-entry-without-lines-beside-the-reconciliation.md) | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
