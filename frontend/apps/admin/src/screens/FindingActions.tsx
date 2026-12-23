@@ -8,10 +8,8 @@ import { useTrail } from '@jaypay/ui/trail'
 import { wordsOf } from '@jaypay/ui/words'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { acceptFinding, findFindingActions, withdrawAcceptance, type FindingAction, type LedgerFinding } from '../api/ledgerCheck'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
-
-export const ledgerCheckKey = 'top-up-ledger-check'
+import type { Acted, Found, LedgerCheck } from './ledgerCheck'
 
 const refusals: Record<string, string> = {
   FINDING_CHANGED:
@@ -36,32 +34,34 @@ function meaningOf(error: Error) {
   return `Nothing was kept. ${error.message}`
 }
 
-export type Refusal = { requestId: string; error: Error }
+export type Refusal = { subject: string; error: Error }
 
-type Asked = { withdraws: boolean; shown: LedgerFinding; evidence: Evidence<ReasonCode> }
+type Asked<F> = { withdraws: boolean; shown: F; evidence: Evidence<ReasonCode> }
 
-type ActProps = {
-  finding: LedgerFinding
+type ActProps<F extends Found<A>, A extends Acted> = {
+  check: LedgerCheck<F, A>
+  finding: F
   refusal: Refusal | undefined
   onSent: (findingId: number) => void
   onDone: (message: string) => void
   onRefused: (findingId: number, refusal: Refusal) => void
 }
 
-export function FindingAct({ finding, refusal, onSent, onDone, onRefused }: ActProps) {
+export function FindingAct<F extends Found<A>, A extends Acted>({ check, finding, refusal, onSent, onDone, onRefused }: ActProps<F, A>) {
   const queryClient = useQueryClient()
   const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
   const [read, setRead] = useState(finding)
   const [changed, setChanged] = useState(false)
   const withdraws = finding.state === 'ACCEPTED'
-  const { findingId, requestId } = finding
-  if (read.walletService !== finding.walletService || read.ledger !== finding.ledger) {
+  const { findingId } = finding
+  const subject = check.subjectOf(finding)
+  if (check.serviceSide(read) !== check.serviceSide(finding) || read.ledger !== finding.ledger) {
     setRead(finding)
     setChanged(true)
     evidence.clear()
   }
   const act = useMutation({
-    mutationFn: (asked: Asked) => (asked.withdraws ? withdrawAcceptance : acceptFinding)(asked.shown, asked.evidence),
+    mutationFn: (asked: Asked<F>) => (asked.withdraws ? check.withdraw : check.accept)(asked.shown, asked.evidence),
     onMutate: () => {
       onSent(findingId)
     },
@@ -69,15 +69,15 @@ export function FindingAct({ finding, refusal, onSent, onDone, onRefused }: ActP
       evidence.clear()
       onDone(
         asked.withdraws
-          ? `The acceptance of finding ${String(findingId)} of ${requestId} is withdrawn, and the alert counts it again.`
-          : `Finding ${String(findingId)} of ${requestId} is accepted as it was shown. The alert counts it again once it shows something else.`,
+          ? `The acceptance of finding ${String(findingId)} of ${subject} is withdrawn, and the alert counts it again.`
+          : `Finding ${String(findingId)} of ${subject} is accepted as it was shown. The alert counts it again once it shows something else.`,
       )
     },
     onError: (error) => {
-      onRefused(findingId, { requestId, error: new Error(meaningOf(error)) })
+      onRefused(findingId, { subject, error: new Error(meaningOf(error)) })
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: [ledgerCheckKey] })
+      void queryClient.invalidateQueries({ queryKey: [check.key] })
     },
   })
   return (
@@ -111,7 +111,7 @@ export function FindingAct({ finding, refusal, onSent, onDone, onRefused }: ActP
 
 const actions: Record<string, string> = { ACCEPT: 'Accepted', WITHDRAW: 'Withdrawn' }
 
-export function ActionTaken({ taken }: { taken: FindingAction }) {
+export function ActionTaken({ taken }: { taken: Acted }) {
   return (
     <>
       {wordsOf(actions, taken.action)} by {taken.staff ?? 'a staff member who is not named'}: {formatDateTime(taken.actedAt)},{' '}
@@ -121,11 +121,11 @@ export function ActionTaken({ taken }: { taken: FindingAction }) {
   )
 }
 
-export function FindingHistory({ findingId }: { findingId: number }) {
+export function FindingHistory<F extends Found<A>, A extends Acted>({ check, findingId }: { check: LedgerCheck<F, A>; findingId: number }) {
   const trail = useTrail('actionsTrail')
   const history = useQuery({
-    queryKey: [ledgerCheckKey, 'actions', findingId, trail.before],
-    queryFn: () => findFindingActions(findingId, trail.before),
+    queryKey: [check.key, 'actions', findingId, trail.before],
+    queryFn: () => check.findActions(findingId, trail.before),
     placeholderData: keepPreviousData,
   })
   return (
@@ -136,7 +136,7 @@ export function FindingHistory({ findingId }: { findingId: number }) {
         {(history.data?.actions ?? []).map((taken) => (
           <li key={taken.actionId}>
             <ActionTaken taken={taken} />
-            {taken.action === 'ACCEPT' ? `. wallet-service: ${taken.walletService ?? 'Nothing'}. Ledger: ${taken.ledger ?? 'Nothing'}` : ''}
+            {taken.action === 'ACCEPT' ? `. ${check.service}: ${check.serviceSide(taken) ?? 'Nothing'}. Ledger: ${taken.ledger ?? 'Nothing'}` : ''}
           </li>
         ))}
       </ul>
