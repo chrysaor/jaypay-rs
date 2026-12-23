@@ -29,7 +29,7 @@ After a restore of either database, find out what was lost before anything is co
 1. Check that the payment is still `FAILED` and that the ledger still has the entry `payment-<id>-decrease`.
 2. Check that nobody gave the money back already, such as with an adjustment that names the payment.
 3. Give the price back to the payer with an [adjustment](approval-by-amount.md) that names the payment. The finding stays open afterwards, because the debit and the payment are still what they were.
-4. Only then [accept](#accept-a-finding-nothing-can-mend) the finding, with the id of the adjustment request as `reference`. An acceptance gives nothing back and only ends the alert, and nothing checks that the reference names a refund. When step 2 found that the money was given back before, the reference is that adjustment.
+4. Only once that adjustment is recorded, and not while it still [waits for an approval](approval-by-amount.md), [accept](#accept-a-finding-nothing-can-mend) the finding, with the id of the adjustment request as `reference`. An acceptance gives nothing back and only ends the alert, and nothing checks that the reference names a refund. When step 2 found that the money was given back before, the reference is that adjustment.
 
 ## Accept a finding nothing can mend
 
