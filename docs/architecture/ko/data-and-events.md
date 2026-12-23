@@ -60,6 +60,7 @@ flowchart LR
 - money-service는 은행 거래를 예상 자금 이동과 원장 행에 연결하는 불변 배분 기록을 저장할 수 있습니다. 배분 경로는 테스트에서 검증합니다. [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
 - money-service의 테스트는 첫 지급 시도에 PostgreSQL 공유 한도를 적용합니다. 각 예약은 통화와 가맹점의 한도 안에서 지급 의무와 시도를 한 번만 기록합니다. [0203](../../decisions/0203-payout-reservations-share-a-durable-budget.md)
 - banking-service 테스트는 첫 지급 시도에 가맹점의 수취 계좌 등록 ID를 변경할 수 없는 참조로 기록합니다. 재시도는 처음 기록한 수취 계좌를 유지합니다. [0204](../../decisions/0204-banking-keeps-the-first-payout-attempt.md)
+- 격리 시험에서는 모의 은행에서 검증한 취소 증거로 미확정 지급 한도를 한 번만 해제합니다. 기존 예약은 원래 회차의 사용량에 계속 포함됩니다. 해제 경로는 `failpoints` 빌드에서만 실행됩니다. [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
 - banking-service 테스트는 각 조회 결과를 원래 지급 시도에 추가로 기록합니다. 원장에서 자금 이동을 확정하거나 미확정 지급 한도를 해제하려면 별도로 검증한 증거가 필요합니다. [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
 - projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
 - 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
