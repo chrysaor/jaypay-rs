@@ -79,7 +79,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `FINDING_CLEARED` | 409 | wallet-service | A later pass no longer found this difference, so there is nothing to accept or to withdraw. | Nothing. The difference is gone. |
 | `FINDING_CLOSED` | 409 | money-service | An event already closed one of the findings. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
 | `FINDING_EVIDENCE_CUT` | 409 | wallet-service | What this finding shows was cut at its longest length, so a later change behind the cut would not be seen. Mend what differs. | Mend what differs. The finding cannot be accepted. |
-| `FINDING_NOT_ACCEPTABLE` | 409 | wallet-service | This top-up was not compared, or the pass that saw the finding last has not walked the whole ledger. | Read the finding again after the next pass ended. |
+| `FINDING_NOT_ACCEPTABLE` | 409 | wallet-service | This top-up was not compared, or no pass that walked the whole journal has shown this finding yet. | Read the finding again after the next pass ended. |
 | `FINDING_NOT_ACCEPTED` | 409 | wallet-service | The last action on this finding accepted nothing, so there is nothing to withdraw. | Read the record again before another attempt. Nothing changed. |
 | `FINDING_NOT_FOUND` | 404 | money-service, wallet-service | money-service: one of the ids names no integrity finding of the ledger. wallet-service: no finding of the check of the top-ups against the ledger has this id. | Change the request. The same request gets the same answer. |
 | `FLOW_NOT_FOUND` | 404 | event-flow-service | No flow has this type and id. | Check the id. |

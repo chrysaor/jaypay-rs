@@ -278,6 +278,11 @@ const SEEN: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_p
              + (top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
          wallet_service = EXCLUDED.wallet_service, \
+         ledger_walked_whole = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+                 AND top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id \
+                 AND (SELECT before.walk_verified FROM top_up_ledger_pass before \
+                     WHERE before.pass_id = top_up_ledger_finding.last_pass_id) \
+             THEN top_up_ledger_finding.ledger ELSE top_up_ledger_finding.ledger_walked_whole END, \
          ledger = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
                  AND top_up_ledger_finding.last_pass_id = EXCLUDED.last_pass_id \
              THEN left(concat_ws('; ', top_up_ledger_finding.ledger, EXCLUDED.ledger), $6) \

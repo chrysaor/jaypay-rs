@@ -18,3 +18,8 @@ CREATE TABLE top_up_ledger_finding_action (
 CREATE INDEX top_up_ledger_finding_action_of_finding ON top_up_ledger_finding_action (finding_id, action_id);
 
 CREATE INDEX top_up_ledger_finding_open_by_id ON top_up_ledger_finding (finding_id) WHERE cleared_at IS NULL;
+
+ALTER TABLE top_up_ledger_finding
+    ADD COLUMN ledger_walked_whole text CHECK (length(ledger_walked_whole) <= 4000),
+    ADD CONSTRAINT top_up_ledger_finding_walked_whole_of_an_entry_alone
+        CHECK (ledger_walked_whole IS NULL OR kind = 'ENTRY_WITHOUT_A_TOP_UP');

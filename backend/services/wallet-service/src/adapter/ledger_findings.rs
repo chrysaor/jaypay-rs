@@ -13,9 +13,16 @@ use crate::domain::top_up_check::{LONGEST_LEDGER_EVIDENCE, LONGEST_WALLET_EVIDEN
 const ACCEPT: &str = "ACCEPT";
 const WITHDRAW: &str = "WITHDRAW";
 
-macro_rules! with_its_last_action {
+macro_rules! as_shown {
     () => {
-        "top_up_ledger_finding finding LEFT JOIN LATERAL ( \
+        "top_up_ledger_finding finding \
+         LEFT JOIN top_up_ledger_pass walking ON finding.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+             AND walking.pass_id = finding.last_pass_id AND NOT walking.walk_verified \
+         CROSS JOIN LATERAL (SELECT \
+             CASE WHEN walking.pass_id IS NULL THEN finding.ledger \
+                 ELSE coalesce(finding.ledger_walked_whole, finding.ledger) END AS ledger, \
+             walking.pass_id IS NULL OR finding.ledger_walked_whole IS NOT NULL AS whole) shown \
+         LEFT JOIN LATERAL ( \
              SELECT taken.action_id, taken.action, taken.staff, taken.reason_code, taken.reason, taken.reference, \
                  taken.wallet_service AS accepted_wallet_service, taken.ledger AS accepted_ledger, taken.acted_at \
              FROM top_up_ledger_finding_action taken WHERE taken.finding_id = finding.finding_id \
@@ -23,24 +30,14 @@ macro_rules! with_its_last_action {
     };
 }
 
-macro_rules! shown_whole {
-    () => {
-        "(finding.kind <> 'ENTRY_WITHOUT_A_TOP_UP' OR EXISTS (SELECT 1 FROM top_up_ledger_pass pass \
-             WHERE pass.pass_id = finding.last_pass_id AND pass.walk_verified))"
-    };
-}
-
 macro_rules! state {
     () => {
-        concat!(
-            "CASE WHEN finding.cleared_at IS NOT NULL THEN 'CLEARED' \
-             WHEN finding.kind = 'NOT_COMPARED' THEN 'NOT_COMPARED' \
-             WHEN latest.action = 'ACCEPT' \
-                 AND latest.accepted_wallet_service IS NOT DISTINCT FROM finding.wallet_service \
-                 AND latest.accepted_ledger IS NOT DISTINCT FROM finding.ledger AND ",
-            shown_whole!(),
-            " THEN 'ACCEPTED' ELSE 'OPEN' END"
-        )
+        "CASE WHEN finding.cleared_at IS NOT NULL THEN 'CLEARED' \
+         WHEN finding.kind = 'NOT_COMPARED' THEN 'NOT_COMPARED' \
+         WHEN latest.action = 'ACCEPT' AND shown.whole \
+             AND latest.accepted_wallet_service IS NOT DISTINCT FROM finding.wallet_service \
+             AND latest.accepted_ledger IS NOT DISTINCT FROM shown.ledger \
+         THEN 'ACCEPTED' ELSE 'OPEN' END"
     };
 }
 
@@ -50,11 +47,9 @@ macro_rules! findings {
             "SELECT finding.finding_id, finding.request_id, finding.kind, ",
             state!(),
             " AS state, finding.passes_seen, finding.first_pass_id, finding.last_pass_id, \
-             finding.first_seen_at, finding.last_seen_at, finding.wallet_service, finding.ledger, \
-             finding.cleared_pass_id, finding.cleared_at, latest.*, ",
-            shown_whole!(),
-            " AS shown_whole FROM ",
-            with_its_last_action!()
+             finding.first_seen_at, finding.last_seen_at, finding.wallet_service, shown.ledger, \
+             finding.cleared_pass_id, finding.cleared_at, latest.*, shown.whole AS shown_whole FROM ",
+            as_shown!()
         )
     };
 }
@@ -77,7 +72,7 @@ const COUNTED: &str = concat!(
     "SELECT count(*) FILTER (WHERE state = 'OPEN'), count(*) FILTER (WHERE state = 'ACCEPTED') FROM (SELECT ",
     state!(),
     " AS state FROM ",
-    with_its_last_action!(),
+    as_shown!(),
     " WHERE finding.cleared_at IS NULL) counted"
 );
 
