@@ -8,8 +8,8 @@ use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub mod debit_check;
 pub mod export;
+pub mod ledger_check;
 pub mod report;
 pub mod webhook;
 
@@ -1027,6 +1027,10 @@ pub struct Refunded {
     pub count: i32,
 }
 
+pub fn debit_request_id(payment_id: i64) -> String {
+    format!("payment-{payment_id}-decrease")
+}
+
 impl Payment {
     pub fn confirmation(&self, review_after_attempts: i32) -> Option<Confirmation> {
         (self.status == PaymentStatus::Requested).then_some(match self.sweep_attempts {
@@ -1096,7 +1100,7 @@ impl Payment {
     }
 
     pub fn debit_request_id(&self) -> String {
-        format!("payment-{}-decrease", self.id)
+        debit_request_id(self.id)
     }
 
     pub fn settlement_id(&self) -> String {
@@ -1563,7 +1567,7 @@ pub struct Refund {
 
 impl Refund {
     pub fn debit_request_id(&self) -> String {
-        format!("payment-{}-decrease", self.payment_id)
+        debit_request_id(self.payment_id)
     }
 
     pub fn flow_id(&self) -> String {
