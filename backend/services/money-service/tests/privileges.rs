@@ -39,6 +39,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_movement",
     "payout_obligation",
     "payout_reservation",
+    "payout_return",
     "review_action",
     "staff_alone_action",
     "top_up_retirement",

@@ -10,15 +10,23 @@ use axum::http::HeaderMap;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover_with};
 use banking_service::{
     adapter::{
-        bank::{PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank},
-        bank_evidence::{observe, prove_cancellation, prove_movement},
+        bank::{
+            PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
+            REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
+        },
+        bank_evidence::{
+            MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation,
+            prove_movement, prove_return,
+        },
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer},
 };
 use jaypay_common::database::Database;
 use money_service::adapter::payout_reservation::{Grant, Prepared, grant};
-use money_service::adapter::payout_reservation::{confirm_movement, release_cancelled};
+use money_service::adapter::payout_reservation::{
+    confirm_movement, record_return, release_cancelled,
+};
 
 async fn bound(money: &Money, mut payout: PayoutObligation) -> PayoutObligation {
     payout.control_revision =
@@ -1026,6 +1034,396 @@ async fn movement_proof_rejects_unsupported_and_contradictory_reports() {
                 .unwrap()
                 .is_none(),
             "{case}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstanding() {
+    for expected in [MovementHold::Contradictory, MovementHold::Multiple] {
+        let money = enforcing().await;
+        let bank = money.postgres.banking_database().await;
+        let payout = bound(&money, posted(&money, &new_member()).await).await;
+        limits(&money, &payout).await;
+        let account = register(&bank, &payout.merchant_id).await;
+        let key = new_member();
+        let request = attempt(&payout, account, &key);
+        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+        let (verifier, headers) = identity().await;
+        assert_eq!(
+            grant(
+                &money.database,
+                control(&money).await,
+                &payout,
+                &prepared(&request),
+                &verifier,
+                &headers,
+            )
+            .await
+            .unwrap(),
+            Grant::GrantedNow
+        );
+        let transfer = mock_transfer(&bank, &request, "").await;
+        let company = transfer.from_bank_account_number.as_deref().unwrap();
+        let mock = PretendBank::new(bank.clone());
+        assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+        let landed = BankLookup::Received {
+            decision: BankDecision::Accepted,
+            money_moved: true,
+        };
+        match expected {
+            MovementHold::Contradictory => assert!(
+                observe(&bank, &request, Some(&BankLookup::Cancelled))
+                    .await
+                    .unwrap()
+            ),
+            MovementHold::Multiple => {
+                assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
+                sqlx::query(
+                    "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
+                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount*2,0,2
+                     FROM pretend_bank_received_transfer WHERE request_id=$1",
+                )
+                .bind(&key)
+                .execute(bank.pool())
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
+                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number,request_id,-amount,received_at
+                     FROM pretend_bank_received_transfer WHERE request_id=$1",
+                )
+                .bind(&key)
+                .execute(bank.pool())
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
+                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number+100000,request_id,-amount,received_at
+                     FROM pretend_bank_received_transfer WHERE request_id=$1",
+                )
+                .bind(&key)
+                .execute(bank.pool())
+                .await
+                .unwrap();
+            }
+        }
+        assert!(matches!(
+            inspect_movement(&bank, &request, company).await.unwrap(),
+            MovementEvidence::Held(reason) if reason == expected
+        ));
+        assert!(
+            prove_movement(&bank, &request, company)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(recorded_usage(&money).await, (1, PRICE));
+        let outstanding: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM payout_reservation r
+             WHERE NOT EXISTS (SELECT 1 FROM payout_cancellation c WHERE c.payment_id=r.payment_id)
+               AND NOT EXISTS (SELECT 1 FROM payout_movement m WHERE m.payment_id=r.payment_id)",
+        )
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(outstanding, 1);
+        assert_eq!(
+            money
+                .count(
+                    "SELECT count(*) FROM ledger_entry WHERE entry_key = 'confirmed:' || $1",
+                    &payout.entry_key,
+                )
+                .await,
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = posted(&money, &new_member()).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let request = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+    let never_received = BankLookup::NeverReceived;
+    for answer in [None, Some(&never_received)] {
+        assert!(observe(&bank, &request, answer).await.unwrap());
+        assert!(matches!(
+            inspect_movement(&bank, &request, &new_member())
+                .await
+                .unwrap(),
+            MovementEvidence::Absent
+        ));
+    }
+    let transfer = mock_transfer(&bank, &request, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX).await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
+    let refused_but_moved = mock.inquire(&key).await.unwrap();
+    assert!(
+        observe(&bank, &request, Some(&refused_but_moved))
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        inspect_movement(&bank, &request, company).await.unwrap(),
+        MovementEvidence::Held(MovementHold::Contradictory)
+    ));
+}
+
+async fn return_receipt(mock: &PretendBank, original: &BankTransfer, amount: i64) -> String {
+    let receipt = BankTransfer {
+        request_id: new_member(),
+        from_bank_name: original.to_bank_name.clone(),
+        from_bank_account_number: original.to_bank_account_number.clone(),
+        to_bank_name: original.from_bank_name.clone(),
+        to_bank_account_number: original.from_bank_account_number.clone(),
+        amount,
+    };
+    assert_eq!(mock.send(&receipt).await, BankAnswer::Accepted);
+    receipt.request_id
+}
+
+async fn link_return(bank: &Database, original: &str, receipt: &str) {
+    let result = sqlx::query(
+        "INSERT INTO pretend_bank_return(original_number,return_number)
+        SELECT a.transaction_number,b.transaction_number FROM pretend_bank_received_transfer a
+        CROSS JOIN pretend_bank_received_transfer b WHERE a.request_id=$1 AND b.request_id=$2",
+    )
+    .bind(original)
+    .bind(receipt)
+    .execute(bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(result.rows_affected(), 1);
+}
+
+async fn confirmation_record(db: &Database, payout: &PayoutObligation) -> String {
+    sqlx::query_scalar("SELECT row_to_json(c)::text FROM ledger_command c WHERE scope='PAYOUT_CONFIRMATION' AND business_id=$1")
+        .bind(&payout.payment_id).fetch_one(db.pool()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn payout_return_reverses_only_the_confirmed_net_once() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let seen = control(&money).await;
+    let db = &money.database;
+    let (verifier, headers) = identity().await;
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let transfer = mock_transfer(&bank, &original, "").await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    let movement = prove_movement(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt = return_receipt(&mock, &transfer, original.amount).await;
+    assert!(
+        prove_return(&bank, &original, company)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    link_return(&bank, &key, &receipt).await;
+    let proof = prove_return(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !record_return(db, &payout, &proof, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    assert!(
+        confirm_movement(db, &payout, &movement, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_return")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let command = confirmation_record(db, &payout).await;
+    assert!(
+        !record_return(db, &payout, &proof, &verifier, &HeaderMap::new())
+            .await
+            .unwrap()
+    );
+    let returned = format!("returned:{}", payout.entry_key);
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_return() RETURNS trigger LANGUAGE plpgsql AS $body$
+         BEGIN RAISE EXCEPTION 'return commit failed'; END; $body$;
+         CREATE CONSTRAINT TRIGGER fail_return AFTER INSERT ON payout_return
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_return()",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    let failure = record_return(db, &payout, &proof, &verifier, &headers)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.as_database_error().unwrap().message(),
+        "return commit failed"
+    );
+    sqlx::query("DROP TRIGGER fail_return ON payout_return")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key=$1",
+                &returned
+            )
+            .await,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_return")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        0
+    );
+    let peer = money.postgres.database().await;
+    let (first, duplicate) = overlap(
+        &money,
+        (
+            "LOCK TABLE payout_return IN SHARE MODE",
+            "INSERT INTO payout_return",
+        ),
+        BUDGET_LOCK,
+        record_return(db, &payout, &proof, &verifier, &headers),
+        record_return(&peer, &payout, &proof, &verifier, &headers),
+    )
+    .await;
+    assert!(first.unwrap());
+    assert!(!duplicate.unwrap());
+    let restarted = money.postgres.database().await;
+    assert!(
+        !record_return(&restarted, &payout, &proof, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !confirm_movement(&restarted, &payout, &movement, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    assert_eq!(command, confirmation_record(&restarted, &payout).await);
+    let rows: Vec<(String,String,i64)>=sqlx::query_as(
+        "SELECT account_type,account_owner,amount FROM ledger_line WHERE entry_key=$1 ORDER BY account_type")
+        .bind(&returned).fetch_all(restarted.pool()).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("BANK".into(), String::new(), original.amount),
+            (
+                "BANK_TRANSFER_CLEARING".into(),
+                payout.entry_key.clone(),
+                -original.amount
+            )
+        ]
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key='confirmed:' || $1",
+                &payout.entry_key
+            )
+            .await,
+        1
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_return")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(recorded_usage(&money).await, (1, original.amount));
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::InquireOnly
+    );
+    let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
+    let next_key = new_member();
+    let request = attempt(&next, account, &next_key);
+    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+    assert_eq!(
+        grant(db, seen, &next, &prepared(&request), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::Refused
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn payout_return_rejects_wrong_amount_removed_booking_and_multiple_receipts() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = posted(&money, &new_member()).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let mock = PretendBank::new(bank.clone());
+    for (index, case) in ["removed", "amount", "multiple"].into_iter().enumerate() {
+        let key = new_member();
+        let mut request = attempt(&payout, account, &key);
+        request.payment_id += index as i64;
+        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+        let transfer = mock_transfer(&bank, &request, "").await;
+        let company = transfer.from_bank_account_number.as_deref().unwrap();
+        assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+        let lookup = mock.inquire(&key).await.unwrap();
+        assert!(observe(&bank, &request, Some(&lookup)).await.unwrap());
+        let receipt = return_receipt(
+            &mock,
+            &transfer,
+            request.amount - i64::from(case == "amount"),
+        )
+        .await;
+        link_return(&bank, &key, &receipt).await;
+        if case != "amount" {
+            assert!(
+                prove_return(&bank, &request, company)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            if case == "multiple" {
+                let another = return_receipt(&mock, &transfer, request.amount).await;
+                link_return(&bank, &key, &another).await;
+            } else {
+                mock.correct_booking(&receipt, None).await;
+            }
+        }
+        assert!(
+            prove_return(&bank, &request, company)
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }
