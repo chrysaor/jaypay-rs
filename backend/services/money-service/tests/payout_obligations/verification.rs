@@ -657,8 +657,8 @@ async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_pay
     let postgres = super::support::Postgres::start().await;
     let owner = postgres.owner().await;
     let state = || async {
-        sqlx::query_as::<_, (i64, Option<i64>)>(
-            "SELECT revision, deciding_run_id FROM payout_control",
+        sqlx::query_as::<_, (uuid::Uuid, i64, Option<i64>)>(
+            "SELECT incarnation, revision, deciding_run_id FROM payout_control",
         )
         .fetch_one(owner.pool())
         .await
