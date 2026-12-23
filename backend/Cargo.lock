@@ -2458,16 +2458,15 @@ dependencies = [
 
 [[package]]
 name = "outlast"
-version = "0.6.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "966fe7a3d9b1c3fb1e1a5ce84a3dcb0728e9b190745b162a81653ce89a822e3c"
+checksum = "4e565789909f2771a0a117a1149ad95be45c5d9c4473e32fa9de4c8484077b85"
 dependencies = [
  "fail-parallel",
  "futures-util",
  "serde",
  "serde_json",
  "sqlx",
- "time",
  "tokio",
  "tracing",
  "uuid",

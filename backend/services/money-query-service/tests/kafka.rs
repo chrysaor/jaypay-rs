@@ -20,23 +20,18 @@ fn credited(member: &str, amount: i64) -> Message {
         recharged_at: text_in_millis(OffsetDateTime::now_utc()),
         message_id: None,
     };
-    Message {
-        id: Uuid::new_v4(),
-        key: format!("{WALLET_RECHARGED}:{member}"),
-        kind: WALLET_RECHARGED.to_owned(),
-        payload: serde_json::to_value(recharged).unwrap(),
-        attempt: 1,
-    }
+    Message::new(
+        format!("{WALLET_RECHARGED}:{member}"),
+        WALLET_RECHARGED,
+        &recharged,
+    )
+    .unwrap()
 }
 
 fn sent_again(first: &Message) -> Message {
     let mut recharged: WalletRecharged = first.payload().unwrap();
     recharged.message_id = Some(first.id.to_string());
-    Message {
-        id: Uuid::new_v4(),
-        payload: serde_json::to_value(recharged).unwrap(),
-        ..first.clone()
-    }
+    Message::new(&first.key, &first.kind, &recharged).unwrap()
 }
 
 async fn send(money: &WalletRecharges, message: &Message) {

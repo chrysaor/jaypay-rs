@@ -10,6 +10,7 @@ use outlast::{
     relay::{BoxError, Relay, Undelivered},
 };
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use super::recharge::{TOPIC, WalletRecharged};
 
@@ -43,6 +44,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
     {
         return Ok(None);
     }
+    let recorded_at = OffsetDateTime::from(event.recorded_at);
     let recharged = WalletRecharged {
         recharging_request_id: event.payload["requestId"]
             .as_str()
@@ -52,7 +54,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
         amount: event.payload["amount"]
             .as_i64()
             .ok_or("a charge from the bank without an amount")?,
-        recharged_at: text_in_millis(event.recorded_at),
+        recharged_at: text_in_millis(recorded_at),
         message_id: Some(event.id.to_string()),
     };
     let trace: HashMap<String, String> = event
@@ -66,7 +68,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
     Ok(Some(Keyed {
         key: event.stream.id.clone().into_bytes(),
         value: serde_json::to_vec(&recharged)?,
-        at: event.recorded_at,
+        at: recorded_at,
         trace,
     }))
 }
