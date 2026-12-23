@@ -1422,6 +1422,7 @@ async fn statement_issues<T: Statements + 'static>(
 struct InForceView {
     account: String,
     day: String,
+    revision: i32,
     document: String,
     sequence: i32,
     opening_balance: i64,
@@ -1437,6 +1438,7 @@ impl From<StatementInForce> for InForceView {
         Self {
             account: controls.account,
             day: day_text(controls.day),
+            revision: statement.revision,
             document: controls.document,
             sequence: controls.sequence,
             opening_balance: statement.opening_balance,
@@ -1487,10 +1489,13 @@ async fn lines_in_force<T: Statements + 'static>(
     let Some(day) = day_named(&sent) else {
         return invalid_day();
     };
-    let Some(document) = sent_once(&pairs, "document") else {
+    let Some(revision) = sent_once(&pairs, "revision")
+        .and_then(|sent| sent.parse::<i32>().ok())
+        .filter(|revision| *revision > 0)
+    else {
         return Rejection::new(
-            "INVALID_DOCUMENT",
-            "Send document once, as the statement in force names it.",
+            "INVALID_REVISION",
+            "Send revision once, as the statement in force names it.",
         )
         .answer(StatusCode::BAD_REQUEST);
     };
@@ -1499,7 +1504,7 @@ async fn lines_in_force<T: Statements + 'static>(
         Err(refused) => return *refused,
     };
     match reconciliation
-        .lines_in_force(day, document, page.after, page.one_more())
+        .lines_in_force(day, revision, page.after, page.one_more())
         .await
     {
         Ok(LinesInForce::Lines(lines)) => {
@@ -1512,7 +1517,7 @@ async fn lines_in_force<T: Statements + 'static>(
         }
         Ok(LinesInForce::Replaced) => Rejection::new(
             "STATEMENT_REPLACED",
-            "Another document of the bank is in force for this day. Read the statement in force again.",
+            "Another revision of the statement is in force for this day. Read the statement in force again.",
         )
         .answer(StatusCode::CONFLICT),
         Ok(LinesInForce::NoStatement) => no_document_in_force(),

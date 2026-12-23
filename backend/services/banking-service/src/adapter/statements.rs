@@ -20,9 +20,15 @@ use crate::{
 
 const RECONCILIATION_LOCK: &str = "bank-statement-reconciliation";
 macro_rules! asked_again {
-    () => {
-        "last_seen_at < now() - least(interval '1 hour', \
-           interval '1 minute' + (last_seen_at - disagreeing_since))"
+    ($last:literal, $since:literal) => {
+        concat!(
+            $last,
+            " < now() - least(interval '1 hour', interval '1 minute' + (",
+            $last,
+            " - ",
+            $since,
+            "))"
+        )
     };
 }
 
@@ -1229,7 +1235,7 @@ impl StatementBooks for PgStatements {
                    < $2::date - from_day + 1) \
              ), alone AS ( \
                SELECT day FROM missing \
-               UNION SELECT day FROM open WHERE ", asked_again!(), " \
+               UNION SELECT day FROM open WHERE ", asked_again!("last_seen_at", "disagreeing_since"), " \
              ) \
              SELECT from_day, $2::date AS to_day FROM whole \
              UNION ALL \
@@ -1310,6 +1316,15 @@ impl StatementBooks for PgStatements {
             .map_err(failed)?;
         }
         transaction.commit().await.map_err(failed)
+    }
+
+    async fn recheck_got_no_statement(&self, day: Date) -> Result<(), StoreFailed> {
+        sqlx::query("UPDATE bank_statement_run SET last_tried_at = now() WHERE day = $1")
+            .bind(day)
+            .execute(self.database.pool())
+            .await
+            .map(|_| ())
+            .map_err(failed)
     }
 
     async fn clock(&self) -> Result<OffsetDateTime, StoreFailed> {
@@ -1394,6 +1409,7 @@ impl StatementBooks for PgStatements {
         };
         let total = |column: &str, text: &str| text.parse().map_err(|_| unknown(column, text));
         Ok(Some(StatementInForce {
+            revision: row.revision,
             controls: StatementControls {
                 account: account.to_owned(),
                 day,
@@ -1412,7 +1428,7 @@ impl StatementBooks for PgStatements {
         &self,
         account: &str,
         day: Date,
-        document: &str,
+        revision: i32,
         after: Option<i64>,
         limit: i64,
     ) -> Result<LinesInForce, StoreFailed> {
@@ -1420,7 +1436,7 @@ impl StatementBooks for PgStatements {
         let Some(row) = Self::newest(&mut *connection, account, day).await? else {
             return Ok(LinesInForce::NoStatement);
         };
-        if row.document != document {
+        if row.revision != revision {
             return Ok(LinesInForce::Replaced);
         }
         sqlx::query_as::<_, LineRow>(
@@ -1686,17 +1702,23 @@ impl StatementBooks for PgStatements {
                ON open.day = run.day AND open.said_by = 'STATEMENT' AND open.resolved_at IS NULL \
              WHERE run.reconciled_at IS NOT NULL \
                AND (",
-            asked_again!(),
+            asked_again!(
+                "greatest(open.last_seen_at, CASE WHEN open.day IS NOT NULL THEN run.last_tried_at END)",
+                "open.disagreeing_since"
+            ),
             " \
-               OR open.day IS NULL AND $2 > 0 \
-               AND run.day BETWEEN $1::date - $2 AND $1::date \
-               AND (coalesce(run.last_rechecked_at, run.reconciled_at) \
+               OR open.day IS NULL AND ( \
+                 $2 > 0 AND run.day BETWEEN $1::date - $2 AND $1::date \
+                 AND coalesce(run.last_rechecked_at, run.reconciled_at) \
                    < ((now() AT TIME ZONE $3)::date::timestamp AT TIME ZONE $3) \
                  OR EXISTS (SELECT 1 FROM bank_statement kept \
                    JOIN bank_statement_issue issue \
                      ON issue.account = kept.account AND issue.day = kept.day \
                    WHERE kept.day = run.day AND kept.revision = run.revision \
-                     AND issue.sequence > coalesce(kept.bank_sequence, 0)))) \
+                     AND issue.sequence > coalesce(kept.bank_sequence, 0) \
+                     AND (run.last_tried_at < issue.first_listed_at OR ",
+            asked_again!("run.last_tried_at", "issue.first_listed_at"),
+            ")))) \
              ORDER BY run.day"
         ))
         .bind(last_due)

@@ -17,9 +17,6 @@ use super::{
 
 const LISTED_A_DAY_AGO: &str = "UPDATE bank_statement_listed_day SET \
     asked_at = asked_at - interval '1 day', heard_at = heard_at - interval '1 day'";
-const AN_INTERVAL_PASSES: &str = "UPDATE bank_statement_disagreement SET \
-    disagreeing_since = disagreeing_since - interval '1 hour', \
-    first_seen_at = first_seen_at - interval '1 hour', last_seen_at = last_seen_at - interval '1 hour'";
 const ISSUES: &str = "/banking/statement-reconciliation/issues";
 
 fn bank(books: &Books) -> PretendBank {
@@ -260,6 +257,7 @@ async fn the_list_of_the_bank_is_kept_once_a_day_and_names_the_statement_in_forc
         json!({
             "account": COMPANY_BANK_ACCOUNT_NUMBER,
             "day": day.to_string(),
+            "revision": 1,
             "document": statement["document"],
             "sequence": 1,
             "openingBalance": 0,
@@ -538,10 +536,10 @@ async fn a_list_that_takes_back_what_the_bank_listed_is_recorded_once_and_resolv
     }
     assert_eq!(scripted.asked().0, 2);
     scripted.lists(Some(first));
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     scripted.passes(&books).await;
     scripted.lists(Some(changed));
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     let ((), log) = super::support::logged(scripted.passes(&books)).await;
 
     assert!(log.text().contains("LIST_TAKES_BACK"), "{}", log.text());
@@ -558,7 +556,7 @@ async fn a_list_that_takes_back_what_the_bank_listed_is_recorded_once_and_resolv
     assert_eq!(books.open_disagreements().await, "1");
 
     scripted.lists(Some(current));
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     scripted.passes(&books).await;
     assert!(books.disagreements().await[2].6);
     let resolutions: Vec<String> = sqlx::query_scalar(
@@ -636,7 +634,7 @@ async fn one_day_that_disagrees_leaves_the_other_days_listed_and_is_asked_for_al
     assert_eq!(books.disagreements().await.len(), 1);
 
     scripted.lists(None);
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     scripted.passes(&books).await;
 
     assert_eq!(
@@ -694,12 +692,12 @@ async fn a_statement_older_than_the_list_spends_no_check_and_is_asked_for_again_
         told("STATEMENT", "STATEMENT_IS_OLDER")
     );
 
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     let ((), log) = super::support::logged(scripted.passes(&books)).await;
     assert!(!log.text().contains("STATEMENT_IS_OLDER"), "{}", log.text());
     assert_eq!(books.disagreements().await[0].5, 2);
     scripted.answers(None);
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     scripted.passes(&books).await;
     assert!(books.disagreements().await[0].6);
     assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
@@ -752,7 +750,7 @@ async fn a_first_statement_the_list_contradicts_still_answers_the_balance_and_gi
 
         books.sql("DELETE FROM pretend_bank_statement_hold").await;
         scripted.answers(None);
-        books.sql(AN_INTERVAL_PASSES).await;
+        minutes_pass(&books, 60).await;
         scripted.passes(&books).await;
         assert_eq!(
             books.disagreements().await,
@@ -803,7 +801,7 @@ async fn one_issue_with_two_contents_is_recorded_and_never_a_new_revision() {
     assert_eq!(books.differences().await, differences);
 
     scripted.answers(None);
-    books.sql(AN_INTERVAL_PASSES).await;
+    minutes_pass(&books, 60).await;
     scripted.passes(&books).await;
     assert!(books.disagreements().await[0].6);
     assert_eq!(books.run_of(day).await["rechecks"], 1);
@@ -874,7 +872,7 @@ async fn the_time_of_a_list_is_when_the_bank_was_asked() {
 }
 
 #[tokio::test]
-async fn the_pages_of_the_lines_make_the_statement_until_another_document_is_in_force() {
+async fn the_pages_of_the_lines_make_the_statement_until_another_revision_is_in_force() {
     let books = Books::start().await;
     let day = books.day(3).await;
     let first = books.paid_on(day, 10).await;
@@ -883,12 +881,12 @@ async fn the_pages_of_the_lines_make_the_statement_until_another_document_is_in_
     }
     books.reconcile(day).await;
     let (_, head) = books.get(&in_force(day)).await;
-    let document = head["document"].as_str().unwrap().to_owned();
+    let revision = head["revision"].clone();
     let page = |after: Option<&str>| {
         let after = after
             .map(|after| format!("&after={after}"))
             .unwrap_or_default();
-        format!("{}/lines?document={document}&size=2{after}", in_force(day))
+        format!("{}/lines?revision={revision}&size=2{after}", in_force(day))
     };
 
     let mut lines = Vec::new();
@@ -1030,18 +1028,20 @@ async fn the_reads_of_the_statement_refuse_what_they_cannot_read() {
             "INVALID_DAY",
         ),
         (in_force(day), 404, "STATEMENT_NOT_FOUND"),
-        (lines.clone(), 400, "INVALID_DOCUMENT"),
+        (lines.clone(), 400, "INVALID_REVISION"),
+        (format!("{lines}?revision=a"), 400, "INVALID_REVISION"),
+        (format!("{lines}?revision=0"), 400, "INVALID_REVISION"),
         (
-            format!("{lines}?document=a&document=b"),
+            format!("{lines}?revision=1&revision=1"),
             400,
-            "INVALID_DOCUMENT",
+            "INVALID_REVISION",
         ),
         (
-            format!("{lines}?document=a&size=0"),
+            format!("{lines}?revision=1&size=0"),
             400,
             "INVALID_QUEUE_PAGE",
         ),
-        (format!("{lines}?document=a"), 404, "STATEMENT_NOT_FOUND"),
+        (format!("{lines}?revision=1"), 404, "STATEMENT_NOT_FOUND"),
     ] {
         let (answered, body) = books.get(&path).await;
         assert_eq!(answered.as_u16(), status, "{path} {body}");
@@ -1209,7 +1209,16 @@ async fn a_document_of_an_earlier_revision_is_not_taken_for_a_later_issue() {
     );
 }
 
+async fn tries_were(books: &Books, minutes: i64) {
+    books
+        .sql(&format!(
+            "UPDATE bank_statement_run SET last_tried_at = last_tried_at - interval '{minutes} minutes'"
+        ))
+        .await;
+}
+
 async fn minutes_pass(books: &Books, minutes: i64) {
+    tries_were(books, minutes).await;
     books
         .sql(&format!(
             "UPDATE bank_statement_disagreement SET \
@@ -1267,6 +1276,7 @@ async fn the_wait_for_a_bank_that_stays_wrong_grows_and_stops_at_an_hour() {
                        disagreeing_since = now() - interval '{waited} seconds' - interval '{disagreed_for} minutes'"
                 ))
                 .await;
+            tries_were(&books, 60 * 24).await;
             let before = scripted.asked();
             scripted.passes(&books).await;
             assert_eq!(
@@ -1333,7 +1343,7 @@ async fn every_other_wrong_answer_of_the_list_is_a_row_of_its_own_and_the_same_o
         scripted.lists(Some(wrong.clone()));
         for _ in 0..2 {
             scripted.passes(&books).await;
-            books.sql(AN_INTERVAL_PASSES).await;
+            minutes_pass(&books, 60).await;
         }
         let seen = books.disagreements().await;
         assert_eq!(seen.len(), rows);
@@ -1364,6 +1374,134 @@ async fn a_first_statement_asked_for_before_a_newer_list_is_kept_without_a_disag
     assert!(books.disagreements().await.is_empty());
 
     books.sql("DELETE FROM pretend_bank_statement_hold").await;
+    tries_were(&books, 2).await;
     scripted.passes(&books).await;
     assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+}
+
+#[tokio::test]
+async fn a_correction_listed_for_a_day_no_longer_watched_is_still_asked_for() {
+    let books = Books::start().await;
+    let day = books.day(20).await;
+    let paid = books.paid_on(day, 300).await;
+    books.reconcile(day).await;
+    bank(&books).correct_booking(&paid, Some(310)).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 2);
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 1);
+
+    scripted.passes(&books).await;
+    let asked = scripted.asked();
+    scripted.passes(&books).await;
+
+    assert_eq!(scripted.asked(), asked);
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+    assert_eq!(books.run_of(day).await["rechecks"], 1);
+}
+
+#[tokio::test]
+async fn statements_the_bank_lists_but_does_not_give_are_asked_for_ever_less_often() {
+    let books = Books::start().await;
+    let scripted = Scripted::on(&books);
+    let mut days = Vec::new();
+    for ago in 20..28 {
+        let day = books.day(ago).await;
+        let paid = books.paid_on(day, 300).await;
+        books.reconcile(day).await;
+        bank(&books).correct_booking(&paid, Some(310)).await;
+        days.push(day);
+    }
+    scripted.passes(&books).await;
+    for day in &days {
+        hold(&books, *day).await;
+    }
+    let before = scripted.asked().1;
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+    }
+    assert_eq!(scripted.asked().1, before + days.len());
+
+    for (tried_for, wait) in [(0, 1), (10, 11), (600, 60)] {
+        for (waited, asked) in [(wait * 60 - 30, 0), (wait * 60 + 1, days.len())] {
+            books
+                .sql(&format!(
+                    "UPDATE bank_statement_issue SET \
+                       first_listed_at = now() - interval '{waited} seconds' - interval '{tried_for} minutes'"
+                ))
+                .await;
+            books
+                .sql(&format!(
+                    "UPDATE bank_statement_run SET last_tried_at = now() - interval '{waited} seconds'"
+                ))
+                .await;
+            let before = scripted.asked().1;
+            scripted.passes(&books).await;
+            assert_eq!(scripted.asked().1, before + asked, "{tried_for} {waited}");
+        }
+    }
+    let run = books.run_of(days[0]).await;
+    assert_eq!((&run["rechecks"], &run["revision"]), (&json!(0), &json!(1)));
+}
+
+#[tokio::test]
+async fn a_disagreement_the_bank_stops_answering_about_is_asked_for_ever_less_often() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    let mut wrong = issued(&books, day).await;
+    wrong.0.lines[0].request_id.push('x');
+    scripted.answers(Some(wrong));
+    books.reconciled_a_day_ago(day).await;
+    scripted.passes(&books).await;
+    scripted.answers(None);
+    hold(&books, day).await;
+    minutes_pass(&books, 10).await;
+    let before = scripted.asked().1;
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+    }
+    assert_eq!(scripted.asked().1, before + 1);
+}
+
+#[tokio::test]
+async fn pages_of_two_contents_under_one_document_are_never_put_together() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    for amount in [10, 20, 30] {
+        books.paid_on(day, amount).await;
+    }
+    let scripted = Scripted::on(&books);
+    let right = listed(&books, day, day).await;
+    let mut wrong = issued(&books, day).await;
+    wrong.0.lines[2].request_id.push('x');
+    hold(&books, day).await;
+    scripted.lists(Some(right));
+    scripted.passes(&books).await;
+    scripted.answers(Some(wrong));
+    scripted.passes(&books).await;
+    let (_, head) = books.get(&in_force(day)).await;
+    let page = |after: &str| {
+        let revision = &head["revision"];
+        format!("{}/lines?revision={revision}&size=2{after}", in_force(day))
+    };
+    let (status, first) = books.get(&page("")).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+
+    books.sql("DELETE FROM pretend_bank_statement_hold").await;
+    scripted.answers(None);
+    minutes_pass(&books, 60).await;
+    scripted.passes(&books).await;
+
+    let (_, now) = books.get(&in_force(day)).await;
+    assert_eq!(
+        (&now["document"], &now["sequence"]),
+        (&head["document"], &head["sequence"])
+    );
+    let after = format!("&after={}", first["nextAfter"].as_str().unwrap());
+    let (status, replaced) = books.get(&page(&after)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{replaced}");
+    assert_eq!(replaced["error"], "STATEMENT_REPLACED");
 }

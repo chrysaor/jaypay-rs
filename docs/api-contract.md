@@ -540,7 +540,7 @@ Response body: `object`
 
 ### GET `/banking/statement-reconciliation/statements/{day}/in-force`
 
-`GET /banking/statement-reconciliation/statements/{day}/in-force` answers the statement in force of a day without its lines: the document and the sequence the bank gave it, its balances, and the count and the separate credit and debit sums the bank sent beside its lines. The two sums are decimal strings, because each can be more than a balance holds. Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven. A day without a statement, or whose statement in force was kept without a document, as banking-service 0.21.x keeps it, answers 404 `STATEMENT_NOT_FOUND`. A `day` that is not a day answers 400 `INVALID_DAY`.
+`GET /banking/statement-reconciliation/statements/{day}/in-force` answers the statement in force of a day without its lines: its `revision`, whose content never changes, the document and the sequence the bank gave it, its balances, and the count and the separate credit and debit sums the bank sent beside its lines. The two sums are decimal strings, because each can be more than a balance holds. Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven. A day without a statement, or whose statement in force was kept without a document, as banking-service 0.21.x keeps it, answers 404 `STATEMENT_NOT_FOUND`. A `day` that is not a day answers 400 `INVALID_DAY`.
 
 Request body: none
 
@@ -556,18 +556,19 @@ Response body: `object`
 | `document` | `string` |
 | `lineCount` | `int64` |
 | `openingBalance` | `int64` |
+| `revision` | `int32` |
 | `sequence` | `int32` |
 
 ### GET `/banking/statement-reconciliation/statements/{day}/in-force/lines`
 
-`GET /banking/statement-reconciliation/statements/{day}/in-force/lines?document=<document>` lists the lines of the statement in force in the order of `transactionNumber`, a page at a time: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, which is null on the last page. `document` is the one the statement in force names. When another document is in force by then, the page answers 409 `STATEMENT_REPLACED`, so pages of two statements are never put together: read the statement in force again and start from its first page. No statement with a document answers 404 `STATEMENT_NOT_FOUND`, a missing or repeated `document` 400 `INVALID_DOCUMENT`, another `size` or `after` 400 `INVALID_QUEUE_PAGE` and a `day` that is not a day 400 `INVALID_DAY`. Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven.
+`GET /banking/statement-reconciliation/statements/{day}/in-force/lines?revision=<revision>` lists the lines of the statement in force in the order of `transactionNumber`, a page at a time: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, which is null on the last page. `revision` is the one the statement in force names. The bank can give another content under the same document, so the document does not say that the pages belong together. When another revision is in force by then, the page answers 409 `STATEMENT_REPLACED`, so pages of two statements are never put together: read the statement in force again and start from its first page. No statement with a document answers 404 `STATEMENT_NOT_FOUND`, a missing, repeated or unreadable `revision` 400 `INVALID_REVISION`, another `size` or `after` 400 `INVALID_QUEUE_PAGE` and a `day` that is not a day 400 `INVALID_DAY`. Only money-service calls it, and any other caller gets 403 `CALLER_NOT_ALLOWED` where identities are proven.
 
 Query parameters:
 
 | Name | Type | Required |
 | --- | --- | --- |
 | `after` | `string` | no |
-| `document` | `string` | yes |
+| `revision` | `int32` | yes |
 | `size` | `int32` | no |
 
 Request body: none

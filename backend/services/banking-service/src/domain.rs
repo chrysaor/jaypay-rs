@@ -791,6 +791,7 @@ pub struct ListedIssue {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementInForce {
+    pub revision: i32,
     pub controls: StatementControls,
     pub opening_balance: i64,
     pub closing_balance: i64,

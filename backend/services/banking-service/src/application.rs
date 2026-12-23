@@ -723,6 +723,11 @@ pub trait StatementBooks: Send + Sync {
         asked_at: OffsetDateTime,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn recheck_got_no_statement(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn clock(&self) -> impl Future<Output = Result<OffsetDateTime, StoreFailed>> + Send;
 
     fn issues(
@@ -742,7 +747,7 @@ pub trait StatementBooks: Send + Sync {
         &self,
         account: &str,
         day: Date,
-        document: &str,
+        revision: i32,
         after: Option<i64>,
         limit: i64,
     ) -> impl Future<Output = Result<LinesInForce, StoreFailed>> + Send;
@@ -965,6 +970,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         };
         if recheck && let Fetched::Missing(outcome) = fetched {
             warn!(day = %day, outcome = outcome.name(), "The bank gave no statement to check a reconciled day again, so it is asked again later");
+            self.store.recheck_got_no_statement(day).await?;
             return Ok(None);
         }
         let run = self
@@ -998,12 +1004,12 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
     pub async fn lines_in_force(
         &self,
         day: Date,
-        document: &str,
+        revision: i32,
         after: Option<i64>,
         limit: i64,
     ) -> Result<LinesInForce, StoreFailed> {
         self.store
-            .lines_in_force(&self.account, day, document, after, limit)
+            .lines_in_force(&self.account, day, revision, after, limit)
             .await
     }
 
