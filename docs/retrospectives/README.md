@@ -83,3 +83,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-23 | [A test left an entry without lines beside the reconciliation](2026-12-23-a-test-left-an-entry-without-lines-beside-the-reconciliation.md) | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | 2026-12-23 | [The test ledger kept a stale payout after a refund](2026-12-23-the-test-ledger-kept-a-stale-payout.md) | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | 2026-12-23 | [A ledger check could finish with the read of another run](2026-12-23-reconciliation-read-of-another-run.md) | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
+| 2026-12-23 | [A closed refund could already be in the ledger](2026-12-23-a-closed-refund-could-already-be-in-the-ledger.md) | [#913](https://github.com/chrysaor/jaypay-rs/issues/913) |
