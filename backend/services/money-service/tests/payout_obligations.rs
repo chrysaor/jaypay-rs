@@ -1,5 +1,7 @@
 #[path = "payout_obligations/bank_binding.rs"]
 mod bank_binding;
+#[path = "payout_obligations/first_grant.rs"]
+mod first_grant;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;

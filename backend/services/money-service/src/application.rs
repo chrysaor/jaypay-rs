@@ -148,6 +148,7 @@ pub enum PayoutFailed {
     PayableShort,
     QuoteStale,
     NotRecorded,
+    EvidenceRequired,
     PayoutsBlocked,
     ControlNotRead,
     StoreFailed,
@@ -725,6 +726,11 @@ pub trait Books: Send {
         &mut self,
         debit_request_id: &str,
     ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn lock_payout_and_check_reservation(
+        &mut self,
+        entry_key: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn payout_gate_until_the_commit(
         &mut self,
@@ -2779,8 +2785,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
     ) -> Result<(), PayoutFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
+        let entry_key = Entry::payout_key(payment_id);
+        if books.lock_payout_and_check_reservation(&entry_key).await? {
+            return Err(PayoutFailed::EvidenceRequired);
+        }
         let payout = books
-            .find_entry(&Entry::payout_key(payment_id))
+            .find_entry(&entry_key)
             .await?
             .ok_or(PayoutFailed::NotRecorded)?;
         if let Some(confirmed) = payout.confirmed_by_the_bank() {
