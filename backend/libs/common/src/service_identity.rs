@@ -504,6 +504,36 @@ impl Verifier {
         self.caller(&claims.sub).ok_or(Refused::NotACaller)
     }
 
+    pub async fn verified_peer(&self, headers: &HeaderMap, audience: &str, expected: &str) -> bool {
+        if self.settings.audience != audience
+            || expected == GATEWAY
+            || STAFF_HEADERS
+                .iter()
+                .chain(&SITE_HEADERS)
+                .any(|name| headers.contains_key(*name))
+            || headers.get_all(SERVICE_HEADER).iter().count() > 1
+            || headers
+                .get(SERVICE_HEADER)
+                .is_some_and(|value| value.to_str().map(str::trim).ok() != Some(expected))
+        {
+            return false;
+        }
+        let mut credentials = headers.get_all(TOKEN_HEADER).iter();
+        let Some(token) = credentials
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+        else {
+            return false;
+        };
+        credentials.next().is_none()
+            && !token.is_empty()
+            && self
+                .verify(token)
+                .await
+                .is_ok_and(|caller| caller == expected)
+    }
+
     fn caller(&self, subject: &str) -> Option<String> {
         if let Some(suffix) = subject.strip_prefix(self.settings.gateway.as_str())
             && !suffix.is_empty()

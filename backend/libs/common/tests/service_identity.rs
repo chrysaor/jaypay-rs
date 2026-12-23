@@ -791,3 +791,65 @@ fn every_listed_caller_is_a_service_that_calls_and_no_route_lists_the_gateway() 
         }
     }
 }
+
+#[tokio::test]
+async fn a_direct_peer_requires_its_own_valid_token_for_the_receiver() {
+    let signer = Signer::generated();
+    let cluster = cluster(&[&signer]).await;
+    let audience = "money-service";
+    let expected = "banking-service";
+    let verifier = Verifier::new(Settings {
+        audience: audience.to_owned(),
+        ..cluster.settings()
+    })
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(SERVICE_HEADER, expected.parse().unwrap());
+    headers.insert(PROOF_HEADER, "PROVEN".parse().unwrap());
+    assert!(!verifier.verified_peer(&headers, audience, expected).await);
+
+    let peer = account(expected);
+    for (subject, target, lifetime) in [
+        (account("payment-service"), audience, 60),
+        (gateway_account(), audience, 60),
+        (peer.clone(), "wallet-service", 60),
+        (peer.clone(), audience, -10),
+    ] {
+        let credential = cluster.token(&signer, &subject, target, lifetime);
+        headers.insert(TOKEN_HEADER, credential.parse().unwrap());
+        assert!(!verifier.verified_peer(&headers, audience, expected).await);
+    }
+
+    headers.clear();
+    let gateway = cluster.token(&signer, &gateway_account(), audience, 60);
+    headers.insert(TOKEN_HEADER, gateway.parse().unwrap());
+    assert!(!verifier.verified_peer(&headers, audience, GATEWAY).await);
+
+    let credential = cluster.token(&signer, &peer, audience, 60);
+    headers.insert(TOKEN_HEADER, credential.parse().unwrap());
+    assert!(verifier.verified_peer(&headers, audience, expected).await);
+    assert!(
+        !verifier
+            .verified_peer(&headers, "wallet-service", expected)
+            .await
+    );
+    assert!(
+        !verifier
+            .verified_peer(&headers, audience, "payment-service")
+            .await
+    );
+    headers.insert(SERVICE_HEADER, "payment-service".parse().unwrap());
+    assert!(!verifier.verified_peer(&headers, audience, expected).await);
+    headers.insert(SERVICE_HEADER, expected.parse().unwrap());
+    assert!(verifier.verified_peer(&headers, audience, expected).await);
+    for name in [
+        TOKEN_HEADER,
+        SERVICE_HEADER,
+        STAFF_HEADER,
+        "x-jaypay-customer-site",
+    ] {
+        let mut ambiguous = headers.clone();
+        ambiguous.append(name, expected.parse().unwrap());
+        assert!(!verifier.verified_peer(&ambiguous, audience, expected).await);
+    }
+}
