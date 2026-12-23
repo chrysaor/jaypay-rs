@@ -921,6 +921,13 @@ impl Handover {
         self.paused().await;
         let (status, activation) = self.activation(false).await;
         assert_eq!(status, StatusCode::OK, "{activation}");
+        let authority = self
+            .service
+            .payments
+            .authority_after_its_first_control()
+            .await
+            .unwrap();
+        assert_eq!(payment_service::starts_under(&authority), Ok(()));
         activation
     }
 

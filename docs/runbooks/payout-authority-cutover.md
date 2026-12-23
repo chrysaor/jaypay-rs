@@ -2,6 +2,8 @@
 
 The stops of the payouts move from payment-service to money-service once in each environment, in two requests of a settlement admin: a pause and an activation. Decision [0175](../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) says why it is done this way, [flow-states.md](../flow-states.md#settlement) keeps the states, and [api-contract.md](../api-contract.md#get-settlementpayout-authority) the requests. Merging or deploying a release hands nothing over: the authority stays `LEGACY` until this page is followed.
 
+**Follow it with 0.21.0, before the upgrade to 0.22.0.** payment-service 0.22.0 does not start on a database that decided a payout and was not handed over, which it logs as `NOT_HANDED_OVER`, or that is in the middle of the handover, `HANDOVER_NOT_ENDED`, see decision [0211](../decisions/0211-payment-service-does-not-start-on-payout-stops-that-were-not-handed-over.md). It changes nothing of the authority: put payment-service 0.21.0 back, end the handover and upgrade again. A database that nobody used needs no handover, see [the payout control](payout-control-incarnation.md).
+
 Nothing here turns back. No request ends a pause but the activation, and after the activation the authority is `MONEY` for good. A release from before the handover is not deployed again afterwards: it does not know the control of money-service and would start payouts by `payout_stop` alone. A fault after the handover is fixed forward, and until then payouts are stopped with a stop of staff as [the payout stop](payout-stop.md) says.
 
 From the pause to the activation no new payout starts. Plan the handover for a time when that is acceptable, and expect minutes.
@@ -12,7 +14,8 @@ From the pause to the activation no new payout starts. Plan the handover for a t
 2. The scheduled reconciliation of the ledger completes: `LedgerNotReconciled` and `LedgerReconciliationSlotsMissed` do not fire, and `GET /ledger/reconciliation/runs` on money-service shows a completed run of the last minutes. After the activation money-service refuses a new payout entry when the last completed read is older than `evidenceMaxAgeSeconds`.
 3. Read the open stops on the Payout stop page. Each is handed over as it is, and a stop for the ledger becomes a block that only a passing reconciliation lifts. Fix a known mismatch first when you can.
 4. The alerts of [alerts.md](../alerts.md) that name the payout control are loaded in Prometheus.
-5. Two people are present: the settlement admin who sends the requests, and someone who reads the logs of payment-service and money-service.
+5. `GET /ledger/payout-control` on money-service answers `enforcedSince` null. When it is set and `activation` is null, the database of money-service was new with 0.22.0 and every activation is refused with 409 `ACTIVATED_FOR_ANOTHER_HANDOVER`: do not pause, because no request ends that pause, see [limitations](../limitations.md#payment-service).
+6. Two people are present: the settlement admin who sends the requests, and someone who reads the logs of payment-service and money-service.
 
 ## Give the role
 
@@ -83,4 +86,4 @@ A permit stays open when the call of its ledger entry or bank send ran into a ti
 
 ## A local stack
 
-`make payout-handover` hands the running local stack over: it gives the role to the default settlement manager, pauses, activates and takes the role back. It is for trying the screens of `MONEY`. To see `LEGACY` again, start the stack from empty volumes with `make seed`.
+A stack made with this release starts as `MONEY` and needs no handover. When payment-service ends with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED`, the volumes are from before. To keep their data, run the stack at the tag `v0.21.0`, `make payout-handover` there, and come back. It gives the role to the default settlement manager, pauses, activates and takes the role back. `make seed` empties the databases instead.

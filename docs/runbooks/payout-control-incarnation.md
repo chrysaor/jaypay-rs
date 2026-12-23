@@ -73,11 +73,11 @@ A settlement manager writes each stop that step 3 noted, with the reference of t
 
 payment-service logs at `ERROR` that it never decided a payout and that the control it read is not adopted, and starts nothing, see [the states of the authority](../flow-states.md#settlement-and-payout).
 
-- `NOT_ENFORCED`: money-service was used before the handover and its control was never enforced. Hand the stops over by [the handover](payout-authority-cutover.md). It starts from this state, with no stop to import.
+- `NOT_ENFORCED`: money-service was used before the handover and its control was never enforced. Hand the stops over with 0.21.0 by [the handover](payout-authority-cutover.md). It starts from this state, with no stop to import. This release does not start again on a handover that was paused and not ended.
 - `ENFORCED_BY_A_HANDOVER`: money-service was handed over by another database of payment-service, so this one was made new or restored from before its first payout. Restore the database of payment-service that was handed over. Nothing adopts the control into an empty database, by a request or by itself.
 - No reason and a `WARN` that money-service did not answer: check that money-service answers `GET /ledger/payout-control`. The next read adopts it.
 
-Do not deploy payment-service 0.21.x on a new database before `jaypay_settlement_payout_authority{state="MONEY"}` is 1: it pays by the path of before the handover, and after its first payout nothing adopts the control.
+Do not deploy payment-service 0.21.x on a new database before `jaypay_settlement_payout_authority{state="MONEY"}` is 1: it pays by the path of before the handover, and after its first payout nothing adopts the control and this release does not start on that database.
 
 ## What is not covered
 
