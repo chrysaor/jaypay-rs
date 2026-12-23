@@ -1,5 +1,6 @@
 use jaypay_common::database::Database;
-use sqlx::FromRow;
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, Postgres, Transaction};
 use tracing::error;
 
 use time::{Date, OffsetDateTime};
@@ -8,7 +9,7 @@ use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
         BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode,
-        Statement, StatementControls, StatementLine,
+        Statement, StatementControls, StatementIssue, StatementLine,
     },
 };
 
@@ -19,6 +20,8 @@ pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
 pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
 pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
+pub const ISSUER: &str = "pretend-bank";
+pub const CURRENCY: &str = "KRW";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
 pub fn refused_as_account_suffix(code: RefusalCode) -> String {
@@ -356,9 +359,12 @@ impl PretendBank {
         .await
     }
 
-    async fn statement_of(&self, account: &str, day: Date) -> Result<StatementAnswer, sqlx::Error> {
+    async fn issue(&self, account: &str, day: Date) -> Result<StatementAnswer, sqlx::Error> {
         let mut transaction = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("LOCK TABLE pretend_bank_statement_issue IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
         let totals = sqlx::query_as::<_, StatementTotals>(concat!(
@@ -392,7 +398,6 @@ impl PretendBank {
         .bind(BUSINESS_DAY_ZONE)
         .fetch_all(&mut *transaction)
         .await?;
-        transaction.commit().await?;
         let lines: Vec<StatementLine> = booked
             .into_iter()
             .map(|line| StatementLine {
@@ -407,9 +412,11 @@ impl PretendBank {
             closing_balance: totals.closing_balance,
             lines,
         };
-        let controls = StatementControls {
+        let mut controls = StatementControls {
             account: account.to_owned(),
             day,
+            document: String::new(),
+            sequence: 0,
             line_count: totals.line_count,
             credits: totals
                 .credits
@@ -420,14 +427,154 @@ impl PretendBank {
                 .parse::<i128>()
                 .map_err(|error| sqlx::Error::Decode(error.into()))?,
         };
+        Self::number(&mut transaction, &mut controls, &statement).await?;
+        transaction.commit().await?;
         Ok(StatementAnswer::Issued(statement, controls))
     }
+}
+
+impl PretendBank {
+    async fn number(
+        transaction: &mut Transaction<'_, Postgres>,
+        controls: &mut StatementControls,
+        statement: &Statement,
+    ) -> Result<(), sqlx::Error> {
+        let last: Option<(i32, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT sequence, document, digest FROM pretend_bank_statement_issue \
+             WHERE account = $1 AND day = $2 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(&controls.account)
+        .bind(controls.day)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        if let Some((sequence, document, digest)) = last {
+            controls.sequence = sequence;
+            controls.document = document;
+            if digest == statement_digest(ISSUER, CURRENCY, controls, statement) {
+                return Ok(());
+            }
+        }
+        controls.sequence = controls.sequence.checked_add(1).ok_or_else(|| {
+            sqlx::Error::Protocol("the sequence of the statement is out of range".to_owned())
+        })?;
+        controls.document = format!(
+            "{ISSUER}/{}/{}/{}",
+            controls.account, controls.day, controls.sequence
+        );
+        sqlx::query(
+            "INSERT INTO pretend_bank_statement_issue \
+             (account, day, sequence, document, digest, closing_balance) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&controls.account)
+        .bind(controls.day)
+        .bind(controls.sequence)
+        .bind(&controls.document)
+        .bind(statement_digest(ISSUER, CURRENCY, controls, statement).as_slice())
+        .bind(statement.closing_balance)
+        .execute(&mut **transaction)
+        .await
+        .map(|_| ())
+    }
+
+    async fn issue_list(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<StatementIssue>, sqlx::Error> {
+        let days = std::iter::successors(Some(from), |day| day.next_day());
+        for day in days.take_while(|day| *day <= to) {
+            if self.issued(account, day).await? {
+                self.issue(account, day).await?;
+            }
+        }
+        sqlx::query_as::<_, IssueOfTheBank>(
+            "SELECT DISTINCT ON (day) day, sequence, document, digest, closing_balance \
+             FROM pretend_bank_statement_issue WHERE account = $1 AND day BETWEEN $2 AND $3 \
+             ORDER BY day, sequence DESC",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .fetch_all(self.database.pool())
+        .await?
+        .into_iter()
+        .map(StatementIssue::try_from)
+        .collect()
+    }
+}
+
+#[derive(FromRow)]
+struct IssueOfTheBank {
+    day: Date,
+    sequence: i32,
+    document: String,
+    digest: Vec<u8>,
+    closing_balance: i64,
+}
+
+impl TryFrom<IssueOfTheBank> for StatementIssue {
+    type Error = sqlx::Error;
+
+    fn try_from(row: IssueOfTheBank) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            day: row.day,
+            sequence: row.sequence,
+            digest: row
+                .digest
+                .try_into()
+                .map_err(|_| sqlx::Error::Protocol("the digest is not 32 bytes".to_owned()))?,
+            document: row.document,
+            closing_balance: row.closing_balance,
+        })
+    }
+}
+
+fn digest_text(hash: &mut Sha256, value: &str) {
+    hash.update((value.len() as u64).to_be_bytes());
+    hash.update(value.as_bytes());
+}
+
+pub fn statement_digest(
+    source: &str,
+    currency: &str,
+    controls: &StatementControls,
+    statement: &Statement,
+) -> [u8; 32] {
+    let identity = |hash: &mut Sha256| {
+        digest_text(hash, &controls.account);
+        digest_text(hash, currency);
+        hash.update(controls.day.to_julian_day().to_be_bytes());
+        hash.update(controls.sequence.to_be_bytes());
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"jaypay.statement.v1\0");
+    digest_text(&mut hash, source);
+    digest_text(&mut hash, &controls.document);
+    identity(&mut hash);
+    hash.update(controls.line_count.to_be_bytes());
+    hash.update(controls.credits.to_be_bytes());
+    hash.update(controls.debits.to_be_bytes());
+    identity(&mut hash);
+    hash.update(statement.opening_balance.to_be_bytes());
+    hash.update(statement.closing_balance.to_be_bytes());
+    let mut lines: Vec<_> = statement.lines.iter().collect();
+    lines.sort_unstable_by_key(|line| line.transaction_number);
+    for line in lines {
+        identity(&mut hash);
+        hash.update(line.transaction_number.to_be_bytes());
+        digest_text(&mut hash, &line.request_id);
+        hash.update(line.amount.to_be_bytes());
+        hash.update(line.booked_at.unix_timestamp_nanos().to_be_bytes());
+    }
+    hash.finalize().into()
 }
 
 impl Statements for PretendBank {
     async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
         let answer = match self.issued(account, day).await {
-            Ok(true) => self.statement_of(account, day).await,
+            Ok(true) => self.issue(account, day).await,
             Ok(false) => Ok(StatementAnswer::NotIssued),
             Err(failure) => Err(failure),
         };
@@ -435,5 +582,14 @@ impl Statements for PretendBank {
             error!(day = %day, error = %failure, "The pretend bank did not read its statement");
             StatementAnswer::NoAnswer
         })
+    }
+
+    async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
+        self.issue_list(account, from, to)
+            .await
+            .inspect_err(|failure| {
+                error!(%from, %to, error = %failure, "The pretend bank did not list the statements it issued");
+            })
+            .ok()
     }
 }

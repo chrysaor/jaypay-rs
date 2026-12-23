@@ -13,7 +13,7 @@ use jaypay_common::{
     customer::may_act_for,
     error::{JsonBody, default_error},
     instant, java,
-    paging::Page,
+    paging::{KeyPage, Page},
     service_identity,
     staff::{self, ReasonSent, Requester},
 };
@@ -29,9 +29,10 @@ use crate::{
     domain::{
         AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
         CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
-        RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges, Settlement,
-        StaffReason, StatementLine, StatementRevision, StatementRun, TransferStatus, day_named,
-        day_text, masked, revision_changes, well_formed_request_id,
+        LinesInForce, ListedIssue, RecordedTransfer, RegisteredBankAccount, Registration,
+        RevisionChanges, Settlement, StaffReason, StatementInForce, StatementLine,
+        StatementRevision, StatementRun, TransferStatus, day_named, day_text, masked,
+        revision_changes, well_formed_request_id,
     },
 };
 
@@ -896,6 +897,18 @@ pub fn statement_routes<T: Statements + 'static>(reconciliation: Arc<Reconciliat
             get(statement_revisions::<T>),
         )
         .route(
+            "/banking/statement-reconciliation/issues",
+            get(statement_issues::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/statements/{day}/in-force",
+            get(statement_in_force::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/statements/{day}/in-force/lines",
+            get(lines_in_force::<T>),
+        )
+        .route(
             "/banking/statement-reconciliation/differences",
             get(statement_differences::<T>),
         )
@@ -1285,8 +1298,7 @@ async fn statement_revisions<T: Statements + 'static>(
     Path(sent): Path<String>,
 ) -> Response {
     let Some(day) = day_named(&sent) else {
-        return Rejection::new("INVALID_DAY", "Send the day as YYYY-MM-DD.")
-            .answer(StatusCode::BAD_REQUEST);
+        return invalid_day();
     };
     match reconciliation.revisions(day).await {
         Ok(revisions) if revisions.is_empty() => Rejection::new(
@@ -1299,6 +1311,183 @@ async fn statement_revisions<T: Statements + 'static>(
             revisions: revision_views(&revisions),
         })
         .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+fn invalid_day() -> Response {
+    Rejection::new("INVALID_DAY", "Send the day as YYYY-MM-DD.").answer(StatusCode::BAD_REQUEST)
+}
+
+fn sent_once<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let mut values = pairs.iter().filter(|(key, _)| key == name);
+    match (values.next(), values.next()) {
+        (Some((_, value)), None) => Some(value),
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueView {
+    day: String,
+    document: String,
+    sequence: i32,
+    digest: String,
+    closing_balance: i64,
+    listed_at: String,
+}
+
+impl From<ListedIssue> for IssueView {
+    fn from(listed: ListedIssue) -> Self {
+        let issue = listed.issue;
+        Self {
+            day: day_text(issue.day),
+            document: issue.document,
+            sequence: issue.sequence,
+            digest: issue
+                .digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            closing_balance: issue.closing_balance,
+            listed_at: instant::text(listed.listed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct IssueList<'a> {
+    account: &'a str,
+    issues: Vec<IssueView>,
+}
+
+async fn statement_issues<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let day = |name| sent_once(&pairs, name).and_then(day_named);
+    let (Some(from), Some(to)) = (day("from"), day("to")) else {
+        return Rejection::new(
+            "INVALID_DAY",
+            "Send from and to once each, as days, YYYY-MM-DD.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    };
+    if from > to {
+        return Rejection::new("INVALID_DAY", "Send a from that is not after to.")
+            .answer(StatusCode::BAD_REQUEST);
+    }
+    match reconciliation.issues(from, to).await {
+        Ok(issues) => Json(IssueList {
+            account: reconciliation.account(),
+            issues: issues.into_iter().map(IssueView::from).collect(),
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InForceView {
+    account: String,
+    day: String,
+    document: String,
+    sequence: i32,
+    opening_balance: i64,
+    closing_balance: i64,
+    control_credits: String,
+    control_debits: String,
+    line_count: i64,
+}
+
+impl From<StatementInForce> for InForceView {
+    fn from(statement: StatementInForce) -> Self {
+        let controls = statement.controls;
+        Self {
+            account: controls.account,
+            day: day_text(controls.day),
+            document: controls.document,
+            sequence: controls.sequence,
+            opening_balance: statement.opening_balance,
+            closing_balance: statement.closing_balance,
+            control_credits: controls.credits.to_string(),
+            control_debits: controls.debits.to_string(),
+            line_count: controls.line_count,
+        }
+    }
+}
+
+fn no_document_in_force() -> Response {
+    Rejection::new(
+        "STATEMENT_NOT_FOUND",
+        "No statement with a document of the bank is in force for this day.",
+    )
+    .answer(StatusCode::NOT_FOUND)
+}
+
+async fn statement_in_force<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Path(sent): Path<String>,
+) -> Response {
+    let Some(day) = day_named(&sent) else {
+        return invalid_day();
+    };
+    match reconciliation.in_force(day).await {
+        Ok(Some(statement)) => Json(InForceView::from(statement)).into_response(),
+        Ok(None) => no_document_in_force(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinePage<'a> {
+    lines: Vec<LineView<'a>>,
+    next_after: Option<String>,
+}
+
+async fn lines_in_force<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Path(sent): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let Some(day) = day_named(&sent) else {
+        return invalid_day();
+    };
+    let Some(document) = sent_once(&pairs, "document") else {
+        return Rejection::new(
+            "INVALID_DOCUMENT",
+            "Send document once, as the statement in force names it.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    };
+    let page = match KeyPage::<i64>::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match reconciliation
+        .lines_in_force(day, document, page.after, page.one_more())
+        .await
+    {
+        Ok(LinesInForce::Lines(lines)) => {
+            let read = page.cut(lines, |line| line.transaction_number);
+            Json(LinePage {
+                lines: read.items.iter().map(LineView::from).collect(),
+                next_after: read.next_after,
+            })
+            .into_response()
+        }
+        Ok(LinesInForce::Replaced) => Rejection::new(
+            "STATEMENT_REPLACED",
+            "Another document of the bank is in force for this day. Read the statement in force again.",
+        )
+        .answer(StatusCode::CONFLICT),
+        Ok(LinesInForce::NoStatement) => no_document_in_force(),
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }

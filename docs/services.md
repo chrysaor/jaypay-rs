@@ -36,7 +36,7 @@ Registered bank accounts and firm banking requests against a fake bank.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `banking`, tables `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change` and `pretend_bank_booking_correction`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
+| Database | PostgreSQL `banking`, tables `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change`, `bank_statement_issue`, `bank_statement_issue_list`, `pretend_bank_booking_correction` and `pretend_bank_statement_issue`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
 | Calls | `membership-service` |
 | Called by | `money-service`, `payment-service`, `remittance-service`, `wallet-service`, `gateway` |
 | Kafka | none |

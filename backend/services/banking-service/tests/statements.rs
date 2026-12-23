@@ -1,5 +1,7 @@
 #[path = "statements/controls.rs"]
 mod controls;
+#[path = "statements/issues.rs"]
+mod issues;
 #[path = "statements/order.rs"]
 mod order;
 mod support;

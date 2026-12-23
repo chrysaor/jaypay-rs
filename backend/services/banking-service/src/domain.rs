@@ -695,9 +695,50 @@ pub struct Statement {
 pub struct StatementControls {
     pub account: String,
     pub day: Date,
+    pub document: String,
+    pub sequence: i32,
     pub line_count: i64,
     pub credits: i128,
     pub debits: i128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementIssue {
+    pub day: Date,
+    pub sequence: i32,
+    pub document: String,
+    pub digest: [u8; 32],
+    pub closing_balance: i64,
+}
+
+pub fn lists_each_day_once(issues: &[StatementIssue], from: Date, to: Date) -> bool {
+    let mut days = HashSet::new();
+    issues.iter().all(|issue| {
+        (from..=to).contains(&issue.day)
+            && days.insert(issue.day)
+            && issue.sequence > 0
+            && !issue.document.trim().is_empty()
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedIssue {
+    pub issue: StatementIssue,
+    pub listed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementInForce {
+    pub controls: StatementControls,
+    pub opening_balance: i64,
+    pub closing_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinesInForce {
+    NoStatement,
+    Replaced,
+    Lines(Vec<StatementLine>),
 }
 
 impl Statement {
@@ -731,6 +772,8 @@ impl Statement {
         };
         controls.account == account
             && controls.day == day
+            && !controls.document.trim().is_empty()
+            && controls.sequence > 0
             && usize::try_from(controls.line_count) == Ok(self.lines.len())
             && self.lines.iter().all(|line| {
                 line.booked_at

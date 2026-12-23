@@ -111,6 +111,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_DAY` | 400 | banking-service | Send the day as YYYY-MM-DD. | Change the request. The same request gets the same answer. |
 | `INVALID_DEBIT_REQUEST_IDS` | 400 | money-service | Send debitRequestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_DELIVERY_STATUS` | 400 | payment-service | Send status as PENDING, SUCCEEDED or FAILED. | Change the request. The same request gets the same answer. |
+| `INVALID_DOCUMENT` | 400 | banking-service | Send document once, as the statement in force names it. | Change the request. The same request gets the same answer. |
 | `INVALID_DOMAIN` | 400 | payment-service | domain is one of TOP_UP, PAYMENT, REFUND, PAYOUT, REMITTANCE, WITHDRAWAL, ADJUSTMENT, BANK and OTHER, and only the report by domain takes it. | Change the request. The same request gets the same answer. |
 | `INVALID_EXPECTED_REFUNDABLE_AMOUNT` | 400 | payment-service | Send the expectedRefundableAmount as a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_EXPLANATION` | 400 | money-service | Send an explanation of 1 to 1000 characters. | Change the request. The same request gets the same answer. |
@@ -138,7 +139,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_PAYMENT_ID` | 400 | money-service, payment-service | Send the paymentId as a payment number. | Change the request. The same request gets the same answer. |
 | `INVALID_PERIOD` | 400 | payment-service | Send from and to as RFC 3339 instants, from before to. | Change the request. The same request gets the same answer. |
 | `INVALID_PUBLIC_ID` | 400 | payment-service | Send the publicId of a payment once, as pay_ and 32 lowercase hex digits. | Change the request. The same request gets the same answer. |
-| `INVALID_QUEUE_PAGE` | 400 | event-flow-service, membership-service, money-query-service, money-service, payment-service, remittance-service | Send size as a whole number from 1 to 200 and after as the nextAfter of the page before. | Change the request. The same request gets the same answer. |
+| `INVALID_QUEUE_PAGE` | 400 | banking-service, event-flow-service, membership-service, money-query-service, money-service, payment-service, remittance-service | Send size as a whole number from 1 to 200 and after as the nextAfter of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_RANGE` | 400 | payment-service | from and to are days as YYYY-MM-DD in UTC, from not after to and at most 366 days apart. | Change the request. The same request gets the same answer. |
 | `INVALID_RECEIVER` | 400 | remittance-service | The receiving member does not exist or is not valid. | Change the request. The same request gets the same answer. |
 | `INVALID_RECONCILIATION_REQUEST` | 400 | money-service | Send freshness as strict or leave it out, at most once, and x-jaypay-deadline-ms as a whole number of milliseconds that leaves the time of a read of the ledger and two seconds more, or leave it out. | Change the request. The same request gets the same answer. |
@@ -310,9 +311,10 @@ Send a request that moves money again under the same request id. A repeat then m
 | `STAFF_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway names a staff member, their roles and their groups. | Do not send it again as the same caller. |
 | `STAFF_NOT_NAMED` | 403 | every service, payment-service | Act through the admin console or the settlement site, which name the staff member who acts. | Do not send it again as the same caller. |
 | `STALE_EVIDENCE` | 409 | money-service | The payout control changed since it was read for this lift, so nothing was lifted. Read it again and send a new command. | Read `GET /ledger/payout-control` again and send a new command under a new key. |
-| `STATEMENT_NOT_FOUND` | 404 | banking-service | No statement of the bank is kept for this day. | Check the id. |
+| `STATEMENT_NOT_FOUND` | 404 | banking-service | No statement of the bank is kept for this day, or none with a document of the bank is in force. | Check the id. |
 | `STATEMENT_PERIOD_REQUIRED` | 400 | payment-service | Send from and to, at most … days apart. | Change the request. The same request gets the same answer. |
 | `STATEMENT_PERIOD_TOO_LONG` | 400 | payment-service | Send from and to at most … days apart. | Change the request. The same request gets the same answer. |
+| `STATEMENT_REPLACED` | 409 | banking-service | Another document of the bank is in force for this day. Read the statement in force again. | Read the record again before another attempt. Nothing changed. |
 | `STATEMENT_TOO_LONG` | 400 | payment-service | The period holds more than … lines. Ask for a shorter period. | Change the request. The same request gets the same answer. |
 | `STATE_MOVED` | 409 | money-service | The state of the checkpoint of the bank balance moved since the revision that was sent. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
 | `STATISTICS_PERIOD_REQUIRED` | 400 | payment-service | Send from and to, at most … days apart. | Change the request. The same request gets the same answer. |

@@ -8,10 +8,11 @@ use time::{Date, PrimitiveDateTime, Time};
 use crate::domain::{
     AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
     ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
-    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
-    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
-    Statement, StatementControls, StatementRevision, StatementRun, TransferStatus, Voiding,
-    charge_request_id, judge, last_due_day, refund_request_id,
+    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, LinesInForce, ListedIssue,
+    RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome,
+    Settlement, StaffReason, Statement, StatementControls, StatementInForce, StatementIssue,
+    StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
+    last_due_day, lists_each_day_once, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -647,12 +648,19 @@ pub enum StatementAnswer {
 
 pub trait Statements: Send + Sync {
     fn statement(&self, account: &str, day: Date) -> impl Future<Output = StatementAnswer> + Send;
+
+    fn issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> impl Future<Output = Option<Vec<StatementIssue>>> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetched {
     Kept,
-    Issued(Statement),
+    Issued(Statement, StatementControls),
     Missing(RunOutcome),
 }
 
@@ -694,6 +702,43 @@ pub trait StatementBooks: Send + Sync {
         &self,
         last_due: Date,
     ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+
+    fn days_to_list(
+        &self,
+        account: &str,
+        last_due: Date,
+        recheck_days: u32,
+    ) -> impl Future<Output = Result<Vec<(Date, Date)>, StoreFailed>> + Send;
+
+    fn keep_issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        issues: &[StatementIssue],
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> impl Future<Output = Result<Vec<ListedIssue>, StoreFailed>> + Send;
+
+    fn in_force(
+        &self,
+        account: &str,
+        day: Date,
+    ) -> impl Future<Output = Result<Option<StatementInForce>, StoreFailed>> + Send;
+
+    fn lines_in_force(
+        &self,
+        account: &str,
+        day: Date,
+        document: &str,
+        after: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<LinesInForce, StoreFailed>> + Send;
 
     fn recount(&self, last_due: Date) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
@@ -835,8 +880,41 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 runs.push(run);
             }
         }
+        self.list_issues(last_due).await?;
         self.store.recount(last_due).await?;
         Ok(runs)
+    }
+
+    async fn list_issues(&self, last_due: Date) -> Result<(), StoreFailed> {
+        for (from, to) in self
+            .store
+            .days_to_list(&self.account, last_due, self.schedule.recheck_days)
+            .await?
+        {
+            let answer = timeout(
+                self.schedule.bank_answer,
+                self.bank.issues(&self.account, from, to),
+            )
+            .await
+            .ok()
+            .flatten();
+            let kept = match answer {
+                Some(issues) if lists_each_day_once(&issues, from, to) => {
+                    self.store
+                        .keep_issues(&self.account, from, to, &issues)
+                        .await?
+                }
+                Some(_) => false,
+                None => {
+                    warn!(%from, %to, "The bank did not list the statements it issued, so it is asked again later");
+                    continue;
+                }
+            };
+            if !kept {
+                error!(%from, %to, "The bank listed its statements otherwise than before or not one for each day, so the list is not kept and it is asked again later");
+            }
+        }
+        Ok(())
     }
 
     async fn reconcile_day(
@@ -858,7 +936,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 StatementAnswer::Issued(statement, controls)
                     if statement.verified_by(&controls, &self.account, day) =>
                 {
-                    Fetched::Issued(statement)
+                    Fetched::Issued(statement, controls)
                 }
                 StatementAnswer::Issued(statement, _) => {
                     error!(
@@ -892,6 +970,30 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             );
         }
         Ok(run)
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub async fn issues(&self, from: Date, to: Date) -> Result<Vec<ListedIssue>, StoreFailed> {
+        self.store.issues(&self.account, from, to).await
+    }
+
+    pub async fn in_force(&self, day: Date) -> Result<Option<StatementInForce>, StoreFailed> {
+        self.store.in_force(&self.account, day).await
+    }
+
+    pub async fn lines_in_force(
+        &self,
+        day: Date,
+        document: &str,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<LinesInForce, StoreFailed> {
+        self.store
+            .lines_in_force(&self.account, day, document, after, limit)
+            .await
     }
 
     pub async fn revisions(&self, day: Date) -> Result<Vec<StatementRevision>, StoreFailed> {

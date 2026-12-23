@@ -1,5 +1,5 @@
 use jaypay_common::{database::Database, metrics::Gauge};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{FromRow, PgExecutor, Postgres, Transaction};
 use time::{Date, OffsetDateTime, PrimitiveDateTime};
 use tracing::{error, warn};
 
@@ -8,13 +8,14 @@ use crate::{
     application::{ActFailed, Asked, Fetched, StatementBooks, StoreFailed},
     domain::{
         BankBalance, Difference, DifferenceAction, DifferenceChange, DifferenceKind,
-        DifferenceState, Evidence, Finding, Ours, RunOutcome, STATEMENT_SERVICE_REASON_CODE,
-        StaffReason, Statement, StatementLine, StatementRevision, StatementRun, TransferStatus,
-        day_text,
+        DifferenceState, Evidence, Finding, LinesInForce, ListedIssue, Ours, RunOutcome,
+        STATEMENT_SERVICE_REASON_CODE, StaffReason, Statement, StatementControls, StatementInForce,
+        StatementIssue, StatementLine, StatementRevision, StatementRun, TransferStatus, day_text,
     },
 };
 
 const RECONCILIATION_LOCK: &str = "bank-statement-reconciliation";
+const ISSUE_LIST_LOCK: &str = "bank-statement-issue-list";
 
 pub struct StatementGauges {
     pub differences_open: Gauge,
@@ -479,6 +480,57 @@ async fn note_finding(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeping {
+    NotCorrected { new_revision: Option<i32> },
+    Corrected,
+}
+
+#[derive(FromRow)]
+struct IssueRow {
+    day: Date,
+    sequence: i32,
+    document: String,
+    digest: Vec<u8>,
+    closing_balance: i64,
+}
+
+impl TryFrom<IssueRow> for StatementIssue {
+    type Error = StoreFailed;
+
+    fn try_from(row: IssueRow) -> Result<Self, StoreFailed> {
+        Ok(Self {
+            day: row.day,
+            sequence: row.sequence,
+            digest: row
+                .digest
+                .try_into()
+                .map_err(|_| unknown("digest", &row.document))?,
+            document: row.document,
+            closing_balance: row.closing_balance,
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct ListedRow {
+    #[sqlx(flatten)]
+    issue: IssueRow,
+    listed_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
+struct InForceRow {
+    revision: i32,
+    opening_balance: i64,
+    closing_balance: i64,
+    line_count: i32,
+    document: String,
+    bank_sequence: i32,
+    control_credits: String,
+    control_debits: String,
+}
+
 #[derive(FromRow)]
 struct LineRow {
     transaction_number: i64,
@@ -499,6 +551,24 @@ impl From<LineRow> for StatementLine {
 }
 
 impl PgStatements {
+    async fn newest(
+        connection: impl PgExecutor<'_>,
+        account: &str,
+        day: Date,
+    ) -> Result<Option<InForceRow>, StoreFailed> {
+        sqlx::query_as::<_, InForceRow>(
+            "SELECT revision, opening_balance, closing_balance, line_count, document, bank_sequence, \
+               control_credits::text AS control_credits, control_debits::text AS control_debits \
+             FROM (SELECT * FROM bank_statement WHERE day = $2 ORDER BY revision DESC LIMIT 1) newest \
+             WHERE account = $1 AND document IS NOT NULL",
+        )
+        .bind(account)
+        .bind(day)
+        .fetch_optional(connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn upsert_run(
         transaction: &mut Transaction<'_, Postgres>,
         day: Date,
@@ -584,27 +654,46 @@ impl PgStatements {
         day: Date,
         account: &str,
         statement: &Statement,
+        controls: &StatementControls,
         recheck: bool,
-    ) -> Result<bool, sqlx::Error> {
-        let latest: Option<i32> =
-            sqlx::query_scalar("SELECT max(revision) FROM bank_statement WHERE day = $1")
-                .bind(day)
-                .fetch_one(&mut **transaction)
-                .await?;
-        if let Some(latest) = latest
-            && (Self::same_as_kept(transaction, day, latest, statement, !recheck).await?
-                || !recheck)
-        {
-            return Ok(false);
+    ) -> Result<Keeping, sqlx::Error> {
+        let latest: Option<(i32, Option<String>, Option<i32>)> = sqlx::query_as(
+            "SELECT revision, document, bank_sequence FROM bank_statement WHERE day = $1 \
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(day)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        let mut same_content = false;
+        if let Some((latest, document, sequence)) = &latest {
+            same_content =
+                Self::same_as_kept(transaction, day, *latest, statement, !recheck).await?;
+            let same_issue = document.as_ref() == Some(&controls.document)
+                && *sequence == Some(controls.sequence);
+            if !recheck || (same_content && same_issue) {
+                return Ok(Keeping::NotCorrected { new_revision: None });
+            }
+            if sequence.is_some_and(|kept| kept > controls.sequence) {
+                warn!(
+                    %day,
+                    sequence = controls.sequence,
+                    "The bank answered an older issue of the statement than the one in force, so it is not kept"
+                );
+                return Ok(Keeping::NotCorrected { new_revision: None });
+            }
         }
-        let revision = latest.unwrap_or(0).checked_add(1).ok_or_else(|| {
-            sqlx::Error::Protocol("the statement revision is out of range".to_owned())
-        })?;
+        let revision = latest
+            .map_or(0, |(latest, ..)| latest)
+            .checked_add(1)
+            .ok_or_else(|| {
+                sqlx::Error::Protocol("the statement revision is out of range".to_owned())
+            })?;
         let line_count = i32::try_from(statement.lines.len())
             .map_err(|error| sqlx::Error::Encode(error.into()))?;
         sqlx::query(
-            "INSERT INTO bank_statement (day, revision, account, opening_balance, closing_balance, line_count) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO bank_statement (day, revision, account, opening_balance, closing_balance, line_count, \
+               document, bank_sequence, control_credits, control_debits) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10::numeric)",
         )
         .bind(day)
         .bind(revision)
@@ -612,6 +701,10 @@ impl PgStatements {
         .bind(statement.opening_balance)
         .bind(statement.closing_balance)
         .bind(line_count)
+        .bind(&controls.document)
+        .bind(controls.sequence)
+        .bind(controls.credits.to_string())
+        .bind(controls.debits.to_string())
         .execute(&mut **transaction)
         .await?;
         for line in &statement.lines {
@@ -628,22 +721,28 @@ impl PgStatements {
             .execute(&mut **transaction)
             .await?;
         }
-        Ok(true)
+        Ok(if same_content {
+            Keeping::NotCorrected {
+                new_revision: Some(revision),
+            }
+        } else {
+            Keeping::Corrected
+        })
     }
 
     async fn rechecked(
         transaction: &mut Transaction<'_, Postgres>,
         day: Date,
-        outcome: Option<(RunOutcome, &Tally, i32)>,
+        revision: Option<i32>,
+        judged: Option<(RunOutcome, &Tally)>,
     ) -> Result<StatementRun, StoreFailed> {
-        let (outcome, matched, differences, revision) = match outcome {
-            Some((outcome, tally, revision)) => (
+        let (outcome, matched, differences) = match judged {
+            Some((outcome, tally)) => (
                 Some(outcome.name()),
                 Some(tally.matched),
                 Some(tally.differences),
-                Some(revision),
             ),
-            None => (None, None, None, None),
+            None => (None, None, None),
         };
         let row = sqlx::query_as::<_, RunRow>(concat!(
             "UPDATE bank_statement_run SET rechecks = rechecks + 1, last_rechecked_at = now(), \
@@ -779,7 +878,7 @@ impl StatementBooks for PgStatements {
             .await
             .map_err(failed)?;
             if current != expected {
-                if let (Some((revision, _)), Fetched::Issued(statement)) = (current, &fetched) {
+                if let (Some((revision, _)), Fetched::Issued(statement, _)) = (current, &fetched) {
                     Self::same_as_kept(&mut transaction, day, revision, statement, true)
                         .await
                         .map_err(failed)?;
@@ -804,13 +903,19 @@ impl StatementBooks for PgStatements {
                     return Ok(Some(run));
                 }
             }
-            Fetched::Issued(statement) => {
-                let new_revision =
-                    Self::keep_statement(&mut transaction, day, account, statement, recheck)
-                        .await
-                        .map_err(failed)?;
-                if recheck && !new_revision {
-                    Self::rechecked(&mut transaction, day, None).await?;
+            Fetched::Issued(statement, controls) => {
+                let keeping = Self::keep_statement(
+                    &mut transaction,
+                    day,
+                    account,
+                    statement,
+                    controls,
+                    recheck,
+                )
+                .await
+                .map_err(failed)?;
+                if recheck && let Keeping::NotCorrected { new_revision } = keeping {
+                    Self::rechecked(&mut transaction, day, new_revision, None).await?;
                     transaction.commit().await.map_err(failed)?;
                     return Ok(None);
                 }
@@ -856,7 +961,13 @@ impl StatementBooks for PgStatements {
             RunOutcome::Matched
         };
         let run = if recheck {
-            Self::rechecked(&mut transaction, day, Some((outcome, &tally, revision))).await?
+            Self::rechecked(
+                &mut transaction,
+                day,
+                Some(revision),
+                Some((outcome, &tally)),
+            )
+            .await?
         } else {
             Self::upsert_run(&mut transaction, day, outcome, &tally, Some(revision)).await?
         };
@@ -891,6 +1002,187 @@ impl StatementBooks for PgStatements {
         .bind(last_due)
         .fetch_all(&mut *connection)
         .await
+        .map_err(failed)
+    }
+
+    async fn days_to_list(
+        &self,
+        account: &str,
+        last_due: Date,
+        recheck_days: u32,
+    ) -> Result<Vec<(Date, Date)>, StoreFailed> {
+        sqlx::query_as(
+            "WITH watched AS ( \
+               SELECT greatest($2::date - $3, first_day) AS from_day FROM bank_statement_schedule \
+             ), newest AS ( \
+               SELECT DISTINCT ON (day) day, account, document, bank_sequence FROM bank_statement \
+               WHERE day <= $2 ORDER BY day, revision DESC \
+             ), missing AS ( \
+               SELECT day FROM newest WHERE account = $1 AND document IS NOT NULL \
+                 AND NOT EXISTS (SELECT 1 FROM bank_statement_issue issue \
+                   WHERE issue.account = $1 AND issue.day = newest.day \
+                     AND issue.sequence >= newest.bank_sequence) \
+             ) \
+             SELECT from_day, $2::date AS to_day FROM watched \
+             WHERE from_day <= $2 AND (NOT EXISTS (SELECT 1 FROM bank_statement_issue_list list \
+                 WHERE list.account = $1 AND list.from_day <= watched.from_day AND list.to_day >= $2 \
+                   AND list.listed_at >= ((now() AT TIME ZONE $4)::date::timestamp AT TIME ZONE $4)) \
+               OR EXISTS (SELECT 1 FROM missing WHERE missing.day >= watched.from_day)) \
+             UNION ALL \
+             SELECT missing.day, missing.day FROM missing, watched WHERE missing.day < watched.from_day \
+             ORDER BY 1",
+        )
+        .bind(account)
+        .bind(last_due)
+        .bind(i32::try_from(recheck_days).unwrap_or(i32::MAX))
+        .bind(&self.zone)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
+    async fn keep_issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        issues: &[StatementIssue],
+    ) -> Result<bool, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(ISSUE_LIST_LOCK)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        for issue in issues {
+            sqlx::query(
+                "INSERT INTO bank_statement_issue (account, day, sequence, document, digest, closing_balance) \
+                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+            )
+            .bind(account)
+            .bind(issue.day)
+            .bind(issue.sequence)
+            .bind(&issue.document)
+            .bind(issue.digest.as_slice())
+            .bind(issue.closing_balance)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        }
+        let kept = sqlx::query_as::<_, IssueRow>(
+            "SELECT DISTINCT ON (day) day, sequence, document, digest, closing_balance \
+             FROM bank_statement_issue WHERE account = $1 AND day BETWEEN $2 AND $3 \
+             ORDER BY day, sequence DESC",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(StatementIssue::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+        let mut listed = issues.to_vec();
+        listed.sort_by_key(|issue| issue.day);
+        if kept != listed {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO bank_statement_issue_list (account, from_day, to_day) VALUES ($1, $2, $3)",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<ListedIssue>, StoreFailed> {
+        sqlx::query_as::<_, ListedRow>(
+            "SELECT DISTINCT ON (issue.day) issue.day, issue.sequence, issue.document, issue.digest, \
+               issue.closing_balance, \
+               (SELECT max(list.listed_at) FROM bank_statement_issue_list list \
+                WHERE list.account = issue.account AND issue.day BETWEEN list.from_day AND list.to_day) \
+                 AS listed_at \
+             FROM bank_statement_issue issue WHERE issue.account = $1 AND issue.day BETWEEN $2 AND $3 \
+             ORDER BY issue.day, issue.sequence DESC",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|row| {
+            Ok(ListedIssue {
+                issue: row.issue.try_into()?,
+                listed_at: row.listed_at,
+            })
+        })
+        .collect()
+    }
+
+    async fn in_force(
+        &self,
+        account: &str,
+        day: Date,
+    ) -> Result<Option<StatementInForce>, StoreFailed> {
+        let Some(row) = Self::newest(self.database.pool(), account, day).await? else {
+            return Ok(None);
+        };
+        let total = |column: &str, text: &str| text.parse().map_err(|_| unknown(column, text));
+        Ok(Some(StatementInForce {
+            controls: StatementControls {
+                account: account.to_owned(),
+                day,
+                sequence: row.bank_sequence,
+                line_count: i64::from(row.line_count),
+                credits: total("control_credits", &row.control_credits)?,
+                debits: total("control_debits", &row.control_debits)?,
+                document: row.document,
+            },
+            opening_balance: row.opening_balance,
+            closing_balance: row.closing_balance,
+        }))
+    }
+
+    async fn lines_in_force(
+        &self,
+        account: &str,
+        day: Date,
+        document: &str,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<LinesInForce, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let Some(row) = Self::newest(&mut *connection, account, day).await? else {
+            return Ok(LinesInForce::NoStatement);
+        };
+        if row.document != document {
+            return Ok(LinesInForce::Replaced);
+        }
+        sqlx::query_as::<_, LineRow>(
+            "SELECT transaction_number, request_id, amount, booked_at FROM bank_statement_line \
+             WHERE day = $1 AND revision = $2 AND ($3::bigint IS NULL OR transaction_number > $3) \
+             ORDER BY transaction_number LIMIT $4",
+        )
+        .bind(day)
+        .bind(row.revision)
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await
+        .map(|rows| LinesInForce::Lines(rows.into_iter().map(StatementLine::from).collect()))
         .map_err(failed)
     }
 
@@ -1135,12 +1427,17 @@ impl StatementBooks for PgStatements {
         days: u32,
     ) -> Result<Vec<(Date, i32, i32)>, StoreFailed> {
         sqlx::query_as(
-            "SELECT day, revision, rechecks FROM bank_statement_run \
-             WHERE reconciled_at IS NOT NULL AND $2 > 0 \
-               AND day BETWEEN $1::date - $2 AND $1::date \
-               AND coalesce(last_rechecked_at, reconciled_at) \
-                 < ((now() AT TIME ZONE $3)::date::timestamp AT TIME ZONE $3) \
-             ORDER BY day",
+            "SELECT run.day, run.revision, run.rechecks FROM bank_statement_run run \
+             WHERE run.reconciled_at IS NOT NULL AND $2 > 0 \
+               AND run.day BETWEEN $1::date - $2 AND $1::date \
+               AND (coalesce(run.last_rechecked_at, run.reconciled_at) \
+                   < ((now() AT TIME ZONE $3)::date::timestamp AT TIME ZONE $3) \
+                 OR EXISTS (SELECT 1 FROM bank_statement kept \
+                   JOIN bank_statement_issue issue \
+                     ON issue.account = kept.account AND issue.day = kept.day \
+                   WHERE kept.day = run.day AND kept.revision = run.revision \
+                     AND issue.sequence > coalesce(kept.bank_sequence, 0))) \
+             ORDER BY run.day",
         )
         .bind(last_due)
         .bind(i32::try_from(days).unwrap_or(i32::MAX))

@@ -4,6 +4,7 @@ use super::{
     BUSINESS_DAY_ZONE, Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements,
     difference,
 };
+use banking_service::domain::StatementIssue;
 use time::{Date, Time};
 use tokio::{sync::Notify, time::timeout};
 
@@ -49,6 +50,10 @@ impl Statements for DelayedBank {
             self.pause.returned.notify_one();
         }
         answer
+    }
+
+    async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
+        self.bank.issues(account, from, to).await
     }
 }
 
