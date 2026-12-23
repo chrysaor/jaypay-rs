@@ -34,7 +34,7 @@ flowchart LR
 | すべてのアラートルールが、鳴るべきときに鳴る | Verified | `charts` ステップで `promtool` がルールごとにテストを実行します |
 | アラートが重大度に応じて届けられる | Verified | `scripts/verify/check-alert-delivery.sh` が、メッセージを記録するローカルのサーバーを相手に確認します。実際の workspace へ送ってみる検査はありません |
 | フローが止まりうるすべての状態に一覧と操作がある | Partial | [フローごとの状態](../../flow-states.md#gaps)の Gaps の表: 二つ開いています。[#425](https://github.com/chrysaor/jaypay-rs/issues/425) と、チャージと元帳の照合で見つかった差異の画面（一覧と受け入れの経路はあります）[#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
-| money-service を復旧した後に支払い制御を戻す | Partial | 新しい incarnation を採用する SQL は payment-service の `tests/payout_handover.rs` で実行します。復旧したデータベースでの予行はしていません。[#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
+| money-service を復旧した後に支払い制御を戻す | Partial | 新しい incarnation を採用する SQL は payment-service の `tests/payout_control_of_money.rs` で実行します。復旧したデータベースでの予行はしていません。[#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | スタックが毎秒 300 件のチャージに追いつく | Verified | [負荷](../../load.md)の 2026-12-11 の測定: サービスごとにインスタンス一つ、Compose、マシン一台 |
 | データベースが 5 秒止まっても失敗するリクエストがない | Verified | 同じ文書。毎秒 160 件のチャージ、再試行する呼び出し側が前提 |
 | 一つの加盟店に毎秒 500 件の決済 | Partial | 追いつきません。[#488](https://github.com/chrysaor/jaypay-rs/issues/488) |

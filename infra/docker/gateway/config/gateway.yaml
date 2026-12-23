@@ -2684,26 +2684,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-authority
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payout-authority/pause
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payout-authority/activation
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payout-authority/hold
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payout-authority/hold/release
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payout-authority/permits/[0-9]+/retirement
       filters:
         - type: ExtensionRef
           extensionRef:
