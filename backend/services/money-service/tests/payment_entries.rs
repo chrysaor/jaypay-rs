@@ -2,17 +2,25 @@ mod support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use money_service::adapter::{new_entries::Place, payment_entries::counted_between};
+use money_service::{
+    adapter::{
+        new_entries::{Place, Walk},
+        payment_entries::{counted_between, entries_after},
+    },
+    domain::checkpoint::PostingXid,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
-use support::{Money, new_member, new_request_id, payment_body};
+use sqlx::{Connection, PgConnection, Transaction};
+use support::{Money, Postgres, new_member, new_request_id, payment_body};
+use testcontainers::core::ExecCommand;
 
 const CALLER: &str = "payment-service";
 const PATH: &str = "/ledger/payment-entries";
 const PRICE: i64 = 300;
 const WALLET: &str = "WALLET";
 const PAYABLES: &str = "MERCHANT_PAYABLES";
+const UNDONE_BEFORE_THE_CRASH: usize = 20;
 
 type Movement<'a> = (&'a str, &'a str);
 
@@ -126,7 +134,7 @@ async fn posts(to: &mut PgConnection, key: &str, debited: Movement<'_>, credited
     }
 }
 
-async fn opened(money: &Money) -> Transaction<'static, Postgres> {
+async fn opened(money: &Money) -> Transaction<'static, sqlx::Postgres> {
     money.owner.pool().begin().await.unwrap()
 }
 
@@ -274,9 +282,11 @@ async fn a_transaction_left_open_holds_the_bound_and_its_entry_is_read_once_it_e
 
     let while_open = walked(&money, 10, Some(&from)).await;
     assert_eq!((while_open.keys, while_open.read), (Vec::new(), 0));
-    assert_eq!(while_open.until, held);
+    let is_held = |until: &str| until.parse::<u64>().unwrap() <= held.parse().unwrap();
+    assert!(is_held(&while_open.until), "{} {held}", while_open.until);
     let still = walked(&money, 10, Some(&while_open.until)).await;
-    assert_eq!((still.until, still.read), (held, 0));
+    assert_eq!(still.read, 0);
+    assert!(is_held(&still.until), "{} {held}", still.until);
 
     late.commit().await.unwrap();
     closed(&money).await;
@@ -327,6 +337,108 @@ async fn walks_beside_payments_that_commit_in_any_order_tell_each_payment_once()
     told.sort();
     assert_eq!(told, expected);
     assert!(walks_with_some > 1);
+}
+
+async fn posted_in(
+    owner: &mut PgConnection,
+    key: &str,
+    debited: Movement<'_>,
+    credited: Movement<'_>,
+) {
+    let mut together = owner.begin().await.unwrap();
+    posts(&mut together, key, debited, credited).await;
+    together.commit().await.unwrap();
+}
+
+async fn server_killed(postgres: &Postgres) {
+    let mut killed = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    let process: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut killed)
+        .await
+        .unwrap();
+    let mut kill = postgres
+        .container
+        .exec(ExecCommand::new([
+            "kill".to_owned(),
+            "-9".to_owned(),
+            process.to_string(),
+        ]))
+        .await
+        .unwrap();
+    kill.stdout_to_vec().await.unwrap();
+    assert_eq!(kill.exit_code().await.unwrap(), Some(0));
+    assert!(sqlx::query("SELECT 1").execute(&mut killed).await.is_err());
+    while PgConnection::connect(&postgres.owner_url).await.is_err() {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn a_place_kept_before_a_crash_is_before_what_is_posted_after_it(asks_for_the_bound: bool) {
+    let postgres = Postgres::start().await;
+    let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    for setting in [
+        "ALTER SYSTEM SET wal_writer_delay = '10s'",
+        "ALTER SYSTEM SET autovacuum = off",
+        "ALTER SYSTEM SET synchronous_commit = off",
+        "SELECT pg_reload_conf()",
+        "CHECKPOINT",
+    ] {
+        sqlx::query(setting).execute(&mut owner).await.unwrap();
+    }
+    for n in 0..UNDONE_BEFORE_THE_CRASH {
+        let mut undone = owner.begin().await.unwrap();
+        let key = format!("undone-{n}");
+        posts(&mut undone, &key, (WALLET, "7"), (PAYABLES, "9")).await;
+        undone.rollback().await.unwrap();
+    }
+    let last_given: String =
+        sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text")
+            .fetch_one(&mut owner)
+            .await
+            .unwrap();
+    let walk = Walk {
+        after: None,
+        until: asks_for_the_bound.then(|| PostingXid::named(&last_given).unwrap()),
+        size: 10,
+    };
+    let before = entries_after(postgres.database().await.pool(), &walk)
+        .await
+        .unwrap();
+    assert!(before.walked.until >= PostingXid::named(&last_given).unwrap());
+
+    server_killed(&postgres).await;
+    let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    let key = "payment-1-decrease";
+    posted_in(&mut owner, key, (WALLET, "7"), (PAYABLES, "9")).await;
+    for n in 0..UNDONE_BEFORE_THE_CRASH {
+        let key = format!("topped-up-{n}");
+        posted_in(&mut owner, &key, ("BANK", ""), (WALLET, "7")).await;
+    }
+
+    let next = Walk {
+        after: Some(Place::before(before.walked.until)),
+        until: None,
+        size: 100,
+    };
+    let after = entries_after(postgres.database().await.pool(), &next)
+        .await
+        .unwrap();
+    let told: Vec<&str> = after
+        .entries
+        .iter()
+        .map(|payment| payment.entry.key.as_str())
+        .collect();
+    assert_eq!(told, [key], "{:?} {:?}", before.walked, after.walked);
+}
+
+#[tokio::test]
+async fn the_bound_a_walk_was_told_outlives_a_crash_of_the_server() {
+    a_place_kept_before_a_crash_is_before_what_is_posted_after_it(false).await;
+}
+
+#[tokio::test]
+async fn a_bound_the_caller_named_itself_outlives_a_crash_of_the_server() {
+    a_place_kept_before_a_crash_is_before_what_is_posted_after_it(true).await;
 }
 
 #[tokio::test]
@@ -579,6 +691,36 @@ async fn a_captured_hold_and_a_linked_adjustment_are_of_another_flow_until_the_l
             "UPDATE ledger_command SET entry_keys = ARRAY['hold:' || business_id] WHERE scope = 'HOLD_END' AND business_id = $1",
             "held-1",
             "hold:held-1",
+        ),
+        (
+            "UPDATE ledger_command SET operation = 'HOLD_RELEASE' WHERE scope = 'HOLD_END' AND business_id = $1",
+            "UPDATE ledger_command SET operation = 'HOLD_CAPTURE' WHERE scope = 'HOLD_END' AND business_id = $1",
+            "held-1",
+            "hold:held-1",
+        ),
+        (
+            "UPDATE ledger_hold SET status = 'RELEASED' WHERE hold_key = $1",
+            "UPDATE ledger_hold SET status = 'CAPTURED' WHERE hold_key = $1",
+            "held-1",
+            "hold:held-1",
+        ),
+        (
+            "UPDATE ledger_hold SET entry_key = 'hold:another' WHERE hold_key = $1",
+            "UPDATE ledger_hold SET entry_key = 'hold:' || hold_key WHERE hold_key = $1",
+            "held-1",
+            "hold:held-1",
+        ),
+        (
+            "UPDATE ledger_command SET operation = 'PAYMENT' WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+            "UPDATE ledger_command SET operation = 'ADJUSTMENT' WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+            adjustment.as_str(),
+            adjustment.as_str(),
+        ),
+        (
+            "UPDATE ledger_command SET result = 'REFUSED' WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+            "UPDATE ledger_command SET result = 'RECORDED' WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+            adjustment.as_str(),
+            adjustment.as_str(),
         ),
         (
             "UPDATE ledger_command SET entry_keys = '{}' WHERE scope = 'ADJUSTMENT' AND business_id = $1",

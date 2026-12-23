@@ -4,7 +4,7 @@ use super::{
     facts::PostedLine,
     new_entries::{self, NewEntries, NewEntry, NotWalked, Place, Walk, entries_between},
     payment_records::MOST_SHOWN,
-    top_up_entries::{failed, snapshot_of},
+    top_up_entries::failed,
 };
 use crate::application::StoreFailed;
 
@@ -92,8 +92,7 @@ pub async fn counted_between(
 }
 
 pub async fn entries_after(pool: &PgPool, walk: &Walk) -> Result<EntriesRead, NotWalked> {
-    let mut snapshot = snapshot_of(pool).await?;
-    let mut walked = new_entries::read(&mut snapshot, walk).await?;
+    let (mut snapshot, mut walked) = new_entries::read(pool, walk).await?;
     let entries = std::mem::take(&mut walked.entries);
     let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
     let rows: Vec<PaymentRow> = sqlx::query_as(PAYMENTS_AMONG)

@@ -1769,7 +1769,7 @@ Response body: `object`
 
 ### GET `/ledger/payment-entries`
 
-`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing, and nothing calls it yet: the comparison of the payments with the ledger, [#688](https://github.com/chrysaor/jaypay-rs/issues/688), will.
+`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, see below, and a server that only reads, such as a standby, cannot answer it. Nothing calls it yet: the comparison of the payments with the ledger, [#688](https://github.com/chrysaor/jaypay-rs/issues/688), will.
 
 An entry is of a payment when its key is that of the debit of a payment, `payment-<number>-decrease`, whatever its lines are, or when it takes from a wallet and gives to a merchant or to the fee revenue, whatever its key is. An entry with such lines under another key is left out and counted in `ofAnotherFlow` when it is the capture of a hold or an adjustment and its command names it. When that link is broken, the entry is answered.
 
@@ -1779,19 +1779,23 @@ The walk goes in the order of the transactions that posted the entries, `posting
 - `after` is where a page starts: the `next` of the page before or, for the next walk, the `until` of the last one. Without it the walk starts at the first entry.
 - `next` is `null` on the last page.
 
+A place outlives a crash of the database. A transaction that rolled back can leave no trace on the disk, and after a crash the server gives its id again, to an entry that a place told before would already be past. So each page first takes the oldest transaction still running, then waits until a transaction that got its id later is on the disk, and answers no bound after the first one. It does so on every page and not only on the first, so that it also holds for an `until` the caller did not get from a page. `watermark` is that same bound. Keep only a place this endpoint told: the `watermark` of another endpoint does not have this guarantee.
+
 A transaction that stays open holds `until` back. The entries that came after it wait for a later walk, and none is passed over. A page of such a walk can be empty, with the same `until` as before.
 
 Transaction ids are numbers of up to 64 bits and are sent as strings of digits. Compare them as numbers and not as text.
 
 `size` is how many entries of the journal a page reads, from 1 to 1000 and 500 when it is not sent, so a page can hold fewer entries, none included, while `next` is not `null`. A place or a size that is not well formed, a parameter sent twice, another parameter, an `until` that names an entry and an `until` before `after` answer 400 `INVALID_PAGE`.
 
-409 `LEDGER_WENT_BACK` says that the ledger is behind the walk, so that a ledger that was restored is not read as one without new entries. `after` or `until` is later than the oldest transaction still running, or the journal has an entry of a transaction the server never ran, as after a dump was loaded into a new server. In the second case a walk without `after` gets the same answer, until the ids of the server pass those of the journal. An answer of 200 does not prove that the ledger was not restored: the ids may have passed the place since. `incarnation` is the one of the [payout control](runbooks/payout-control-incarnation.md), which an operator replaces after a restore. When it differs from the one of the last walk, what was compared before has to be compared again.
+409 `LEDGER_WENT_BACK` says that the ledger is behind the walk, so that a ledger that was restored is not read as one without new entries. `after` or `until` is later than the oldest transaction still running, or the journal has an entry of a transaction the server never ran, as after a dump was loaded into a new server. In the second case a walk without `after` gets the same answer, until the ids of the server pass those of the journal. An answer of 200 does not prove that the ledger was not restored: the ids may have passed the place since. `incarnation` is the one of the [payout control](runbooks/payout-control-incarnation.md), which an operator replaces after a restore.
+
+The caller keeps `incarnation` with its place and follows one rule. After a single 409 `LEDGER_WENT_BACK`, or when `incarnation` differs from the one it kept, it gives up every place it kept, for good, and compares again from the start, without `after`. It never sends the old place again: once the ids of the server pass it, the same request answers 200 and leaves out what was posted in between. While a walk without `after` also gets 409, there is no walk, and [the runbook](runbooks/money-migrations.md#the-walk-of-the-new-entries) says what an operator does.
 
 A page is read in one transaction that sees one state of the ledger, and tells what a caller needs to see that nothing was left out:
 
 - `after` is the place the caller sent, `null` when it sent none.
 - `read` is how many entries of the journal the page read, before it left any out.
-- `counted` is how many entries the journal has from `after` up to `next`, or up to `until` when `next` is `null`. The ledger counts them with a query of its own.
+- `counted` is how many entries the journal has from `after` up to `next`, or up to `until` when `next` is `null`. The ledger counts them with a query of its own, so a page that lost or repeated entries shows. It does not show a rule that takes an entry for the wrong flow, which both queries share, nor an `after` that is not the one the caller meant: compare the `after` of the answer with the place that was kept.
 - `countedOfPayments` is how many of the counted ones are of a payment and not of another flow, which is how many `entries` must hold.
 - `entriesWithoutATransactionId` is `true` when the journal has entries from before 0.21.0, which carry no transaction id. No page reads or counts them, see the [limitations](limitations.md#money-service).
 

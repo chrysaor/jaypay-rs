@@ -1,9 +1,9 @@
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 
 use super::{
     cursor::{cursor_of, key_of_cursor},
-    top_up_entries::failed,
+    top_up_entries::{failed, snapshot_of},
 };
 use crate::{application::StoreFailed, domain::checkpoint::PostingXid};
 
@@ -106,8 +106,11 @@ impl NewEntries {
     }
 }
 
-const LEDGER_AS_IT_IS: &str = "SELECT pg_snapshot_xmin(seen)::text AS watermark, \
-     (SELECT incarnation::text FROM payout_control) AS incarnation, \
+const FINISHED_ALSO_AFTER_A_CRASH: &str = "SELECT pg_snapshot_xmin(pg_current_snapshot())::text, \
+     set_config('synchronous_commit', 'on', true), \
+     pg_logical_emit_message(true, 'jaypay.ledger.walk', '')::text";
+
+const LEDGER_AS_IT_IS: &str = "SELECT (SELECT incarnation::text FROM payout_control) AS incarnation, \
      coalesce((SELECT posting_xid FROM ledger_entry WHERE posting_xid IS NOT NULL \
          ORDER BY posting_xid DESC LIMIT 1) >= pg_snapshot_xmax(seen), false) AS has_ids_never_given, \
      coalesce((SELECT posting_xid IS NULL FROM ledger_entry \
@@ -132,7 +135,6 @@ pub(super) use entries_between;
 
 #[derive(FromRow)]
 struct LedgerRow {
-    watermark: String,
     incarnation: Option<String>,
     has_ids_never_given: bool,
     some_have_no_transaction_id: bool,
@@ -149,7 +151,20 @@ fn transaction_id(text: &str) -> Result<PostingXid, StoreFailed> {
     PostingXid::named(text).ok_or(StoreFailed)
 }
 
-pub async fn read(snapshot: &mut PgConnection, walk: &Walk) -> Result<NewEntries, NotWalked> {
+async fn finished_also_after_a_crash(pool: &PgPool) -> Result<PostingXid, StoreFailed> {
+    let mut written = pool.begin().await.map_err(failed)?;
+    let (watermark, _, _): (String, String, String) = sqlx::query_as(FINISHED_ALSO_AFTER_A_CRASH)
+        .fetch_one(&mut *written)
+        .await
+        .map_err(failed)?;
+    written.commit().await.map_err(failed)?;
+    transaction_id(&watermark)
+}
+
+pub async fn read(
+    pool: &PgPool,
+    walk: &Walk,
+) -> Result<(Transaction<'static, Postgres>, NewEntries), NotWalked> {
     let from = walk
         .after
         .clone()
@@ -157,17 +172,18 @@ pub async fn read(snapshot: &mut PgConnection, walk: &Walk) -> Result<NewEntries
     if walk.until.is_some_and(|until| from.is_past(until)) {
         return Err(NotWalked::EndsBeforeItStarts);
     }
+    let watermark = finished_also_after_a_crash(pool).await?;
+    let until = walk.until.unwrap_or(watermark);
+    let mut snapshot = snapshot_of(pool).await?;
     let ledger: LedgerRow = sqlx::query_as(LEDGER_AS_IT_IS)
         .fetch_one(&mut *snapshot)
         .await
         .map_err(failed)?;
-    let watermark = transaction_id(&ledger.watermark)?;
-    let until = walk.until.unwrap_or(watermark);
     if ledger.has_ids_never_given || until > watermark || from.is_past(watermark) {
         tracing::warn!(
             after = from.text(),
             until = until.text(),
-            watermark = ledger.watermark,
+            watermark = watermark.text(),
             has_ids_never_given = ledger.has_ids_never_given,
             "A walk of the new entries is refused, because the ledger is behind the transaction ids it names"
         );
@@ -192,7 +208,7 @@ pub async fn read(snapshot: &mut PgConnection, walk: &Walk) -> Result<NewEntries
         })
         .collect::<Result<Vec<_>, StoreFailed>>()?;
     let full = i64::try_from(entries.len()).is_ok_and(|read| read == walk.size);
-    Ok(NewEntries {
+    let walked = NewEntries {
         next: entries
             .last()
             .filter(|_| full)
@@ -203,7 +219,8 @@ pub async fn read(snapshot: &mut PgConnection, walk: &Walk) -> Result<NewEntries
         watermark,
         incarnation: ledger.incarnation,
         some_have_no_transaction_id: ledger.some_have_no_transaction_id,
-    })
+    };
+    Ok((snapshot, walked))
 }
 
 pub async fn counted(
