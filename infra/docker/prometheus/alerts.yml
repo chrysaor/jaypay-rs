@@ -141,9 +141,9 @@ groups:
         labels:
           severity: warning
           service: payment-service
-        expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind!="DEBIT_OF_A_FAILED_PAYMENT"}) > 0
+        expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind!~"DEBIT_OF_A_FAILED_PAYMENT|REFUND_WITHOUT_AN_ENTRY|ENTRY_OF_A_REFUND_NOT_MADE|REFUND_ENTRY_WITHOUT_A_REFUND|REFUNDS_OVER_THE_PAYMENT"}) > 0
         annotations:
-          summary: '{{ $value }} payments or entries differ between payment-service and the ledger and are not accepted as they are now, kind {{ $labels.kind }}, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed'
+          summary: '{{ $value }} payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind {{ $labels.kind }}, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed'
       - alert: FailedPaymentWasDebited
         labels:
           severity: critical
@@ -151,6 +151,13 @@ groups:
         expr: max by (namespace) (jaypay_payment_ledger_findings{kind="DEBIT_OF_A_FAILED_PAYMENT"}) > 0
         annotations:
           summary: '{{ $value }} payments ended as FAILED although the ledger took their price from the wallet of the payer, so a customer may be owed money, nobody accepted them as they are now, and GET /payment/ledger-findings lists them with what both sides showed'
+      - alert: RefundDiffersFromTheLedger
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind=~"REFUND_WITHOUT_AN_ENTRY|ENTRY_OF_A_REFUND_NOT_MADE|REFUND_ENTRY_WITHOUT_A_REFUND|REFUNDS_OVER_THE_PAYMENT"}) > 0
+        annotations:
+          summary: '{{ $value }} refunds or payments of the kind {{ $labels.kind }} differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing'
       - alert: PaymentsNotCheckedAgainstTheLedger
         labels:
           severity: warning
@@ -182,6 +189,14 @@ groups:
         for: 10m
         annotations:
           summary: A payment that a pass over the payments and the ledger left open was requested {{ $value | humanizeDuration }} ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger keeps of its debit
+      - alert: RefundStaysOpen
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_oldest_open_refund_age_seconds) > 86400
+        for: 10m
+        annotations:
+          summary: A refund that a pass over the payments and the ledger left open was requested {{ $value | humanizeDuration }} ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger recorded of it
       - alert: RefundNotRecorded
         labels:
           severity: warning
@@ -617,6 +632,14 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up'
+      - alert: BankStatementDisagreementsOpen
+        labels:
+          severity: warning
+          service: banking-service
+        expr: max by (namespace) (jaypay_bank_statement_disagreements_open) > 0
+        for: 90m
+        annotations:
+          summary: '{{ $value }} answers of the bank about its statements disagree with what banking-service keeps, and the bank gave no right answer for 90 minutes, so the days they name are not listed'
       - alert: BankBalanceDifferencesUnresolved
         labels:
           severity: critical

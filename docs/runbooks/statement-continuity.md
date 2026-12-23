@@ -25,3 +25,25 @@ The query returns one row with `previous_revision`, `target_revision` and `statu
 An empty day can establish continuity when both days have eligible statements. After a correction to day D, run the check with D and D plus one day as separate target dates. This checks the links on both sides of the corrected day.
 
 The result covers one pair of saved revisions. The first saved day needs a trusted prior close to establish a starting balance. The schema assumes KRW and stores no independent currency evidence. The query performs reads only and can be used during an investigation without changing reconciliation or payment processing.
+
+## When the bank disagrees with what is kept
+
+`BankStatementDisagreementsOpen` means that the list or a statement of the bank contradicts what banking-service keeps, and that the bank was asked again and still did. Nothing kept was replaced. Read the open rows with a read-only role on `bank_statement_disagreement`:
+
+```sql
+SELECT day, said_by, kind, said_document, said_sequence, said_closing_balance, encode(said_digest, 'hex') AS said_digest,
+       held_day, held_document, held_sequence, held_closing_balance, encode(held_digest, 'hex') AS held_digest,
+       first_seen_at, last_seen_at, times_seen
+FROM bank_statement_disagreement WHERE resolved_at IS NULL ORDER BY day, said_by;
+```
+
+The `said` columns are what the bank said last and are empty when its list left the day out. The `held` columns are what it is compared with.
+
+| `kind` | What the bank did | What to ask the bank |
+| --- | --- | --- |
+| `LIST_WITHOUT_OUR_STATEMENT` | Its list leaves out the statement it gave us, or names only an older one | Whether it issued the held document, and why the list does not name it |
+| `LIST_TAKES_BACK` | Its list leaves out, lowers or changes what it listed before | Which of the two documents stands |
+| `STATEMENT_IS_OLDER` | It answers a statement older than one it listed or gave before | To answer with the newest document |
+| `ONE_ISSUE_TWO_CONTENTS` | It gives one document or one number with two contents | Which content is right, and to issue the right one under a new number |
+
+banking-service asks the bank about such a day again every hour. The row is resolved by itself once the bank gives an answer that agrees or is newer. There is no action to close it by hand, and nothing in the table has to be changed. Until then `GET /banking/statement-reconciliation/issues` names the day in `disagreements` and not in `issues`. A day that has no kept statement also stays not reconciled, with the outcome `STATEMENT_DOES_NOT_ADD_UP`.

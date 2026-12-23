@@ -29,10 +29,10 @@ use crate::{
     domain::{
         AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
         CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
-        LinesInForce, ListedIssue, RecordedTransfer, RegisteredBankAccount, Registration,
-        RevisionChanges, Settlement, StaffReason, StatementInForce, StatementLine,
-        StatementRevision, StatementRun, TransferStatus, day_named, day_text, masked,
-        revision_changes, well_formed_request_id,
+        IssuesInForce, LinesInForce, ListedIssue, OpenDisagreement, RecordedTransfer,
+        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
+        StatementInForce, StatementLine, StatementRevision, StatementRun, TransferStatus,
+        day_named, day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -1360,6 +1360,27 @@ impl From<ListedIssue> for IssueView {
 struct IssueList<'a> {
     account: &'a str,
     issues: Vec<IssueView>,
+    disagreements: Vec<DisagreementView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisagreementView {
+    day: String,
+    said_by: &'static str,
+    kind: &'static str,
+    first_seen_at: String,
+}
+
+impl From<OpenDisagreement> for DisagreementView {
+    fn from(open: OpenDisagreement) -> Self {
+        Self {
+            day: day_text(open.day),
+            said_by: open.said_by.name(),
+            kind: open.kind.name(),
+            first_seen_at: instant::text(open.first_seen_at),
+        }
+    }
 }
 
 async fn statement_issues<T: Statements + 'static>(
@@ -1380,9 +1401,16 @@ async fn statement_issues<T: Statements + 'static>(
             .answer(StatusCode::BAD_REQUEST);
     }
     match reconciliation.issues(from, to).await {
-        Ok(issues) => Json(IssueList {
+        Ok(IssuesInForce {
+            issues,
+            disagreements,
+        }) => Json(IssueList {
             account: reconciliation.account(),
             issues: issues.into_iter().map(IssueView::from).collect(),
+            disagreements: disagreements
+                .into_iter()
+                .map(DisagreementView::from)
+                .collect(),
         })
         .into_response(),
         Err(StoreFailed) => store_failed(uri.path()),

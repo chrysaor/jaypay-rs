@@ -1,5 +1,4 @@
 use jaypay_common::database::Database;
-use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Postgres, Transaction};
 use tracing::error;
 
@@ -8,8 +7,8 @@ use time::{Date, OffsetDateTime};
 use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
-        BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode,
-        Statement, StatementControls, StatementIssue, StatementLine,
+        BANK, BankDecision, BankLookup, BankTransfer, CURRENCY, ExternalBankingInfo, Refusal,
+        RefusalCode, Statement, StatementControls, StatementIssue, StatementLine, statement_digest,
     },
 };
 
@@ -20,8 +19,6 @@ pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
 pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
 pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
-pub const ISSUER: &str = "pretend-bank";
-pub const CURRENCY: &str = "KRW";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
 pub fn refused_as_account_suffix(code: RefusalCode) -> String {
@@ -450,7 +447,7 @@ impl PretendBank {
         if let Some((sequence, document, digest)) = last {
             controls.sequence = sequence;
             controls.document = document;
-            if digest == statement_digest(ISSUER, CURRENCY, controls, statement) {
+            if digest == statement_digest(BANK, CURRENCY, controls, statement) {
                 return Ok(());
             }
         }
@@ -458,7 +455,7 @@ impl PretendBank {
             sqlx::Error::Protocol("the sequence of the statement is out of range".to_owned())
         })?;
         controls.document = format!(
-            "{ISSUER}/{}/{}/{}",
+            "{BANK}/{}/{}/{}",
             controls.account, controls.day, controls.sequence
         );
         sqlx::query(
@@ -470,7 +467,7 @@ impl PretendBank {
         .bind(controls.day)
         .bind(controls.sequence)
         .bind(&controls.document)
-        .bind(statement_digest(ISSUER, CURRENCY, controls, statement).as_slice())
+        .bind(statement_digest(BANK, CURRENCY, controls, statement).as_slice())
         .bind(statement.closing_balance)
         .execute(&mut **transaction)
         .await
@@ -529,46 +526,6 @@ impl TryFrom<IssueOfTheBank> for StatementIssue {
             closing_balance: row.closing_balance,
         })
     }
-}
-
-fn digest_text(hash: &mut Sha256, value: &str) {
-    hash.update((value.len() as u64).to_be_bytes());
-    hash.update(value.as_bytes());
-}
-
-pub fn statement_digest(
-    source: &str,
-    currency: &str,
-    controls: &StatementControls,
-    statement: &Statement,
-) -> [u8; 32] {
-    let identity = |hash: &mut Sha256| {
-        digest_text(hash, &controls.account);
-        digest_text(hash, currency);
-        hash.update(controls.day.to_julian_day().to_be_bytes());
-        hash.update(controls.sequence.to_be_bytes());
-    };
-    let mut hash = Sha256::new();
-    hash.update(b"jaypay.statement.v1\0");
-    digest_text(&mut hash, source);
-    digest_text(&mut hash, &controls.document);
-    identity(&mut hash);
-    hash.update(controls.line_count.to_be_bytes());
-    hash.update(controls.credits.to_be_bytes());
-    hash.update(controls.debits.to_be_bytes());
-    identity(&mut hash);
-    hash.update(statement.opening_balance.to_be_bytes());
-    hash.update(statement.closing_balance.to_be_bytes());
-    let mut lines: Vec<_> = statement.lines.iter().collect();
-    lines.sort_unstable_by_key(|line| line.transaction_number);
-    for line in lines {
-        identity(&mut hash);
-        hash.update(line.transaction_number.to_be_bytes());
-        digest_text(&mut hash, &line.request_id);
-        hash.update(line.amount.to_be_bytes());
-        hash.update(line.booked_at.unix_timestamp_nanos().to_be_bytes());
-    }
-    hash.finalize().into()
 }
 
 impl Statements for PretendBank {

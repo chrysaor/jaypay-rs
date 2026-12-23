@@ -3,19 +3,22 @@ use std::{
     time::Duration,
 };
 
-use banking_service::{
-    adapter::bank::{ISSUER, statement_digest},
-    domain::{Statement, StatementControls, StatementIssue, StatementLine},
+use banking_service::domain::{
+    BANK, Statement, StatementControls, StatementIssue, StatementLine, statement_digest,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use time::{Date, Duration as Days, Month, Time};
+use tokio::sync::Notify;
 
 use super::{
-    BUSINESS_DAY_ZONE, Books, COMPANY_BANK_ACCOUNT_NUMBER, Metrics, PretendBank, StatementAnswer,
-    Statements,
+    BUSINESS_DAY_ZONE, Books, COMPANY_BANK_ACCOUNT_NUMBER, PretendBank, StatementAnswer, Statements,
 };
 
+const LISTED_A_DAY_AGO: &str = "UPDATE bank_statement_listed_day SET \
+    asked_at = asked_at - interval '1 day', heard_at = heard_at - interval '1 day'";
+const AN_INTERVAL_PASSES: &str = "UPDATE bank_statement_disagreement SET \
+    first_seen_at = first_seen_at - interval '1 hour', last_seen_at = last_seen_at - interval '1 hour'";
 const ISSUES: &str = "/banking/statement-reconciliation/issues";
 
 fn bank(books: &Books) -> PretendBank {
@@ -129,7 +132,7 @@ async fn the_bank_numbers_a_statement_again_only_when_its_content_changed() {
     assert_eq!(issues[0].closing_balance, statement.closing_balance);
     assert_eq!(
         issues[0].digest,
-        statement_digest(ISSUER, "KRW", &corrected, &statement)
+        statement_digest(BANK, "KRW", &corrected, &statement)
     );
 
     bank(&books).correct_booking(&paid, Some(300)).await;
@@ -223,18 +226,16 @@ async fn waits_for_a_lock(books: &Books, sessions: i64) {
 #[tokio::test]
 async fn the_list_of_the_bank_is_kept_once_a_day_and_names_the_statement_in_force() {
     let books = Books::start().await;
+    let scripted = Scripted::on(&books);
     let day = books.day(1).await;
     books.paid_on(day, 300).await;
     books.received_on(day, 500).await;
     assert!(read_issues(&books, day, day).await.is_empty());
 
-    books.reconciliation.reconcile_due_days().await.unwrap();
-    books.reconciliation.reconcile_due_days().await.unwrap();
+    scripted.passes(&books).await;
+    scripted.passes(&books).await;
 
-    assert_eq!(
-        count(&books, "SELECT count(*) FROM bank_statement_issue_list").await,
-        1
-    );
+    assert_eq!(scripted.asked().0, 1);
     let issues = read_issues(&books, day - Days::days(5), books.today().await).await;
     let (status, statement) = books.get(&in_force(day)).await;
     assert_eq!(status, StatusCode::OK, "{statement}");
@@ -274,9 +275,7 @@ async fn an_unchanged_list_is_read_again_the_next_day_and_only_then_says_a_new_t
     let books = Books::start().await;
     let day = books.day(1).await;
     books.reconciliation.reconcile_due_days().await.unwrap();
-    books
-        .sql("UPDATE bank_statement_issue_list SET listed_at = listed_at - interval '1 day'")
-        .await;
+    books.sql(LISTED_A_DAY_AGO).await;
     let before = read_issues(&books, day, day).await;
 
     books.reconciliation.reconcile_due_days().await.unwrap();
@@ -293,18 +292,16 @@ async fn an_unchanged_list_is_read_again_the_next_day_and_only_then_says_a_new_t
 #[tokio::test]
 async fn a_statement_that_comes_after_the_list_of_the_day_makes_the_list_read_again() {
     let books = Books::start().await;
+    let scripted = Scripted::on(&books);
     let day = books.day(1).await;
     hold(&books, day).await;
-    books.reconciliation.reconcile_due_days().await.unwrap();
-    books.reconciliation.reconcile_due_days().await.unwrap();
+    scripted.passes(&books).await;
+    scripted.passes(&books).await;
     assert!(read_issues(&books, day, day).await.is_empty());
-    assert_eq!(
-        count(&books, "SELECT count(*) FROM bank_statement_issue_list").await,
-        1
-    );
+    assert_eq!(scripted.asked().0, 1);
 
     books.sql("DELETE FROM pretend_bank_statement_hold").await;
-    books.reconciliation.reconcile_due_days().await.unwrap();
+    scripted.passes(&books).await;
 
     let (_, statement) = books.get(&in_force(day)).await;
     let issues = read_issues(&books, day, day).await;
@@ -320,9 +317,7 @@ async fn a_correction_the_list_names_first_is_asked_for_without_waiting_for_the_
     bank(&books).correct_booking(&paid, Some(310)).await;
     books.reconciliation.reconcile_due_days().await.unwrap();
     assert_eq!(books.get(&in_force(day)).await.1["sequence"], 1);
-    books
-        .sql("UPDATE bank_statement_issue_list SET listed_at = listed_at - interval '1 day'")
-        .await;
+    books.sql(LISTED_A_DAY_AGO).await;
     books.reconciliation.reconcile_due_days().await.unwrap();
     assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 2);
 
@@ -338,13 +333,14 @@ async fn a_correction_the_list_names_first_is_asked_for_without_waiting_for_the_
 #[tokio::test]
 async fn a_kept_statement_older_than_the_days_checked_again_is_listed_by_itself() {
     let books = Books::start().await;
+    let scripted = Scripted::on(&books);
     let day = books.day(1).await;
     let long_ago = books.day(20).await;
     books.paid_on(long_ago, 100).await;
     books.reconcile(long_ago).await;
 
-    books.reconciliation.reconcile_due_days().await.unwrap();
-    books.reconciliation.reconcile_due_days().await.unwrap();
+    scripted.passes(&books).await;
+    scripted.passes(&books).await;
 
     let days: Vec<Value> = read_issues(&books, long_ago, day)
         .await
@@ -352,132 +348,494 @@ async fn a_kept_statement_older_than_the_days_checked_again_is_listed_by_itself(
         .map(|issue| issue["day"].clone())
         .collect();
     assert_eq!(days, [json!(long_ago.to_string()), json!(day.to_string())]);
-    assert_eq!(
-        count(&books, "SELECT count(*) FROM bank_statement_issue_list").await,
-        2
-    );
+    assert_eq!(scripted.asked().0, 2);
 }
 
-struct ListingBank {
-    bank: PretendBank,
+#[derive(Clone)]
+struct Scripted {
+    bank: Arc<PretendBank>,
     list: Arc<Mutex<Option<Vec<StatementIssue>>>>,
+    statement: Arc<Mutex<Option<(Statement, StatementControls)>>>,
+    lists_asked: Arc<Mutex<Vec<(Date, Date)>>>,
+    statements_asked: Arc<Mutex<Vec<Date>>>,
+    pause: Option<Arc<Pause>>,
 }
 
-impl Statements for ListingBank {
-    async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
-        self.bank.statement(account, day).await
+#[derive(Default)]
+struct Pause {
+    read: Notify,
+    resume: Notify,
+}
+
+impl Scripted {
+    fn on(books: &Books) -> Self {
+        Self {
+            bank: Arc::new(bank(books)),
+            list: Arc::default(),
+            statement: Arc::default(),
+            lists_asked: Arc::default(),
+            statements_asked: Arc::default(),
+            pause: None,
+        }
     }
 
-    async fn issues(&self, _: &str, _: Date, _: Date) -> Option<Vec<StatementIssue>> {
-        self.list.lock().unwrap().clone()
+    fn paused(&self, pause: &Arc<Pause>) -> Self {
+        Self {
+            pause: Some(pause.clone()),
+            ..self.clone()
+        }
     }
+
+    fn lists(&self, issues: Option<Vec<StatementIssue>>) {
+        *self.list.lock().unwrap() = issues;
+    }
+
+    fn answers(&self, statement: Option<(Statement, StatementControls)>) {
+        *self.statement.lock().unwrap() = statement;
+    }
+
+    fn asked(&self) -> (usize, usize) {
+        (
+            self.lists_asked.lock().unwrap().len(),
+            self.statements_asked.lock().unwrap().len(),
+        )
+    }
+
+    fn reconciliation(&self, books: &Books) -> super::web::Reconciliation<Self> {
+        banking_service::reconciliation(
+            books.database.clone(),
+            self.clone(),
+            BUSINESS_DAY_ZONE,
+            Time::MIDNIGHT,
+            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
+            &books.metrics,
+        )
+    }
+
+    async fn passes(&self, books: &Books) {
+        self.reconciliation(books)
+            .reconcile_due_days()
+            .await
+            .unwrap();
+    }
+
+    async fn wait(&self) {
+        if let Some(pause) = &self.pause {
+            pause.read.notify_one();
+            pause.resume.notified().await;
+        }
+    }
+}
+
+impl Statements for Scripted {
+    async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
+        self.statements_asked.lock().unwrap().push(day);
+        let scripted = self.statement.lock().unwrap().clone();
+        let answer = match scripted {
+            Some((statement, controls)) if controls.day == day => {
+                StatementAnswer::Issued(statement, controls)
+            }
+            _ => self.bank.statement(account, day).await,
+        };
+        self.wait().await;
+        answer
+    }
+
+    async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
+        self.lists_asked.lock().unwrap().push((from, to));
+        let scripted = self.list.lock().unwrap().clone();
+        let answer = match scripted {
+            Some(issues) => Some(issues),
+            None => self.bank.issues(account, from, to).await,
+        };
+        self.wait().await;
+        answer
+    }
+}
+
+type Seen = (Date, String, String, Option<i32>, i32, i32, bool);
+
+impl Books {
+    async fn disagreements(&self) -> Vec<Seen> {
+        sqlx::query_as(
+            "SELECT day, said_by, kind, said_sequence, held_sequence, times_seen, resolved_at IS NOT NULL \
+             FROM bank_statement_disagreement ORDER BY disagreement_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn open_disagreements(&self) -> String {
+        self.reconciliation.reconcile_due_days().await.unwrap();
+        self.gauge("jaypay_bank_statement_disagreements_open")
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+
+    async fn told(&self, day: Date) -> Vec<(String, String)> {
+        let (_, body) = self.get(&format!("{ISSUES}?from={day}&to={day}")).await;
+        body["disagreements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|told| {
+                assert_eq!(told["day"], day.to_string());
+                assert!(told["firstSeenAt"].is_string());
+                let text = |name: &str| told[name].as_str().unwrap().to_owned();
+                (text("saidBy"), text("kind"))
+            })
+            .collect()
+    }
+}
+
+fn seen(
+    day: Date,
+    by: &str,
+    kind: &str,
+    said: Option<i32>,
+    held: i32,
+    times: i32,
+    resolved: bool,
+) -> Seen {
+    (
+        day,
+        by.to_owned(),
+        kind.to_owned(),
+        said,
+        held,
+        times,
+        resolved,
+    )
+}
+
+fn told(by: &str, kind: &str) -> Vec<(String, String)> {
+    vec![(by.to_owned(), kind.to_owned())]
 }
 
 #[tokio::test]
-async fn a_list_that_takes_back_what_the_bank_listed_is_not_kept() {
+async fn a_list_that_takes_back_what_the_bank_listed_is_recorded_once_and_resolved_by_a_right_one()
+{
     let books = Books::start().await;
     let day = books.day(1).await;
     let paid = books.paid_on(day, 300).await;
     let first = listed(&books, day, day).await;
     bank(&books).correct_booking(&paid, Some(310)).await;
-    books.reconciliation.reconcile_due_days().await.unwrap();
-    let kept = read_issues(&books, day, day).await;
-    assert_eq!(kept[0]["sequence"], 2);
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
     let current = listed(&books, day, day).await;
-    let list = Arc::new(Mutex::new(None));
-    let other = banking_service::reconciliation(
-        books.database.clone(),
-        ListingBank {
-            bank: bank(&books),
-            list: list.clone(),
-        },
-        BUSINESS_DAY_ZONE,
-        Time::MIDNIGHT,
-        banking_service::STATEMENT_RECHECK_DAYS_UNSET,
-        &Metrics::default(),
-    );
-    books
-        .sql("UPDATE bank_statement_issue_list SET listed_at = listed_at - interval '1 day'")
-        .await;
-    let kept = {
-        let aged = read_issues(&books, day, day).await;
-        assert_ne!(aged, kept);
-        aged
-    };
-    let changed = |change: fn(&mut StatementIssue)| {
-        let mut issues = current.clone();
-        change(&mut issues[0]);
-        Some(issues)
-    };
+    let mut changed = current.clone();
+    changed[0].digest[0] ^= 1;
+    books.sql(LISTED_A_DAY_AGO).await;
+    let kept = read_issues(&books, day, day).await;
 
-    for answer in [
-        None,
-        Some(vec![]),
-        Some(first.clone()),
-        changed(|issue| issue.digest[0] ^= 1),
-        changed(|issue| issue.closing_balance += 1),
-        changed(|issue| issue.sequence += 1),
-        changed(|issue| {
-            issue.sequence += 1;
-            issue.document = " ".to_owned();
-        }),
-        changed(|issue| issue.day = issue.day.previous_day().unwrap()),
-        Some([current.clone(), current.clone()].concat()),
-    ] {
-        *list.lock().unwrap() = answer.clone();
-        other.reconcile_due_days().await.unwrap();
-        assert_eq!(read_issues(&books, day, day).await, kept, "{answer:?}");
+    scripted.lists(Some(vec![]));
+    for _ in 0..3 {
+        scripted.passes(&books).await;
     }
+    assert_eq!(scripted.asked().0, 2);
+    scripted.lists(Some(first));
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+    scripted.lists(Some(changed));
+    books.sql(AN_INTERVAL_PASSES).await;
+    let ((), log) = super::support::logged(scripted.passes(&books)).await;
+
+    assert!(log.text().contains("LIST_TAKES_BACK"), "{}", log.text());
     assert_eq!(
-        count(&books, "SELECT count(*) FROM bank_statement_issue").await,
-        1
+        books.disagreements().await,
+        [seen(day, "LIST", "LIST_TAKES_BACK", Some(2), 2, 3, false)]
     );
-    *list.lock().unwrap() = Some(current);
-    other.reconcile_due_days().await.unwrap();
+    assert!(read_issues(&books, day, day).await.is_empty());
+    assert_eq!(books.told(day).await, told("LIST", "LIST_TAKES_BACK"));
+    assert_eq!(books.open_disagreements().await, "1");
+
+    scripted.lists(Some(current));
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+    assert!(books.disagreements().await[0].6);
     assert_ne!(read_issues(&books, day, day).await, kept);
+    assert!(books.told(day).await.is_empty());
+    assert_eq!(books.open_disagreements().await, "0");
 }
 
 #[tokio::test]
-async fn an_older_issue_of_the_bank_does_not_replace_the_one_in_force() {
+async fn a_list_that_does_not_know_our_statement_is_asked_for_again_by_the_hour_and_not_each_minute()
+ {
     let books = Books::start().await;
-    let day = books.day(3).await;
+    let day = books.day(1).await;
     let paid = books.paid_on(day, 300).await;
-    let (old, old_controls) = issued(&books, day).await;
+    let first = listed(&books, day, day).await;
     bank(&books).correct_booking(&paid, Some(310)).await;
-    books.reconcile(day).await;
-    let (_, kept) = books.get(&in_force(day)).await;
-    assert_eq!(kept["sequence"], 2);
-    let differences = books.differences().await;
-    books.reconciled_a_day_ago(day).await;
-
-    struct OldAnswer(PretendBank, Date, Statement, StatementControls);
-    impl Statements for OldAnswer {
-        async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
-            if day == self.1 {
-                StatementAnswer::Issued(self.2.clone(), self.3.clone())
-            } else {
-                self.0.statement(account, day).await
-            }
+    let scripted = Scripted::on(&books);
+    for (answer, said) in [(vec![], None), (first, Some(1))] {
+        scripted.lists(Some(answer));
+        books.sql("DELETE FROM bank_statement_disagreement").await;
+        books.sql("DELETE FROM bank_statement_listed_day").await;
+        let before = scripted.asked().0;
+        for _ in 0..3 {
+            scripted.passes(&books).await;
         }
-
-        async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
-            self.0.issues(account, from, to).await
-        }
+        assert_eq!(scripted.asked().0, before + 1);
+        assert_eq!(
+            books.disagreements().await,
+            [seen(
+                day,
+                "LIST",
+                "LIST_WITHOUT_OUR_STATEMENT",
+                said,
+                2,
+                1,
+                false
+            )]
+        );
+        assert_eq!(
+            count(&books, "SELECT count(*) FROM bank_statement_issue").await,
+            0
+        );
+        assert_eq!(
+            books.told(day).await,
+            told("LIST", "LIST_WITHOUT_OUR_STATEMENT")
+        );
     }
-    banking_service::reconciliation(
-        books.database.clone(),
-        OldAnswer(bank(&books), day, old, old_controls),
-        BUSINESS_DAY_ZONE,
-        Time::MIDNIGHT,
-        banking_service::STATEMENT_RECHECK_DAYS_UNSET,
-        &Metrics::default(),
-    )
-    .reconcile_due_days()
-    .await
-    .unwrap();
+}
 
-    assert_eq!(books.get(&in_force(day)).await.1, kept);
+#[tokio::test]
+async fn one_day_that_disagrees_leaves_the_other_days_listed_and_is_asked_for_alone() {
+    let books = Books::start().await;
+    let (day, next) = (books.day(2).await, books.day(1).await);
+    let scripted = Scripted::on(&books);
+    books
+        .sql(&format!(
+            "INSERT INTO bank_statement_schedule (first_day) VALUES ('{day}')"
+        ))
+        .await;
+    scripted.lists(Some(listed(&books, next, next).await));
+    scripted.passes(&books).await;
+    assert_eq!(read_issues(&books, day, next).await.len(), 1);
+    assert_eq!(books.disagreements().await.len(), 1);
+
+    scripted.lists(None);
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+
+    assert_eq!(
+        *scripted.lists_asked.lock().unwrap(),
+        [(day, next), (day, day)]
+    );
+    assert_eq!(read_issues(&books, day, next).await.len(), 2);
+    assert!(books.disagreements().await[0].6);
+}
+
+#[tokio::test]
+async fn a_statement_older_than_the_list_spends_no_check_and_is_asked_for_again_by_the_hour() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    scripted.answers(Some(issued(&books, day).await));
+    bank(&books).correct_booking(&paid, Some(310)).await;
+    books.sql(LISTED_A_DAY_AGO).await;
+    books.reconciled_a_day_ago(day).await;
+    let checked = |run: &Value| (run["rechecks"].clone(), run["lastRecheckedAt"].clone());
+    scripted.passes(&books).await;
+    let run = checked(&books.run_of(day).await);
+    let before = scripted.asked().1;
+
+    let (one, other) = (Arc::new(Pause::default()), Arc::new(Pause::default()));
+    let (first, second) = (scripted.paused(&one), scripted.paused(&other));
+    tokio::join!(first.passes(&books), second.passes(&books), async {
+        one.read.notified().await;
+        other.read.notified().await;
+        one.resume.notify_one();
+        other.resume.notify_one();
+    });
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+    }
+
+    assert_eq!(scripted.asked().1, before + 2);
+    assert_eq!(
+        books.disagreements().await,
+        [seen(
+            day,
+            "STATEMENT",
+            "STATEMENT_IS_OLDER",
+            Some(1),
+            2,
+            1,
+            false
+        )]
+    );
+    assert_eq!(checked(&books.run_of(day).await), run);
+    assert_eq!(
+        books.told(day).await,
+        told("STATEMENT", "STATEMENT_IS_OLDER")
+    );
+
+    books.sql(AN_INTERVAL_PASSES).await;
+    let ((), log) = super::support::logged(scripted.passes(&books)).await;
+    assert!(!log.text().contains("STATEMENT_IS_OLDER"), "{}", log.text());
+    assert_eq!(books.disagreements().await[0].5, 2);
+    scripted.answers(None);
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+    assert!(books.disagreements().await[0].6);
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+}
+
+#[tokio::test]
+async fn a_first_statement_older_than_the_list_is_not_kept_and_the_day_waits_for_the_right_one() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    let old = issued(&books, day).await;
+    bank(&books).correct_booking(&paid, Some(310)).await;
+    scripted.lists(Some(listed(&books, day, day).await));
+    hold(&books, day).await;
+    scripted.passes(&books).await;
+    scripted.answers(Some(old));
+    let before = scripted.asked().1;
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+    }
+
+    assert_eq!(scripted.asked().1, before + 1);
+    assert_eq!(
+        books.disagreements().await,
+        [seen(
+            day,
+            "STATEMENT",
+            "STATEMENT_IS_OLDER",
+            Some(1),
+            2,
+            1,
+            false
+        )]
+    );
+    assert_eq!(
+        count(&books, "SELECT count(*) FROM bank_statement").await,
+        0
+    );
+    let run = books.run_of(day).await;
+    assert_eq!(run["outcome"], "STATEMENT_DOES_NOT_ADD_UP");
+
+    books.sql("DELETE FROM pretend_bank_statement_hold").await;
+    scripted.answers(None);
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+    assert!(books.disagreements().await[0].6);
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+}
+
+#[tokio::test]
+async fn one_issue_with_two_contents_is_recorded_and_never_a_new_revision() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    let right = issued(&books, day).await;
+    let mut wrong = right.clone();
+    wrong.0.lines[0].request_id = "another-request".to_owned();
+    scripted.answers(Some(wrong));
+    books.reconciled_a_day_ago(day).await;
+    let differences = books.differences().await;
+    for _ in 0..2 {
+        scripted.passes(&books).await;
+    }
+
+    assert_eq!(
+        books.disagreements().await,
+        [seen(
+            day,
+            "STATEMENT",
+            "ONE_ISSUE_TWO_CONTENTS",
+            Some(1),
+            1,
+            1,
+            false
+        )]
+    );
+    assert_eq!(
+        count(&books, "SELECT count(*) FROM bank_statement").await,
+        1
+    );
     assert_eq!(books.differences().await, differences);
+
+    scripted.answers(None);
+    books.sql(AN_INTERVAL_PASSES).await;
+    scripted.passes(&books).await;
+    assert!(books.disagreements().await[0].6);
+    assert_eq!(books.run_of(day).await["rechecks"], 1);
+}
+
+#[tokio::test]
+async fn an_answer_read_before_another_instance_stored_a_newer_one_is_no_disagreement() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    books.sql(LISTED_A_DAY_AGO).await;
+    let pause = Arc::new(Pause::default());
+    let late = scripted.paused(&pause);
+    tokio::join!(late.passes(&books), async {
+        pause.read.notified().await;
+        bank(&books).correct_booking(&paid, Some(310)).await;
+        scripted.passes(&books).await;
+        assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 2);
+        pause.resume.notify_one();
+    });
+    assert!(books.disagreements().await.is_empty());
+    assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 2);
+
+    scripted.passes(&books).await;
+    books.sql(LISTED_A_DAY_AGO).await;
+    books.reconciled_a_day_ago(day).await;
+    let pause = Arc::new(Pause::default());
+    let late = scripted.paused(&pause);
+    tokio::join!(late.passes(&books), async {
+        pause.read.notified().await;
+        bank(&books).correct_booking(&paid, Some(320)).await;
+        let other = Scripted::on(&books);
+        other.lists(Some(listed(&books, day, day).await));
+        hold(&books, day).await;
+        other.passes(&books).await;
+        assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 3);
+        pause.resume.notify_one();
+    });
+    assert!(books.disagreements().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_time_of_a_list_is_when_the_bank_was_asked() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let pause = Arc::new(Pause::default());
+    let scripted = Scripted::on(&books);
+    books.reconcile(day).await;
+    let slow = scripted.paused(&pause);
+    let (_, answered_at) = tokio::join!(slow.passes(&books), async {
+        pause.read.notified().await;
+        let at: String = sqlx::query_scalar(
+            "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')",
+        )
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+        pause.resume.notify_one();
+        at
+    });
+    let listed_at = read_issues(&books, day, day).await[0]["listedAt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(listed_at < answered_at, "{listed_at} {answered_at}");
 }
 
 #[tokio::test]
@@ -654,4 +1012,104 @@ async fn the_reads_of_the_statement_refuse_what_they_cannot_read() {
         assert_eq!(answered.as_u16(), status, "{path} {body}");
         assert_eq!(body["error"], error, "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_list_read_before_another_instance_received_a_newer_statement_is_no_disagreement() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    books.sql(LISTED_A_DAY_AGO).await;
+    let pause = Arc::new(Pause::default());
+    let late = scripted.paused(&pause);
+    tokio::join!(late.passes(&books), async {
+        pause.read.notified().await;
+        bank(&books).correct_booking(&paid, Some(310)).await;
+        books.reconciled_a_day_ago(day).await;
+        let other = Scripted::on(&books);
+        let twice = [
+            listed(&books, day, day).await,
+            listed(&books, day, day).await,
+        ]
+        .concat();
+        other.lists(Some(twice));
+        other.passes(&books).await;
+        assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+        pause.resume.notify_one();
+    });
+    assert!(books.disagreements().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_list_that_names_a_day_twice_is_not_read() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let scripted = Scripted::on(&books);
+    let once = listed(&books, day, day).await;
+    scripted.lists(Some([once.clone(), once].concat()));
+    scripted.passes(&books).await;
+    assert_eq!(scripted.asked().0, 1);
+    assert!(read_issues(&books, day, day).await.is_empty());
+    assert!(books.disagreements().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_right_statement_does_not_resolve_what_the_list_said() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books);
+    scripted.passes(&books).await;
+    scripted.lists(Some(vec![]));
+    books.sql(LISTED_A_DAY_AGO).await;
+    scripted.passes(&books).await;
+    books.reconciled_a_day_ago(day).await;
+    scripted.passes(&books).await;
+    assert_eq!(books.run_of(day).await["rechecks"], 1);
+    assert_eq!(books.told(day).await, told("LIST", "LIST_TAKES_BACK"));
+}
+
+#[tokio::test]
+async fn a_person_whose_answer_came_late_gets_the_run_of_the_kept_statement() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let pause = Arc::new(Pause::default());
+    let late = Scripted::on(&books).paused(&pause).reconciliation(&books);
+    let (run, ()) = tokio::join!(late.reconcile(day), async {
+        pause.read.notified().await;
+        bank(&books).correct_booking(&paid, Some(310)).await;
+        books.reconcile(day).await;
+        pause.resume.notify_one();
+    });
+    assert!(run.unwrap().unwrap().reconciled_at.is_some());
+    assert!(books.disagreements().await.is_empty());
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 2);
+}
+
+#[tokio::test]
+async fn a_document_already_kept_for_another_day_is_not_taken_for_this_one() {
+    let books = Books::start().await;
+    let (day, next) = (books.day(2).await, books.day(1).await);
+    books.reconcile(day).await;
+    let mut answer = issued(&books, next).await;
+    answer.1.document = issued(&books, day).await.1.document;
+    let scripted = Scripted::on(&books);
+    scripted.answers(Some(answer));
+    let run = scripted.reconciliation(&books).reconcile(next).await;
+    assert!(run.unwrap().unwrap().reconciled_at.is_none());
+    assert_eq!(
+        books.disagreements().await,
+        [seen(
+            next,
+            "STATEMENT",
+            "ONE_ISSUE_TWO_CONTENTS",
+            Some(1),
+            1,
+            1,
+            false
+        )]
+    );
 }

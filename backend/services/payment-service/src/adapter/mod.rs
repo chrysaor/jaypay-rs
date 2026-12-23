@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod money;
 pub mod payment_reads;
 pub mod persistence;
+pub mod refund_reads;
 pub mod reports;
 pub mod settlement_site;
 pub mod web;

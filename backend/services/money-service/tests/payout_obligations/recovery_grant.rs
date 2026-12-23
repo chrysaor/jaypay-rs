@@ -11,14 +11,14 @@ use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover
 use banking_service::{
     adapter::{
         bank::{PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank},
-        bank_evidence::{observe, prove_cancellation},
+        bank_evidence::{observe, prove_cancellation, prove_movement},
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer},
 };
 use jaypay_common::database::Database;
-use money_service::adapter::payout_reservation::release_cancelled;
 use money_service::adapter::payout_reservation::{Grant, Prepared, grant};
+use money_service::adapter::payout_reservation::{confirm_movement, release_cancelled};
 
 async fn bound(money: &Money, mut payout: PayoutObligation) -> PayoutObligation {
     payout.control_revision =
@@ -688,6 +688,340 @@ async fn cancellation_requires_a_matching_received_transfer_and_no_evidence_of_m
         }
         assert!(
             prove_cancellation(&bank, &request, company)
+                .await
+                .unwrap()
+                .is_none(),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn movement_proof_releases_only_outstanding_usage_once() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = bound(&money, posted(&money, &new_member()).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let seen = control(&money).await;
+    let db = &money.database;
+    let (verifier, headers) = identity().await;
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let transfer = mock_transfer(&bank, &original, "").await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    assert!(
+        prove_movement(&bank, &original, company)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    assert!(
+        prove_movement(&bank, &original, &new_member())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let proof = prove_movement(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !confirm_movement(db, &payout, &proof, &verifier, &HeaderMap::new())
+            .await
+            .unwrap()
+    );
+    let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
+    assert!(
+        !confirm_movement(db, &next, &proof, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    let legacy_body = serde_json::json!({"paymentId": payout.payment_id}).to_string();
+    let legacy = || money.post_json("/ledger/payouts/confirm", &legacy_body);
+    assert_eq!(legacy().await.0, super::StatusCode::CONFLICT);
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_movement() RETURNS trigger LANGUAGE plpgsql AS $body$
+         BEGIN RAISE EXCEPTION 'movement commit failed'; END; $body$;
+         CREATE CONSTRAINT TRIGGER fail_movement AFTER INSERT ON payout_movement
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_movement()",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    let failed = confirm_movement(db, &payout, &proof, &verifier, &headers)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failed.as_database_error().unwrap().message(),
+        "movement commit failed"
+    );
+    sqlx::query("DROP TRIGGER fail_movement ON payout_movement")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = 'confirmed:' || $1",
+                &payout.entry_key
+            )
+            .await,
+        0
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    let peer = money.postgres.database().await;
+    let (first, duplicate) = overlap(
+        &money,
+        (
+            "LOCK TABLE payout_movement IN SHARE MODE",
+            "INSERT INTO payout_movement",
+        ),
+        BUDGET_LOCK,
+        confirm_movement(db, &payout, &proof, &verifier, &headers),
+        confirm_movement(&peer, &payout, &proof, &verifier, &headers),
+    )
+    .await;
+    assert!(first.unwrap());
+    assert!(!duplicate.unwrap());
+    let restarted = money.postgres.database().await;
+    assert!(
+        !confirm_movement(&restarted, &payout, &proof, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    assert_eq!(legacy().await.0, super::StatusCode::CONFLICT);
+    assert_eq!(
+        grant(
+            &restarted,
+            seen,
+            &payout,
+            &prepared(&original),
+            &verifier,
+            &headers
+        )
+        .await
+        .unwrap(),
+        Grant::InquireOnly
+    );
+    let lines: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT account_type, account_owner, amount FROM ledger_line
+         WHERE entry_key = 'confirmed:' || $1 ORDER BY account_type",
+    )
+    .bind(&payout.entry_key)
+    .fetch_all(restarted.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        lines,
+        vec![
+            ("BANK".into(), String::new(), -original.amount),
+            (
+                "BANK_TRANSFER_CLEARING".into(),
+                payout.entry_key.clone(),
+                original.amount
+            )
+        ]
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
+        .fetch_one(restarted.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    let next_key = new_member();
+    let next_request = attempt(&next, account, &next_key);
+    assert_eq!(
+        record(&bank, &next_request).await.unwrap(),
+        Outcome::Recorded
+    );
+    let next_prepared = prepared(&next_request);
+    assert_eq!(
+        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::Refused
+    );
+    sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let next_transfer = mock_transfer(&bank, &next_request, "").await;
+    assert_eq!(mock.send(&next_transfer).await, BankAnswer::Accepted);
+    assert!(observe(&bank, &next_request, Some(&lookup)).await.unwrap());
+    let next_proof = prove_movement(
+        &bank,
+        &next_request,
+        next_transfer.from_bank_account_number.as_deref().unwrap(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO payout_cancellation(payment_id,transaction_number)
+                 VALUES ($1,$2)",
+    )
+    .bind(next_request.payment_id)
+    .bind(9999_i64)
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+    assert!(
+        !confirm_movement(db, &next, &next_proof, &verifier, &headers)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = 'confirmed:' || $1",
+                &next.entry_key
+            )
+            .await,
+        0
+    );
+    let number = proof.transaction_number();
+    sqlx::query(
+        "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
+         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount,0,1
+         FROM pretend_bank_received_transfer WHERE transaction_number = $1",
+    )
+    .bind(number)
+    .execute(bank.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
+         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number,request_id,-amount,received_at
+         FROM pretend_bank_received_transfer WHERE transaction_number = $1",
+    )
+    .bind(number)
+    .execute(bank.pool())
+    .await
+    .unwrap();
+    assert!(
+        prove_movement(&bank, &original, company)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    sqlx::query(
+        "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
+         SELECT day,2,account,opening_balance,opening_balance,0 FROM bank_statement WHERE revision=1",
+    )
+    .execute(bank.pool())
+    .await
+    .unwrap();
+    assert!(
+        prove_movement(&bank, &original, company)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn movement_proof_rejects_unsupported_and_contradictory_reports() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = posted(&money, &new_member()).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let mock = PretendBank::new(bank.clone());
+    let landed = BankLookup::Received {
+        decision: BankDecision::Accepted,
+        money_moved: true,
+    };
+    for (i, case) in [
+        "missing",
+        "processing",
+        "destination",
+        "amount",
+        "cancelled",
+        "legacy",
+        "correction",
+        "statement",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = new_member();
+        let mut request = attempt(&payout, account, &key);
+        request.payment_id += i as i64;
+        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
+        let suffix = if case == "processing" {
+            PROCESSING_ACCOUNT_SUFFIX
+        } else {
+            ""
+        };
+        let mut transfer = mock_transfer(&bank, &request, suffix).await;
+        let company = transfer.from_bank_account_number.as_deref().unwrap();
+        if case == "amount" {
+            transfer.amount += 1;
+        }
+        if case == "destination" {
+            transfer.to_bank_account_number = Some(new_member());
+        }
+        if case != "missing" {
+            assert_eq!(
+                mock.send(&transfer).await,
+                if case == "processing" {
+                    BankAnswer::NoAnswer
+                } else {
+                    BankAnswer::Accepted
+                }
+            );
+        }
+        assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
+        match case {
+            "cancelled" => assert!(
+                observe(&bank, &request, Some(&BankLookup::Cancelled))
+                    .await
+                    .unwrap()
+            ),
+            "legacy" => {
+                sqlx::query("INSERT INTO bank_transfer(request_id,amount,requested_at,status) VALUES ($1,$2,now(),'PENDING')")
+                    .bind(&key).bind(request.amount).execute(bank.pool()).await.unwrap();
+            }
+            "correction" => mock.correct_booking(&key, None).await,
+            "statement" => {
+                sqlx::query("INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
+                    VALUES (CURRENT_DATE,1,$1,$2,0,1)").bind(company).bind(request.amount + 1)
+                    .execute(bank.pool()).await.unwrap();
+                sqlx::query("INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
+                    SELECT CURRENT_DATE,1,transaction_number,request_id,-amount-1,now() FROM pretend_bank_received_transfer WHERE request_id=$1")
+                    .bind(&key).execute(bank.pool()).await.unwrap();
+            }
+            _ => {}
+        }
+        assert!(
+            prove_movement(&bank, &request, company)
                 .await
                 .unwrap()
                 .is_none(),
