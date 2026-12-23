@@ -58,7 +58,7 @@ use crate::{
 };
 
 mod exports;
-mod handover;
+mod payout_authority;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;
@@ -207,7 +207,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             get(refund_control_changes::<S>),
         )
         .merge(settlement_routes::<S>())
-        .merge(handover::routes::<S>())
+        .merge(payout_authority::routes::<S>())
         .with_state(Arc::new(Web {
             payments,
             amount_max,

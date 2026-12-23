@@ -216,11 +216,6 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/payments/{paymentId}/refunds` |
-| payment-service | POST | `/settlement/payout-authority/activation` |
-| payment-service | POST | `/settlement/payout-authority/hold` |
-| payment-service | POST | `/settlement/payout-authority/hold/release` |
-| payment-service | POST | `/settlement/payout-authority/pause` |
-| payment-service | POST | `/settlement/payout-authority/permits/{permitId}/retirement` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/approve` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/approve-as-admin` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/cancel` |
@@ -4676,7 +4671,7 @@ Response body: `object`
 
 ### GET `/settlement/payout-authority`
 
-`GET /settlement/payout-authority` answers who holds the authority over the stops of the payouts and how far its handover to money-service went. The gateway routes it and the five requests under it on the settlement site, in the view `payout-stop`, to the role `settlement-admin` alone: a staff member below it or outside the groups of the view answers 403 `VIEW_NOT_OPEN`, and a service inside the network, which every other route of the settlement site answers, answers 403 `HANDOVER_NEEDS_AN_ADMIN`. The realm of the staff defines the role and gives it to no account: an admin of the realm gives it to the person who runs a handover and takes it back afterwards, see [the handover of the payout authority](runbooks/payout-authority-cutover.md). `authority` is `LEGACY` before the handover, `CUTOVER` from the pause until money-service enforces its payout control, and `MONEY` after that, and it never goes back. `newEffectsAdmitted` is true in `MONEY` alone: in `LEGACY` and `CUTOVER` this release asks for no ledger entry of a payout and sends no payout to the bank. `openPermits` lists the ledger entries and the bank sends that were permitted before the pause and have not reported back, and `drained` is true when there is none. `cutover` is the pause with the stops that were open at it, `null` in `LEGACY`, and `activation` is what money-service kept when it enforced the control, `null` before `MONEY`.
+`GET /settlement/payout-authority` answers who holds the authority over the stops of the payouts, what its handover to money-service kept and which effects of a payout have not reported back. The gateway routes it on the settlement site, in the view `payout-stop`, to the role `settlement-admin` alone: a staff member below it or outside the groups of the view answers 403 `VIEW_NOT_OPEN`, and a service inside the network, which every other route of the settlement site answers, answers 403 `HANDOVER_NEEDS_AN_ADMIN`. The realm of the staff defines the role and gives it to no account: an admin of the realm gives it to the person who has to read this and takes it back afterwards. `authority` is `MONEY` once this service follows the payout control of money-service, and it never goes back. It is `LEGACY` while no control is adopted, and in a database that was not handed over, and `CUTOVER` when 0.21.0 paused a handover beside this release. No request of this release changes it, see [the handover of the payout authority](runbooks/payout-authority-cutover.md). `newEffectsAdmitted` is true in `MONEY` alone: in `LEGACY` and `CUTOVER` this release asks for no ledger entry of a payout and sends no payout to the bank. `openPermits` lists the ledger entries and the bank sends that were permitted and have not reported back, and `drained` is true when there is none. `cutover` is the pause of the handover with the stops that were open at it, without stops for a control that a new database adopted, and `null` in `LEGACY`. `activation` names the control this service follows, `null` before `MONEY`.
 
 Request body: none
 
@@ -5534,152 +5529,6 @@ Response body: `object`
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
-
-### POST `/settlement/payout-authority/activation`
-
-`POST /settlement/payout-authority/activation` ends the handover that [`POST /settlement/payout-authority/pause`](#post-settlementpayout-authoritypause) began: money-service takes the stops over and enforces its payout control, and `authority` becomes `MONEY`. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `evidenceMaxAgeSeconds`, 60 to 86400, the age over which money-service calls a reconciliation of the ledger too old to lift a block by, `preflight`, an object that says what was checked before the activation, the reason fields of a staff action, and `emptyLedgerAccepted`, which must be true for a ledger without entries. A body without them answers 400 `INVALID_HANDOVER`. The steps run in one order and each starts again from what money-service kept, so the same request is sent again after any answer but a 200: it reads the activation money-service keeps under `payment-handover-<cutoverId>`, closes the permits whose request the bank holds, imports each frozen stop with [`POST /ledger/payout-blocks/imported`](#post-ledgerpayout-blocksimported), asks for a reconciliation with [`POST /ledger/payout-control/handover-reconciliations`](#post-ledgerpayout-controlhandover-reconciliations), activates with [`POST /ledger/payout-control/activation`](#post-ledgerpayout-controlactivation) and records the answer here. It answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` in `LEGACY`, 409 `HANDOVER_HELD` under a hold, 409 `PAYOUT_EFFECTS_NOT_DRAINED` with `openPermits` while a permit is open whose request the bank does not hold, 503 `HANDOVER_NOT_ANSWERED` with `step` when money-service did not answer or answered 429 or 5xx, 409 `HANDOVER_REFUSED` with `step`, `answeredStatus`, `answeredError` and `answeredMessage` when it refused, and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` with `activation` when the activation it keeps is not of this handover or not of the control it enforces now. `step` is one of `RECOVERY`, the read of the activation money-service keeps, `IMPORT`, `RECONCILIATION` and `ACTIVATION`. In `MONEY` it answers the activation that was recorded. Nothing here turns the authority back.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `emptyLedgerAccepted` | `boolean` |
-| `evidenceMaxAgeSeconds` | `int32` |
-| `preflight` | `object` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `activatedAt` | `instant` |
-| `activationKey` | `string` |
-| `activationRevision` | `int64` |
-| `cutoverId` | `string` |
-| `environment` | `string` |
-| `evidenceMaxAgeSeconds` | `int32` |
-| `incarnation` | `string` |
-| `runId` | `int64` |
-| `sourceDigest` | `string` |
-
-### POST `/settlement/payout-authority/hold`
-
-`POST /settlement/payout-authority/hold` holds a handover that is paused, so that [`POST /settlement/payout-authority/activation`](#post-settlementpayout-authorityactivation) answers 409 `HANDOVER_HELD` until the hold is released. The activation reads the hold when it starts and again before each time it asks money-service to activate, so a hold that arrives while that one request is on its way does not stop it: the next request finds the activation money-service kept and ends the handover once the hold is released. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, answers the pause with `heldBy`, and answers 409 `PAYOUT_AUTHORITY_NOT_PAUSED` outside `CUTOVER`. A hold does not let a payout start: the authority stays paused.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `cutoverId` | `string` |
-| `environment` | `string` |
-| `heldBy` | `string` |
-| `pausedAt` | `instant` |
-| `pausedBy` | `string` |
-| `sourceDigest` | `string` |
-| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `stops[].commandKey` | `string` |
-| `stops[].merchantId` | `string` |
-| `stops[].reason` | `string` |
-| `stops[].reasonCode` | `string` |
-| `stops[].reference` | `string` |
-| `stops[].stopId` | `int64` |
-| `stops[].stoppedAt` | `instant` |
-| `stops[].stoppedBy` | `string` |
-
-### POST `/settlement/payout-authority/hold/release`
-
-`POST /settlement/payout-authority/hold/release` releases the hold of [`POST /settlement/payout-authority/hold`](#post-settlementpayout-authorityhold), with the same caller, body and answers. `heldBy` is `null` in its answer.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `cutoverId` | `string` |
-| `environment` | `string` |
-| `heldBy` | `string` |
-| `pausedAt` | `instant` |
-| `pausedBy` | `string` |
-| `sourceDigest` | `string` |
-| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `stops[].commandKey` | `string` |
-| `stops[].merchantId` | `string` |
-| `stops[].reason` | `string` |
-| `stops[].reasonCode` | `string` |
-| `stops[].reference` | `string` |
-| `stops[].stopId` | `int64` |
-| `stops[].stoppedAt` | `instant` |
-| `stops[].stoppedBy` | `string` |
-
-### POST `/settlement/payout-authority/pause`
-
-`POST /settlement/payout-authority/pause` begins the handover of the stops of the payouts to money-service: `authority` becomes `CUTOVER`, and the stops that are open are frozen with the pause, each under the key `payment-stop-<stopId>`. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes `environment`, 1 to 64 letters, digits, hyphens and underscores of ASCII, which is the form money-service takes at the activation, `evidence`, an object that says which processes and jobs of payment-service run the release that knows the pause, and the reason fields of a staff action, and a body without them answers 400 `INVALID_HANDOVER`. From the pause on, no ledger entry of a payout is asked for and no payout is sent to the bank, [`POST /settlement/payout-stop`](#post-settlementpayout-stop), its lift and the manual actions on a payout answer 503 `PAYOUT_CONTROL_NOT_READ`, and a settlement run starts nothing. A second pause answers the first one, and in `MONEY` it answers 409 `PAYOUT_AUTHORITY_HANDED_OVER`. No request ends a pause but [`POST /settlement/payout-authority/activation`](#post-settlementpayout-authorityactivation).
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `environment` | `string` |
-| `evidence` | `object` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `cutoverId` | `string` |
-| `environment` | `string` |
-| `heldBy` | `string` |
-| `pausedAt` | `instant` |
-| `pausedBy` | `string` |
-| `sourceDigest` | `string` |
-| `stops[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `stops[].commandKey` | `string` |
-| `stops[].merchantId` | `string` |
-| `stops[].reason` | `string` |
-| `stops[].reasonCode` | `string` |
-| `stops[].reference` | `string` |
-| `stops[].stopId` | `int64` |
-| `stops[].stoppedAt` | `instant` |
-| `stops[].stoppedBy` | `string` |
-
-### POST `/settlement/payout-authority/permits/{permitId}/retirement`
-
-`POST /settlement/payout-authority/permits/{permitId}/retirement` closes the permit of a ledger entry or a bank send that was permitted before the pause and that no answer closed, because the call ran into a timeout or its process died, so that the handover can go on. The gateway routes it on the settlement site to the role `settlement-admin` alone, as [`GET /settlement/payout-authority`](#get-settlementpayout-authority) says: a staff member below it answers 403 `VIEW_NOT_OPEN` and a service 403 `HANDOVER_NEEDS_AN_ADMIN`. It takes the reason fields of a staff action, and `reference` is required: it names the evidence of what became of the effect, that the receiver holds it or that it did not happen and will not, such as the ticket of the check with the bank or the entry in the ledger, and a body without it answers 400 `INVALID_HANDOVER`. A permit whose request the bank holds needs no retirement, because the activation closes it. It answers 409 `PERMIT_NOT_OPEN` when no open permit has the id while the authority is paused.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `permitId` | `int64` |
-| `retired` | `boolean` |
 
 ### POST `/settlement/approvals/{approvalId}/approve`
 

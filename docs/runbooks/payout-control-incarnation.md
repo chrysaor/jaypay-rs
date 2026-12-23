@@ -2,7 +2,7 @@
 
 `payout_control.incarnation` of money-service names one life of the control row. The reconciliations and the commands that the control trusts carry it, and so does the activation that payment-service keeps from [the handover](payout-authority-cutover.md). When the database of money-service is restored from a backup or moved to a copy that may have lost its last transactions, the control row and its blocks are those of the past, and a stop that was written after the backup is gone. The incarnation is then replaced by hand, so that nothing that was read or decided in the old life permits a payout in the new one. Decision [0174](../decisions/archive/0.21.0/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md) says why it is done by hand.
 
-This page is also where `PayoutAuthorityWithoutEnforcement` and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` lead.
+This page is also where `PayoutAuthorityWithoutEnforcement` leads, and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` of a handover with 0.21.0.
 
 A database that nobody used needs none of this at its start: money-service enforces its control from the migration, and payment-service adopts the first incarnation by itself, once, see decision [0210](../decisions/0210-a-new-database-starts-with-the-payout-control-enforced-and-payment-service-adopts-it-once.md). Its `activation` has `runId` 0 and a key that starts with `payment-first-control-`, and `payout_authority_change` holds one `INCARNATION_ADOPTED` by `payment-service` with `from` null. A second incarnation is never adopted by itself, so the steps below are the same for it.
 

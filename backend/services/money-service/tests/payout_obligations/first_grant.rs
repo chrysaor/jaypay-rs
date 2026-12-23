@@ -3,7 +3,7 @@ use super::{
     enforcing, json, new_member, posted, recorded_usage, reserve, verification::begin_run,
 };
 
-const BEFORE_RESERVATION: (&str, &str) = (
+pub(super) const BEFORE_RESERVATION: (&str, &str) = (
     "LOCK TABLE payout_reservation IN SHARE MODE",
     "INSERT INTO payout_reservation ",
 );
@@ -12,7 +12,7 @@ const BEFORE_CONFIRMATION: (&str, &str) = (
     "INSERT INTO ledger_entry ",
 );
 const OBLIGATION_LOCK: &str = "pg_advisory_xact_lock(hashtext('payout-obligation')";
-const BUDGET_LOCK: &str = "pg_advisory_xact_lock(hashtext('payout-budget')";
+pub(super) const BUDGET_LOCK: &str = "pg_advisory_xact_lock(hashtext('payout-budget')";
 const VERIFYING: &str =
     "INSERT INTO payout_block (scope, cause, opened_incarnation, opened_revision, opened_at,";
 
@@ -48,7 +48,7 @@ async fn prepared() -> (Money, PayoutObligation, String) {
     (money, payout, new_member())
 }
 
-async fn overlap<A: Future, B: Future>(
+pub(super) async fn overlap<A: Future, B: Future>(
     money: &Money,
     (barrier, first_query): (&'static str, &str),
     second_query: &str,
