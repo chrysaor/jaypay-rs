@@ -13,7 +13,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
 };
-use money_service::adapter::web::{PAYMENTS_ASKED_AT_ONCE as ANSWERED, payment_record_routes};
+use money_service::adapter::web::{PAYMENTS_ASKED_AT_ONCE as ANSWERED, payment_routes};
 use payment_service::{
     NAME,
     adapter::ledger::{Ledger, PAYMENTS_ASKED_AT_ONCE, RecordsRead},
@@ -350,7 +350,7 @@ async fn as_many_debits_are_asked_at_once_as_money_service_answers_and_no_more()
     assert_eq!(PAYMENTS_ASKED_AT_ONCE, ANSWERED);
     let postgres = Postgres::start().await;
     let money = Money::beside(&postgres, EMPTY).await;
-    let routes = payment_record_routes(money.database.pool().clone());
+    let routes = payment_routes(money.database.pool().clone());
     let ledger = asking(url(serve(routes).await), REQUEST_TIMEOUT);
     let mut asked: Vec<String> = (1..=PAYMENTS_ASKED_AT_ONCE)
         .map(|id| format!("payment-{id}-decrease"))

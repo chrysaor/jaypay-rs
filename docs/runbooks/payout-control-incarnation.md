@@ -81,5 +81,6 @@ Do not deploy payment-service 0.21.x on a new database before `jaypay_settlement
 
 ## What is not covered
 
+- A caller of [`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) gives up its place when the incarnation changes. After a dump was loaded into another server the walk stays refused, see [the walk of the new entries](money-migrations.md#the-walk-of-the-new-entries).
 - No request adopts an incarnation, so step 4 is a statement in the database, kept by its row of `payout_authority_change`.
 - A block that was opened after the backup is found only by step 3. Nothing compares the blocks of before and after a restore by itself.

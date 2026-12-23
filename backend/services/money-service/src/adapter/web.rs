@@ -43,6 +43,8 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
+        new_entries::{self, NotWalked, Place},
+        payment_entries::{self, PaymentEntry},
         payment_records::{
             self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
             PaymentRecords,
@@ -4631,24 +4633,31 @@ async fn top_up_records_of(
 }
 
 pub const PAYMENTS_ASKED_AT_ONCE: usize = 200;
-const PAYMENT_RECORDS_ROUTE: &str = "POST /ledger/payment-records";
+pub const PAGE_OF_NEW_ENTRIES: i64 = 500;
+pub const LARGEST_PAGE_OF_NEW_ENTRIES: i64 = 1000;
 
 const PAYMENTS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     error: "PAYMENTS_NOT_FOR_THIS_SERVICE",
     message: "Only the service that runs payments asks what the ledger keeps of them.",
 };
 
-pub fn payment_record_routes(pool: sqlx::PgPool) -> Router {
+pub fn payment_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
+        .route("/ledger/payment-entries", get(payment_entries_after))
         .route("/ledger/payment-records", post(payment_records_of))
         .with_state(pool)
 }
 
-fn payment_caller(headers: &HeaderMap) -> Result<&str, Refused> {
+const LEDGER_WENT_BACK: Refusal = Refusal {
+    error: "LEDGER_WENT_BACK",
+    message: "The ledger is behind the transaction ids that this walk or its own entries name, as after a restore or a copy to another server, so no page is answered.",
+};
+
+fn payment_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
     let refused =
         |refusal: Refusal| Refused::Answered(Box::new(refusal.answer(StatusCode::FORBIDDEN)));
     let caller = service_named(headers).ok_or_else(|| refused(SERVICE_NOT_NAMED))?;
-    if may_call(crate::NAME, PAYMENT_RECORDS_ROUTE, caller) {
+    if may_call(crate::NAME, route, caller) {
         Ok(caller)
     } else {
         Err(refused(PAYMENTS_NOT_FOR_THIS_SERVICE))
@@ -4839,7 +4848,7 @@ async fn payment_records_of(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let caller = payment_caller(&headers)?;
+        let caller = payment_caller(&headers, "POST /ledger/payment-records")?;
         let sent: PaymentRecordsSent = body::read(&headers, &body)?;
         let ids = request_ids_asked(sent.debit_request_ids, PAYMENTS_ASKED_AT_ONCE).ok_or_else(|| {
             Rejection::new(
@@ -4852,6 +4861,113 @@ async fn payment_records_of(
             payments: read.payments.into_iter().map(Into::into).collect(),
             read_at: text(read.read_at),
             watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentEntryDetail {
+    entry_key: String,
+    posting_xid: String,
+    recorded_at: String,
+    lines: Vec<PostedLine>,
+    line_count: i64,
+}
+
+impl From<PaymentEntry> for PaymentEntryDetail {
+    fn from(payment: PaymentEntry) -> Self {
+        Self {
+            entry_key: payment.entry.key,
+            posting_xid: payment.entry.posting_xid.text(),
+            recorded_at: text(payment.entry.recorded_at),
+            lines: payment.lines,
+            line_count: payment.line_count,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentEntriesPage {
+    entries: Vec<PaymentEntryDetail>,
+    of_another_flow: usize,
+    after: Option<String>,
+    until: String,
+    next: Option<String>,
+    read: usize,
+    counted: i64,
+    counted_of_payments: i64,
+    watermark: String,
+    incarnation: Option<String>,
+    entries_without_a_transaction_id: bool,
+}
+
+fn new_entries_asked(pairs: &[(String, String)]) -> Option<new_entries::Walk> {
+    let (mut after, mut until, mut size) = (None, None, None);
+    for (key, value) in pairs {
+        let slot = match key.as_str() {
+            "after" => &mut after,
+            "until" => &mut until,
+            "size" => &mut size,
+            _ => return None,
+        };
+        if slot.replace(value.as_str()).is_some() {
+            return None;
+        }
+    }
+    Some(new_entries::Walk {
+        after: match after {
+            Some(after) => Some(Place::named(after)?),
+            None => None,
+        },
+        until: match until {
+            Some(until) => Some(Place::named(until)?.before_a_transaction()?),
+            None => None,
+        },
+        size: match size {
+            Some(size) => size
+                .parse()
+                .ok()
+                .filter(|size| (1..=LARGEST_PAGE_OF_NEW_ENTRIES).contains(size))?,
+            None => PAGE_OF_NEW_ENTRIES,
+        },
+    })
+}
+
+async fn payment_entries_after(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        payment_caller(&headers, "GET /ledger/payment-entries")?;
+        let refused = |refusal: Refusal, status: StatusCode| {
+            Refused::Answered(Box::new(refusal.answer(status)))
+        };
+        let asked = new_entries_asked(&pairs)
+            .ok_or_else(|| refused(INVALID_PAGE, StatusCode::BAD_REQUEST))?;
+        let read = payment_entries::entries_after(&pool, &asked)
+            .await
+            .map_err(|failure| match failure {
+                NotWalked::EndsBeforeItStarts => refused(INVALID_PAGE, StatusCode::BAD_REQUEST),
+                NotWalked::LedgerWentBack => refused(LEDGER_WENT_BACK, StatusCode::CONFLICT),
+                NotWalked::StoreFailed => StoreFailed.into(),
+            })?;
+        Ok(PaymentEntriesPage {
+            entries: read.entries.into_iter().map(Into::into).collect(),
+            of_another_flow: read.of_another_flow,
+            after: asked.after.as_ref().map(Place::text),
+            until: read.walked.until.text(),
+            next: read.walked.next.as_ref().map(Place::text),
+            read: read.read,
+            counted: read.counted,
+            counted_of_payments: read.counted_of_payments,
+            watermark: read.walked.watermark.text(),
+            incarnation: read.walked.incarnation,
+            entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
         })
     };
     answered(uri.path(), answer.await)
