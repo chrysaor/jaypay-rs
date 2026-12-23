@@ -21,6 +21,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0208](0208-a-top-up-is-compared-with-the-ledger-only-when-it-did-not-move-between-two-reads.md) | A top-up is compared with the ledger only when it did not move between two reads | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0209](0209-a-pass-over-the-top-ups-goes-on-across-instances-and-a-finding-is-cleared-only-when-seen-mended.md) | A pass over the top-ups goes on across instances, and a finding is cleared only when seen mended | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0210](0210-a-new-database-starts-with-the-payout-control-enforced-and-payment-service-adopts-it-once.md) | A new database starts with the payout control enforced and payment-service adopts it once | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
+| [0211](0211-payment-service-does-not-start-on-payout-stops-that-were-not-handed-over.md) | payment-service does not start on payout stops that were not handed over | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

@@ -231,8 +231,9 @@ use crate::{
         SettlementRun, StoreFailed, SweepPolicy,
     },
     domain::{
-        FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, ReconcileEvery,
-        RefundLineActivation, RefundLineMode, RefundPolicy, webhook::WebhookPolicy,
+        FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow, REFUND_LIMIT,
+        REFUND_WINDOW_DAYS, ReconcileEvery, RefundLineActivation, RefundLineMode, RefundPolicy,
+        webhook::WebhookPolicy,
     },
 };
 
@@ -252,6 +253,8 @@ pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
+pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/payout-authority-cutover.md";
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
 pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
@@ -486,6 +489,16 @@ pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
     )
 }
 
+pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
+    match authority.left_before_the_handover() {
+        None => Ok(()),
+        Some(left) => Err(format!(
+            "{}: the stops of the payouts in this database were not handed over to money-service, and this release does not start on them. Nothing was changed. Run payment-service 0.21.0 on this database, end the handover as {HANDOVER_OF_THE_RELEASE_BEFORE} says, then start this release",
+            left.as_str()
+        )),
+    }
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
@@ -541,10 +554,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
-    payments
+    let authority = payments
         .authority_after_its_first_control()
         .await
         .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
+    starts_under(&authority)?;
     turn_refund_line(
         &payments,
         refund_line_by_ledger_from_env()?,
