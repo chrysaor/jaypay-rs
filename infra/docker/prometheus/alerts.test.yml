@@ -822,7 +822,7 @@ tests:
               severity: critical
               service: wallet-service
             exp_annotations:
-              summary: 2 findings of the passes that check the top-ups of wallet-service against the ledger are open, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and top_up_ledger_finding of the database wallet names each with what both sides showed
+              summary: 2 findings of the passes that check the top-ups of wallet-service against the ledger are open and not accepted as they are now, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and GET /wallet/ledger-findings lists them with what both sides showed
       - eval_time: 18m
         alertname: WalletTopUpsDifferFromTheLedger
         exp_alerts: []
@@ -846,7 +846,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
       - eval_time: 33m
         alertname: WalletTopUpsNotCheckedAgainstTheLedger
         exp_alerts: []
@@ -867,7 +867,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
 
   - name: no wallet-service reporting its last whole pass raises the alert after 5 minutes
     interval: 1m
@@ -885,7 +885,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
 
   - name: a wallet-service that never had a pass reports 0 and raises the alert after 5 minutes
     interval: 1m
@@ -903,7 +903,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
 
   - name: a top-up of wallet-service that runs too long for ten minutes raises the alert
     interval: 1m

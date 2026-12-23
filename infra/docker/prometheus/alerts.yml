@@ -371,7 +371,7 @@ groups:
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_up_ledger_findings) > 0
         annotations:
-          summary: '{{ $value }} findings of the passes that check the top-ups of wallet-service against the ledger are open, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and top_up_ledger_finding of the database wallet names each with what both sides showed'
+          summary: '{{ $value }} findings of the passes that check the top-ups of wallet-service against the ledger are open and not accepted as they are now, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and GET /wallet/ledger-findings lists them with what both sides showed'
       - alert: WalletTopUpsNotCheckedAgainstTheLedger
         labels:
           severity: warning
@@ -379,7 +379,7 @@ groups:
         expr: time() - max by (namespace) (max_over_time(jaypay_wallet_top_up_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_wallet_top_up_ledger_checked_timestamp_seconds)
         for: 5m
         annotations:
-          summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and top_up_ledger_pass of the database wallet shows where the last passes stopped
+          summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
       - alert: WalletTopUpRunsTooLong
         labels:
           severity: warning

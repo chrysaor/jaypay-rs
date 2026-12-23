@@ -99,30 +99,39 @@ The second rollout stops money-service from starting top-ups. Do it once the gat
 
 ## The check of the top-ups against the ledger
 
-`WalletTopUpsDifferFromTheLedger`, `WalletTopUpsNotCheckedAgainstTheLedger` and `WalletTopUpRunsTooLong`. A pass reads every top-up of wallet-service, asks the ledger what it keeps of it, reads the top-up again and judges it only when it did not move in between. It also walks the journal for entries of top-ups that wallet-service has no top-up for. It stops nothing and mends nothing, and no action accepts a finding. The states are in [../flow-states.md](../flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger). Everything is read in the database `wallet`:
+`WalletTopUpsDifferFromTheLedger`, `WalletTopUpsNotCheckedAgainstTheLedger` and `WalletTopUpRunsTooLong`. A pass reads every top-up of wallet-service, asks the ledger what it keeps of it, reads the top-up again and judges it only when it did not move in between. It also walks the journal for entries of top-ups that wallet-service has no top-up for. It stops nothing and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger). Read it through the gateway of the admin console:
+
+- `GET /wallet/ledger-findings` lists the findings the alert counts, with `state=accepted`, `not-compared` or `all` the others, see [the contract](../api-contract.md#get-walletledger-findings).
+- `GET /wallet/ledger-passes` lists the passes, the newest first.
+- The sagas that have not ended are read in the database `wallet`:
 
 ```sql
-SELECT finding_id, request_id, kind, passes_seen, first_seen_at, last_seen_at, wallet_service, ledger
-FROM top_up_ledger_finding WHERE cleared_at IS NULL ORDER BY kind = 'NOT_COMPARED', first_seen_at;
-
-SELECT pass_id, started_at, phase, result, walk_verified, ledger_went_back, asks_failed, moved_at,
-       leased_by, leased_until, top_ups_read, matched, in_progress, refused, differing, not_compared,
-       findings, entries_walked
-FROM top_up_ledger_pass ORDER BY pass_id DESC LIMIT 24;
-
 SELECT id, state -> 'stage' AS stage, started_at, updated_at
 FROM outlast_saga WHERE kind = 'top-up' AND ended_at IS NULL ORDER BY started_at LIMIT 50;
 ```
 
-1. `WalletTopUpsDifferFromTheLedger`: read the open findings with the first query. `wallet_service` and `ledger` hold what each side showed when the pass looked. Compare the top-up with `GET /wallet/reviews/{requestId}` and with its entries in the journal of money-service, and report the request id. A finding is cleared only by a later pass that judges the same top-up and no longer finds it, so the alert stays until what differs is mended and the next pass has ended, up to an hour later.
-2. `MISSING`: the ledger keeps less than the step of the top-up needs. `UNEXPECTED`: it keeps more. `MISMATCH`: the member, the amount, a line of an entry or the kind of a hold differs. `LEDGER_RECORDS_DISAGREE`: the records the ledger keeps of the top-up contradict each other. `WALLET_RECORDS_DISAGREE`: the top-up cannot be read here, such as a history without its saga, and the column `wallet_service` says why. `ENTRY_WITHOUT_A_TOP_UP`: the journal holds an entry of a top-up that wallet-service opened and has no top-up of its own for, a copied one included. `ledger` lists every such entry the last pass saw under that id, cut at 4,000 characters.
-3. An `UNEXPECTED` of a top-up the ledger refused, whose `wallet_service` says that an earlier send may have been kept: the ledger may have taken the step once and refused the repeat. Do not conclude that somebody posted an entry past wallet-service. Compare the time of the record on the ledger with the history of the saga first.
-4. `NOT_COMPARED` is no difference and is not counted by the alert. `wallet_service` says whether the top-up moved at both looks of the pass or the ledger did not answer for this top-up alone. With the second and `passes_seen` of 2 or more, read the records of that top-up on the ledger.
-5. `WalletTopUpsNotCheckedAgainstTheLedger`: read the passes with the second query. A pass whose `result` is `INCOMPLETE` names what it could not show by the column that is set: `walk_verified` false, the walk of the journal did not reach its end, `not_compared` above 0, top-ups it could not judge, `ledger_went_back`, the ledger answered from an earlier state than before. An open pass whose `asks_failed` is 8 and whose `moved_at` does not move waits for a ledger that does not answer, and the `WARN` of the worker `check-top-ups-against-the-ledger` holds `why`. No row at all means that no pass ever started: read the log of the worker.
+1. `WalletTopUpsDifferFromTheLedger`: read `GET /wallet/ledger-findings`. `walletService` and `ledger` hold what each side showed when the pass looked. A finding with a `lastAction` `ACCEPT` was accepted before and shows something else now: compare it with the values in `lastAction`. Compare the top-up with `GET /wallet/reviews/{requestId}` and with its entries in the journal of money-service, and report the request id. A finding is cleared only by a later pass that judges the same top-up and no longer finds it, so the alert stays until what differs is mended and the next pass has ended, up to an hour later, or until the finding is [accepted](#accept-a-finding-nothing-can-mend).
+2. `MISSING`: the ledger keeps less than the step of the top-up needs. `UNEXPECTED`: it keeps more. `MISMATCH`: the member, the amount, a line of an entry or the kind of a hold differs. `LEDGER_RECORDS_DISAGREE`: the records the ledger keeps of the top-up contradict each other. `WALLET_RECORDS_DISAGREE`: the top-up cannot be read here, such as a history without its saga, and `walletService` says why. `ENTRY_WITHOUT_A_TOP_UP`: the journal holds an entry of a top-up that wallet-service opened and has no top-up of its own for, a copied one included. `ledger` lists every such entry the last pass saw under that id, cut at 4,000 characters.
+3. An `UNEXPECTED` of a top-up the ledger refused, whose `walletService` says that an earlier send may have been kept: the ledger may have taken the step once and refused the repeat. Do not conclude that somebody posted an entry past wallet-service. Compare the time of the record on the ledger with the history of the saga first.
+4. `NOT_COMPARED` is no difference and is not counted by the alert. `walletService` says whether the top-up moved at both looks of the pass or the ledger did not answer for this top-up alone. With the second and `passesSeen` of 2 or more, read the records of that top-up on the ledger.
+5. `WalletTopUpsNotCheckedAgainstTheLedger`: read `GET /wallet/ledger-passes`. A pass whose `result` is `INCOMPLETE` names what it could not show by the field that is set: `walkVerified` false, the walk of the journal did not reach its end, `notCompared` above 0, top-ups it could not judge, `ledgerWentBack`, the ledger answered from an earlier state than before. An open pass whose `asksFailed` is 8 and whose `movedAt` does not move waits for a ledger that does not answer, and the `WARN` of the worker `check-top-ups-against-the-ledger` holds `why`. An empty list means that no pass ever started: read the log of the worker.
 6. `PASS` means that the pass looked at each top-up and each entry that existed when it started, and that the two sides agreed at the moment it looked at each. It is not a statement about now. The count `refused` holds top-ups that ended because the ledger refused a step and that the ledger does not contradict, which is not a confirmed match: after a refused hold for a refund that was not confirmed, the ledger may keep the hold or not.
-7. `WalletTopUpRunsTooLong`: read the sagas with the third query. A saga waits without a limit for a step on the ledger, so start with [a step waits](#a-step-waits-outboxmessagewaits) and [a step on the ledger whose answer was lost](#a-step-on-the-ledger-whose-answer-was-lost).
+7. `WalletTopUpRunsTooLong`: read the sagas with the query above. A saga waits without a limit for a step on the ledger, so start with [a step waits](#a-step-waits-outboxmessagewaits) and [a step on the ledger whose answer was lost](#a-step-on-the-ledger-whose-answer-was-lost).
 8. After the database of the ledger was restored, do not rely on a `PASS` until a pass that started after the restore has ended. The pass notices a restore only when the watermark of the ledger goes back. That pass reports a record the restore lost as `MISSING`.
 9. After an action on a review was refused, a release the ledger kept from an earlier send is found one pass later.
+
+### Accept a finding nothing can mend
+
+An operator accepts a finding whose cause is known and that stays as it is, such as one of a top-up the ledger refused. It mends nothing and settles no money. It says that a person looked at exactly these two values, and it takes the finding out of the alert until a pass sees another value.
+
+1. Do not accept a finding whose cause is not known, one with money that still has to be moved or booked, or one that the next pass may clear. After a restore of a database, find out what was lost instead of accepting what the pass finds.
+2. Keep the evidence where others find it, such as the issue with the entries of the journal and the history of the saga.
+3. Send `POST /wallet/ledger-findings/<findingId>/accept` with `reasonCode`, `reason`, `reference`, where the evidence is, and `walletService` and `ledger` exactly as the list showed them. 409 `FINDING_CHANGED` means that a pass saw another value meanwhile: read the finding again and judge it anew. A repeat after a lost answer gets 409 `FINDING_ALREADY_ACCEPTED`, and `lastAction` names who accepted it.
+4. 409 `FINDING_NOT_ACCEPTABLE` for an `ENTRY_WITHOUT_A_TOP_UP` means that the pass that saw it last has not walked the whole journal. Wait for one that has `walkVerified` true.
+5. 409 `FINDING_EVIDENCE_CUT` cannot be accepted: what the finding shows is cut, and a change behind the cut would not be seen.
+6. An acceptance made by mistake is taken back with `POST /wallet/ledger-findings/<findingId>/withdraw`, and the alert counts the finding again within a minute. `GET /wallet/ledger-findings/<findingId>/actions` keeps both.
+
+An accepted `ENTRY_WITHOUT_A_TOP_UP` counts as open while a pass walks the journal, from the page that shows the entry to the end of the walk, and until the next whole walk when the walk was given up. `WalletTopUpsDifferFromTheLedger` can fire for that time. The finding then has a `lastAction` `ACCEPT` with the values it shows, or with more entries than the walk has reached.
 
 ## The answers of the bank about a refund conflict
 
