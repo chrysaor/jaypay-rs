@@ -369,12 +369,14 @@ impl RecordRow {
     }
 }
 
-fn failed(error: sqlx::Error) -> StoreFailed {
+pub(super) fn failed(error: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&error);
     StoreFailed
 }
 
-async fn snapshot_of(pool: &PgPool) -> Result<Transaction<'static, Postgres>, StoreFailed> {
+pub(super) async fn snapshot_of(
+    pool: &PgPool,
+) -> Result<Transaction<'static, Postgres>, StoreFailed> {
     let mut snapshot = pool.begin().await.map_err(failed)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *snapshot)

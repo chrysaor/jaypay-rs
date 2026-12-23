@@ -625,6 +625,7 @@ pub fn router(
             open: settings.holds_open,
         })))
         .merge(web::payout_control_routes(money.store().pool().clone()))
+        .merge(web::payment_record_routes(money.store().pool().clone()))
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),

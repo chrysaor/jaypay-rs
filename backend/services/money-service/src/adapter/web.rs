@@ -43,6 +43,10 @@ use crate::{
         flow::Flow,
         holds,
         membership::MembershipService,
+        payment_records::{
+            self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
+            PaymentRecords,
+        },
         payout_control::{
             self, Activate, Activated, Activation, Commanded, Control, Covered, Import,
             ImportedCause, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt, Stop, WholeControl,
@@ -4588,10 +4592,10 @@ fn top_up_entries_asked(pairs: &[(String, String)]) -> Option<Walk> {
         .then_some(Walk { after, until, size })
 }
 
-fn request_ids_asked(sent: RecordsSent) -> Option<Vec<String>> {
-    let ids = sent.request_ids.read().ok().flatten()?;
+fn request_ids_asked(sent: Sent<Vec<String>>, at_once: usize) -> Option<Vec<String>> {
+    let ids = sent.read().ok().flatten()?;
     let different: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-    ((1..=TOP_UPS_ASKED_AT_ONCE).contains(&ids.len())
+    ((1..=at_once).contains(&ids.len())
         && different.len() == ids.len()
         && ids.iter().all(|id| well_formed_request_id(id)))
     .then_some(ids)
@@ -4605,7 +4609,8 @@ async fn top_up_records_of(
 ) -> Response {
     let answer = async {
         let caller = top_up_caller(&headers, "POST /ledger/top-up-records")?;
-        let ids = request_ids_asked(body::read(&headers, &body)?).ok_or_else(|| {
+        let sent: RecordsSent = body::read(&headers, &body)?;
+        let ids = request_ids_asked(sent.request_ids, TOP_UPS_ASKED_AT_ONCE).ok_or_else(|| {
             Rejection::new(
                 "INVALID_REQUEST_IDS",
                 "Send requestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'.",
@@ -4618,6 +4623,233 @@ async fn top_up_records_of(
                 .into_iter()
                 .map(TopUpRecordsDetail::from)
                 .collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub const PAYMENTS_ASKED_AT_ONCE: usize = 200;
+const PAYMENT_RECORDS_ROUTE: &str = "POST /ledger/payment-records";
+
+const PAYMENTS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "PAYMENTS_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that runs payments asks what the ledger keeps of them.",
+};
+
+pub fn payment_record_routes(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route("/ledger/payment-records", post(payment_records_of))
+        .with_state(pool)
+}
+
+fn payment_caller(headers: &HeaderMap) -> Result<&str, Refused> {
+    let refused =
+        |refusal: Refusal| Refused::Answered(Box::new(refusal.answer(StatusCode::FORBIDDEN)));
+    let caller = service_named(headers).ok_or_else(|| refused(SERVICE_NOT_NAMED))?;
+    if may_call(crate::NAME, PAYMENT_RECORDS_ROUTE, caller) {
+        Ok(caller)
+    } else {
+        Err(refused(PAYMENTS_NOT_FOR_THIS_SERVICE))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentRecordsSent {
+    #[serde(default)]
+    debit_request_ids: Sent<Vec<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeShownDetail {
+    change_type: String,
+    status: String,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    requested_at: String,
+}
+
+impl From<ChangeShown> for ChangeShownDetail {
+    fn from(change: ChangeShown) -> Self {
+        Self {
+            change_type: change.change_type,
+            status: change.status,
+            membership_id: change.member,
+            amount: change.amount,
+            requested_at: text(change.requested_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandKeptDetail {
+    scope: String,
+    operation: String,
+    caller: Option<String>,
+    result: String,
+    entry_keys: Vec<Option<String>>,
+    entry_key_count: i64,
+    recorded_at: String,
+}
+
+impl From<CommandKept> for CommandKeptDetail {
+    fn from(command: CommandKept) -> Self {
+        Self {
+            scope: command.scope,
+            operation: command.operation,
+            caller: command.caller,
+            result: command.result,
+            entry_keys: command.entry_keys,
+            entry_key_count: command.entry_key_count,
+            recorded_at: text(command.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryKeptDetail {
+    recorded_at: String,
+    lines: Vec<PostedLine>,
+    line_count: i64,
+}
+
+impl From<EntryKept> for EntryKeptDetail {
+    fn from(entry: EntryKept) -> Self {
+        Self {
+            recorded_at: text(entry.recorded_at),
+            lines: entry.lines,
+            line_count: entry.line_count,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventKeptDetail {
+    membership_id: String,
+    merchant_id: Option<String>,
+    amount: Option<i64>,
+    recorded_at: String,
+}
+
+impl From<EventKept> for EventKeptDetail {
+    fn from(event: EventKept) -> Self {
+        Self {
+            membership_id: event.member,
+            merchant_id: event.merchant,
+            amount: event.amount,
+            recorded_at: text(event.recorded_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceDetail {
+    reason: Disagreement,
+    wallet_change: Option<ChangeShownDetail>,
+    commands: Vec<CommandKeptDetail>,
+    entry: Option<EntryKeptDetail>,
+    event: Option<EventKeptDetail>,
+}
+
+impl From<Evidence> for EvidenceDetail {
+    fn from(evidence: Evidence) -> Self {
+        Self {
+            reason: evidence.reason,
+            wallet_change: evidence.change.map(Into::into),
+            commands: evidence.commands.into_iter().map(Into::into).collect(),
+            entry: evidence.entry.map(Into::into),
+            event: evidence.event.map(Into::into),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentRecordsDetail {
+    debit_request_id: String,
+    records: &'static str,
+    payer_id: Option<String>,
+    merchant_id: Option<String>,
+    price: Option<i64>,
+    fee: Option<i64>,
+    currency: Option<&'static str>,
+    evidence: Option<EvidenceDetail>,
+}
+
+impl From<PaymentRecords> for PaymentRecordsDetail {
+    fn from(payment: PaymentRecords) -> Self {
+        let nothing = Self {
+            debit_request_id: payment.debit_request_id,
+            records: payment.kept.name(),
+            payer_id: None,
+            merchant_id: None,
+            price: None,
+            fee: None,
+            currency: None,
+            evidence: None,
+        };
+        match payment.kept {
+            Kept::Nothing => nothing,
+            Kept::Debited {
+                payer,
+                merchant,
+                price,
+                fee,
+            } => Self {
+                payer_id: Some(payer),
+                merchant_id: Some(merchant),
+                price: Some(price),
+                fee: Some(fee),
+                currency: Some(CURRENCY),
+                ..nothing
+            },
+            Kept::Failed { payer, price } | Kept::Voided { payer, price } => Self {
+                payer_id: Some(payer),
+                price: Some(price),
+                currency: Some(CURRENCY),
+                ..nothing
+            },
+            Kept::Disagrees(evidence) => Self {
+                evidence: Some((*evidence).into()),
+                ..nothing
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentRecordsRead {
+    payments: Vec<PaymentRecordsDetail>,
+    read_at: String,
+    watermark: String,
+}
+
+async fn payment_records_of(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let caller = payment_caller(&headers)?;
+        let sent: PaymentRecordsSent = body::read(&headers, &body)?;
+        let ids = request_ids_asked(sent.debit_request_ids, PAYMENTS_ASKED_AT_ONCE).ok_or_else(|| {
+            Rejection::new(
+                "INVALID_DEBIT_REQUEST_IDS",
+                "Send debitRequestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+        let read = payment_records::records_of(&pool, caller, &ids).await?;
+        Ok(PaymentRecordsRead {
+            payments: read.payments.into_iter().map(Into::into).collect(),
             read_at: text(read.read_at),
             watermark: read.watermark,
         })

@@ -3,7 +3,10 @@ mod support;
 use std::sync::{Arc, Barrier};
 
 use jaypay_common::{database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics};
-use money_service::adapter::web::reconciliation_routes;
+use money_service::adapter::{
+    payment_records::{Kept, records_of},
+    web::reconciliation_routes,
+};
 use payment_service::{
     Neighbours,
     application::SettlementRun,
@@ -279,71 +282,37 @@ fn after_the_payout() -> Sides {
 }
 
 #[tokio::test]
-async fn payment_reproduces_the_ledger_controls_and_detects_a_swapped_merchant_or_owner() {
-    use payment_service::domain::debit_check::{Boundary, Controls, Entry, Line};
-
+async fn the_ledger_tells_a_payment_with_the_payer_the_merchant_the_price_and_the_fee_it_kept() {
     let beside = Beside::start().await;
     let paid = beside.paid().await;
-    let snapshot = money_service::adapter::debit_snapshot::capture(&beside.money, 1, 100)
-        .await
-        .unwrap();
-    let expected = snapshot.controls;
-    let boundary = Boundary {
-        generation: snapshot.generation,
-        watermark: snapshot.watermark,
-        cutoff: snapshot.cutoff,
-    };
-    assert_eq!(snapshot.debits.len(), 1);
-    let debit = snapshot.debits.into_iter().next().unwrap();
-    let mut entry = Entry {
-        key: debit.key,
-        merchant: debit.merchant,
-        lines: debit
-            .lines
-            .into_iter()
-            .map(|line| Line {
-                account: line.account_type,
-                owner: line.account_owner,
-                currency: line.currency,
-                amount: line.amount,
-            })
-            .collect(),
-    };
-    assert_eq!(entry.merchant, paid.merchant);
-    let original = Controls::ledger(boundary, [&entry]).unwrap();
-    assert_eq!(original.boundary.generation, expected.generation);
-    assert_eq!(original.boundary.watermark, expected.watermark);
-    assert_eq!(original.boundary.cutoff, expected.cutoff);
-    assert_eq!(original.digests, expected.digests);
-    assert_eq!(
-        (original.gross, original.net),
-        (expected.gross, expected.net)
-    );
-    assert_eq!(original.gross, i128::from(PRICE));
-    assert_eq!(original.net, i128::from(PRICE - FEE));
+    let (payer, merchant, price, fee): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT request_membership_id::text, franchise_id::text, request_price::bigint, fee::bigint \
+         FROM payment WHERE payment_id = $1",
+    )
+    .bind(paid.payment_id)
+    .fetch_one(beside.service.database.pool())
+    .await
+    .unwrap();
 
-    let detects = |changed: &Entry| {
-        let controls = Controls::ledger(boundary, [changed]).unwrap();
-        assert_eq!(
-            (controls.gross, controls.net),
-            (expected.gross, expected.net)
-        );
-        assert_ne!(controls.digests, expected.digests);
-    };
-    fn wallet_owner(entry: &mut Entry) -> &mut String {
-        &mut entry
-            .lines
-            .iter_mut()
-            .find(|line| line.account == "WALLET")
-            .unwrap()
-            .owner
-    }
-    entry.merchant = wallet_owner(&mut entry).clone();
-    detects(&entry);
-    *wallet_owner(&mut entry) = paid.merchant.clone();
-    detects(&entry);
-    entry.merchant = paid.merchant;
-    detects(&entry);
+    let read = records_of(
+        beside.money.pool(),
+        "payment-service",
+        &[format!("payment-{}-decrease", paid.payment_id)],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!((price, fee), (PRICE, FEE));
+    assert_eq!(read.payments.len(), 1);
+    assert_eq!(
+        read.payments[0].kept,
+        Kept::Debited {
+            payer,
+            merchant,
+            price,
+            fee,
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
