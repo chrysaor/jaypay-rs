@@ -779,7 +779,7 @@ async fn what_is_accepted_at_one_instance_while_a_pass_runs_holds_at_every_step_
         assert_eq!(desk.counted().await, [0, 2], "{:?}", pass.phase);
         assert_eq!(desk.findings("accepted").await.len(), 2);
         match other.step(&pass).await.unwrap() {
-            Stepped::Moved(next) => pass = next,
+            Stepped::Moved(next) => pass = *next,
             Stepped::Ended(ended) => {
                 assert_eq!((ended.result.as_str(), ended.findings), ("MISMATCH", 2));
                 break;
@@ -1168,6 +1168,7 @@ fn as_answered(pass: &Value) -> Map<String, Value> {
         "refund_ceiling_id",
         "ceiling_read_at",
         "looked_after",
+        "looked_after_payment",
         "steps",
         "lease_id",
         "entry_asked_after",

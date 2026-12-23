@@ -1236,16 +1236,19 @@ async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_
 #[tokio::test(flavor = "multi_thread")]
 async fn the_recharge_tables_are_the_ones_the_outlast_crates_create() {
     let tables = [
-        outlast::outbox::MIGRATIONS[0],
-        outlast::inbox::MIGRATIONS[0],
-        outlast::deadline::MIGRATIONS[0],
-        outlast::saga::MIGRATIONS[0],
+        outlast::outbox::MIGRATIONS[0].sql,
+        outlast::inbox::MIGRATIONS[0].sql,
+        outlast::deadline::MIGRATIONS[0].sql,
+        outlast::saga::MIGRATIONS[0].sql,
     ]
     .join("\n")
     .replace("outlast", "durably");
-    let indexes = [outlast::inbox::MIGRATIONS[1], outlast::saga::MIGRATIONS[1]]
-        .concat()
-        .replace("outlast", "durably");
+    let indexes = [
+        outlast::inbox::MIGRATIONS[1].sql,
+        outlast::saga::MIGRATIONS[1].sql,
+    ]
+    .concat()
+    .replace("outlast", "durably");
 
     assert_eq!(
         include_str!("../migrations/0002_durably_saga_deadline_outbox.sql"),
@@ -1257,11 +1260,15 @@ async fn the_recharge_tables_are_the_ones_the_outlast_crates_create() {
     );
     assert_eq!(
         include_str!("../migrations/0006_durably_outbox_published_at.sql"),
-        outlast::outbox::MIGRATIONS[1].replace("outlast", "durably")
+        outlast::outbox::MIGRATIONS[1]
+            .sql
+            .replace("outlast", "durably")
     );
     assert_eq!(
         include_str!("../migrations/0010_durably_deadline_first_due_at.sql"),
-        outlast::deadline::MIGRATIONS[1].replace("outlast", "durably")
+        outlast::deadline::MIGRATIONS[1]
+            .sql
+            .replace("outlast", "durably")
     );
     assert_eq!(outlast::outbox::MIGRATIONS.len(), 2);
     assert_eq!(outlast::deadline::MIGRATIONS.len(), 2);

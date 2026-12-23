@@ -329,8 +329,11 @@ async fn the_mismatch_check_adds_the_events_up_as_the_service_does() {
 async fn the_event_table_is_the_one_the_outlast_crate_creates() {
     assert_eq!(outlast::events::MIGRATIONS.len(), 1);
     assert!(
-        include_str!("../migrations/0005_wallet_events.sql")
-            .starts_with(&outlast::events::MIGRATIONS[0].replace("outlast", "durably"))
+        include_str!("../migrations/0005_wallet_events.sql").starts_with(
+            &outlast::events::MIGRATIONS[0]
+                .sql
+                .replace("outlast", "durably")
+        )
     );
 }
 
