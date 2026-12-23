@@ -44,7 +44,7 @@ use crate::{
         holds,
         membership::MembershipService,
         new_entries::{self, NotWalked, Place},
-        payment_entries::{self, PaymentEntry},
+        payment_entries::{self, EntryShown},
         payment_records::{
             self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
             PaymentRecords,
@@ -5086,7 +5086,7 @@ async fn refund_records_of(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PaymentEntryDetail {
+struct EntryShownDetail {
     entry_key: String,
     posting_xid: String,
     recorded_at: String,
@@ -5094,14 +5094,14 @@ struct PaymentEntryDetail {
     line_count: i64,
 }
 
-impl From<PaymentEntry> for PaymentEntryDetail {
-    fn from(payment: PaymentEntry) -> Self {
+impl From<EntryShown> for EntryShownDetail {
+    fn from(shown: EntryShown) -> Self {
         Self {
-            entry_key: payment.entry.key,
-            posting_xid: payment.entry.posting_xid.text(),
-            recorded_at: text(payment.entry.recorded_at),
-            lines: payment.lines,
-            line_count: payment.line_count,
+            entry_key: shown.entry.key,
+            posting_xid: shown.entry.posting_xid.text(),
+            recorded_at: text(shown.entry.recorded_at),
+            lines: shown.lines,
+            line_count: shown.line_count,
         }
     }
 }
@@ -5109,7 +5109,8 @@ impl From<PaymentEntry> for PaymentEntryDetail {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaymentEntriesPage {
-    entries: Vec<PaymentEntryDetail>,
+    entries: Vec<EntryShownDetail>,
+    refund_entries: Vec<EntryShownDetail>,
     of_another_flow: usize,
     after: Option<String>,
     until: String,
@@ -5117,6 +5118,7 @@ struct PaymentEntriesPage {
     read: usize,
     counted: i64,
     counted_of_payments: i64,
+    counted_of_refunds: i64,
     watermark: String,
     incarnation: Option<String>,
     entries_without_a_transaction_id: bool,
@@ -5175,14 +5177,16 @@ async fn payment_entries_after(
                 NotWalked::StoreFailed => StoreFailed.into(),
             })?;
         Ok(PaymentEntriesPage {
-            entries: read.entries.into_iter().map(Into::into).collect(),
+            entries: read.of_payments.into_iter().map(Into::into).collect(),
+            refund_entries: read.of_refunds.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,
             after: asked.after.as_ref().map(Place::text),
             until: read.walked.until.text(),
             next: read.walked.next.as_ref().map(Place::text),
             read: read.read,
-            counted: read.counted,
-            counted_of_payments: read.counted_of_payments,
+            counted: read.counted.entries,
+            counted_of_payments: read.counted.of_payments,
+            counted_of_refunds: read.counted.of_refunds,
             watermark: read.walked.watermark.text(),
             incarnation: read.walked.incarnation,
             entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
