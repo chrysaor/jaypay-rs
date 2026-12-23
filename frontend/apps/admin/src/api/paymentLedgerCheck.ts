@@ -19,6 +19,7 @@ const actionSchema = z.object({
 const findingSchema = z.object({
   findingId: whole,
   paymentId: z.number().nullable(),
+  refundId: z.number().nullable(),
   entryKey: z.string().nullable(),
   postingXid: z.string().nullable(),
   kind: z.string(),
@@ -51,6 +52,7 @@ const passSchema = z.object({
   ledgerWentBack: z.boolean(),
   entriesRead: whole,
   paymentEntries: whole,
+  refundEntries: whole,
   entriesNotAsked: whole,
   entriesWithoutATransactionId: z.boolean(),
   compareFrom: whole,
@@ -61,6 +63,14 @@ const passSchema = z.object({
   stillOpen: whole,
   differing: whole,
   notCompared: whole,
+  refundCompareFrom: whole,
+  refundComparedTo: whole,
+  refundCompareUntil: whole,
+  refundsRead: whole,
+  refundsMatched: whole,
+  refundsOpen: whole,
+  refundsDiffering: whole,
+  refundsNotCompared: whole,
   findings: whole.nullable(),
 })
 

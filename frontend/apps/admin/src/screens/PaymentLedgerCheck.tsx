@@ -25,8 +25,16 @@ const kinds: Record<string, string> = {
   DEBIT_DIFFERS: 'The debit differs from the payment',
   DEBIT_WITHOUT_A_PAYMENT: 'A debit without a payment',
   LEDGER_EVIDENCE_BROKEN: 'The records of the ledger disagree',
+  REFUND_WITHOUT_AN_ENTRY: 'A refund that succeeded without an entry in the ledger',
+  ENTRY_OF_A_REFUND_NOT_MADE: 'Money given back for a refund that did not happen',
+  REFUND_DIFFERS: 'The entry differs from the refund',
+  REFUND_ENTRY_WITHOUT_A_REFUND: 'Money given back without a refund',
+  REFUNDS_OVER_THE_PAYMENT: 'More given back than the payment',
+  REFUND_EVIDENCE_BROKEN: 'The records of the ledger about the refund disagree',
   STILL_OPEN: 'The payment has not ended',
   NOT_COMPARED: 'Not compared',
+  REFUND_STILL_OPEN: 'The refund has not ended',
+  REFUND_NOT_COMPARED: 'The refund was not compared',
 }
 
 const results: Record<string, string> = {
@@ -37,15 +45,37 @@ const results: Record<string, string> = {
 
 const phases: Record<string, string> = {
   WALKING: 'walks the journal',
-  LOOKING_AT_ENTRIES: 'asks again for the entries that had no payment',
+  LOOKING_AT_ENTRIES: 'asks again for the entries that had no payment and no refund',
   LOOKING_BACK: 'looks again at what earlier passes left open',
   COMPARING: 'compares the new payments',
   LOOKING_AGAIN: 'looks again at what it could not compare',
+  LOOKING_BACK_AT_REFUNDS: 'looks again at the refunds that earlier passes left open',
+  COMPARING_REFUNDS: 'compares the new refunds',
+  LOOKING_AGAIN_AT_REFUNDS: 'looks again at the refunds it could not compare',
 }
 
-function subjectOf({ paymentId, entryKey }: PaymentLedgerFinding) {
+const urgent: Record<string, string> = {
+  DEBIT_OF_A_FAILED_PAYMENT: 'the payment failed, and the ledger took its price from the payer',
+  ENTRY_OF_A_REFUND_NOT_MADE:
+    'the ledger gave the money back, and payment-service says that the refund did not happen. Do not refund the payment again and do not close the refund',
+  REFUND_ENTRY_WITHOUT_A_REFUND:
+    'the ledger gave money back for a refund that payment-service does not have. Do not refund the payment again',
+  REFUNDS_OVER_THE_PAYMENT: 'the ledger gave back more than the payment. Do not refund the payment again',
+}
+
+function named(what: string, id: number) {
+  return Number.isSafeInteger(id) ? `${what} ${String(id)}` : `a ${what} whose id is too large to be shown exactly`
+}
+
+function subjectOf({ paymentId, refundId, entryKey }: PaymentLedgerFinding) {
   if (paymentId === null) return `the entry ${entryKey ?? 'without a key'}`
-  return Number.isSafeInteger(paymentId) ? `payment ${String(paymentId)}` : 'a payment whose id is too large to be shown exactly'
+  const payment = named('payment', paymentId)
+  if (refundId === null) return payment
+  return `${named('refund', refundId)}${Number.isSafeInteger(refundId) ? '' : ','} of ${payment}`
+}
+
+function isUrgent({ kind }: PaymentLedgerFinding) {
+  return kind in urgent
 }
 
 function tookFromAFailedPayment({ kind }: PaymentLedgerFinding) {
@@ -53,6 +83,7 @@ function tookFromAFailedPayment({ kind }: PaymentLedgerFinding) {
 }
 
 function Name({ finding }: { finding: PaymentLedgerFinding }) {
+  const { paymentId, entryKey, postingXid, kind } = finding
   const subject = subjectOf(finding).replace(/^the /, '')
   return (
     <>
@@ -60,10 +91,9 @@ function Name({ finding }: { finding: PaymentLedgerFinding }) {
         {subject.charAt(0).toUpperCase()}
         {subject.slice(1)}
       </div>
-      {finding.postingXid === null ? null : <div>Posted by transaction {finding.postingXid}</div>}
-      {tookFromAFailedPayment(finding) ? (
-        <p className="notice notice-error">Urgent: the payment failed, and the ledger took its price from the payer</p>
-      ) : null}
+      {paymentId === null || entryKey === null ? null : <div>Entry {entryKey}</div>}
+      {postingXid === null ? null : <div>Posted by transaction {postingXid}</div>}
+      {isUrgent(finding) ? <p className="notice notice-error">Urgent: {urgent[kind]}</p> : null}
     </>
   )
 }
@@ -80,12 +110,20 @@ const check: LedgerCheck<PaymentLedgerFinding, PaymentFindingAction> = {
   withdraw: withdrawPaymentAcceptance,
 }
 
-function paymentsReadBy({ compareFrom, comparedTo, compareUntil }: PaymentLedgerPass) {
+function readUpTo(compareFrom: number, comparedTo: number, compareUntil: number) {
   if (compareUntil === compareFrom) return 'no new one'
   const after = compareFrom === 0 ? 'from the first' : `after ${String(compareFrom)}`
   if (comparedTo === compareFrom) return `none of those ${after} up to ${String(compareUntil)}`
   const read = `${after} up to ${String(comparedTo)}`
   return comparedTo < compareUntil ? `${read}, of those up to ${String(compareUntil)}` : read
+}
+
+function paymentsReadBy({ compareFrom, comparedTo, compareUntil }: PaymentLedgerPass) {
+  return readUpTo(compareFrom, comparedTo, compareUntil)
+}
+
+function refundsReadBy({ refundCompareFrom, refundComparedTo, refundCompareUntil }: PaymentLedgerPass) {
+  return readUpTo(refundCompareFrom, refundComparedTo, refundCompareUntil)
 }
 
 function heldBack({ walkFrom, walkUntil }: PaymentLedgerPass) {
@@ -110,17 +148,18 @@ function whatAPersonHasToKnow(pass: PaymentLedgerPass) {
       : []),
     ...(pass.walkStoppedBy === null
       ? []
-      : [`The walk of the journal stopped, so nobody looked for debits without a payment in the rest: ${pass.walkStoppedBy}`]),
+      : [`The walk of the journal stopped, so nobody looked for entries without a payment or a refund in the rest: ${pass.walkStoppedBy}`]),
     ...(heldBack(pass)
       ? [`A transaction that stays open at the ledger has held the walk of the journal back since ${formatDateTime(pass.walkBoundSince)}. The new entries wait behind it`]
       : []),
     ...(pass.entriesNotAsked > 0
-      ? [`Entries without a payment that could not be asked for again, so that their findings stay as they were: ${String(pass.entriesNotAsked)}`]
+      ? [`Entries without a payment or a refund that could not be asked for again, so that their findings stay as they were: ${String(pass.entriesNotAsked)}`]
       : []),
     ...(pass.gaveUp ? ['The ledger answered nothing for too long, so the pass gave up'] : []),
     ...(pass.entriesWithoutATransactionId ? [entriesNoWalkSees] : []),
     ...(ended && !pass.walked && pass.walkStoppedBy === null ? ['The walk of the journal did not reach its end'] : []),
     ...(ended && pass.notCompared > 0 ? [`Payments that could not be compared: ${String(pass.notCompared)}`] : []),
+    ...(ended && pass.refundsNotCompared > 0 ? [`Refunds that could not be compared: ${String(pass.refundsNotCompared)}`] : []),
     ...(!ended && pass.asksFailed > 0 ? [`The ledger did not answer the last ${String(pass.asksFailed)} requests`] : []),
   ]
 }
@@ -139,9 +178,9 @@ function whatNoDifferenceMeans(newest: PaymentLedgerPass | undefined) {
   const pass = `Pass ${String(newest.passId)}`
   switch (newest.result) {
     case 'PASS': {
-      const read = `Payments: ${paymentsReadBy(newest)}. Entries of the journal: ${entriesReadBy(newest)}.`
+      const read = `Payments: ${paymentsReadBy(newest)}. Refunds: ${refundsReadBy(newest)}. Entries of the journal: ${entriesReadBy(newest)}.`
       const unseen = newest.entriesWithoutATransactionId ? ` ${entriesNoWalkSees}.` : ''
-      return `${nothingWaits} ${pass}, which ended ${formatDateTime(newest.endedAt)}, found no difference in what it read. ${read} It also looked again at what earlier passes left open, and at no other payment.${unseen}`
+      return `${nothingWaits} ${pass}, which ended ${formatDateTime(newest.endedAt)}, found no difference in what it read. ${read} It also looked again at what earlier passes left open, and at no other payment or refund.${unseen}`
     }
     case 'MISMATCH':
       return `${nothingWaits} ${pass}, the newest that ended, found differences. Each was accepted or cleared since.`
@@ -158,8 +197,8 @@ function Passes() {
     <section aria-label="Recent passes">
       <h2>Recent passes</h2>
       <p className="summary">
-        A pass speaks only for what it read: the new payments, the new entries of the journal, and what earlier passes left
-        open.
+        A pass speaks only for what it read: the new payments and refunds, the new entries of the journal, and what earlier
+        passes left open.
       </p>
       <ErrorNotice error={listed.error} />
       {listed.data && passes.length === 0 ? <p className="empty">No pass has run yet.</p> : null}
@@ -181,6 +220,7 @@ function Passes() {
                 <th>Not compared</th>
                 <th>Entries read</th>
                 <th>Entries of payments</th>
+                <th>Refunds</th>
               </tr>
             </thead>
             <tbody>
@@ -197,6 +237,7 @@ function Passes() {
                   </td>
                   <td className="evidence">
                     <div>Payments: {paymentsReadBy(pass)}</div>
+                    <div>Refunds: {refundsReadBy(pass)}</div>
                     <div>Entries of the journal: {entriesReadBy(pass)}</div>
                   </td>
                   <td>{formatDateTime(pass.startedAt)}</td>
@@ -212,6 +253,14 @@ function Passes() {
                   <td>{pass.notCompared}</td>
                   <td>{pass.entriesRead}</td>
                   <td>{pass.paymentEntries}</td>
+                  <td className="evidence">
+                    <div>Read: {pass.refundsRead}</div>
+                    <div>Matched: {pass.refundsMatched}</div>
+                    <div>Not ended: {pass.refundsOpen}</div>
+                    <div>Differing: {pass.refundsDiffering}</div>
+                    <div>Not compared: {pass.refundsNotCompared}</div>
+                    <div>Entries: {pass.refundEntries}</div>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -242,8 +291,8 @@ export function PaymentLedgerCheck() {
   const newestEnded = newest.data?.passes.find((pass) => pass.result !== null)
   const { notices, history, act } = useFindingDesk(check, [...open.findings, ...accepted.findings])
   const urgentFirst = [
-    ...open.findings.filter(tookFromAFailedPayment),
-    ...open.findings.filter((finding) => !tookFromAFailedPayment(finding)),
+    ...open.findings.filter(isUrgent),
+    ...open.findings.filter((finding) => !isUrgent(finding)),
   ]
   const olderHoldMore = typeof open.listed.data?.nextBefore === 'number'
 
@@ -256,8 +305,8 @@ export function PaymentLedgerCheck() {
     <>
       <h1>Payment ledger check</h1>
       <p className="summary">
-        Every hour a pass compares the new payments of payment-service with what the ledger keeps of their debits, looks for the
-        payment of each new entry of the journal, and looks again at what earlier passes left open. It stops and mends nothing. A
+        Every hour a pass compares the new payments and refunds of payment-service with what the ledger keeps of them, looks for
+        the payment or the refund of each new entry of the journal, and looks again at what earlier passes left open. It stops and mends nothing. A
         difference stays until a later pass sees it mended, or until an operator accepts it as it is shown, with a reason and the
         evidence.
       </p>
@@ -267,8 +316,8 @@ export function PaymentLedgerCheck() {
         check={check}
         title="Differences a person looks at"
         summary={[
-          'What the alerts count, with the failed payments that were debited above the others of the page. Mend what differs. Accept only what nothing can mend and whose cause is known: that moves no money.',
-          ...(olderHoldMore ? ['Older pages hold more differences, and a failed payment that was debited can be among them.'] : []),
+          'What the alerts count, with the urgent ones above the others of the page. Mend what differs. Accept only what nothing can mend and whose cause is known: that moves no money.',
+          ...(olderHoldMore ? ['Older pages hold more differences, and an urgent one can be among them.'] : []),
         ].join(' ')}
         empty={whatEmptyMeans()}
         pagesOf="the differences"
@@ -288,7 +337,7 @@ export function PaymentLedgerCheck() {
       <Findings
         check={check}
         title="Accepted differences"
-        summary="What a person accepted and still shows the same. Once a pass sees something else, also only another status of the payment, the finding is back above and the alert counts it. Withdraw an acceptance made by mistake."
+        summary="What a person accepted and still shows the same. Once a pass sees something else, also only another status of the payment or the refund, the finding is back above and the alert counts it. Withdraw an acceptance made by mistake."
         empty="No accepted difference."
         pagesOf="the accepted differences"
         shown={accepted}
@@ -298,19 +347,19 @@ export function PaymentLedgerCheck() {
       />
       <Findings
         check={check}
-        title="Payments not compared"
-        summary="Payments that moved while a pass looked at them, that it could not read, or that the ledger did not answer for. This is no difference and nobody accepts it: the next pass looks again."
-        empty="No payment is left that a pass could not compare."
-        pagesOf="the payments not compared"
+        title="Not compared"
+        summary="Payments and refunds that moved while a pass looked at them, that it could not read, or that the ledger did not answer for. This is no difference and nobody accepts it: the next pass looks again."
+        empty="Nothing is left that a pass could not compare."
+        pagesOf="the ones not compared"
         shown={notCompared}
         newestEnded={newestEnded}
       />
       <Findings
         check={check}
-        title="Payments that have not ended"
-        summary="Payments that were still open when a pass looked. This is no difference and nobody accepts it: the sweep of payment-service ends them, and one it gave up on waits on the Reviews page."
-        empty="No payment is left that had not ended when a pass looked."
-        pagesOf="the payments that have not ended"
+        title="Not ended"
+        summary="Payments and refunds that were still open when a pass looked. This is no difference and nobody accepts it. The sweep of payment-service ends a payment, and one it gave up on waits on the Reviews page. A refund can also wait for an approval or for a payer without a wallet."
+        empty="Nothing is left that had not ended when a pass looked."
+        pagesOf="the ones that have not ended"
         shown={stillOpen}
         newestEnded={newestEnded}
       />
