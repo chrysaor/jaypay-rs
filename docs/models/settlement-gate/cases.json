@@ -871,5 +871,109 @@
       "NoRecovery"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_race",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Race"
+    },
+    "invariants": [
+      "Unique"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_confirmed",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "Rechecked"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_gate",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "SkipGate"
+    },
+    "invariants": [
+      "Rechecked"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_loss",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Release"
+    },
+    "invariants": [
+      "Exposure"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_movement",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Double"
+    },
+    "invariants": [
+      "OnePosting"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_return",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Twice"
+    },
+    "invariants": [
+      "OneReversal"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_safe",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Unique",
+      "Rechecked",
+      "Exposure",
+      "OnePosting",
+      "OneReversal"
+    ],
+    "expected": "PASS",
+    "distinct": 64
+  },
+  {
+    "case": "first_grant_recover",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_evidence",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Witness"
+    },
+    "invariants": [
+      "NoEvidenceUnderHold"
+    ],
+    "expected": "WITNESS"
   }
 ]

@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -19,7 +19,7 @@ Two replicas can read the same unused payout capacity before either records an a
 
 ## Decision
 
-Use option 2 in the PostgreSQL test path. The test owner supplies one current limit per scope. The KRW currency and merchant limits must agree on the control incarnation and verification round. A missing or zero limit prevents a reservation. The caller cannot choose the round.
+On 2026-12-23 the owner accepted option 2 for the existing PostgreSQL test path only. The test owner supplies one current limit per scope. The KRW currency and merchant limits must agree on the control incarnation and verification round. A missing or zero limit prevents a reservation. The caller cannot choose the round.
 
 A transaction-scoped currency lock serializes checks across replicas. Separate queries at READ COMMITTED see the preceding committed reservation. The shared payout control lock protects the gate check until commit. Match the recorded P1 obligation and project both scopes before inserting. The immutable reservation uniquely binds a payment and an attempt key. Only the first successful commit returns `Recorded`. An exact retry returns `InquireOnly` and a conflict is refused.
 
