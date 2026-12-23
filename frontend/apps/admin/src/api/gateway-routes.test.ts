@@ -40,6 +40,7 @@ const ledgerFinding: ledgerCheck.LedgerFinding = {
 const paymentLedgerFinding: paymentLedgerCheck.PaymentLedgerFinding = {
   findingId: 9,
   paymentId: 41,
+  refundId: null,
   entryKey: null,
   postingXid: null,
   kind: 'DEBIT_DIFFERS',
