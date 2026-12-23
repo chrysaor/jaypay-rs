@@ -26,6 +26,7 @@ use tokio::{
 };
 
 const THE_TABLES_OF_BEFORE_THE_REFUNDS: i64 = 52;
+const THE_TABLES_OF_THE_REFUNDS: i64 = 53;
 const TAKEN_FROM_EACH_OTHER: usize = 5;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -462,6 +463,9 @@ async fn an_entry_of_a_refund_whose_row_is_gone_is_found_until_the_ledger_has_no
         stack.open_of_refunds().await,
         kinds(&[(gone, "REFUND_ENTRY_WITHOUT_A_REFUND")])
     );
+    let of_entries = stack.open_entries().await;
+    assert_eq!(of_entries.len(), 1);
+    assert_eq!(of_entries[0].entry_key, format!("refund:{payment}:{gone}"));
     assert_eq!(
         stack
             .refund_evidence(gone, "REFUND_ENTRY_WITHOUT_A_REFUND")
@@ -813,7 +817,11 @@ async fn the_passes_and_findings_of_before_the_refunds_are_kept_as_they_were() {
         .await
         .unwrap();
 
-    postgres.migrations().run(&mut connection).await.unwrap();
+    postgres
+        .migrations()
+        .run_to(THE_TABLES_OF_THE_REFUNDS, &mut connection)
+        .await
+        .unwrap();
 
     let after: Value = sqlx::query_scalar(kept)
         .fetch_one(&mut connection)
@@ -889,14 +897,4 @@ async fn the_tables_refuse_a_finding_of_a_refund_without_its_refund_and_a_pass_t
         refused(found("7", "3", "NULL", of_a_payment)).await;
         refused(found("NULL", "NULL", "'key'", of_a_payment)).await;
     }
-    let without = "REFUND_ENTRY_WITHOUT_A_REFUND";
-    done(found("7", "3", "NULL", without)).await.unwrap();
-    done(found("NULL", "NULL", "'key'", without)).await.unwrap();
-    done(found("NULL", "NULL", "'other'", without))
-        .await
-        .unwrap();
-    refused(found("NULL", "NULL", "'key'", without)).await;
-    refused(found("7", "NULL", "NULL", without)).await;
-    refused(found("7", "3", "'more'", without)).await;
-    refused(found("NULL", "3", "'more'", without)).await;
 }

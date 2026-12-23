@@ -113,13 +113,10 @@ pub async fn read_refunds_after(
 pub async fn read_these_refunds(
     pool: &PgPool,
     refund_ids: &[i64],
-) -> Result<BTreeMap<i64, (RefundNamed, RefundLook)>, sqlx::Error> {
+) -> Result<BTreeMap<RefundNamed, RefundLook>, sqlx::Error> {
     let rows: Vec<Row> = sqlx::query_as(refunds_where!("refund_id = ANY($1)"))
         .bind(refund_ids)
         .fetch_all(pool)
         .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| (row.refund_id, row.look()))
-        .collect())
+    Ok(rows.into_iter().map(Row::look).collect())
 }
