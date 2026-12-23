@@ -10,6 +10,7 @@ export type Service =
   | 'money-aggregation'
   | 'money-query'
   | 'event-flow'
+  | 'wallet'
 
 type Credentials = { token: string; refresh: () => Promise<string | null>; end: () => void }
 

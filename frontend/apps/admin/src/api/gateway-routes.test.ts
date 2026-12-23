@@ -10,6 +10,7 @@ import * as checkpoint from './checkpoint'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
 import * as ledger from './ledger'
+import * as ledgerCheck from './ledgerCheck'
 import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
@@ -19,6 +20,21 @@ import * as paymentReview from './paymentReview'
 import * as remittanceReview from './remittanceReview'
 import * as review from './review'
 import * as settlement from './settlement'
+
+const ledgerFinding: ledgerCheck.LedgerFinding = {
+  findingId: 7,
+  requestId: 'r-1',
+  kind: 'MISSING',
+  state: 'OPEN',
+  passesSeen: 1,
+  firstPassId: 1,
+  lastPassId: 1,
+  firstSeenAt: '2026-12-22T01:00:00.000Z',
+  lastSeenAt: '2026-12-22T01:00:00.000Z',
+  walletService: 'Credited',
+  ledger: 'NOTHING',
+  lastAction: null,
+}
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
@@ -188,6 +204,11 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: 'INC-1',
     }),
+  findLedgerPasses: () => ledgerCheck.findLedgerPasses(null),
+  findLedgerFindings: () => ledgerCheck.findLedgerFindings('open', null),
+  findFindingActions: () => ledgerCheck.findFindingActions(7, null),
+  acceptFinding: () => ledgerCheck.acceptFinding(ledgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: 'INC-1' }),
+  withdrawAcceptance: () => ledgerCheck.withdrawAcceptance(ledgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
@@ -204,11 +225,6 @@ const routesWithoutAScreenYet = [
   'POST /wallet/reviews/[^/]+/resolve',
   'GET /wallet/handover-comparisons',
   'POST /wallet/handover-comparisons',
-  'GET /wallet/ledger-findings',
-  'GET /wallet/ledger-findings/[0-9]+/actions',
-  'POST /wallet/ledger-findings/[0-9]+/accept',
-  'POST /wallet/ledger-findings/[0-9]+/withdraw',
-  'GET /wallet/ledger-passes',
   'GET /wallet/approvals',
   'POST /wallet/approvals/[0-9]+/approve',
   'POST /wallet/approvals/[0-9]+/approve-as-admin',
@@ -259,7 +275,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, eventFlow, lateWork, ledger, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, eventFlow, lateWork, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())

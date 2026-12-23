@@ -515,6 +515,14 @@ tr.clickable:hover td {
   margin-top: 12px;
 }
 
+td.evidence {
+  min-width: 200px;
+  max-width: 420px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .amount-in {
   color: var(--ok);
   font-weight: 600;
