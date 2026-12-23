@@ -55,6 +55,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- Staff can no longer close a refund that the ledger already recorded, which gave the amount back to what is refundable and let the payer be paid twice. The close first makes the refund void in the ledger with `POST /ledger/refunds/void`, and no late attempt records it after that. It answers 409 `REFUND_IN_THE_LEDGER` for a recorded refund, which asking again finishes unless it was sent before the ledger decided refunds, and 503 `REFUND_NOT_VOIDED` while the ledger does not answer. `review_action` keeps who starts a close as `REFUND_CLOSE_STARTED`. Close no refund until the rollout of money-service and payment-service ended ([#913](https://github.com/chrysaor/jaypay-rs/issues/913))
 - The settlement site shows the newest stopped merchants first, 50 at a time, after the handover of the payout stops too. `GET /settlement/payout-stop/merchants` ignored `size` and `before` there and answered every stop, the oldest first ([#884](https://github.com/chrysaor/jaypay-rs/issues/884))
 - Payment-service holds a payout when the ledger returns only the payment ID, omits the recording status or gives inconsistent amounts. It sends nothing to the bank on that reply ([#830](https://github.com/chrysaor/jaypay-rs/issues/830))
 - Banking-service keeps the committed bank statement revision when an overlapping lookup returns late and counts concurrent rechecks of the same revision once ([#687](https://github.com/chrysaor/jaypay-rs/issues/687))
