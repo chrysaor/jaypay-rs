@@ -31,15 +31,16 @@ While it is open, its payment is not paid out unless the payout had started, and
    ORDER BY refund_id;
    ```
 
-2. Look for the entry of each in the database of money-service, with the `payment_id` and the `refund_id` of the first query:
+2. Look for the entry of each in the database of money-service, with its `entry` from the first query as `$1`:
 
    ```sql
    SELECT entry_key, merchant_id, payer_id, amount, fee, after_payout, recorded_at
-   FROM payment_refund WHERE payment_id = $1 AND refund_id = $2;
+   FROM payment_refund WHERE entry_key = $1;
    SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1;
    ```
 
 3. A row means that the payer has the money back. Compare the merchant, the payer, `amount`, `fee` with `fee_back`, and `after_payout`. No row means that the ledger did not record the refund by the time of the query.
-4. Close a refund that is `NO_WALLET_TO_RECEIVE` and has no entry with `POST /settlement/refunds/{refundId}/close` and a `reference`. It becomes `REFUSED` and `review_action` keeps the reason and the reference.
-5. Nothing ends a refund that is `REQUESTED`, with an entry or without one: this release has no route for it, and there is no tested statement that changes it. Do not write one during an incident, and do not refund the payer another way while an entry may exist. The refund stays open and the payouts it holds wait.
+4. Close a refund that is `NO_WALLET_TO_RECEIVE` and has no entry with `POST /settlement/refunds/{refundId}/close` and a `reference`. It becomes `REFUSED` and `review_action` keeps the reason and the reference. When the payer can receive money again, request a new refund. Do not close one that has an entry: the close does not look at the ledger, and a new refund would pay the payer twice. Go to step 6 with it.
+5. Nothing in this release ends a refund that is `REQUESTED`, with an entry or without one: it has no route for it, and there is no tested statement that changes it. Do not write one during an incident, and do not refund the payer another way while an entry may exist. The refund stays open and the payouts it holds wait. 0.21.0 could send it again only while money-service never decided a refund, which `SELECT by_ledger_since FROM refund_line_authority` in its database shows as null. Once a time is there, 0.21.0 gets 503 `REFUNDS_DECIDED_BY_THE_LEDGER` too.
+   `RefundNotRecorded` keeps firing for it, so look at the age of the other `REQUESTED` refunds by hand until it is gone.
 6. Keep the results of both queries, the time they were read and who read them in the record of the incident, and hand the refund to the developers with it. Nothing in the database keeps this evidence for a `REQUESTED` refund.

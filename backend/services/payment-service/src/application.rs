@@ -1735,7 +1735,7 @@ where
                     refund_id = held.id,
                     payment_id = held.payment_id,
                     left = left.as_str(),
-                    "Refund {} of payment {} is not sent to the ledger: {}, so it stays REQUESTED, nothing ends it by itself, and a person looks",
+                    "Refund {} of payment {} is not sent to the ledger: {}, so it stays REQUESTED and a person looks",
                     held.id,
                     held.payment_id,
                     left.as_str()
