@@ -24,6 +24,7 @@ mod walk;
 
 use super::{
     ledger::{Ledger, PAYMENTS_ASKED_AT_ONCE},
+    ledger_findings::{Counted, counted},
     payment_reads::{Look, read_after, read_these},
 };
 use walk::{Walked, log_entries};
@@ -34,7 +35,9 @@ use crate::domain::{
 };
 
 pub const FINDINGS: &str = "jaypay_payment_ledger_findings";
-pub const FINDINGS_HELP: &str = "Open findings of the passes that check the payments of payment-service against the ledger, by kind, without the payments that are still open or that a pass could not compare";
+pub const FINDINGS_HELP: &str = "Open findings of the passes that check the payments of payment-service against the ledger and that nobody accepted as they are now, by kind, without the payments that are still open or that a pass could not compare";
+pub const ACCEPTED: &str = "jaypay_payment_ledger_findings_accepted";
+pub const ACCEPTED_HELP: &str = "Open findings of the passes that check the payments of payment-service against the ledger that a person accepted and that still show what was accepted, by kind";
 pub const CHECKED: &str = "jaypay_payment_ledger_checked_timestamp_seconds";
 pub const CHECKED_HELP: &str = "Unix time at which the newest pass over the payments and the ledger ended as PASS or MISMATCH, the start of the oldest pass when none ended so, 0 when there is no pass";
 pub const OLDEST_OPEN: &str = "jaypay_payment_ledger_oldest_open_payment_age_seconds";
@@ -850,7 +853,24 @@ impl LedgerPass {
 }
 
 #[derive(Clone, Debug, Default)]
-struct FindingsByKind(Arc<Mutex<Option<BTreeMap<String, i64>>>>);
+struct FindingsByKind(Arc<Mutex<Option<Vec<Counted>>>>);
+
+fn encode_by_kind(
+    encoder: &mut DescriptorEncoder,
+    (name, help): (&str, &str),
+    counted: &[Counted],
+    many: impl Fn(&Counted) -> i64,
+) -> Result<(), fmt::Error> {
+    let mut family = encoder.encode_descriptor(name, help, None, MetricType::Gauge)?;
+    for finding in Finding::ALL {
+        let count = counted
+            .iter()
+            .find(|counted| counted.kind == finding.name())
+            .map_or(0, &many);
+        ConstGauge::new(count).encode(family.encode_family(&[("kind", finding.name())])?)?;
+    }
+    Ok(())
+}
 
 impl Collector for FindingsByKind {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
@@ -858,16 +878,15 @@ impl Collector for FindingsByKind {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(open) = read.as_ref() else {
+        let Some(counted) = read.as_ref() else {
             return Ok(());
         };
-        let mut findings =
-            encoder.encode_descriptor(FINDINGS, FINDINGS_HELP, None, MetricType::Gauge)?;
-        for finding in Finding::ALL {
-            let count = open.get(finding.name()).copied().unwrap_or_default();
-            ConstGauge::new(count).encode(findings.encode_family(&[("kind", finding.name())])?)?;
-        }
-        Ok(())
+        encode_by_kind(&mut encoder, (FINDINGS, FINDINGS_HELP), counted, |of| {
+            of.open
+        })?;
+        encode_by_kind(&mut encoder, (ACCEPTED, ACCEPTED_HELP), counted, |of| {
+            of.accepted
+        })
     }
 }
 
@@ -894,13 +913,7 @@ impl PassGauges {
     }
 
     pub async fn read(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let findings: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT kind, count(*) FROM payment_ledger_finding \
-             WHERE cleared_at IS NULL AND kind = ANY($1) GROUP BY kind",
-        )
-        .bind(Finding::ALL.map(Finding::name))
-        .fetch_all(pool)
-        .await?;
+        let findings = counted(pool).await?;
         let (checked, oldest_open, walk_held_back, went_back): (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT floor(coalesce( \
                  (SELECT extract(epoch FROM max(ended_at)) FROM payment_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
@@ -920,8 +933,7 @@ impl PassGauges {
             .findings
             .0
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(findings.into_iter().collect());
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(findings);
         self.checked.set(checked);
         self.oldest_open.set(oldest_open);
         self.walk_held_back.set(walk_held_back);

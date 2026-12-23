@@ -45,6 +45,8 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/finish-settlement` | Exempt | Settles only a payment whose last `payout` attempt moved money at the bank, so the `payout` row of that attempt keeps the payout and the `payment` row its settlement. It sends nothing and names no person, and refuses any other payment with 409 `PAYOUT_NOT_PAID` |
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /payment/reviews/{paymentId}/close` | Exempt | Already recorded in `review_action` with the staff member, the reason and what money-service answered for the debit |
+| payment-service | `POST /payment/ledger-findings/{findingId}/accept` | Exempt | Moves no money. Already recorded in `payment_ledger_finding_action` with the staff member, the reason, the reference and what both sides showed, and the rows are only added |
+| payment-service | `POST /payment/ledger-findings/{findingId}/withdraw` | Exempt | Moves no money. Already recorded in `payment_ledger_finding_action` with the staff member, the reason and the reference, and the rows are only added |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
 | payment-service | `POST /settlement/payout-stop` | Exempt | Writes nothing here. money-service records it as `POST /ledger/payout-blocks` below, with the staff member, the reason code, the reason and the reference |

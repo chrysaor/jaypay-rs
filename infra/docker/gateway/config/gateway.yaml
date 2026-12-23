@@ -1214,6 +1214,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/reviews/[0-9]+/close
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-findings/[0-9]+/accept
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-findings/[0-9]+/withdraw
         - method: PUT
           path:
             type: RegularExpression
@@ -1718,6 +1726,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-findings
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-findings/[0-9]+/actions
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-passes
         - method: GET
           path:
             type: RegularExpression

@@ -231,6 +231,11 @@ const routesWithoutAScreenYet = [
   'POST /wallet/approvals/[0-9]+/refuse',
   'POST /wallet/approvals/[0-9]+/cancel',
   'GET /money/query/messages/[0-9a-f-]+',
+  'GET /payment/ledger-findings',
+  'GET /payment/ledger-findings/[0-9]+/actions',
+  'POST /payment/ledger-findings/[0-9]+/accept',
+  'POST /payment/ledger-findings/[0-9]+/withdraw',
+  'GET /payment/ledger-passes',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -295,7 +300,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups, accept a finding of the check of the top-ups against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -353,6 +358,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator POST /payment/reviews/[0-9]+/close',
+      'operator POST /payment/ledger-findings/[0-9]+/accept',
+      'operator POST /payment/ledger-findings/[0-9]+/withdraw',
       'operator PUT /merchants/[0-9]+',
       'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',

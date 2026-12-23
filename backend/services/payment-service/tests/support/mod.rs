@@ -32,7 +32,10 @@ use jaypay_common::{
 };
 use payment_service::{
     AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
-    adapter::{encryption::Aes, persistence::migrations, reports::ReadModel},
+    adapter::{
+        encryption::Aes, ledger_findings::LedgerFindings, persistence::migrations,
+        reports::ReadModel,
+    },
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
@@ -225,14 +228,21 @@ pub fn staffed_router_reading(
 ) -> (Router, Arc<PaymentApprovals>) {
     let approvals = payment_service::approvals(
         payments.clone(),
-        pool,
+        pool.clone(),
         metrics,
         Duration::from_secs(7 * 24 * 60 * 60),
     );
     let gate =
         payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
-        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate, read_model),
+        payment_service::router(
+            payments,
+            AMOUNT_MAX,
+            approvals.clone(),
+            gate,
+            read_model,
+            LedgerFindings::new(pool),
+        ),
         approvals,
     )
 }

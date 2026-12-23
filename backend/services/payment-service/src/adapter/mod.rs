@@ -4,6 +4,7 @@ pub mod csv;
 pub mod encryption;
 pub mod flow;
 pub mod ledger;
+pub mod ledger_findings;
 pub mod ledger_pass;
 pub mod membership;
 pub mod metrics;
