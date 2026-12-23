@@ -4932,6 +4932,7 @@ impl From<RefundNoted> for RefundNotedDetail {
 #[serde(rename_all = "camelCase")]
 struct RefundedEventDetail {
     membership_id: String,
+    request_id: Option<String>,
     debit_request_id: Option<String>,
     amount: Option<i64>,
     recorded_at: String,
@@ -4941,6 +4942,7 @@ impl From<RefundedEvent> for RefundedEventDetail {
     fn from(event: RefundedEvent) -> Self {
         Self {
             membership_id: event.member,
+            request_id: event.request_id,
             debit_request_id: event.debit_request_id,
             amount: event.amount,
             recorded_at: text(event.recorded_at),

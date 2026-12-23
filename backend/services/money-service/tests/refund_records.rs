@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use money_service::adapter::refund_records::{RECORDS_OF, TOTALS_OF};
+use money_service::adapter::{
+    payment_records::COMMANDS_OF,
+    refund_records::{RECORDS_OF, TOTALS_OF},
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -640,6 +643,7 @@ async fn a_refund_that_lost_a_record_disagrees_and_carries_the_records_that_are_
     assert_eq!(evidence["command"]["operation"], "PAYMENT_REFUND");
     assert_eq!(evidence["command"]["caller"], CALLER);
     assert_eq!(evidence["command"]["entryKeys"], json!([paid.key(2)]));
+    assert_eq!(evidence["event"]["requestId"], paid.key(2));
     assert_eq!(evidence["event"]["membershipId"], paid.payer.as_str());
     assert_eq!(evidence["event"]["debitRequestId"], paid.debit.as_str());
     assert_eq!(evidence["event"]["amount"], 1000);
@@ -871,7 +875,7 @@ async fn the_question_finds_every_record_by_an_index() {
         .execute(&mut *session)
         .await
         .unwrap();
-    for question in [RECORDS_OF, TOTALS_OF] {
+    for question in [RECORDS_OF, TOTALS_OF, COMMANDS_OF] {
         let plan: Vec<String> =
             sqlx::raw_sql(AssertSqlSafe(format!("EXPLAIN (GENERIC_PLAN) {question}")))
                 .fetch_all(&mut *session)

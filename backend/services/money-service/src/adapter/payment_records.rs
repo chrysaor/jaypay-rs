@@ -151,7 +151,7 @@ const RECORDS_OF: &str = "SELECT asked.debit_request_id, \
      LEFT JOIN outlast_event event ON event.event_id = asked.event_id \
      ORDER BY asked.debit_request_id";
 
-const COMMANDS_OF: &str = "SELECT command.business_id, command.scope, command.operation, command.caller, \
+pub const COMMANDS_OF: &str = "SELECT command.business_id, command.scope, command.operation, command.caller, \
      command.result, command.fingerprint, command.fingerprint_version, command.recorded_at, \
      ARRAY(SELECT left(key, $4) FROM unnest(command.entry_keys[1:$3]) AS key) AS entry_keys, \
      cardinality(command.entry_keys)::bigint AS entry_key_count \
