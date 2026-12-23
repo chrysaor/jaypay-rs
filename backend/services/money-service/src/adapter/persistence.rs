@@ -625,13 +625,15 @@ async fn record_change_of_a_wallet(
 }
 
 fn event_id(membership_id: &str, event: &WalletEvent) -> Uuid {
-    let name = event.name();
-    let source = match (event, event.request_id()) {
-        (_, Some(request_id)) => format!("{name}:{request_id}"),
-        (WalletEvent::Opened, None) => format!("{name}:{membership_id}"),
-        _ => return Uuid::new_v4(),
-    };
-    let digest = Sha256::digest(source.as_bytes());
+    match (event, event.request_id()) {
+        (_, Some(request_id)) => event_id_of_a_request(event.name(), request_id),
+        (WalletEvent::Opened, None) => event_id_of_a_request(event.name(), membership_id),
+        _ => Uuid::new_v4(),
+    }
+}
+
+pub(super) fn event_id_of_a_request(name: &str, request_id: &str) -> Uuid {
+    let digest = Sha256::digest(format!("{name}:{request_id}").as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
     uuid::Builder::from_custom_bytes(bytes).into_uuid()

@@ -111,6 +111,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/holds` |
 | money-service | POST | `/ledger/holds/{holdKey}/capture` |
 | money-service | POST | `/ledger/holds/{holdKey}/release` |
+| money-service | POST | `/ledger/payment-records` |
 | money-service | POST | `/ledger/payout-blocks` |
 | money-service | POST | `/ledger/payout-blocks/{blockId}/lift` |
 | money-service | POST | `/ledger/payout-blocks/{blockId}/lift-by-reconciliation` |
@@ -2887,6 +2888,84 @@ Response body: `object`
 | `endedBy` | string | no |
 | `endedReason` | string | no |
 | `entryKey` | string | no |
+
+### POST `/ledger/payment-records`
+
+`POST /ledger/payment-records` answers, for the debit of each payment named in `debitRequestIds`, what the ledger keeps of it: its wallet change, its command, its void, its entry and the event of its wallet. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. All of them are read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. Nothing calls it yet: the comparison of the payments with the ledger, [#688](https://github.com/chrysaor/jaypay-rs/issues/688), will. `debitRequestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_DEBIT_REQUEST_IDS`.
+
+`payments` has one item for each id, in the order of the ids and not in that of the question. Its `records` is:
+
+- `NOTHING` when the ledger has no record of the id. A hold or its capture under the same key is not a record of the debit.
+- `DEBITED` when the wallet change, the command, the entry and the event tell one payment. `payerId`, `merchantId`, `price`, `fee` and `currency` are those of the entry.
+- `FAILED` when the ledger refused the debit, and `VOIDED` when it was asked to be void before it was debited. Neither has an entry. `payerId`, `price` and `currency` are in the answer, and `merchantId` and `fee` are `null`, because the ledger keeps the two only of a debit it made.
+- `DISAGREES` for anything else. `evidence` then holds what was read and `reason`, the first rule that did not hold, and the fields of the payment are `null`. In every other answer `evidence` is `null`.
+
+A debit recorded before money migration `0030` may have no command, because money-service writes commands since 0.18.0, and is answered from its other records. One recorded later without a command disagrees with `NO_COMMAND`. An event that is missing is not a disagreement, because the debits before 0.13.0 have none, but an event that tells another payment is. Only the event names the merchant of a payment whose whole price is the fee: without it `merchantId` is `null` in a `DEBITED` answer, and neither the merchant nor the fingerprint of the command was compared.
+
+| `reason` | What did not hold |
+| --- | --- |
+| `ANOTHER_FLOW` | The id is of another movement, such as a top-up or a remittance, or another service sent it. `evidence` names its commands alone, without the member or the amount |
+| `NO_WALLET_CHANGE` | There is a command, a void, an entry or an event, and no wallet change |
+| `WALLET_CHANGE_NOT_OF_A_DEBIT` | The wallet change is not a decrease of more than zero that succeeded, failed or was voided |
+| `NO_COMMAND` | The command that ended the debit is missing, `PAYMENT` or, for a voided one, `REVERSAL` |
+| `COMMAND_OF_ANOTHER_RESULT` | A command names another result than the wallet change, or other entries than the debit has |
+| `COMMAND_OF_OTHER_CONTENT` | The fingerprint of a command is not the one of this payer, price, merchant and fee |
+| `NO_ENTRY` | The debit succeeded and has no entry |
+| `ENTRY_NOT_EXPECTED` | The debit failed or was voided and has an entry |
+| `ENTRY_NOT_OF_THE_PAYMENT` | The lines are not the debit of the price from the payer, to the merchant and the fee revenue in KRW |
+| `EVENT_NOT_OF_THE_PAYMENT` | The event tells another payer, merchant, price or id, or a debit that failed or was voided has one |
+
+`evidence` shows at most 4 lines of the entry and 4 entry keys of a command, each key cut at 255 characters, and `lineCount` and `entryKeyCount` tell how many there are.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `debitRequestIds` | `list of string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `payments` | `list of object` |
+| `payments[].currency` | `string` |
+| `payments[].debitRequestId` | `string` |
+| `payments[].evidence` | `object` |
+| `payments[].evidence.commands` | `list of object` |
+| `payments[].evidence.commands[].caller` | `string` |
+| `payments[].evidence.commands[].entryKeyCount` | `int64` |
+| `payments[].evidence.commands[].entryKeys` | `list of string` |
+| `payments[].evidence.commands[].operation` | `string` |
+| `payments[].evidence.commands[].recordedAt` | `instant` |
+| `payments[].evidence.commands[].result` | `string` |
+| `payments[].evidence.commands[].scope` | `one of CHANGE, REVERSAL` |
+| `payments[].evidence.entry` | `object` |
+| `payments[].evidence.entry.lineCount` | `int64` |
+| `payments[].evidence.entry.lines` | `list of object` |
+| `payments[].evidence.entry.lines[].accountOwner` | `string` |
+| `payments[].evidence.entry.lines[].accountType` | `string` |
+| `payments[].evidence.entry.lines[].amount` | `int64` |
+| `payments[].evidence.entry.lines[].currency` | `string` |
+| `payments[].evidence.entry.recordedAt` | `instant` |
+| `payments[].evidence.event` | `object` |
+| `payments[].evidence.event.amount` | `int64` |
+| `payments[].evidence.event.membershipId` | `string` |
+| `payments[].evidence.event.merchantId` | `string` |
+| `payments[].evidence.event.recordedAt` | `instant` |
+| `payments[].evidence.reason` | `string` |
+| `payments[].evidence.walletChange` | `object` |
+| `payments[].evidence.walletChange.amount` | `int64` |
+| `payments[].evidence.walletChange.changeType` | `string` |
+| `payments[].evidence.walletChange.membershipId` | `string` |
+| `payments[].evidence.walletChange.requestedAt` | `instant` |
+| `payments[].evidence.walletChange.status` | `string` |
+| `payments[].fee` | `int64` |
+| `payments[].merchantId` | `string` |
+| `payments[].payerId` | `string` |
+| `payments[].price` | `int64` |
+| `payments[].records` | `one of NOTHING, DEBITED, FAILED, VOIDED, DISAGREES` |
+| `readAt` | `instant` |
+| `watermark` | `string` |
 
 ### POST `/ledger/payout-blocks`
 
