@@ -851,7 +851,7 @@ async fn a_service_that_does_not_pay_merchants_out_neither_reads_nor_commands_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
+async fn a_control_that_is_not_enforced_keeps_a_block_and_records_no_payout() {
     let money = Money::start_used_before_the_handover().await;
     let paid = paid(&money).await;
 
@@ -859,8 +859,9 @@ async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
     let (status, answer) = payout(&money, &paid).await;
 
     assert_eq!(stopped["outcome"], "OPENED");
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(entries_of(&money, &paid).await, 1);
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "PAYOUTS_BLOCKED", "{answer}");
+    assert_eq!(entries_of(&money, &paid).await, 0);
     let (_, control) = money
         .send_once(
             money
@@ -983,4 +984,57 @@ async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_change
         .unwrap();
     reading.close().await.unwrap();
     assert_eq!(alone, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_requests_of_the_handover_are_gone() {
+    let money = Money::start().await;
+
+    for route in [
+        "/ledger/payout-blocks/imported",
+        "/ledger/payout-control/handover-reconciliations",
+        "/ledger/payout-control/activation",
+    ] {
+        let response = money
+            .client()
+            .post(format!("{}{route}", money.service))
+            .header("content-type", "application/json")
+            .header("x-jaypay-service", "payment-service")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{route} answered {}",
+            response.status()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_of_a_handover_shows_the_stop_it_came_from_and_is_lifted_like_any_other() {
+    let money = enforcing().await;
+    let block = stop(&money, "payment-stop-7", None).await;
+    sqlx::query(
+        "UPDATE payout_control_command SET operation = 'IMPORT', source = '{\"stopId\": 7}' \
+         WHERE command_key = 'payment-stop-7'",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+
+    let seen = control(&money).await;
+    let (status, lifted) = lift(&money, &generated(12), &block, &seen).await;
+
+    assert_eq!(
+        seen["blocks"][0]["imported"],
+        json!([{ "commandKey": "payment-stop-7", "source": { "stopId": 7 } }]),
+        "{seen}"
+    );
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["outcome"], "LIFTED", "{lifted}");
 }

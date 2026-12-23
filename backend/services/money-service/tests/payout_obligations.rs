@@ -203,7 +203,7 @@ async fn a_recorded_payout_asked_again_under_a_stop_is_answered_as_recorded_befo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_payment_asked_many_times_at_once_gets_one_obligation_recorded_now_once() {
-    let money = Money::start_used_before_the_handover().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
 
     let answers = concurrently(8, || {
@@ -226,10 +226,22 @@ async fn one_payment_asked_many_times_at_once_gets_one_obligation_recorded_now_o
     );
     assert_eq!(recorded_now, 1, "{answers:?}");
     assert_eq!(obligations_of(&money, &paid).await, 1);
-    assert_eq!(
-        provenance_of(&money, &paid).await,
-        ("PRE_ENFORCEMENT".to_owned(), None)
-    );
+    let (provenance, revision) = provenance_of(&money, &paid).await;
+    assert_eq!(provenance, "LIVE");
+    assert!(revision.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payout_is_not_recorded_while_the_control_is_not_enforced() {
+    let money = Money::start_used_before_the_handover().await;
+    let paid = paid(&money).await;
+
+    let (status, refused) = payout(&money, &paid, PRICE).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "PAYOUTS_BLOCKED", "{refused}");
+    assert_eq!(entries_of(&money, &paid).await, 0);
+    assert_eq!(obligations_of(&money, &paid).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -868,9 +880,20 @@ async fn dispatch_evidence_requires_the_current_control_and_the_exact_unconfirme
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dispatch_evidence_does_not_accept_an_obligation_from_before_enforcement() {
-    let money = Money::start_used_before_the_handover().await;
+    let money = enforcing().await;
     let paid = paid(&money).await;
     assert_eq!(payout(&money, &paid, PRICE).await.0, StatusCode::OK);
+    assert_eq!(
+        evidence(&money, control(&money).await, &binding(&paid)).await,
+        DispatchEvidence::Matches
+    );
+    sqlx::query(
+        "UPDATE payout_obligation SET provenance = 'PRE_ENFORCEMENT', control_incarnation = NULL, \
+           control_revision = NULL",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
     assert_eq!(
         evidence(&money, control(&money).await, &binding(&paid)).await,
         DispatchEvidence::Unproven
