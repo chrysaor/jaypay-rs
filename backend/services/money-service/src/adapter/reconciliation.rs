@@ -463,11 +463,11 @@ impl PgReconciliations {
 
     pub async fn recover_deciding_slot(
         &self,
-        abandoned: i64,
+        previous: i64,
         every: Duration,
         budget: Duration,
     ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(Some(abandoned), every, budget)
+        self.start_deciding_slot(Some(previous), every, budget)
             .await
     }
 
@@ -545,7 +545,23 @@ impl PgReconciliations {
                  deciding_incarnation = incarnation AND EXISTS (
                    SELECT 1 FROM ledger_reconciliation_run previous
                    WHERE previous.run_id = $3 AND previous.reason = 'SCHEDULED'
-                     AND previous.outcome = 'ABANDONED' AND previous.payout_round_id IS NULL
+                     AND previous.payout_round_id IS NULL
+                     AND (previous.outcome = 'ABANDONED' OR (
+                       previous.outcome = 'COMPLETED' AND previous.result = 'PASS'
+                       AND previous.scope = 'CLEAN' AND previous.algorithm_version = $2
+                       AND previous.observed_incarnation = incarnation
+                       AND previous.started_at <= previous.read_at
+                       AND previous.read_at <= previous.ended_at
+                       AND previous.read_at <= previous.deadline_at
+                       AND previous.ended_at <= statement_timestamp()
+                       AND deciding_revision <= previous.observed_revision
+                       AND previous.observed_revision <= previous.revision_before_publication
+                       AND previous.published_revision <= revision
+                       AND (previous.deadline_at <= statement_timestamp()
+                         OR previous.read_at < statement_timestamp() - make_interval(secs => evidence_max_age_seconds)
+                         OR previous.revision_before_publication > deciding_revision
+                         OR previous.published_revision < revision)
+                     ))
                  )))",
         )
         .bind(run_id)
@@ -1008,6 +1024,7 @@ async fn read_ledger(
         balance_differences: balance_differences(merchant_differences),
     };
     Ok(Read {
+        run_id: claim.run_id,
         ledger,
         read_at,
         snapshot_xmin,
@@ -1487,6 +1504,9 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn finish(&self, claim: &Claim, read: &Read) -> Result<Ended, StoreFailed> {
+        if read.run_id != claim.run_id {
+            return Err(StoreFailed);
+        }
         loop {
             if let Some(ended) = self.finish_once(claim, read).await? {
                 return Ok(ended);
