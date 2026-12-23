@@ -598,7 +598,7 @@ The sums a comparison keeps have a state of their own, apart from the outcome of
 
 ## Statements of the bank pinned for the matching
 
-money-service, each minute, decisions [0200](decisions/0200-cash-reconciliation-allocates-each-movement-once.md) and [0201](decisions/0201-cash-matching-checks-the-expected-bank-statements.md), money migration `0077`, [#687](https://github.com/chrysaor/jaypay-rs/issues/687). The truth is `cash_statement_pin`, one row for each statement of the bank that was read whole and verified, `cash_genesis`, the one row of the close the matching starts from, and `cash_pass`, the one row with the lease of the pass and why the statements are not verified now. The pass decides nothing about a day: the comparison of the balance of the bank above still does.
+money-service, each minute, decisions [0200](decisions/0200-cash-reconciliation-allocates-each-movement-once.md), [0201](decisions/0201-cash-matching-checks-the-expected-bank-statements.md) and [0221](decisions/0221-the-matching-starts-at-a-compared-close-and-stops-at-the-first-day-it-cannot-verify.md), money migration `0077`, [#687](https://github.com/chrysaor/jaypay-rs/issues/687). The truth is `cash_statement_pin`, one row for each statement of the bank that was read whole and verified, `cash_genesis`, the one row of the close the matching starts from, and `cash_pass`, the one row with the lease of the pass and why the statements are not verified now. The pass decides nothing about a day: the comparison of the balance of the bank above still does.
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
