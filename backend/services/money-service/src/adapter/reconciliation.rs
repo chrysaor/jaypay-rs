@@ -453,6 +453,79 @@ impl PgReconciliations {
         self
     }
 
+    pub async fn claim_deciding_slot(
+        &self,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        let started = Instant::now();
+        let mut tx = self.writes.begin().await.map_err(failed)?;
+        let wait = payout_control::WAIT_OF_A_COMMAND.min(budget);
+        let initial = wait.saturating_sub(started.elapsed());
+        if initial.is_zero() || every.is_zero() {
+            return Ok(None);
+        }
+        payout_control::wait_at_most(&mut tx, initial.max(Duration::from_millis(1)))
+            .await
+            .map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext($1))")
+            .bind(crate::domain::CURRENCY)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let left = wait.saturating_sub(started.elapsed());
+        if left.is_zero()
+            || !matches!(
+                payout_control::changing(&mut tx, left)
+                    .await
+                    .map_err(failed)?,
+                payout_control::Changing::Held(_)
+            )
+        {
+            return Ok(None);
+        }
+        let remaining = budget.saturating_sub(started.elapsed());
+        let registration = wait.saturating_sub(started.elapsed());
+        if registration.is_zero() {
+            return Ok(None);
+        }
+        payout_control::wait_at_most(&mut tx, registration.max(Duration::from_millis(1)))
+            .await
+            .map_err(failed)?;
+        let Some(run_id) = sqlx::query_scalar::<_, i64>(SLOT_CLAIMED)
+            .bind(seconds(every))
+            .bind(RECONCILIATION_ALGORITHM)
+            .bind(&self.instance)
+            .bind(seconds(remaining))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let held = sqlx::query(
+            "UPDATE payout_control SET deciding_run_id = $1, deciding_incarnation = incarnation,
+             deciding_revision = revision + 1, revision = revision + 1, changed_at = clock_timestamp()
+             WHERE enforced_since IS NOT NULL AND deciding_run_id IS NULL AND algorithm_version = $2",
+        )
+        .bind(run_id)
+        .bind(RECONCILIATION_ALGORITHM)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if held.rows_affected() != 1 || started.elapsed() >= budget {
+            return Ok(None);
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(Some(Claim {
+            run_id,
+            reason: RunReason::Scheduled,
+            started,
+            budget,
+            lift: None,
+        }))
+    }
+
     pub fn writes(&self) -> &PgPool {
         &self.writes
     }
