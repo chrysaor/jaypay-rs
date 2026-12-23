@@ -850,6 +850,41 @@ async fn the_entries_of_one_top_up_alone_on_three_pages_are_one_finding_seen_onc
 }
 
 #[tokio::test]
+async fn an_entry_that_joins_a_finding_on_an_earlier_page_changes_its_evidence() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let id = Uuid::new_v4().to_string();
+    let held = LedgerStep::Hold(Held::RefusedCharge);
+    stack.carried(&id, held, AMOUNT).await;
+    stack.journals("g", 1_000).await;
+    let evidence = async || -> String {
+        sqlx::query_scalar("SELECT ledger FROM top_up_ledger_finding")
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap()
+    };
+
+    stack.ended(&worker).await;
+    let before = evidence().await;
+    sqlx::query(
+        "WITH posted AS (INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) RETURNING entry_key) \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         SELECT entry_key, account_type, account_owner, amount FROM posted \
+         CROSS JOIN (VALUES ('RECHARGE_SUSPENSE', $1, 10::bigint), ('MERCHANT_PAYABLES', '9', -10::bigint)) \
+             line (account_type, account_owner, amount)",
+    )
+    .bind(&id)
+    .execute(&stack.money.pool)
+    .await
+    .unwrap();
+    stack.ended(&worker).await;
+    let after = evidence().await;
+    assert!(after.starts_with(&format!("{id} [")), "{after}");
+    assert!(after.ends_with(&format!("; {before}")), "{after}");
+    assert_eq!(stack.kept().await.len(), 1);
+}
+
+#[tokio::test]
 async fn a_pass_handed_over_at_every_step_counts_and_finds_what_one_worker_does() {
     let stack = Stack::start().await;
     let workers = [stack.worker("a"), stack.worker("b")];

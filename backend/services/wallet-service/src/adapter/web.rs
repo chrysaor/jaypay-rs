@@ -82,6 +82,20 @@ pub fn staff(staff: Arc<Staff>) -> Router {
             "/wallet/handover-comparisons",
             get(staff_routes::comparisons).post(staff_routes::compare),
         )
+        .route("/wallet/ledger-findings", get(staff_routes::findings))
+        .route(
+            "/wallet/ledger-findings/{findingId}/actions",
+            get(staff_routes::actions_on_a_finding),
+        )
+        .route(
+            "/wallet/ledger-findings/{findingId}/accept",
+            post(staff_routes::accept_a_finding),
+        )
+        .route(
+            "/wallet/ledger-findings/{findingId}/withdraw",
+            post(staff_routes::withdraw_an_acceptance),
+        )
+        .route("/wallet/ledger-passes", get(staff_routes::passes))
         .with_state(staff)
 }
 

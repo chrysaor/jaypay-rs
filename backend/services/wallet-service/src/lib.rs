@@ -29,6 +29,7 @@ use crate::adapter::{
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
+    ledger_findings::LedgerFindings,
     ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
@@ -232,6 +233,7 @@ pub fn staff(
         BankingService::new(client.clone(), settings.banking.clone()),
         MoneyService::new(client.clone(), settings.money.clone()),
     ));
+    let findings = LedgerFindings::new(pool.clone());
     let handed_over = pool.clone();
     let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {
         book: ApprovalBook::new(pool),
@@ -243,6 +245,7 @@ pub fn staff(
     });
     Ok(Staff {
         reviews,
+        findings,
         approvals,
         tiers: settings.approval,
         alone: HttpAloneBook::new(client.clone(), settings.money.clone()),

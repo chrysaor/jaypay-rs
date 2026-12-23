@@ -190,11 +190,18 @@ pub struct PendingAction {
     leased_until: OffsetDateTime,
 }
 
-fn instant_text<S: serde::Serializer>(
+pub(super) fn instant_text<S: serde::Serializer>(
     at: &OffsetDateTime,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&instant::text(*at))
+}
+
+pub(super) fn instant_text_or_none<S: serde::Serializer>(
+    at: &Option<OffsetDateTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    at.map(instant::text).serialize(serializer)
 }
 
 #[derive(Serialize)]

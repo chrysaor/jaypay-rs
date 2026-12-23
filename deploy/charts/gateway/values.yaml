@@ -111,6 +111,11 @@ adminConsole:
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/resolve" }
     - { role: viewer, service: wallet, method: GET, path: /wallet/handover-comparisons }
     - { role: operator, service: wallet, method: POST, path: /wallet/handover-comparisons }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/ledger-findings }
+    - { role: viewer, service: wallet, method: GET, path: "/wallet/ledger-findings/[0-9]+/actions" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/ledger-findings/[0-9]+/accept" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/ledger-findings/[0-9]+/withdraw" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/ledger-passes }
     - { role: viewer, service: wallet, method: GET, path: /wallet/approvals }
     - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve" }
     - { role: admin, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve-as-admin" }
