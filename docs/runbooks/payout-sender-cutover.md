@@ -4,7 +4,11 @@ Use an isolated environment and synthetic payments. The rehearsal starts after t
 
 For a local walkthrough, read `build/models/settlement-gate/cutover_rollback_after_verification/log.txt`. The witness intentionally violates `NoRollback`. Follow `Drain` through `Probe` and `Verified` to `ProbeRollback` and `RolledBack`. Check that the first set of denials is cleared before the second set is collected. The model assumes successful revocation and represents evidence as transitions. The following steps require separate observations from a real rehearsal.
 
-The authority response reports `newEffectsAdmitted` as true in `MONEY` even under a global stop. Its `drained` field reports whether open permits are absent. Check `newPayoutsStart` is false, confirm the global staff block in money-service and verify denial at each gate. The rehearsal uses read-only evidence for this assessment. Keep `make payout-handover` and `POST /banking/firmbanking/inquire` out of the rehearsal because both can change state.
+Use read-only requests for this assessment. On 0.22.0 the handover command is gone. If authority has not reached `MONEY`, stop the rehearsal and follow the [upgrade instructions](payout-authority-cutover.md).
+
+- Read `GET /settlement/payout-authority`. In `MONEY`, `newEffectsAdmitted` is true even under a global stop. A true `drained` value means there are no open permits. Account for every unresolved attempt in the drain step.
+- Read `GET /settlement/payout-stop`. Require `newPayoutsStart` to be false and confirm the global staff block in money-service. An unreadable control can also prevent payouts. Verify denial at each gate.
+- Exclude `POST /banking/firmbanking/inquire` from the rehearsal because it can change state.
 
 | Step | Evidence to collect |
 | --- | --- |

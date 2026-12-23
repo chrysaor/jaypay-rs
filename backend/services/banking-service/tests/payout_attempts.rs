@@ -1,6 +1,8 @@
 mod support;
 
+use banking_service::adapter::bank_evidence::observe;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
+use banking_service::domain::{BankDecision, BankLookup, Refusal, RefusalCode};
 use support::{Banking, Postgres, Reply, new_request_id, registration};
 
 fn payment(key: &str) -> Attempt<'_> {
@@ -845,4 +847,133 @@ async fn transfer_boundary_allows_inquiry_after_a_lost_answer_but_no_second_send
     assert_eq!(banking.bank.inquired(key), 1);
     assert_eq!(banking.bank.reached(key), 1);
     assert_eq!(banking.bank.sent(key), 1);
+}
+
+#[tokio::test]
+async fn bank_evidence_starts_empty_after_preparation() {
+    let banking = registered().await;
+    let key = new_request_id();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Recorded
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM bank_evidence")
+        .fetch_one(banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
+    let banking = registered().await;
+    let key = new_request_id();
+    let attempt = payment(&key);
+    let database = &banking.database;
+    assert_eq!(record(database, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_ne!(register(&banking, "100-2").await, attempt.account_id);
+    assert!(observe(database, &attempt, None).await.unwrap());
+    let peer = banking.postgres.database().await;
+    let refused = BankLookup::Received {
+        decision: BankDecision::Refused(Refusal {
+            code: RefusalCode::AccountSuspended,
+            message: "private refusal text".to_owned(),
+        }),
+        money_moved: true,
+    };
+    let (cancelled, moved) = tokio::join!(
+        observe(database, &attempt, Some(&BankLookup::Cancelled)),
+        observe(&peer, &attempt, Some(&refused))
+    );
+    assert!(cancelled.unwrap());
+    assert!(moved.unwrap());
+    let restarted = banking.postgres.database().await;
+    assert!(observe(&restarted, &attempt, Some(&refused)).await.unwrap());
+    let mut rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT answer, refusal_code FROM bank_evidence e WHERE attempt_key = $1
+         AND row_to_json(e)::text NOT LIKE '%private refusal text%' ORDER BY evidence_id",
+    )
+    .bind(&key)
+    .fetch_all(restarted.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4);
+    rows[1..3].sort();
+    let expected = (
+        "REFUSED_BUT_MOVED".to_owned(),
+        Some("ACCOUNT_SUSPENDED".to_owned()),
+    );
+    assert_eq!(
+        rows,
+        vec![
+            ("NO_ANSWER".to_owned(), None),
+            ("CANCELLED".to_owned(), None),
+            expected.clone(),
+            expected,
+        ]
+    );
+    assert_eq!(
+        record(&restarted, &attempt).await.unwrap(),
+        Outcome::InquireOnly
+    );
+    assert_eq!(row_count(&banking).await, 1);
+    assert!(banking.transfer_row(&key).await.is_none());
+    assert_eq!(banking.bank.reached(&key), 0);
+}
+
+#[tokio::test]
+async fn bank_evidence_requires_the_original_attempt_and_no_legacy_transfer() {
+    let banking = registered().await;
+    let database = &banking.database;
+    let key = new_request_id();
+    let original = payment(&key);
+    let answer = Some(&BankLookup::NeverReceived);
+    assert!(!observe(database, &original, answer).await.unwrap());
+    assert_eq!(
+        record(database, &original).await.unwrap(),
+        Outcome::Recorded
+    );
+    let other = new_request_id();
+    for changed in [
+        payment(&other),
+        Attempt {
+            payment_id: 11,
+            ..payment(&key)
+        },
+        Attempt {
+            merchant_id: 2,
+            ..payment(&key)
+        },
+        Attempt {
+            account_id: 2,
+            ..payment(&key)
+        },
+        Attempt {
+            amount: 4999,
+            ..payment(&key)
+        },
+        Attempt {
+            currency: "USD",
+            ..payment(&key)
+        },
+    ] {
+        assert!(!observe(database, &changed, answer).await.unwrap());
+    }
+    assert!(observe(database, &original, answer).await.unwrap());
+    sqlx::query(TRANSFER)
+        .bind(&key)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    assert!(
+        !observe(database, &original, Some(&BankLookup::Cancelled))
+            .await
+            .unwrap()
+    );
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT attempt_key, answer FROM bank_evidence")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(key, "NEVER_RECEIVED".to_owned())]);
 }
