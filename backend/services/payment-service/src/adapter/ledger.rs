@@ -4,7 +4,7 @@ use std::{
 };
 
 use jaypay_common::http_client::{HttpClient, Url};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::domain::{
@@ -13,11 +13,14 @@ use crate::domain::{
 };
 
 mod entries;
+mod refunds;
 pub use entries::{ENTRIES_READ_AT_ONCE, EntriesRead, EntryAskedFor, EntryRead, NotWalked, Walk};
+pub use refunds::{REFUNDS_ASKED_AT_ONCE, RefundsRead};
 
 pub const PAYMENTS_ASKED_AT_ONCE: usize = 200;
 
 const PAYMENT_RECORDS: &str = "/ledger/payment-records";
+const REFUND_RECORDS: &str = "/ledger/refund-records";
 
 #[derive(Debug)]
 pub struct NotAnswered(String);
@@ -29,6 +32,12 @@ impl fmt::Display for NotAnswered {
 }
 
 impl std::error::Error for NotAnswered {}
+
+impl NotAnswered {
+    fn wrongly(path: &str, why: &str) -> Self {
+        Self(format!("money-service answered {path} wrongly: {why}"))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordsRead {
@@ -198,34 +207,29 @@ impl Ledger {
                 debit_request_ids.len()
             )));
         }
+        self.asks::<_, RecordsTold>(PAYMENT_RECORDS, &RecordsAsked { debit_request_ids })
+            .await?
+            .read(debit_request_ids)
+            .map_err(|why| NotAnswered::wrongly(PAYMENT_RECORDS, &why))
+    }
+
+    async fn asks<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &'static str,
+        body: &B,
+    ) -> Result<T, NotAnswered> {
         let reply = self
             .client
-            .post::<_, RecordsTold>(
-                &self.base,
-                PAYMENT_RECORDS,
-                &[],
-                &RecordsAsked { debit_request_ids },
-            )
+            .post::<_, T>(&self.base, path, &[], body)
             .await
             .map_err(|unanswered| {
-                NotAnswered(format!(
-                    "money-service did not answer {PAYMENT_RECORDS}: {unanswered}"
-                ))
+                NotAnswered(format!("money-service did not answer {path}: {unanswered}"))
             })?;
-        let status = reply.status;
-        reply
-            .body
-            .ok_or_else(|| {
-                NotAnswered(format!(
-                    "money-service answered {PAYMENT_RECORDS} with the status {}",
-                    status.as_u16()
-                ))
-            })?
-            .read(debit_request_ids)
-            .map_err(|why| {
-                NotAnswered(format!(
-                    "money-service answered {PAYMENT_RECORDS} wrongly: {why}"
-                ))
-            })
+        reply.body.ok_or_else(|| {
+            NotAnswered(format!(
+                "money-service answered {path} with the status {}",
+                reply.status.as_u16()
+            ))
+        })
     }
 }

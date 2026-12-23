@@ -9,7 +9,7 @@ use payment_service::{
         ledger_pass::{ACCEPTED, FINDINGS, LedgerPass, Pass, PassGauges, Phase, Stepped},
         web::ledger_findings::routes,
     },
-    domain::debit_request_id,
+    domain::{debit_request_id, ledger_check::Finding},
 };
 use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
@@ -67,7 +67,7 @@ fn summed(metrics: &Metrics, name: &str) -> i64 {
         .filter(|line| line.starts_with(&format!("{name}{{")))
         .map(|line| line.rsplit(' ').next().unwrap().parse().unwrap())
         .collect();
-    assert_eq!(counts.len(), 5, "{name} in {text}");
+    assert_eq!(counts.len(), Finding::ALL.len(), "{name} in {text}");
     counts.into_iter().sum()
 }
 
@@ -323,6 +323,7 @@ async fn accepting_keeps_who_why_and_what_was_shown_and_changes_nothing_else() {
     let desk = Desk::open().await;
     let (id, finding) = desk.missing().await;
     assert_eq!(finding["paymentId"], id);
+    assert_eq!(finding["refundId"], Value::Null);
     assert_eq!(finding["entryKey"], Value::Null);
     assert_eq!(finding["postingXid"], Value::Null);
     assert_eq!(finding["kind"], "PAYMENT_WITHOUT_A_DEBIT");
@@ -581,6 +582,49 @@ async fn an_entry_that_names_no_payment_is_accepted_and_counts_again_once_it_sho
     desk.accepted(&without_a_row).await;
     desk.ended().await;
     assert_eq!(desk.counted().await, [0, 1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finding_of_a_refund_names_it_is_listed_like_the_others_and_accepted_until_it_changes() {
+    let desk = Desk::open().await;
+    let stack = &desk.stack;
+    let payment = stack.debited("PAID").await;
+    let made = stack.refunded(payment, "NO_WALLET_TO_RECEIVE").await;
+    let waits = stack.refund(payment, "AWAITING_APPROVAL").await;
+    let unknown = stack.refund(payment, "LOST").await;
+    stack.compared(&desk.worker).await;
+
+    let finding = desk.only("open").await;
+    assert_eq!(
+        [
+            &finding["paymentId"],
+            &finding["refundId"],
+            &finding["kind"]
+        ],
+        [
+            &json!(payment),
+            &json!(made),
+            &json!("ENTRY_OF_A_REFUND_NOT_MADE")
+        ]
+    );
+    for (state, kind, refund) in [
+        ("not-compared", "REFUND_NOT_COMPARED", unknown),
+        ("still-open", "REFUND_STILL_OPEN", waits),
+    ] {
+        let listed = desk.only(state).await;
+        assert_eq!(listed["kind"], kind);
+        assert_eq!(listed["refundId"], refund);
+        assert_eq!(listed["state"], state.replace('-', "_").to_uppercase());
+    }
+
+    desk.accepted(&finding).await;
+    assert_eq!(desk.counted().await, [0, 1]);
+    desk.ended().await;
+    assert_eq!(desk.counted().await, [0, 1]);
+    stack.refund_becomes(made, "REFUSED").await;
+    desk.ended().await;
+    assert_eq!(desk.counted().await, [1, 0]);
+    assert_eq!(id_of(&desk.only("open").await), id_of(&finding));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -847,12 +891,36 @@ async fn what_is_no_difference_shown_whole_is_not_accepted() {
             .unwrap()
     };
 
+    let of_a_refund = async |kind: &str| -> Value {
+        let made: i64 = sqlx::query_scalar(
+            "INSERT INTO payment_ledger_finding (payment_id, refund_id, kind, first_pass_id, last_pass_id, \
+                 payment_service, ledger) \
+             SELECT 1, 1, $1, max(pass_id), max(pass_id), '', '' FROM payment_ledger_pass RETURNING finding_id",
+        )
+        .bind(kind)
+        .fetch_one(desk.stack.pool())
+        .await
+        .unwrap();
+        desk.findings("all")
+            .await
+            .into_iter()
+            .find(|finding| id_of(finding) == made)
+            .unwrap()
+    };
     for (finding, error) in [
         (
             made("NOT_COMPARED", 5, false).await,
             "FINDING_NOT_ACCEPTABLE",
         ),
         (made("STILL_OPEN", 5, false).await, "FINDING_NOT_ACCEPTABLE"),
+        (
+            of_a_refund("REFUND_NOT_COMPARED").await,
+            "FINDING_NOT_ACCEPTABLE",
+        ),
+        (
+            of_a_refund("REFUND_STILL_OPEN").await,
+            "FINDING_NOT_ACCEPTABLE",
+        ),
         (made("DEBIT_DIFFERS", 5, true).await, "FINDING_CLEARED"),
         (
             made("DEBIT_DIFFERS", 4_000, false).await,
@@ -1097,6 +1165,7 @@ async fn the_findings_are_listed_by_state_and_page_and_name_staff_only_to_the_ad
 fn as_answered(pass: &Value) -> Map<String, Value> {
     let hidden = [
         "ceiling_id",
+        "refund_ceiling_id",
         "ceiling_read_at",
         "looked_after",
         "steps",

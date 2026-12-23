@@ -810,7 +810,7 @@ tests:
               service: payment-service
               kind: DEBIT_DIFFERS
             exp_annotations:
-              summary: 2 payments or entries differ between payment-service and the ledger and are not accepted as they are now, kind DEBIT_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
+              summary: 2 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind DEBIT_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
       - eval_time: 8m
         alertname: FailedPaymentWasDebited
         exp_alerts: []
@@ -840,6 +840,89 @@ tests:
         exp_alerts: []
       - eval_time: 18m
         alertname: FailedPaymentWasDebited
+        exp_alerts: []
+
+  - name: refunds that can cost money raise the critical alert by kind and the others the warning
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="REFUND_WITHOUT_AN_ENTRY", service="payment-service"}'
+        values: '0x5 1x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="ENTRY_OF_A_REFUND_NOT_MADE", service="payment-service"}'
+        values: '0x5 2x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="REFUND_ENTRY_WITHOUT_A_REFUND", service="payment-service"}'
+        values: '0x5 2x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="REFUNDS_OVER_THE_PAYMENT", service="payment-service"}'
+        values: '0x5 2x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="REFUND_DIFFERS", service="payment-service"}'
+        values: '0x5 3x10 0x5'
+      - series: 'jaypay_payment_ledger_findings{instance="payment-service:9080", job="jaypay", kind="REFUND_EVIDENCE_BROKEN", service="payment-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundDiffersFromTheLedger
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RefundDiffersFromTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              kind: REFUND_WITHOUT_AN_ENTRY
+            exp_annotations:
+              summary: 1 refunds or payments of the kind REFUND_WITHOUT_AN_ENTRY differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              kind: ENTRY_OF_A_REFUND_NOT_MADE
+            exp_annotations:
+              summary: 2 refunds or payments of the kind ENTRY_OF_A_REFUND_NOT_MADE differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              kind: REFUND_ENTRY_WITHOUT_A_REFUND
+            exp_annotations:
+              summary: 2 refunds or payments of the kind REFUND_ENTRY_WITHOUT_A_REFUND differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              kind: REFUNDS_OVER_THE_PAYMENT
+            exp_annotations:
+              summary: 2 refunds or payments of the kind REFUNDS_OVER_THE_PAYMENT differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing
+      - eval_time: 8m
+        alertname: PaymentsDifferFromTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+              kind: REFUND_DIFFERS
+            exp_annotations:
+              summary: 3 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind REFUND_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
+      - eval_time: 18m
+        alertname: RefundDiffersFromTheLedger
+        exp_alerts: []
+
+  - name: a refund still open a day after its request raises the alert after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_oldest_open_refund_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '86400x5 86500x20 0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RefundStaysOpen
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: RefundStaysOpen
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RefundStaysOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: A refund that a pass over the payments and the ledger left open was requested 1d 0h 1m 40s ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger recorded of it
+      - eval_time: 28m
+        alertname: RefundStaysOpen
         exp_alerts: []
 
   - name: a last whole pass over the payments and the ledger older than 2 hours raises the alert until a pass ends whole

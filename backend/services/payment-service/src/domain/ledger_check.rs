@@ -64,15 +64,27 @@ pub enum Finding {
     DebitDiffers,
     DebitWithoutAPayment,
     LedgerEvidenceBroken,
+    RefundWithoutAnEntry,
+    EntryOfARefundNotMade,
+    RefundDiffers,
+    RefundEntryWithoutARefund,
+    RefundsOverThePayment,
+    RefundEvidenceBroken,
 }
 
 impl Finding {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 11] = [
         Self::PaymentWithoutADebit,
         Self::DebitOfAFailedPayment,
         Self::DebitDiffers,
         Self::DebitWithoutAPayment,
         Self::LedgerEvidenceBroken,
+        Self::RefundWithoutAnEntry,
+        Self::EntryOfARefundNotMade,
+        Self::RefundDiffers,
+        Self::RefundEntryWithoutARefund,
+        Self::RefundsOverThePayment,
+        Self::RefundEvidenceBroken,
     ];
 
     pub fn name(self) -> &'static str {
@@ -82,6 +94,12 @@ impl Finding {
             Self::DebitDiffers => "DEBIT_DIFFERS",
             Self::DebitWithoutAPayment => "DEBIT_WITHOUT_A_PAYMENT",
             Self::LedgerEvidenceBroken => "LEDGER_EVIDENCE_BROKEN",
+            Self::RefundWithoutAnEntry => "REFUND_WITHOUT_AN_ENTRY",
+            Self::EntryOfARefundNotMade => "ENTRY_OF_A_REFUND_NOT_MADE",
+            Self::RefundDiffers => "REFUND_DIFFERS",
+            Self::RefundEntryWithoutARefund => "REFUND_ENTRY_WITHOUT_A_REFUND",
+            Self::RefundsOverThePayment => "REFUNDS_OVER_THE_PAYMENT",
+            Self::RefundEvidenceBroken => "REFUND_EVIDENCE_BROKEN",
         }
     }
 }
