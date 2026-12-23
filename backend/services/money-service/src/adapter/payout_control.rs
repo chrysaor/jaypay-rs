@@ -201,6 +201,21 @@ pub enum DispatchEvidence {
     Unproven,
 }
 
+pub(super) async fn lock_obligation(
+    connection: &mut PgConnection,
+    entry_key: &str,
+) -> Result<(), sqlx::Error> {
+    wait_at_most(connection, WAIT_OF_A_PAYOUT).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-obligation'), hashtext($1))")
+        .bind(entry_key)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 pub async fn inspect_dispatch(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     seen: Control,
@@ -224,6 +239,7 @@ pub async fn inspect_dispatch(
     if payment_id.to_string() != binding.payment_id {
         return Ok(DispatchEvidence::Unproven);
     }
+    lock_obligation(tx, &binding.entry_key).await?;
     let merchant: Option<String> = sqlx::query_scalar(
         "SELECT merchant_id::text FROM payout_obligation \
          WHERE payment_id = $1 AND debit_request_id = $2 AND entry_key = $3 \

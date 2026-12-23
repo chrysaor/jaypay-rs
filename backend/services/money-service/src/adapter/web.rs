@@ -510,6 +510,10 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
+            PayoutFailed::EvidenceRequired => Self::Conflict(Rejection::new(
+                "PAYOUT_EVIDENCE_REQUIRED",
+                "This payout has a reservation and needs verified bank evidence for confirmation.",
+            )),
             PayoutFailed::PayoutsBlocked => Self::Conflict(Rejection::new(
                 PAYOUTS_BLOCKED,
                 "A block of the payouts of this merchant or of every payout is open, so the payout was not recorded. Send the same request again after the block is lifted.",

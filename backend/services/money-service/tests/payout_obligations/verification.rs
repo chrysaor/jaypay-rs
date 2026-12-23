@@ -3,12 +3,12 @@ use super::{
     entries_of, new_member, paid_by, payout, posted, recorded_usage, reserve, stop_every_payout,
 };
 
-struct Run {
+pub(super) struct Run {
     id: i64,
     block: i64,
 }
 
-async fn begin_run(money: &Money) -> Run {
+pub(super) async fn begin_run(money: &Money) -> Run {
     let mut tx = money.owner.begin().await.unwrap();
     let block = sqlx::query_scalar(
         "WITH changed AS (

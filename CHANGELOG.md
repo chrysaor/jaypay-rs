@@ -26,6 +26,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Wallet migration `0010` fills missing top-up history once. Resolve any conflicting order or copied ownership before retrying the upgrade. Lookups and copy rounds no longer rebuild that history ([#833](https://github.com/chrysaor/jaypay-rs/issues/833))
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 - A Kafka reader whose group has no offset for a partition starts at the earliest record Kafka holds and no longer at the offset in `kafka_consumer_offset`, which 0.16.x wrote. `KafkaRecordsRemovedUnread` fires when Kafka had already removed records that the group has no proof of having read ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
+- Payout confirmation by payment ID returns 409 `PAYOUT_EVIDENCE_REQUIRED` when a reservation exists. Review the reservation and verified bank evidence before resolving it. Dispatch remains disabled and limits remain at zero ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 
 ### Fixed
 
