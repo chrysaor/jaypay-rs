@@ -17,7 +17,7 @@ use crate::{
 };
 
 const PAID_EVENT: &str = "wallet-paid";
-const MOST_SHOWN: i64 = 4;
+pub(super) const MOST_SHOWN: i64 = 4;
 const LONGEST_KEY_SHOWN: i32 = 255;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

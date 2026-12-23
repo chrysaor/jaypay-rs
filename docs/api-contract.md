@@ -83,6 +83,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/legacy-top-ups` |
+| money-service | GET | `/ledger/payment-entries` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/ledger/reconciliation/runs` |
 | money-service | GET | `/ledger/reconciliation/runs/{runId}` |
@@ -1765,6 +1766,71 @@ Response body: `object`
 | `openItems[].ageSeconds` | integer | yes |
 | `nextAfter` | string | no |
 | `total` | integer | yes |
+
+### GET `/ledger/payment-entries`
+
+`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing, and nothing calls it yet: the comparison of the payments with the ledger, [#688](https://github.com/chrysaor/jaypay-rs/issues/688), will.
+
+An entry is of a payment when its key is that of the debit of a payment, `payment-<number>-decrease`, whatever its lines are, or when it takes from a wallet and gives to a merchant or to the fee revenue, whatever its key is. An entry with such lines under another key is left out and counted in `ofAnotherFlow` when it is the capture of a hold or an adjustment and its command names it. When that link is broken, the entry is answered.
+
+The walk goes in the order of the transactions that posted the entries, `postingXid`, and of the keys within one transaction. A place in it is a string that the caller keeps and sends back:
+
+- `until` ends the walk before a transaction. Without it the ledger takes the oldest transaction that is still running, `watermark`, so every entry before it is there and none can still arrive. Every page answers the `until` it used, and a walk sends the one of its first page with every later one.
+- `after` is where a page starts: the `next` of the page before or, for the next walk, the `until` of the last one. Without it the walk starts at the first entry.
+- `next` is `null` on the last page.
+
+A transaction that stays open holds `until` back. The entries that came after it wait for a later walk, and none is passed over. A page of such a walk can be empty, with the same `until` as before.
+
+Transaction ids are numbers of up to 64 bits and are sent as strings of digits. Compare them as numbers and not as text.
+
+`size` is how many entries of the journal a page reads, from 1 to 1000 and 500 when it is not sent, so a page can hold fewer entries, none included, while `next` is not `null`. A place or a size that is not well formed, a parameter sent twice, another parameter, an `until` that names an entry and an `until` before `after` answer 400 `INVALID_PAGE`.
+
+409 `LEDGER_WENT_BACK` says that the ledger is behind the walk, so that a ledger that was restored is not read as one without new entries. `after` or `until` is later than the oldest transaction still running, or the journal has an entry of a transaction the server never ran, as after a dump was loaded into a new server. In the second case a walk without `after` gets the same answer, until the ids of the server pass those of the journal. An answer of 200 does not prove that the ledger was not restored: the ids may have passed the place since. `incarnation` is the one of the [payout control](runbooks/payout-control-incarnation.md), which an operator replaces after a restore. When it differs from the one of the last walk, what was compared before has to be compared again.
+
+A page is read in one transaction that sees one state of the ledger, and tells what a caller needs to see that nothing was left out:
+
+- `after` is the place the caller sent, `null` when it sent none.
+- `read` is how many entries of the journal the page read, before it left any out.
+- `counted` is how many entries the journal has from `after` up to `next`, or up to `until` when `next` is `null`. The ledger counts them with a query of its own.
+- `countedOfPayments` is how many of the counted ones are of a payment and not of another flow, which is how many `entries` must hold.
+- `entriesWithoutATransactionId` is `true` when the journal has entries from before 0.21.0, which carry no transaction id. No page reads or counts them, see the [limitations](limitations.md#money-service).
+
+`lines` shows at most 4 lines of an entry, and `lineCount` tells how many there are. An entry with the key of a payment and no line to or from a merchant or the fee revenue may be of another flow, so its `lines` is empty.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+| `until` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `after` | `string` |
+| `counted` | `int64` |
+| `countedOfPayments` | `int64` |
+| `entries` | `list of object` |
+| `entries[].entryKey` | `string` |
+| `entries[].lineCount` | `int64` |
+| `entries[].lines` | `list of object` |
+| `entries[].lines[].accountOwner` | `string` |
+| `entries[].lines[].accountType` | `string` |
+| `entries[].lines[].amount` | `int64` |
+| `entries[].lines[].currency` | `string` |
+| `entries[].postingXid` | `string` |
+| `entries[].recordedAt` | `instant` |
+| `entriesWithoutATransactionId` | `boolean` |
+| `incarnation` | `string` |
+| `next` | `string` |
+| `ofAnotherFlow` | `int32` |
+| `read` | `int32` |
+| `until` | `string` |
+| `watermark` | `string` |
 
 ### GET `/ledger/reconciliation`
 
