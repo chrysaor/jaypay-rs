@@ -25,6 +25,7 @@ const INSERT_ONLY: &[&str] = &[
     "cash_allocation_bank",
     "cash_genesis",
     "cash_statement_pin",
+    "cash_statement_taken",
     "expected_cash_movement",
     "ledger_adjustment",
     "ledger_adjustment_request",
@@ -135,9 +136,28 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
             "stopped_on",
             "stopped_times",
             "read_again_at",
+            "walked_to",
+        ],
+    ),
+    (
+        "cash_item",
+        "UPDATE",
+        &[
+            "statement_day",
+            "statement_revision",
+            "request_id",
+            "amount",
+            "occurred_at",
+            "first_day",
+            "state",
+            "detail",
+            "judged_at",
+            "closed_at",
         ],
     ),
 ];
+
+const INSERTED_WITH_COLUMNS: &[&str] = &["bank_balance_checkpoint", "cash_item"];
 
 const SELECTED_WITH_COLUMNS: &[&str] = &[
     "ledger_entry",
@@ -169,7 +189,7 @@ fn listed() -> BTreeSet<String> {
     };
     let mut list = BTreeSet::new();
     list.extend(tables(INSERT_ONLY, &["SELECT", "INSERT"]));
-    list.extend(tables(&["bank_balance_checkpoint"], &["SELECT", "INSERT"]));
+    list.extend(tables(INSERTED_WITH_COLUMNS, &["SELECT", "INSERT"]));
     list.extend(tables(CHANGED, &["SELECT", "INSERT", "UPDATE"]));
     list.extend(tables(CHANGED_NEVER_ADDED, &["SELECT", "UPDATE"]));
     list.extend(tables(
@@ -193,7 +213,7 @@ fn listed() -> BTreeSet<String> {
     list.extend(
         [
             INSERT_ONLY,
-            &["bank_balance_checkpoint"],
+            INSERTED_WITH_COLUMNS,
             CHANGED,
             CHANGED_NEVER_ADDED,
             DELETED_FROM,

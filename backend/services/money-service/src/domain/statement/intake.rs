@@ -20,10 +20,11 @@ pub enum Incomplete {
     DayNotListed,
     StatementTooLarge,
     StartNotTheLedger,
+    LedgerWentBack,
 }
 
 impl Incomplete {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::BankingDidNotAnswer,
         Self::ListIsStale,
         Self::StatementNotKept,
@@ -35,6 +36,7 @@ impl Incomplete {
         Self::DayNotListed,
         Self::StatementTooLarge,
         Self::StartNotTheLedger,
+        Self::LedgerWentBack,
     ];
 
     pub fn name(self) -> &'static str {
@@ -50,6 +52,7 @@ impl Incomplete {
             Self::DayNotListed => "DAY_NOT_LISTED",
             Self::StatementTooLarge => "STATEMENT_TOO_LARGE",
             Self::StartNotTheLedger => "START_NOT_THE_LEDGER",
+            Self::LedgerWentBack => "LEDGER_WENT_BACK",
         }
     }
 

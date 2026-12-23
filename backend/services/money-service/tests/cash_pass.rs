@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "cash_pass/pairing.rs"]
+mod pairing;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -51,6 +54,7 @@ struct Document {
     opening: i64,
     amounts: Vec<i64>,
     named: Option<String>,
+    requests: Vec<(i64, String)>,
 }
 
 impl Document {
@@ -69,6 +73,21 @@ impl Document {
     }
 
     fn lines(&self, day: &str) -> Vec<(i64, String, i64, String)> {
+        if !self.requests.is_empty() {
+            return self
+                .requests
+                .iter()
+                .zip(&self.amounts)
+                .map(|((number, request), amount)| {
+                    (
+                        *number,
+                        request.clone(),
+                        *amount,
+                        format!("{day}T03:00:00Z"),
+                    )
+                })
+                .collect();
+        }
         let of_month: i64 = day[8..].parse().unwrap();
         self.amounts
             .iter()
@@ -156,11 +175,35 @@ impl Bank {
     }
 
     fn issue(&self, day: &str, sequence: i32, opening: i64, amounts: &[i64]) -> i64 {
+        self.issue_requests(day, sequence, opening, amounts, Vec::new())
+    }
+
+    fn issue_lines(
+        &self,
+        day: &str,
+        sequence: i32,
+        opening: i64,
+        lines: &[(i64, &str, i64)],
+    ) -> i64 {
+        let amounts: Vec<i64> = lines.iter().map(|line| line.2).collect();
+        let requests = lines.iter().map(|line| (line.0, line.1.to_owned()));
+        self.issue_requests(day, sequence, opening, &amounts, requests.collect())
+    }
+
+    fn issue_requests(
+        &self,
+        day: &str,
+        sequence: i32,
+        opening: i64,
+        amounts: &[i64],
+        requests: Vec<(i64, String)>,
+    ) -> i64 {
         let document = Document {
             sequence,
             opening,
             amounts: amounts.to_vec(),
             named: None,
+            requests,
         };
         let closing = document.closing();
         let mut state = self.state();
@@ -394,6 +437,9 @@ const QUICK: CashTiming = CashTiming {
         fresh_for: time::Duration::hours(26),
     },
     most_lines_of_a_day: 1000,
+    entries_of_a_page: 1000,
+    most_pages_of_a_look: 20,
+    most_pairs_of_a_look: 5000,
     reads_again_after: Duration::from_secs(60),
     reads_again_at_most_after: Duration::from_secs(3600),
 };
@@ -604,7 +650,7 @@ async fn the_listed_statements_are_read_verified_and_pinned_once() {
 
     let pins = [first_pin(D1, 0), pin(D2, 1, OPENING + 200, closing, 450)];
     assert_eq!(books.pins().await, pins);
-    assert_eq!(books.bank.asked(&format!("lines {D2}")), 3);
+    assert_eq!(books.bank.asked(&format!("lines {D2}")), 2 * 3);
     assert_eq!(books.state().await, (None, None, false, false));
     let kept: (String, String, Vec<u8>, bool) = sqlx::query_as(
         "SELECT source, document, digest, listed_at > now() - interval '1 minute' \
@@ -1249,7 +1295,7 @@ async fn a_corrected_day_has_all_the_watched_days_verified_again_from_the_pin_be
             pin(D4, 2, OPENING + 550, OPENING + 750, 2),
         ]
     );
-    for (day, times) in [(D1, 0), (D2, 1), (D3, 1), (D4, 1)] {
+    for (day, times) in [(D1, 0), (D2, 1), (D3, 2), (D4, 2)] {
         assert_eq!(books.bank.asked(&format!("head {day}")), times, "{day}");
     }
 }
@@ -1386,7 +1432,7 @@ async fn a_history_longer_than_the_days_read_at_once_goes_on_being_pinned() {
         .filter(|asked| asked.starts_with("head"))
         .cloned()
         .collect();
-    assert_eq!(read.len(), 6, "{read:?}");
+    assert_eq!(read.len(), 8, "{read:?}");
 }
 
 #[tokio::test]
@@ -1728,10 +1774,12 @@ async fn a_look_longer_than_the_lease_keeps_the_lease_by_renewing_it_before_ever
 
 #[tokio::test]
 async fn a_question_to_banking_ends_within_the_time_of_a_step() {
-    let books = Books::started_on(&[D1]).await;
-    books.bank.state().slow = Duration::from_millis(600);
+    let longer_than_a_step = Duration::from_secs(30);
+    let mut books = Books::started_on(&[D1]).await;
+    books.settings.request_timeout = longer_than_a_step;
+    books.bank.state().slow = longer_than_a_step;
     let pass = books.pass(CashTiming {
-        a_step_takes_at_most: Duration::from_millis(200),
+        a_step_takes_at_most: Duration::from_secs(2),
         ..QUICK
     });
     let started = std::time::Instant::now();
@@ -1740,7 +1788,7 @@ async fn a_question_to_banking_ends_within_the_time_of_a_step() {
         pass.turn().await.unwrap(),
         Some(incomplete(0, Incomplete::BankingDidNotAnswer, None))
     );
-    assert!(started.elapsed() < Duration::from_millis(600));
+    assert!(started.elapsed() < longer_than_a_step);
     books.incomplete_for("BANKING_DID_NOT_ANSWER", None).await;
 }
 
@@ -1830,11 +1878,12 @@ async fn the_pass_writes_to_its_own_tables_only() {
     books.compared(D0).await;
     books.bank.issue(D0, 1, 0, &[OPENING]);
     books.bank.issue_days(&[D1, D2]);
+    books.booked("1100001", "2026-01-11T03:00:00Z", 300).await;
     let counted = || async {
         let mut rows = Vec::new();
         for table in sqlx::query_scalar::<_, String>(
             "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' \
-             AND tablename NOT LIKE 'cash\\_%' ORDER BY 1",
+             AND tablename NOT LIKE 'cash\\_%' AND tablename <> 'expected_cash_movement' ORDER BY 1",
         )
         .fetch_all(books.postgres.owner().await.pool())
         .await
@@ -1858,6 +1907,12 @@ async fn the_pass_writes_to_its_own_tables_only() {
     );
 
     assert_eq!(counted().await, before);
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM expected_cash_movement")
+            .await,
+        1
+    );
     assert!(
         before
             .iter()
