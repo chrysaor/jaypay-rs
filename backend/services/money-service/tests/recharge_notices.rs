@@ -330,10 +330,7 @@ async fn a_process_that_stopped_while_it_held_a_part_is_taken_over_and_no_notice
             on_kafka: on_kafka.clone(),
             held: held.clone(),
         },
-        RunnerConfig {
-            lease: Duration::from_millis(300),
-            ..RunnerConfig::default()
-        },
+        a_lease_of(Duration::from_millis(300)),
     );
 
     let (stopped, third) = tokio::join!(stopping.run_once(), async {
@@ -501,4 +498,10 @@ async fn recharges_credited_by_the_release_before_and_by_this_one_in_turn_are_ea
     told.sort();
     credited.sort();
     assert_eq!(told, credited);
+}
+
+fn a_lease_of(lease: Duration) -> RunnerConfig {
+    let mut config = RunnerConfig::default();
+    config.lease = lease;
+    config
 }

@@ -149,10 +149,7 @@ pub fn running(
         settings,
         flow.clone(),
         metrics.clone(),
-        DispatcherConfig {
-            concurrency: STEPS_AT_ONCE,
-            ..DispatcherConfig::default()
-        },
+        several_steps_at_once(),
     )?);
     let wake = steps.wake();
     workers.start_counted("top-up-steps", steps.panics(), RESTART_AFTER, move || {
@@ -365,18 +362,24 @@ pub fn top_up_steps(
     Ok(Dispatcher::new(pool, calls, retries))
 }
 
+fn several_steps_at_once() -> DispatcherConfig {
+    let mut config = DispatcherConfig::default();
+    config.concurrency = STEPS_AT_ONCE;
+    config
+}
+
+fn deadlines_of(settings: &Settings) -> WorkerConfig {
+    let mut config = WorkerConfig::default();
+    config.max_attempts = settings.deadline_attempts;
+    config.backoff = Backoff::new(Duration::from_secs(1), SWEEP_EVERY);
+    config
+}
+
 pub fn top_up_deadlines(pool: PgPool, settings: &Settings) -> DeadlineWorker<Timeouts<TopUp>> {
     DeadlineWorker::new(
         pool,
         Timeouts::new(TopUp::new(settings.timing)),
-        WorkerConfig {
-            max_attempts: settings.deadline_attempts,
-            backoff: Backoff {
-                first: Duration::from_secs(1),
-                max: SWEEP_EVERY,
-            },
-            ..WorkerConfig::default()
-        },
+        deadlines_of(settings),
     )
 }
 

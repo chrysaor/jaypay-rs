@@ -252,10 +252,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &settings,
         flow.clone(),
         metrics.clone(),
-        DispatcherConfig {
-            concurrency: STEPS_AT_ONCE,
-            ..DispatcherConfig::default()
-        },
+        several_steps_at_once(),
     )?);
     let money = Arc::new(money(
         database.clone(),
@@ -536,6 +533,19 @@ fn recharge(settings: &Settings, flow: Flow, defects: PgPool) -> Recharge {
     recharge
 }
 
+fn several_steps_at_once() -> DispatcherConfig {
+    let mut config = DispatcherConfig::default();
+    config.concurrency = STEPS_AT_ONCE;
+    config
+}
+
+fn deadlines_of(settings: &Settings) -> WorkerConfig {
+    let mut config = WorkerConfig::default();
+    config.max_attempts = settings.deadline_attempts;
+    config.backoff = Backoff::new(Duration::from_secs(1), SWEEP_EVERY);
+    config
+}
+
 pub fn recharge_deadlines(
     pool: PgPool,
     settings: &Settings,
@@ -544,15 +554,14 @@ pub fn recharge_deadlines(
     DeadlineWorker::new(
         pool.clone(),
         Timeouts::new(recharge(settings, Flow::new(flow), pool)),
-        WorkerConfig {
-            max_attempts: settings.deadline_attempts,
-            backoff: Backoff {
-                first: Duration::from_secs(1),
-                max: SWEEP_EVERY,
-            },
-            ..WorkerConfig::default()
-        },
+        deadlines_of(settings),
     )
+}
+
+fn notices_of_a_read() -> RunnerConfig {
+    let mut config = RunnerConfig::default();
+    config.batch = NOTICES_OF_A_READ;
+    config
 }
 
 pub fn recharge_notices(
@@ -568,10 +577,7 @@ pub fn recharge_notices(
                 NOTICES,
                 part,
                 RechargeNotices::new(bootstrap_servers, metrics),
-                RunnerConfig {
-                    batch: NOTICES_OF_A_READ,
-                    ..RunnerConfig::default()
-                },
+                notices_of_a_read(),
             )
         })
         .collect()
@@ -585,10 +591,7 @@ pub fn wallet_recharges(
     Dispatcher::new(
         pool,
         WalletRecharges::new(bootstrap_servers, metrics),
-        DispatcherConfig {
-            concurrency: STEPS_AT_ONCE,
-            ..DispatcherConfig::default()
-        },
+        several_steps_at_once(),
     )
 }
 
@@ -600,10 +603,7 @@ pub fn ledger_facts(
     Dispatcher::new(
         pool,
         LedgerFacts::new(bootstrap_servers, metrics),
-        DispatcherConfig {
-            concurrency: STEPS_AT_ONCE,
-            ..DispatcherConfig::default()
-        },
+        several_steps_at_once(),
     )
 }
 

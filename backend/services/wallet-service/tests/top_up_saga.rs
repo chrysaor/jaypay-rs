@@ -373,15 +373,12 @@ struct Stack {
 }
 
 fn retries() -> DispatcherConfig {
-    DispatcherConfig {
-        lease: Duration::from_secs(30),
-        poll_interval: Duration::from_millis(20),
-        backoff: Backoff {
-            first: Duration::from_secs(600),
-            max: Duration::from_secs(600),
-        },
-        concurrency: 1,
-    }
+    let mut config = DispatcherConfig::default();
+    config.lease = Duration::from_secs(30);
+    config.poll_interval = Duration::from_millis(20);
+    config.backoff = Backoff::new(Duration::from_secs(600), Duration::from_secs(600));
+    config.concurrency = 1;
+    config
 }
 
 impl Stack {
