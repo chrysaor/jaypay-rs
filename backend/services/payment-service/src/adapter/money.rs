@@ -9,8 +9,8 @@ use crate::{
         Activation, ActivationAsked, Asked, ControlBlock, ControlReceipt, ControlSeen, Cutover,
         Debit, DebitVoiding, ENTRY_NOT_POSTABLE, FrozenStop, HandoverRun, LedgerAnswer,
         MembershipId, MerchantLedger, MoneyControl, PaidTwice, Payment, Posted, Reason,
-        Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer, RefundLineMode, RefundRefusal,
-        SettlementHold, StopCause,
+        Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer, RefundRefusal, SettlementHold,
+        StopCause,
     },
 };
 
@@ -528,16 +528,13 @@ impl Wallet for MoneyService {
             fee: refund.split.fee_back,
             after_payout: dispatch.asked_after_payout,
         };
-        let by_ledger = dispatch.mode == RefundLineMode::Ledger;
-        let route = if by_ledger {
-            "/ledger/refund-decisions"
-        } else {
-            "/ledger/refunds"
-        };
-        let Some((status, answer)) = self.ledger_reply(route, &payment_id, &request).await else {
+        let Some((status, answer)) = self
+            .ledger_reply("/ledger/refund-decisions", &payment_id, &request)
+            .await
+        else {
             return RefundLedgerAnswer::NotAnswered;
         };
-        if status.is_success() && by_ledger {
+        if status.is_success() {
             return match answer {
                 Some(PayoutAnswer {
                     payment_id: Some(of_payment),
@@ -552,7 +549,10 @@ impl Wallet for MoneyService {
                     && amount == refund.split.amount
                     && fee == refund.split.fee_back =>
                 {
-                    RefundLedgerAnswer::Recorded(entry_key, Some(after_payout))
+                    RefundLedgerAnswer::Recorded {
+                        entry_key,
+                        after_payout,
+                    }
                 }
                 _ => {
                     error!(
@@ -566,14 +566,6 @@ impl Wallet for MoneyService {
                     RefundLedgerAnswer::NotPostable
                 }
             };
-        }
-        if status.is_success()
-            && let Some(PayoutAnswer {
-                entry_key: Some(entry_key),
-                ..
-            }) = answer
-        {
-            return RefundLedgerAnswer::Recorded(entry_key, None);
         }
         if PayoutAnswer::not_postable(status, answer.as_ref(), &refund_id) {
             return RefundLedgerAnswer::NotPostable;
@@ -593,7 +585,7 @@ impl Wallet for MoneyService {
             StatusCode::CONFLICT if error.as_deref() == Some(MERCHANT_MONEY_HELD) => {
                 RefundLedgerAnswer::NotAnswered
             }
-            StatusCode::BAD_REQUEST | StatusCode::CONFLICT if by_ledger => {
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
                 match RefundRefusal::of_nothing_recorded(error.as_deref()) {
                     Some(refusal) => RefundLedgerAnswer::Refused(refusal),
                     None => {
@@ -609,9 +601,6 @@ impl Wallet for MoneyService {
                         RefundLedgerAnswer::NotPostable
                     }
                 }
-            }
-            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
-                RefundLedgerAnswer::Refused(RefundRefusal::of_the_ledger(error.as_deref()))
             }
             _ => RefundLedgerAnswer::NotAnswered,
         }

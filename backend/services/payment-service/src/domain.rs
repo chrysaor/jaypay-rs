@@ -1264,18 +1264,6 @@ impl RefundRefusal {
             _ => None,
         }
     }
-
-    pub fn of_the_ledger(error: Option<&str>) -> Self {
-        match error {
-            Some("PAYOUT_RECORDED") => Self::PayoutStarted,
-            Some("PAYMENT_DEBIT_NOT_IN_LEDGER") => Self::DebitNotInLedger,
-            Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT") => Self::DebitForAnotherMerchant,
-            Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Self::DebitOfAnotherPayer,
-            Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Self::OverThePayment,
-            Some("PAYMENT_REFUNDED_OTHERWISE") => Self::RefundedOtherwise,
-            _ => Self::LedgerRefused,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1597,30 +1585,8 @@ pub enum RefundAsked {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefundLineMode {
-    Legacy,
-    Ledger,
-}
-
-impl RefundLineMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Legacy => "LEGACY",
-            Self::Ledger => "LEDGER",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        [Self::Legacy, Self::Ledger]
-            .into_iter()
-            .find(|mode| mode.as_str() == text)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefundDispatch {
     pub attempt: i32,
-    pub mode: RefundLineMode,
     pub asked_after_payout: bool,
 }
 
@@ -1628,24 +1594,45 @@ pub struct RefundDispatch {
 pub enum RefundAttempt {
     Begun(RefundDispatch),
     NotRequested(Box<Refund>),
+    Withheld(Box<Refund>, LeftBeforeTheTurn),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefundLineWaits {
-    pub refunds: Vec<i64>,
-    pub payments: Vec<i64>,
+pub struct RefundLineNow {
+    pub by_the_ledger: bool,
+    pub open_sent_before: Vec<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RefundLineActivation {
-    Activated,
-    Active,
-    Waits(RefundLineWaits),
+impl RefundLineNow {
+    pub fn left_before_the_turn(&self) -> Option<LeftBeforeTheTurn> {
+        if !self.by_the_ledger {
+            return Some(LeftBeforeTheTurn::NotTurned);
+        }
+        (!self.open_sent_before.is_empty()).then_some(LeftBeforeTheTurn::RefundSentBefore)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBeforeTheTurn {
+    NotTurned,
+    RefundSentBefore,
+}
+
+impl LeftBeforeTheTurn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotTurned => "REFUND_LINE_NOT_TURNED",
+            Self::RefundSentBefore => "REFUND_SENT_BEFORE_THE_TURN",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefundLedgerAnswer {
-    Recorded(String, Option<bool>),
+    Recorded {
+        entry_key: String,
+        after_payout: bool,
+    },
     Refused(RefundRefusal),
     NoWalletToReceive,
     NotPostable,

@@ -20,6 +20,5 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [money-migrations.md](money-migrations.md) | money-service does not start, its bootstrap or its migration did not end, or its database was restored |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [payout-obligation-unproven.md](payout-obligation-unproven.md) | A payout has no proved obligation, `PayoutObligationUnproven`, a refund the ledger cannot place, `RefundLineUnproven`, or a refund was recorded on the other side of the payout, `RefundLineAskedOtherwise` |
-| [refund-line-by-ledger.md](refund-line-by-ledger.md) | The ledger is to decide whether a refund is before or after the payout, once in each environment, `RefundLineActivationWaits` |
 | [approval-by-amount.md](approval-by-amount.md) | An action on money needs a second person |
 | [wallet-top-ups.md](wallet-top-ups.md) | A step or a deadline of a top-up of wallet-service waits or gave up, `OutboxMessageWaits`, `DeadlineOverdue` or `DeadlineFailed` |
