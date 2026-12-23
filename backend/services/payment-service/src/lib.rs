@@ -31,8 +31,6 @@ pub mod failpoints {
     pub const REVIEW_BEFORE_VOID: &str = "review-before-void";
     pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
     pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
-    pub const SETTLEMENT_BEFORE_STOP: &str = "settlement-before-stop";
-    pub const SETTLEMENT_AFTER_STOP: &str = "settlement-after-stop";
     pub const SETTLEMENT_BEFORE_ACCOUNT: &str = "settlement-before-account";
     pub const SETTLEMENT_AFTER_ACCOUNT: &str = "settlement-after-account";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_RECORD: &str = "settlement-before-permit-to-record";
@@ -120,7 +118,6 @@ pub mod failpoints {
         REFUND_BEFORE_CONCLUDE,
         REFUND_AFTER_CONCLUDE,
     ];
-    pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
     pub const OF_AN_ASK: &[&str] = &[
         ASK_BEFORE_NOTE,
         ASK_AFTER_NOTE,

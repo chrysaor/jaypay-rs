@@ -20,7 +20,6 @@ pub enum Selected {
     WebhookDeliveries(DeliveryStatus),
     Exports,
     Mismatches,
-    MerchantStops,
     NegativeBalances,
 }
 

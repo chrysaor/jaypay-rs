@@ -31,20 +31,19 @@ use crate::{
     PaymentApprovals,
     adapter::{approvals, settlement_site},
     application::{
-        ActionRefused, ApprovalRefused, ControlNow, KeyRefused, LiftCommand, LiftRefused,
-        MerchantRefused, MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused,
-        RefundRefused, ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused,
-        StaffRefundAction, StatisticsRefused, StopRefused, Stopped, Swept,
+        ActionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused, MerchantRefused,
+        MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused, RefundRefused,
+        ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused, StaffRefundAction,
+        StatisticsRefused, StopRefused, Swept,
     },
     domain::{
         ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId,
         Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus,
-        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
-        PayoutAuthorityState, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
-        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
-        Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
-        UnpaidPayment, UnpaidReason,
+        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus,
+        Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+        ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange,
+        SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -55,7 +54,7 @@ use crate::{
         RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
     domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
-    domain::{ControlBlock, ControlSeen, MoneyControl, NewPayoutsHeldBy},
+    domain::{ControlBlock, ControlReceipt, ControlSeen, MoneyControl, NewPayoutsHeldBy},
 };
 
 mod exports;
@@ -497,71 +496,38 @@ struct ChangeList<'a> {
     next_before: Option<i64>,
 }
 
-#[derive(Serialize)]
+const HELD_BY_MONEY: &str = "MONEY";
+
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutStopDetail<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    authority: Option<&'static str>,
+    authority: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     block_id: Option<i64>,
     stop_id: Option<i64>,
     stopped: bool,
     reason: Option<&'a str>,
-    stopped_at: Option<String>,
+    stopped_at: Option<&'a str>,
     lifted_by: Option<&'a str>,
     lift_reason: Option<&'a str>,
-    lifted_at: Option<String>,
+    lifted_at: Option<&'a str>,
     cause: Option<&'static str>,
     merchant_id: Option<&'a str>,
     stopped_by: Option<&'a str>,
     reason_code: Option<&'a str>,
     reference: Option<&'a str>,
-    lift_reason_code: Option<&'static str>,
+    lift_reason_code: Option<&'a str>,
     lift_reference: Option<&'a str>,
 }
 
-impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
-    fn from(latest: Option<&'a PayoutStop>) -> Self {
-        let lift = latest.and_then(|stop| stop.lift.as_ref());
-        let by = latest.and_then(|stop| stop.stopped_by.as_ref());
-        Self {
-            authority: None,
-            block_id: None,
-            stop_id: latest.map(|stop| stop.id),
-            stopped: latest.is_some_and(PayoutStop::active),
-            reason: latest.map(|stop| stop.reason.as_str()),
-            stopped_at: latest.map(|stop| instant(&stop.stopped_at)),
-            lifted_by: lift.map(|lift| lift.lifted_by.as_str()),
-            lift_reason: lift.map(|lift| lift.reason.as_str()),
-            lifted_at: lift.map(|lift| instant(&lift.lifted_at)),
-            cause: latest.map(|stop| stop.cause().as_str()),
-            merchant_id: latest.and_then(|stop| stop.merchant.as_ref().map(MembershipId::as_str)),
-            stopped_by: by.map(|by| by.staff.as_str()),
-            reason_code: by.map(|by| by.code.as_str()),
-            reference: by.and_then(|by| by.reference.as_deref()),
-            lift_reason_code: lift.and_then(|lift| lift.code.map(ReasonCode::as_str)),
-            lift_reference: lift.and_then(|lift| lift.reference.as_deref()),
-        }
-    }
-}
-
 impl<'a> PayoutStopDetail<'a> {
-    fn under(mut self, authority: PayoutAuthorityState) -> Self {
-        self.authority = Some(authority.as_str());
-        self
-    }
-
     fn of_a_block(block: &'a ControlBlock) -> Self {
         Self {
-            authority: Some(PayoutAuthorityState::Money.as_str()),
+            authority: HELD_BY_MONEY,
             block_id: Some(block.block_id),
-            stop_id: None,
             stopped: true,
             reason: block.reason.as_deref(),
-            stopped_at: Some(block.opened_at.clone()),
-            lifted_by: None,
-            lift_reason: None,
-            lifted_at: None,
+            stopped_at: Some(&block.opened_at),
             cause: Some(match block.cause.as_str() {
                 "STAFF" => "STAFF",
                 "LEDGER" => "LEDGER_DOES_NOT_RECONCILE",
@@ -572,8 +538,7 @@ impl<'a> PayoutStopDetail<'a> {
             stopped_by: block.staff.as_deref(),
             reason_code: block.reason_code.as_deref(),
             reference: block.reference.as_deref(),
-            lift_reason_code: None,
-            lift_reference: None,
+            ..Self::default()
         }
     }
 
@@ -589,8 +554,9 @@ impl<'a> PayoutStopDetail<'a> {
         match of_all(true).or_else(|| of_all(false)) {
             Some(block) => Self::of_a_block(block),
             None => Self {
+                authority: HELD_BY_MONEY,
                 stopped: control.is_none(),
-                ..Self::from(None).under(PayoutAuthorityState::Money)
+                ..Self::default()
             },
         }
     }
@@ -659,12 +625,10 @@ impl<'a> From<Option<&'a MoneyControl>> for ControlDetail<'a> {
 struct PayoutStopNow<'a> {
     #[serde(flatten)]
     stop: PayoutStopDetail<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    new_payouts_start: Option<bool>,
+    new_payouts_start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     new_payouts_held_by: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    control: Option<ControlDetail<'a>>,
+    control: ControlDetail<'a>,
 }
 
 #[derive(Serialize)]
@@ -682,26 +646,20 @@ struct CommandedDetail<'a> {
     revision: i64,
 }
 
-fn stopped_answer(stopped: &Stopped) -> Response {
-    match stopped {
-        Stopped::Here(stop) => {
-            Json(PayoutStopDetail::from(Some(stop)).under(PayoutAuthorityState::Legacy))
-                .into_response()
-        }
-        Stopped::ByMoney(receipt) => Json(CommandedDetail {
-            authority: PayoutAuthorityState::Money.as_str(),
-            command_key: &receipt.command_key,
-            outcome: &receipt.outcome,
-            stopped: receipt.outcome == "OPENED",
-            block_id: receipt.block_id,
-            scope: &receipt.scope,
-            merchant_id: receipt.merchant_id.as_deref(),
-            cause: &receipt.cause,
-            incarnation: &receipt.incarnation,
-            revision: receipt.revision,
-        })
-        .into_response(),
-    }
+fn commanded(receipt: &ControlReceipt) -> Response {
+    Json(CommandedDetail {
+        authority: HELD_BY_MONEY,
+        command_key: &receipt.command_key,
+        outcome: &receipt.outcome,
+        stopped: receipt.outcome == "OPENED",
+        block_id: receipt.block_id,
+        scope: &receipt.scope,
+        merchant_id: receipt.merchant_id.as_deref(),
+        cause: &receipt.cause,
+        incarnation: &receipt.incarnation,
+        revision: receipt.revision,
+    })
+    .into_response()
 }
 
 #[derive(Serialize)]
@@ -1673,22 +1631,6 @@ impl PayoutAction {
     }
 }
 
-fn in_cutover() -> Answer {
-    Answer {
-        error: "PAYOUT_AUTHORITY_IN_CUTOVER",
-        message: "The authority over the stops of the payouts is being handed over to money-service, so no stop is written or lifted and nothing new is recorded or sent until an admin ends the handover.",
-    }
-}
-
-fn not_the_authority(state: PayoutAuthorityState, path: &str) -> Response {
-    match state {
-        PayoutAuthorityState::Cutover => in_cutover().answer(StatusCode::CONFLICT),
-        PayoutAuthorityState::Legacy | PayoutAuthorityState::Money => {
-            default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
-        }
-    }
-}
-
 fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Response {
     match refused {
         ActionRefused::NotWaiting => not_waiting.answer(StatusCode::CONFLICT),
@@ -1702,7 +1644,6 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
             message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
         }
         .answer(StatusCode::CONFLICT),
-        ActionRefused::AuthorityInCutover => in_cutover().answer(StatusCode::CONFLICT),
         ActionRefused::ControlNotRead => CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         ActionRefused::LedgerNotRead => Answer {
             error: "LEDGER_NOT_READ",
@@ -3024,35 +2965,16 @@ async fn merchant_changes<S: PaymentUseCases>(
 }
 
 async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
-    let (latest, now) = match (
-        web.payments.payout_stop().await,
-        web.payments.payout_control_now().await,
-    ) {
-        (Ok(latest), Ok(now)) => (latest, now),
-        _ => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    let Ok(control) = web.payments.payout_control_now().await else {
+        return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path());
     };
-    Json(match &now {
-        ControlNow::Legacy => PayoutStopNow {
-            stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Legacy),
-            new_payouts_start: None,
-            new_payouts_held_by: None,
-            control: None,
-        },
-        ControlNow::Cutover => PayoutStopNow {
-            stop: PayoutStopDetail::from(latest.as_ref()).under(PayoutAuthorityState::Cutover),
-            new_payouts_start: Some(false),
-            new_payouts_held_by: None,
-            control: None,
-        },
-        ControlNow::Money(control) => {
-            let held_by = NewPayoutsHeldBy::of(control.as_deref(), OffsetDateTime::now_utc());
-            PayoutStopNow {
-                new_payouts_start: Some(held_by.is_none()),
-                new_payouts_held_by: held_by.map(NewPayoutsHeldBy::as_str),
-                stop: PayoutStopDetail::of_money(control.as_deref()),
-                control: Some(ControlDetail::from(control.as_deref())),
-            }
-        }
+    let control = control.as_ref();
+    let held_by = NewPayoutsHeldBy::of(control, OffsetDateTime::now_utc());
+    Json(PayoutStopNow {
+        new_payouts_start: held_by.is_none(),
+        new_payouts_held_by: held_by.map(NewPayoutsHeldBy::as_str),
+        stop: PayoutStopDetail::of_money(control),
+        control: ControlDetail::from(control),
     })
     .into_response()
 }
@@ -3074,61 +2996,34 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.payout_control_now().await {
-        Ok(ControlNow::Money(Some(control))) => {
-            let blocks: Vec<_> = control
-                .blocks
-                .iter()
-                .filter(|block| !block.of_every_merchant())
-                .collect();
-            let Some(page) = page else {
-                return Json(
-                    blocks
-                        .into_iter()
-                        .map(PayoutStopDetail::of_a_block)
-                        .collect::<Vec<_>>(),
-                )
-                .into_response();
-            };
-            let Listed { items, next_before } = page.of_every(blocks, |block| block.block_id);
-            return Json(PayoutStopList {
-                stops: items
-                    .into_iter()
-                    .map(PayoutStopDetail::of_a_block)
-                    .collect(),
-                next_before,
-            })
-            .into_response();
-        }
-        Ok(ControlNow::Money(None)) => {
-            return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        Ok(ControlNow::Legacy | ControlNow::Cutover) => {}
+    let control = match web.payments.payout_control_now().await {
+        Ok(Some(control)) => control,
+        Ok(None) => return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-    }
-    let Some(page) = page else {
-        return match web.payments.merchant_payout_stops().await {
-            Ok(stops) => Json(
-                stops
-                    .iter()
-                    .map(|stop| PayoutStopDetail::from(Some(stop)))
-                    .collect::<Vec<_>>(),
-            )
-            .into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
     };
-    match web.payments.merchant_payout_stop_page(page).await {
-        Ok(Listed { items, next_before }) => Json(PayoutStopList {
-            stops: items
-                .iter()
-                .map(|stop| PayoutStopDetail::from(Some(stop)))
-                .collect(),
-            next_before,
-        })
-        .into_response(),
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-    }
+    let blocks: Vec<_> = control
+        .blocks
+        .iter()
+        .filter(|block| !block.of_every_merchant())
+        .collect();
+    let Some(page) = page else {
+        return Json(
+            blocks
+                .into_iter()
+                .map(PayoutStopDetail::of_a_block)
+                .collect::<Vec<_>>(),
+        )
+        .into_response();
+    };
+    let Listed { items, next_before } = page.of_every(blocks, |block| block.block_id);
+    Json(PayoutStopList {
+        stops: items
+            .into_iter()
+            .map(PayoutStopDetail::of_a_block)
+            .collect(),
+        next_before,
+    })
+    .into_response()
 }
 
 fn stopped_merchant(sent: Sent<String>) -> Result<Option<MembershipId>, Box<Response>> {
@@ -3165,7 +3060,7 @@ async fn stop_payouts<S: PaymentUseCases>(
         .stop_payouts(merchant, reason, command_key)
         .await
     {
-        Ok(stopped) => stopped_answer(&stopped),
+        Ok(receipt) => commanded(&receipt),
         Err(StopRefused::CommandNotNamed) => COMMAND_NOT_NAMED.answer(StatusCode::BAD_REQUEST),
         Err(StopRefused::ControlNotRead) => {
             CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE)
@@ -3176,7 +3071,6 @@ async fn stop_payouts<S: PaymentUseCases>(
             message: "A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason.",
         }
         .answer(StatusCode::CONFLICT),
-        Err(StopRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(StopRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
@@ -3221,7 +3115,7 @@ async fn lift<S: PaymentUseCases>(
         .lift_payout_stop(merchant, reason, command)
         .await
     {
-        Ok(lifted) => stopped_answer(&lifted),
+        Ok(receipt) => commanded(&receipt),
         Err(LiftRefused::CommandNotNamed) => COMMAND_NOT_NAMED.answer(StatusCode::BAD_REQUEST),
         Err(LiftRefused::ControlNotRead) => {
             CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE)
@@ -3236,7 +3130,6 @@ async fn lift<S: PaymentUseCases>(
             },
         }
         .answer(StatusCode::CONFLICT),
-        Err(LiftRefused::NotTheAuthority(state)) => not_the_authority(state, uri.path()),
         Err(LiftRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }

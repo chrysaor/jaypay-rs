@@ -756,8 +756,6 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
                  INSERT INTO merchant_reconciliation_mismatch \
                      (merchant_id, equation, expected, in_flight, found, first_seen_at, last_checked_at) \
                      VALUES ({merchant}, 'SALES', 10000, 0, 9700, now(), now()); \
-                 INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code) \
-                     VALUES ('Under review', now(), 'STAFF', {merchant}, 'manager-kim', 'OTHER'); \
                  INSERT INTO refund \
                      (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, merchant_share, reason, \
                       memo, requester_kind, requester, refund_status, requested_at, concluded_at, after_payout) \
@@ -795,8 +793,6 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
     );
     assert_eq!(store.mismatches_up_to(2).await.unwrap().len(), 2);
     assert_eq!(store.mismatches_up_to(5).await.unwrap().len(), 3);
-    assert_eq!(store.merchant_stops_up_to(2).await.unwrap().len(), 2);
-    assert_eq!(store.merchant_stops_up_to(5).await.unwrap().len(), 3);
     assert_eq!(
         store.negative_balances_up_to(a_day, 2).await.unwrap().len(),
         2
@@ -805,11 +801,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         store.negative_balances_up_to(a_day, 5).await.unwrap().len(),
         3
     );
-    for selected in [
-        Selected::Mismatches,
-        Selected::MerchantStops,
-        Selected::NegativeBalances,
-    ] {
+    for selected in [Selected::Mismatches, Selected::NegativeBalances] {
         assert_eq!(
             store.rows_selected(selected).await.unwrap(),
             3,
@@ -822,6 +814,35 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         assert_eq!(exported.status, StatusCode::OK, "{}", exported.text);
         assert_eq!(exported.table().len(), 4, "{}", listing.export);
     }
+}
+
+#[tokio::test]
+async fn the_count_of_stopped_merchants_follows_the_blocks_of_money_service() {
+    let service = Payment::start().await;
+    execute(
+        &service,
+        "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code) \
+         SELECT 'Under review before the handover', now(), 'STAFF', merchant, 'manager-kim', 'OTHER' \
+         FROM unnest(ARRAY[1009101, 1009102, 1009103]::bigint[]) AS merchant",
+    )
+    .await;
+    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    stop_payouts_of(&service, &merchant).await;
+    let stops = &LISTINGS[4];
+
+    let listed = read(&service, stops.list, "manager-kim", MANAGER).await;
+    let exported = read(&service, stops.export, "manager-kim", MANAGER).await;
+
+    assert_eq!(
+        compared(stops, MANAGER, &listed.json(), &exported),
+        1,
+        "{}",
+        listed.text
+    );
+    assert_eq!(listed.json()[0]["merchantId"], merchant.as_str());
+    let kept = recorded(&service).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].7.as_str(), kept[0].8), ("EXPORTED", 1));
 }
 
 const LEAKED: [&str; 4] = ["1009001", "manager-kim", "7890", "\u{feff}"];

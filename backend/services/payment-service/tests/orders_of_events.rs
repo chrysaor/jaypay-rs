@@ -26,7 +26,7 @@ use jaypay_common::{
 use payment_service::{
     Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REFUND,
+        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_REFUND,
         OF_A_REFUND_SWEEP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
         OF_AN_INQUIRY,
     },
@@ -1083,7 +1083,6 @@ fn points_of_a_run() -> Vec<&'static str> {
     OF_A_SETTLEMENT
         .iter()
         .chain(OF_AN_INQUIRY)
-        .chain(OF_A_PAYOUT_STOP)
         .copied()
         .collect()
 }

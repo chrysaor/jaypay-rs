@@ -1,5 +1,6 @@
 export const running = {
-  authority: 'LEGACY',
+  authority: 'MONEY',
+  blockId: null,
   stopId: null,
   stopped: false,
   stoppedAt: null,
@@ -14,4 +15,14 @@ export const running = {
   stoppedBy: null,
   reasonCode: null,
   reference: null,
+  newPayoutsStart: true,
+  control: {
+    read: true,
+    incarnation: '0195a1c0-0000-7000-8000-000000000001',
+    revision: 12,
+    evidenceReadAt: '2026-12-18T01:00:00.000Z',
+    evidenceMaxAgeSeconds: 300,
+    runsPastTheirDeadline: 0,
+    blocks: [],
+  },
 }

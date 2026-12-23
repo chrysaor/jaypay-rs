@@ -643,7 +643,7 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             &[(
                 "ERROR",
                 &format!(
-                    "This run pays nothing out, because {reason}. No stop was written here, because the authority over the stops is MONEY"
+                    "This run pays nothing out, because {reason}. money-service opens its own block"
                 ),
             )],
         );
