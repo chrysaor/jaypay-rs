@@ -260,6 +260,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | wallet-service | GET | `/money/top-ups/{membershipId}` |
 | wallet-service | GET | `/wallet/approvals` |
 | wallet-service | GET | `/wallet/handover-comparisons` |
+| wallet-service | GET | `/wallet/ledger-findings` |
+| wallet-service | GET | `/wallet/ledger-findings/{findingId}/actions` |
+| wallet-service | GET | `/wallet/ledger-passes` |
 | wallet-service | GET | `/wallet/parked-records` |
 | wallet-service | GET | `/wallet/reviews` |
 | wallet-service | GET | `/wallet/reviews/{requestId}` |
@@ -269,13 +272,15 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | wallet-service | POST | `/wallet/approvals/{approvalId}/cancel` |
 | wallet-service | POST | `/wallet/approvals/{approvalId}/refuse` |
 | wallet-service | POST | `/wallet/handover-comparisons` |
+| wallet-service | POST | `/wallet/ledger-findings/{findingId}/accept` |
+| wallet-service | POST | `/wallet/ledger-findings/{findingId}/withdraw` |
 | wallet-service | POST | `/wallet/parked-records/{topic}/{partition}/{offset}/close` |
 | wallet-service | POST | `/wallet/parked-records/{topic}/{partition}/{offset}/process-again` |
 | wallet-service | POST | `/wallet/reviews/{requestId}/ask-again` |
 | wallet-service | POST | `/wallet/reviews/{requestId}/resolve` |
 | wallet-service | POST | `/wallet/top-ups` |
 
-149 endpoints.
+154 endpoints.
 
 ## banking-service
 
@@ -6946,6 +6951,119 @@ Response body: `object`
 | `comparisons[].waitingForAPersonAmount` | `int64` |
 | `comparisons[].waitingForAPerson` | `int64` |
 
+### GET `/wallet/ledger-findings`
+
+`GET /wallet/ledger-findings` lists what the [check of the top-ups against the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `WalletTopUpsDifferFromTheLedger` counts, `accepted` what a person accepted and that still shows the same, `not-compared` the top-ups a pass could not compare and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`. `walletService` and `ledger` are what each side showed when a pass last saw the finding. For an `ENTRY_WITHOUT_A_TOP_UP`, `ledger` is every entry the last walk that reached the end of the journal saw under that id, also while a later walk goes on or after one was given up, and what the walks saw so far when none has reached the end yet. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `state` | `one of open, accepted, not-compared, all` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `findings` | `list of object` |
+| `findings[].clearedAt` | `instant` |
+| `findings[].clearedPassId` | `int64` |
+| `findings[].findingId` | `int64` |
+| `findings[].firstPassId` | `int64` |
+| `findings[].firstSeenAt` | `instant` |
+| `findings[].kind` | `one of MISSING, UNEXPECTED, MISMATCH, LEDGER_RECORDS_DISAGREE, WALLET_RECORDS_DISAGREE, NOT_COMPARED, ENTRY_WITHOUT_A_TOP_UP` |
+| `findings[].lastAction` | `object, null` |
+| `findings[].lastAction.actedAt` | `instant` |
+| `findings[].lastAction.actionId` | `int64` |
+| `findings[].lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `findings[].lastAction.ledger` | `string` |
+| `findings[].lastAction.reason` | `string` |
+| `findings[].lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `findings[].lastAction.reference` | `string` |
+| `findings[].lastAction.staff` | `string` |
+| `findings[].lastAction.walletService` | `string` |
+| `findings[].lastPassId` | `int64` |
+| `findings[].lastSeenAt` | `instant` |
+| `findings[].ledger` | `string` |
+| `findings[].passesSeen` | `int64` |
+| `findings[].requestId` | `string` |
+| `findings[].state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
+| `findings[].walletService` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/wallet/ledger-findings/{findingId}/actions`
+
+`GET /wallet/ledger-findings/{findingId}/actions` lists every action on a finding, newest first, and names the staff member only to the admin console. An `ACCEPT` holds the `walletService` and the `ledger` it accepted, a `WITHDRAW` neither. An id no finding has answers 404 `FINDING_NOT_FOUND`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `actions` | `list of object` |
+| `actions[].actedAt` | `instant` |
+| `actions[].actionId` | `int64` |
+| `actions[].action` | `one of ACCEPT, WITHDRAW` |
+| `actions[].ledger` | `string` |
+| `actions[].reason` | `string` |
+| `actions[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `actions[].reference` | `string` |
+| `actions[].staff` | `string` |
+| `actions[].walletService` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/wallet/ledger-passes`
+
+`GET /wallet/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `passes` | `list of object` |
+| `passes[].asksFailed` | `int32` |
+| `passes[].differing` | `int64` |
+| `passes[].endedAt` | `instant` |
+| `passes[].entriesOfTopUps` | `int64` |
+| `passes[].entriesWalked` | `int64` |
+| `passes[].findings` | `int64` |
+| `passes[].inProgress` | `int64` |
+| `passes[].leasedBy` | `string` |
+| `passes[].leasedUntil` | `instant` |
+| `passes[].ledgerWentBack` | `boolean` |
+| `passes[].matched` | `int64` |
+| `passes[].movedAt` | `instant` |
+| `passes[].notCompared` | `int64` |
+| `passes[].passId` | `int64` |
+| `passes[].phase` | `one of WALKING, COMPARING, LOOKING_AGAIN, ENDED` |
+| `passes[].refused` | `int64` |
+| `passes[].result` | `one of PASS, MISMATCH, INCOMPLETE` |
+| `passes[].startedAt` | `instant` |
+| `passes[].topUpsRead` | `int64` |
+| `passes[].walkVerified` | `boolean` |
+
 ### GET `/wallet/parked-records`
 
 The records of `jaypay.ledger.entries` the reader of wallet-service parked because its handler does not take them, and how many there are. A record leaves the list when it is processed again or closed. The gateway does not route the three endpoints of the parked records of wallet-service until the handover of [#572](https://github.com/chrysaor/jaypay-rs/issues/572), so an operator calls them on the service itself, see [runbooks/wallet-top-ups.md](runbooks/wallet-top-ups.md).
@@ -7248,6 +7366,90 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `comparisonId` | `int64` |
+
+### POST `/wallet/ledger-findings/{findingId}/accept`
+
+`POST /wallet/ledger-findings/{findingId}/accept` records that a person looked at the difference a finding shows and leaves it as it is, with `reasonCode`, `reason` and `reference`, where the evidence is kept, and answers the finding. Without `reference` it answers 400 `EVIDENCE_REQUIRED`. It moves no money and changes no top-up, no finding and no pass. `walletService` and `ledger` are the values of the finding as `GET /wallet/ledger-findings` showed them. When the finding shows something else by now, it answers 409 `FINDING_CHANGED` and keeps nothing. The finding counts again for `WalletTopUpsDifferFromTheLedger` as soon as a pass sees it with another value, an entry without a top-up at the end of the walk that saw other entries.
+
+It answers 404 `FINDING_NOT_FOUND` for an id no finding has, 409 `FINDING_CLEARED` for a cleared finding, 409 `FINDING_NOT_ACCEPTABLE` for a top-up that was not compared and for an entry without a top-up that no walk that reached the end of the journal has shown yet, 409 `FINDING_EVIDENCE_CUT` when `walletService` reached 2,000 characters or `ledger` 4,000, and 409 `FINDING_ALREADY_ACCEPTED` when the finding is accepted as it is, also for a repeat of a request whose answer was lost.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `ledger` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `walletService` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of MISSING, UNEXPECTED, MISMATCH, LEDGER_RECORDS_DISAGREE, WALLET_RECORDS_DISAGREE, NOT_COMPARED, ENTRY_WITHOUT_A_TOP_UP` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.staff` | `string` |
+| `lastAction.walletService` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `passesSeen` | `int64` |
+| `requestId` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
+| `walletService` | `string` |
+
+### POST `/wallet/ledger-findings/{findingId}/withdraw`
+
+`POST /wallet/ledger-findings/{findingId}/withdraw` takes the acceptance of a finding back with `reasonCode` and `reason`, so that the finding counts again, and answers the finding. The acceptance stays in the list of the actions. It answers 409 `FINDING_NOT_ACCEPTED` when the last action on the finding is not an acceptance, and 404 `FINDING_NOT_FOUND` and 409 `FINDING_CLEARED` as [`accept`](#post-walletledger-findingsfindingidaccept) does.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of MISSING, UNEXPECTED, MISMATCH, LEDGER_RECORDS_DISAGREE, WALLET_RECORDS_DISAGREE, NOT_COMPARED, ENTRY_WITHOUT_A_TOP_UP` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.staff` | `string` |
+| `lastAction.walletService` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `passesSeen` | `int64` |
+| `requestId` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
+| `walletService` | `string` |
 
 ### POST `/wallet/parked-records/{topic}/{partition}/{offset}/close`
 

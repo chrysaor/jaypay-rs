@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::{
     ledger::{ENTRIES_WALKED_AT_ONCE, Ledger, TOP_UPS_ASKED_AT_ONCE},
+    ledger_findings::counted,
     top_up::{TopUp as TopUpSaga, TopUpTiming},
     top_up_reads::{own_among, read_after, read_left, read_these},
 };
@@ -21,7 +22,9 @@ use crate::domain::top_up_check::{
 };
 
 pub const FINDINGS: &str = "jaypay_wallet_top_up_ledger_findings";
-pub const FINDINGS_HELP: &str = "Open findings of the passes that check the top-ups of wallet-service against the ledger, without the top-ups a pass could not compare";
+pub const FINDINGS_HELP: &str = "Open findings of the passes that check the top-ups of wallet-service against the ledger that nobody accepted as they are now, without the top-ups a pass could not compare";
+pub const ACCEPTED: &str = "jaypay_wallet_top_up_ledger_findings_accepted";
+pub const ACCEPTED_HELP: &str = "Open findings of the passes that check the top-ups of wallet-service against the ledger that a person accepted and that still show what was accepted";
 pub const CHECKED: &str = "jaypay_wallet_top_up_ledger_checked_timestamp_seconds";
 pub const CHECKED_HELP: &str = "Unix time at which the newest pass over the top-ups and the ledger ended as PASS or MISMATCH, the start of the oldest pass when none ended so, 0 when there is no pass";
 pub const RUNNING_TOO_LONG: &str = "jaypay_wallet_top_ups_running_too_long";
@@ -275,6 +278,11 @@ const SEEN: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_p
              + (top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
          wallet_service = EXCLUDED.wallet_service, \
+         ledger_walked_whole = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+                 AND top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id \
+                 AND (SELECT before.walk_verified FROM top_up_ledger_pass before \
+                     WHERE before.pass_id = top_up_ledger_finding.last_pass_id) \
+             THEN top_up_ledger_finding.ledger ELSE top_up_ledger_finding.ledger_walked_whole END, \
          ledger = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
                  AND top_up_ledger_finding.last_pass_id = EXCLUDED.last_pass_id \
              THEN left(concat_ws('; ', top_up_ledger_finding.ledger, EXCLUDED.ledger), $6) \
@@ -764,6 +772,7 @@ impl LedgerPass {
 #[derive(Clone)]
 pub struct PassGauges {
     findings: Gauge,
+    accepted: Gauge,
     checked: Gauge,
     running_too_long: Gauge,
     too_long: Duration,
@@ -773,6 +782,7 @@ impl PassGauges {
     pub fn new(metrics: &Metrics, saga: TopUpTiming, pass: PassTiming) -> Self {
         Self {
             findings: metrics.gauge(FINDINGS, FINDINGS_HELP),
+            accepted: metrics.gauge(ACCEPTED, ACCEPTED_HELP),
             checked: metrics.gauge(CHECKED, CHECKED_HELP),
             running_too_long: metrics.gauge(RUNNING_TOO_LONG, RUNNING_TOO_LONG_HELP),
             too_long: saga.longest_planned_wait() + pass.start_every,
@@ -780,9 +790,9 @@ impl PassGauges {
     }
 
     pub async fn read(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let (findings, checked, running_too_long): (i64, i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM top_up_ledger_finding WHERE cleared_at IS NULL AND kind <> 'NOT_COMPARED'), \
-             floor(coalesce( \
+        let findings = counted(pool).await?;
+        let (checked, running_too_long): (i64, i64) = sqlx::query_as(
+            "SELECT floor(coalesce( \
                  (SELECT extract(epoch FROM max(ended_at)) FROM top_up_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
                  (SELECT extract(epoch FROM min(started_at)) FROM top_up_ledger_pass), 0))::bigint, \
              (SELECT count(*) FROM outlast_saga WHERE kind = $1 AND ended_at IS NULL \
@@ -792,7 +802,8 @@ impl PassGauges {
         .bind(self.too_long.as_secs_f64())
         .fetch_one(pool)
         .await?;
-        self.findings.set(findings);
+        self.findings.set(findings.open);
+        self.accepted.set(findings.accepted);
         self.checked.set(checked);
         self.running_too_long.set(running_too_long);
         Ok(())
