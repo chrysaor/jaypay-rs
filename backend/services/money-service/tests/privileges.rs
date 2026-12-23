@@ -34,6 +34,7 @@ const INSERT_ONLY: &[&str] = &[
     "outlast_event",
     "payment_refund",
     "payout_block_event",
+    "payout_cancellation",
     "payout_control_activation",
     "payout_obligation",
     "payout_reservation",
