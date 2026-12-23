@@ -435,12 +435,6 @@ groups:
         expr: max by (namespace, service) (increase(jaypay_refund_lines_asked_otherwise[1h])) > 0
         annotations:
           summary: '{{ $value }} refunds of {{ $labels.service }} were recorded on the other side of the payout than payment-service asked in the last hour'
-      - alert: RefundLineActivationWaits
-        labels:
-          severity: warning
-        expr: max by (namespace, service) (jaypay_refund_line_activation_waits) > 0
-        annotations:
-          summary: '{{ $value }} refunds and payments keep {{ $labels.service }} from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again'
       - alert: DeadlineFailed
         labels:
           severity: warning

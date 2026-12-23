@@ -377,9 +377,7 @@ impl Payment {
         );
         match begins {
             Begins::WithTheFirstControlAdopted => {
-                Self::money_of(&money)
-                    .is_adopted_by(&payments, &database)
-                    .await
+                Self::money_of(&money).is_adopted_by(&payments).await
             }
             Begins::AfterPayoutsOfBeforeTheHandover => {
                 decided_payouts_before_the_handover(&database).await

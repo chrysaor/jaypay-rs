@@ -26,9 +26,7 @@ impl Controlled {
         let postgres = Postgres::start().await;
         let money = Arc::new(Money::beside(&postgres, ledger).await);
         let service = Payment::as_its_database_is_beside(postgres, money.clone(), true).await;
-        money
-            .is_adopted_by(&service.payments, &service.database)
-            .await;
+        money.is_adopted_by(&service.payments).await;
         Self {
             service: Arc::new(service),
             money,

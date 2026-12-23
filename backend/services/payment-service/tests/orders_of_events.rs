@@ -1606,7 +1606,7 @@ impl Stack {
             )
             .unwrap(),
         );
-        control.is_adopted_by(&payments, &database).await;
+        control.is_adopted_by(&payments).await;
         let (router, _) =
             support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
         let app = App::with_database(router, metrics, database.clone());

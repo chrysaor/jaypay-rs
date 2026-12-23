@@ -24,6 +24,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0211](0211-payment-service-does-not-start-on-payout-stops-that-were-not-handed-over.md) | payment-service does not start on payout stops that were not handed over | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0212](0212-a-finding-is-accepted-as-it-is-shown-and-counts-again-once-it-shows-something-else.md) | A finding is accepted as it is shown, and counts again once it shows something else | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0213](0213-payment-service-starts-a-payout-only-by-the-payout-control-of-money-service.md) | payment-service starts a payout only by the payout control of money-service | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
+| [0214](0214-payment-service-sends-a-refund-only-by-the-ledger-and-does-not-start-on-a-database-that-was-not-turned-to-it.md) | payment-service sends a refund only by the ledger and does not start on a database that was not turned to it | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
