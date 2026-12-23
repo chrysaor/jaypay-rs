@@ -2458,9 +2458,9 @@ dependencies = [
 
 [[package]]
 name = "outlast"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e565789909f2771a0a117a1149ad95be45c5d9c4473e32fa9de4c8484077b85"
+checksum = "4a204bf1f1b90f9772b310587c9f8cce22661a2304ccbb5ec6ba4eeb1667264a"
 dependencies = [
  "fail-parallel",
  "futures-util",

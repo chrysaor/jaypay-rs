@@ -54,7 +54,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 - A Kafka reader whose group has no offset for a partition starts at the earliest record Kafka holds and no longer at the offset in `kafka_consumer_offset`, which 0.16.x wrote. `KafkaRecordsRemovedUnread` fires when Kafka had already removed records that the group has no proof of having read ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
 - Payout confirmation by payment ID returns 409 `PAYOUT_EVIDENCE_REQUIRED` when a reservation exists. Review the reservation and verified bank evidence before resolving it. Dispatch remains disabled and limits remain at zero ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
-- The backend uses outlast 0.7.2 in place of 0.6.0. Each dispatcher of the outbox that finds nothing to send asks the database about 10 times a second in place of about 40. The tables, the stored messages and the settings do not change ([#925](https://github.com/chrysaor/jaypay-rs/issues/925))
+- The backend uses outlast 0.7.3 in place of 0.6.0. Each dispatcher of the outbox that finds nothing to send asks the database about 10 times a second in place of about 40. A step of a top-up saga sends one statement less. The tables, the stored messages and the settings do not change ([#925](https://github.com/chrysaor/jaypay-rs/issues/925), [#932](https://github.com/chrysaor/jaypay-rs/issues/932))
 
 ### Fixed
 
