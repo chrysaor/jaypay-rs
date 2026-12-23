@@ -35,6 +35,7 @@ WHERE result IN ('PASS', 'MISMATCH');
 
 UPDATE payment_ledger_pass SET walked = false, walk_from = NULL, walk_until = NULL, walk_after = NULL,
     walk_bound_since = NULL, entry_asked_after = NULL, ledger_incarnation = NULL,
-    walk_stopped_by = coalesce(walk_stopped_by, 'this pass did not look at the entries of refunds'),
+    walk_stopped_by = CASE WHEN phase <> 'WALKING'
+        THEN coalesce(walk_stopped_by, 'this pass did not look at the entries of refunds') END,
     steps = steps + 1
 WHERE pass_id = (SELECT max(pass_id) FROM payment_ledger_pass);

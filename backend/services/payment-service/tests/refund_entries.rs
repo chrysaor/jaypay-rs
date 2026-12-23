@@ -779,16 +779,7 @@ async fn a_pass_that_did_not_look_at_the_entries_of_refunds_is_not_said_to_be_wh
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pass_whose_place_the_migration_took_ends_incomplete_and_the_next_one_reads_everything() {
-    let stack = Stack::start().await;
-    let worker = stack.worker("a");
-    let payment = stack.debited("PAID").await;
-    let failed = stack.one("FAILED").await;
-    let refund = stack.refund(payment, "REFUSED").await;
-    stack.compared(&worker).await;
-    let held = stack.begun(&worker, Phase::Comparing).await;
-    stack.refund_is_recorded(refund).await;
+async fn the_migration_takes_the_place(stack: &Stack) {
     let migration = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/migrations/0054_payment_ledger_refund_entries.sql"
@@ -803,6 +794,19 @@ async fn a_pass_whose_place_the_migration_took_ends_incomplete_and_the_next_one_
         .execute(stack.pool())
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_whose_place_the_migration_took_ends_incomplete_and_the_next_one_reads_everything() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let payment = stack.debited("PAID").await;
+    let failed = stack.one("FAILED").await;
+    let refund = stack.refund(payment, "REFUSED").await;
+    stack.compared(&worker).await;
+    let held = stack.begun(&worker, Phase::Comparing).await;
+    stack.refund_is_recorded(refund).await;
+    the_migration_takes_the_place(&stack).await;
 
     assert_eq!(worker.step(&held).await.unwrap(), Stepped::Lost);
     stack.lease_runs_out().await;
@@ -819,6 +823,33 @@ async fn a_pass_whose_place_the_migration_took_ends_incomplete_and_the_next_one_
         named(&[(payment, "ENTRY_OF_A_REFUND_NOT_MADE")])
     );
     assert!(payment < failed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_was_walking_when_the_migration_took_its_place_walks_from_the_start_and_ends() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let payment = stack.debited("PAID").await;
+    let refund = stack.refund(payment, "REFUSED").await;
+    stack.compared(&worker).await;
+    let held = stack.begun(&worker, Phase::Walking).await;
+    stack.refund_is_recorded(refund).await;
+
+    the_migration_takes_the_place(&stack).await;
+
+    assert_eq!(worker.step(&held).await.unwrap(), Stepped::Lost);
+    stack.lease_runs_out().await;
+    let ended = stack.ended(&worker).await;
+    assert_eq!(ended["result"], "MISMATCH");
+    assert_eq!(
+        [&ended["walk_from"], &ended["walk_stopped_by"]],
+        [&Value::Null, &Value::Null]
+    );
+    assert_eq!([range(&ended)[0], refund_range(&ended)[0]], [0, 0]);
+    assert_eq!(
+        stack.open_payments().await,
+        named(&[(payment, "ENTRY_OF_A_REFUND_NOT_MADE")])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

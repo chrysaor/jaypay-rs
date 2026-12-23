@@ -29,6 +29,9 @@ Option 2, and no exception.
 - **No answer is never "nothing".** `REFUND_WITHOUT_AN_ENTRY` needs the ledger to say `NOTHING`. When it does not answer about a refund that nobody has either, it does not know the question or is down, and the pass waits for it as it does for payments and marks no refund.
 - **A phase clears only what it judged.** A finding of a refund holds the payment and the refund, and the phases of the payments neither read nor clear it. `REFUNDS_OVER_THE_PAYMENT` names the payment alone and belongs to the phases of the refunds. Without this rule each pass would clear and find the same difference again, and end its acceptance.
 - **A refund can have two findings.** An entry of a refund that was not made is reported also when its content differs, so the graver one is not hidden.
+- **The walk hands over, the refunds judge.** The walk of the journal writes no finding for an entry whose key names a refund. It hands the refund to the phase that looks back at refunds, so one entry has one finding, one evidence and one acceptance. An entry of a refund whose key names none is a finding of the walk.
+- **A refund is its number together with its payment.** A restored database can give the number to another payment.
+- **An older ledger does not answer.** One whose journal does not list the entries of refunds makes the pass wait and end `INCOMPLETE`. The passes from before this rule become `INCOMPLETE` too, and the next one reads the journal from its start.
 - **Nothing is stopped or mended.** The findings that can cost money raise `RefundDiffersFromTheLedger`, which is critical.
 
 ## What we gave up
