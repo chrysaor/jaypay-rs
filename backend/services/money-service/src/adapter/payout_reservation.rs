@@ -127,6 +127,117 @@ pub async fn release_cancelled(
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
     let attempt = proof.attempt();
+    let Some(mut tx) = resolution(
+        database,
+        binding,
+        attempt,
+        proof.transaction_number(),
+        verifier,
+        headers,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO payout_cancellation (payment_id, transaction_number) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(attempt.payment_id)
+    .bind(proof.transaction_number())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+#[cfg(feature = "failpoints")]
+pub async fn confirm_movement(
+    database: &Database,
+    binding: &PayoutObligation,
+    proof: &banking_service::adapter::bank_evidence::Movement<'_>,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<bool, sqlx::Error> {
+    use crate::{
+        application::{Books, posting},
+        domain::Entry,
+        ledger::{Command, Scope},
+    };
+
+    let attempt = proof.attempt();
+    let Some(mut tx) = resolution(
+        database,
+        binding,
+        attempt,
+        proof.transaction_number(),
+        verifier,
+        headers,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    let failed = |_| sqlx::Error::Protocol("Could not record the payout confirmation".into());
+    let Some(payout) = tx.find_entry(&binding.entry_key).await.map_err(failed)? else {
+        return Ok(false);
+    };
+    if !payout.same_as(&Entry::payout(
+        &binding.payment_id,
+        &binding.merchant_id,
+        binding.owed,
+        binding.offset,
+    )) || payout.sent_to_the_bank() != attempt.amount
+        || tx
+            .command(Scope::PayoutConfirmation, &binding.payment_id)
+            .await
+            .map_err(failed)?
+            .is_some()
+    {
+        return Ok(false);
+    }
+    let Some(confirmed) = payout.confirmed_by_the_bank() else {
+        return Ok(false);
+    };
+    if !confirmed.credits_the_bank(attempt.amount) {
+        return Ok(false);
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO payout_movement (payment_id, transaction_number) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(attempt.payment_id)
+    .bind(proof.transaction_number())
+    .execute(&mut *tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(false);
+    }
+    let checked = posting(&confirmed)
+        .map_err(|_| sqlx::Error::Protocol("Invalid payout confirmation entry".into()))?;
+    if !tx.record(checked).await.map_err(failed)? {
+        return Ok(false);
+    }
+    tx.record_command(
+        &Command::payout_confirmation(Some("banking-service"), &binding.payment_id),
+        "CONFIRMED",
+        &[confirmed.key()],
+    )
+    .await
+    .map_err(failed)?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+#[cfg(feature = "failpoints")]
+async fn resolution(
+    database: &Database,
+    binding: &PayoutObligation,
+    attempt: &banking_service::adapter::payout_attempt::Attempt<'_>,
+    transaction_number: i64,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
     if binding.payment_id != attempt.payment_id.to_string()
         || binding.merchant_id != attempt.merchant_id.to_string()
         || binding.owed.checked_sub(binding.offset) != Some(attempt.amount)
@@ -134,13 +245,12 @@ pub async fn release_cancelled(
             .verified_peer(headers, "money-service", "banking-service")
             .await
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut tx = lock_budget(database).await?;
     super::payout_control::lock_obligation(&mut tx, &binding.entry_key).await?;
-    let inserted = sqlx::query(
-        "INSERT INTO payout_cancellation (payment_id, transaction_number)
-         SELECT r.payment_id, $1 FROM payout_reservation r JOIN payout_obligation p USING (payment_id)
+    let eligible: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_reservation r JOIN payout_obligation p USING (payment_id)
          WHERE r.payment_id = $2 AND r.attempt_key = $3 AND r.account_id = $4
            AND r.merchant_id = $5 AND r.sent = $6 AND r.currency = $7
            AND p.merchant_id = r.merchant_id AND p.sent = r.sent AND p.currency = r.currency
@@ -148,9 +258,12 @@ pub async fn release_cancelled(
            AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
            AND p.control_revision = $12 AND p.control_revision BETWEEN 1 AND r.control_revision
            AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key)
-         ON CONFLICT DO NOTHING",
+           AND NOT EXISTS (SELECT 1 FROM payout_cancellation
+                           WHERE payment_id = r.payment_id OR transaction_number = $1)
+           AND NOT EXISTS (SELECT 1 FROM payout_movement
+                           WHERE payment_id = r.payment_id OR transaction_number = $1))",
     )
-    .bind(proof.transaction_number())
+    .bind(transaction_number)
     .bind(attempt.payment_id)
     .bind(attempt.attempt_key)
     .bind(attempt.account_id)
@@ -162,10 +275,9 @@ pub async fn release_cancelled(
     .bind(binding.owed)
     .bind(binding.offset)
     .bind(binding.control_revision)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(inserted.rows_affected() == 1)
+    Ok(eligible.then_some(tx))
 }
 
 async fn record(
@@ -299,8 +411,9 @@ async fn within_limits(
                     count(*) FILTER (WHERE held) AS held_count, \
                     coalesce(sum(sent) FILTER (WHERE held), 0)::bigint AS held_amount \
              FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round, \
-                          c.payment_id IS NULL AS held \
+                          c.payment_id IS NULL AND m.payment_id IS NULL AS held \
                    FROM payout_reservation r LEFT JOIN payout_cancellation c ON $4 AND c.payment_id = r.payment_id \
+                   LEFT JOIN payout_movement m ON $4 AND m.payment_id = r.payment_id \
                    WHERE currency = b.currency \
                    AND (b.merchant_id IS NULL OR merchant_id = b.merchant_id)) reservations \
          ) usage \
