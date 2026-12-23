@@ -1162,7 +1162,7 @@ async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
     let transfer = mock_transfer(&bank, &request, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX).await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
     let mock = PretendBank::new(bank.clone());
-    assert!(matches!(mock.send(&transfer).await, BankAnswer::Refused(_)));
+    assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
     let refused_but_moved = mock.inquire(&key).await.unwrap();
     assert!(
         observe(&bank, &request, Some(&refused_but_moved))
