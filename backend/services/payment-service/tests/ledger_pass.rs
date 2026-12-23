@@ -459,7 +459,8 @@ async fn an_id_that_a_restored_database_gives_again_is_found_against_the_debit_o
     assert_eq!(stack.compared(&worker).await["result"], "PASS");
 
     for statement in [
-        "TRUNCATE payment_ledger_finding, payment_ledger_pass".to_owned(),
+        "TRUNCATE payment_ledger_finding_action, payment_ledger_finding, payment_ledger_pass"
+            .to_owned(),
         format!("DELETE FROM payment WHERE payment_id = {id}"),
         format!("ALTER TABLE payment ALTER COLUMN payment_id RESTART WITH {id}"),
     ] {

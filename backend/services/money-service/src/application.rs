@@ -2227,10 +2227,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 _ => PayoutFailed::PayableShort,
             });
         }
-        let provenance = match gate {
-            PayoutGate::NotEnforced => ObligationProvenance::PreEnforcement,
-            _ => ObligationProvenance::Live,
-        };
         if !books.record(posting(&payout)?).await? {
             let Some(recorded) = books.find_entry(payout.key()).await? else {
                 return Err(PayoutFailed::StoreFailed);
@@ -2244,7 +2240,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return self.recorded_payout(before);
         }
         if !books
-            .note_obligation(&obligation, provenance, asked.fee)
+            .note_obligation(&obligation, ObligationProvenance::Live, asked.fee)
             .await?
         {
             return self.recorded_payout(RecordedBefore::otherwise(obligation));
@@ -4377,11 +4373,7 @@ pub trait ReconciliationBooks: Send + Sync + 'static {
         budget: Duration,
     ) -> impl Future<Output = Result<Option<Claim>, StoreFailed>> + Send;
 
-    fn start(
-        &self,
-        budget: Duration,
-        handover: Option<&crate::domain::HandoverOf>,
-    ) -> impl Future<Output = Result<Claim, StoreFailed>> + Send;
+    fn start(&self, budget: Duration) -> impl Future<Output = Result<Claim, StoreFailed>> + Send;
 
     fn read(&self, claim: &Claim) -> impl Future<Output = Result<Read, Unread>> + Send;
 
@@ -4628,21 +4620,9 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
     pub async fn read_for_a_lift(&self, lift: LiftOf) -> Result<Ended, StoreFailed> {
         let claim = Claim {
             lift: Some(lift),
-            ..self.store.start(self.timing.on_demand_budget, None).await?
+            ..self.store.start(self.timing.on_demand_budget).await?
         };
         Ok(self.read_and_keep(&claim).await?.0)
-    }
-
-    pub async fn read_for_a_handover(
-        &self,
-        handover: &crate::domain::HandoverOf,
-    ) -> Result<(i64, Ended), StoreFailed> {
-        let claim = self
-            .store
-            .start(self.timing.on_demand_budget, Some(handover))
-            .await?;
-        let ended = self.read_and_keep(&claim).await?.0;
-        Ok((claim.run_id, ended))
     }
 
     fn generations(&self) -> std::sync::MutexGuard<'_, Generations> {
@@ -4827,7 +4807,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
     async fn read_on_demand(&self) -> Result<OnDemand, ReadRefused> {
         let claim = self
             .store
-            .start(self.timing.on_demand_budget, None)
+            .start(self.timing.on_demand_budget)
             .await
             .map_err(|StoreFailed| ReadRefused::Failed)?;
         let (ended, read) = self

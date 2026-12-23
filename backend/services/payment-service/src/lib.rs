@@ -208,6 +208,7 @@ use crate::{
         encryption::Aes,
         flow::Flow,
         ledger::Ledger,
+        ledger_findings::LedgerFindings,
         ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
@@ -605,7 +606,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
     });
     Ok(App::with_database(
-        router(payments, AMOUNT_MAX, approving, gate, read_model),
+        router(
+            payments,
+            AMOUNT_MAX,
+            approving,
+            gate,
+            read_model,
+            LedgerFindings::new(database.pool().clone()),
+        ),
         metrics,
         database,
     ))
@@ -728,8 +736,10 @@ pub fn router(
     approvals: Arc<PaymentApprovals>,
     gate: web::StaffGate,
     read_model: ReadModel,
+    findings: LedgerFindings,
 ) -> Router {
     web::routes(payments, amount_max, gate)
+        .merge(web::ledger_findings::routes(findings))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
                 .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),

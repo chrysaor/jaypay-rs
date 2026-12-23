@@ -92,6 +92,17 @@ async fn reserve_for(
     if !well_formed_request_id(attempt) {
         return Ok(Reservation::Refused);
     }
+    let mut tx = lock_budget(database).await?;
+    let result = record(&mut tx, seen, binding, attempt, account_id).await?;
+    if result == Reservation::Recorded {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(result)
+}
+
+async fn lock_budget(database: &Database) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
     let mut tx = database.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
@@ -104,13 +115,57 @@ async fn reserve_for(
         .bind(CURRENCY)
         .execute(&mut *tx)
         .await?;
-    let result = record(&mut tx, seen, binding, attempt, account_id).await?;
-    if result == Reservation::Recorded {
-        tx.commit().await?;
-    } else {
-        tx.rollback().await?;
+    Ok(tx)
+}
+
+#[cfg(feature = "failpoints")]
+pub async fn release_cancelled(
+    database: &Database,
+    binding: &PayoutObligation,
+    proof: &banking_service::adapter::bank_evidence::Cancellation<'_>,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<bool, sqlx::Error> {
+    let attempt = proof.attempt();
+    if binding.payment_id != attempt.payment_id.to_string()
+        || binding.merchant_id != attempt.merchant_id.to_string()
+        || binding.owed.checked_sub(binding.offset) != Some(attempt.amount)
+        || !verifier
+            .verified_peer(headers, "money-service", "banking-service")
+            .await
+    {
+        return Ok(false);
     }
-    Ok(result)
+    let mut tx = lock_budget(database).await?;
+    super::payout_control::lock_obligation(&mut tx, &binding.entry_key).await?;
+    let inserted = sqlx::query(
+        "INSERT INTO payout_cancellation (payment_id, transaction_number)
+         SELECT r.payment_id, $1 FROM payout_reservation r JOIN payout_obligation p USING (payment_id)
+         WHERE r.payment_id = $2 AND r.attempt_key = $3 AND r.account_id = $4
+           AND r.merchant_id = $5 AND r.sent = $6 AND r.currency = $7
+           AND p.merchant_id = r.merchant_id AND p.sent = r.sent AND p.currency = r.currency
+           AND p.debit_request_id = $8 AND p.entry_key = $9 AND p.owed = $10 AND p.offset_kept = $11
+           AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
+           AND p.control_revision = $12 AND p.control_revision BETWEEN 1 AND r.control_revision
+           AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(proof.transaction_number())
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.account_id)
+    .bind(attempt.merchant_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .bind(&binding.debit_request_id)
+    .bind(&binding.entry_key)
+    .bind(binding.owed)
+    .bind(binding.offset)
+    .bind(binding.control_revision)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(inserted.rows_affected() == 1)
 }
 
 async fn record(
@@ -241,9 +296,12 @@ async fn within_limits(
          FROM payout_budget_limit b CROSS JOIN LATERAL ( \
              SELECT count(*) FILTER (WHERE current_round) AS spent_count, \
                     coalesce(sum(sent) FILTER (WHERE current_round), 0)::bigint AS spent_amount, \
-                    count(*) AS held_count, coalesce(sum(sent), 0)::bigint AS held_amount \
-             FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round \
-                   FROM payout_reservation WHERE currency = b.currency \
+                    count(*) FILTER (WHERE held) AS held_count, \
+                    coalesce(sum(sent) FILTER (WHERE held), 0)::bigint AS held_amount \
+             FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round, \
+                          c.payment_id IS NULL AS held \
+                   FROM payout_reservation r LEFT JOIN payout_cancellation c ON $4 AND c.payment_id = r.payment_id \
+                   WHERE currency = b.currency \
                    AND (b.merchant_id IS NULL OR merchant_id = b.merchant_id)) reservations \
          ) usage \
          WHERE b.incarnation = $1 AND b.currency = $2 AND (b.merchant_id IS NULL OR b.merchant_id = $3) \
@@ -252,6 +310,7 @@ async fn within_limits(
     .bind(seen.incarnation)
     .bind(CURRENCY)
     .bind(merchant)
+    .bind(cfg!(feature = "failpoints"))
     .fetch_all(db)
     .await?;
     let [all, one] = budgets.as_slice() else {

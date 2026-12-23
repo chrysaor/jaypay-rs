@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use money_service::{
     adapter::{
         new_entries::{Place, Walk},
-        payment_entries::{counted_between, entries_after},
+        payment_entries::{Counted, counted_between, entries_after},
     },
-    domain::checkpoint::PostingXid,
+    domain::{Account, Entry, Line, Payee, PaymentRefund, checkpoint::PostingXid},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -20,6 +20,7 @@ const PATH: &str = "/ledger/payment-entries";
 const PRICE: i64 = 300;
 const WALLET: &str = "WALLET";
 const PAYABLES: &str = "MERCHANT_PAYABLES";
+const RECEIVABLES: &str = "MERCHANT_RECEIVABLES";
 const UNDONE_BEFORE_THE_CRASH: usize = 20;
 
 type Movement<'a> = (&'a str, &'a str);
@@ -60,7 +61,21 @@ fn number(answer: &Value, field: &str) -> u64 {
 }
 
 fn keys(answer: &Value) -> Vec<String> {
-    answer["entries"]
+    keys_of(answer, "entries")
+}
+
+fn refund_keys(answer: &Value) -> Vec<String> {
+    let refunds = keys_of(answer, "refundEntries");
+    assert_eq!(
+        answer["countedOfRefunds"].as_u64(),
+        u64::try_from(refunds.len()).ok(),
+        "{answer}"
+    );
+    refunds
+}
+
+fn keys_of(answer: &Value, list: &str) -> Vec<String> {
+    answer[list]
         .as_array()
         .unwrap()
         .iter()
@@ -79,13 +94,14 @@ fn counts(answer: &Value) -> [i64; 4] {
 
 struct Walked {
     keys: Vec<String>,
+    refund_keys: Vec<String>,
     read: i64,
     until: String,
 }
 
 async fn walked(money: &Money, size: usize, from: Option<&str>) -> Walked {
     let (mut after, mut until) = (from.map(str::to_owned), None);
-    let (mut found, mut read) = (Vec::new(), 0);
+    let (mut found, mut refunds, mut read) = (Vec::new(), Vec::new(), 0);
     loop {
         let answer = page(money, size, after.as_deref(), until.as_deref()).await;
         let [of_page, counted, of_payments, _] = counts(&answer);
@@ -99,6 +115,7 @@ async fn walked(money: &Money, size: usize, from: Option<&str>) -> Walked {
             assert_eq!(&text(&answer, "until"), until);
         }
         found.extend(keys(&answer));
+        refunds.extend(refund_keys(&answer));
         read += of_page;
         until = Some(text(&answer, "until"));
         match answer["next"].as_str() {
@@ -106,6 +123,7 @@ async fn walked(money: &Money, size: usize, from: Option<&str>) -> Walked {
             None => {
                 return Walked {
                     keys: found,
+                    refund_keys: refunds,
                     read,
                     until: until.unwrap(),
                 };
@@ -424,7 +442,7 @@ async fn a_place_kept_before_a_crash_is_before_what_is_posted_after_it(asks_for_
         .await
         .unwrap();
     let told: Vec<&str> = after
-        .entries
+        .of_payments
         .iter()
         .map(|payment| payment.entry.key.as_str())
         .collect();
@@ -509,13 +527,19 @@ async fn entries_of_one_transaction_across_a_page_are_neither_left_out_nor_told_
 #[tokio::test]
 async fn the_count_of_a_page_ends_at_the_places_it_is_given_also_inside_a_transaction() {
     let money = Money::start().await;
-    let names = ["payment-1-decrease", "payment-2-decrease", "topped-up"];
+    let names = [
+        "payment-1-decrease",
+        "payment-2-decrease",
+        "refund:1:1",
+        "topped-up",
+    ];
     posted(
         &money,
         &[
             (names[0], (WALLET, "7"), (PAYABLES, "9")),
             (names[1], (WALLET, "7"), (PAYABLES, "9")),
-            (names[2], ("BANK", ""), (WALLET, "7")),
+            (names[2], (PAYABLES, "9"), (WALLET, "7")),
+            (names[3], ("BANK", ""), (WALLET, "7")),
         ],
     )
     .await;
@@ -535,29 +559,38 @@ async fn the_count_of_a_page_ends_at_the_places_it_is_given_also_inside_a_transa
     };
     let mut reader = opened(&money).await;
     for (from, to, counted) in [
-        (place(0, None), place(together, None), (0, 0)),
-        (place(0, None), place(together, Some(names[0])), (1, 1)),
+        (place(0, None), place(together, None), (0, 0, 0)),
+        (place(0, None), place(together, Some(names[0])), (1, 1, 0)),
         (
             place(together, None),
-            place(together, Some(names[2])),
-            (3, 2),
+            place(together, Some(names[3])),
+            (4, 2, 1),
         ),
         (
             place(together, Some(names[0])),
             place(together, Some(names[1])),
-            (1, 1),
+            (1, 1, 0),
         ),
-        (place(together, Some(names[1])), place(alone, None), (1, 0)),
+        (
+            place(together, Some(names[1])),
+            place(alone, None),
+            (2, 0, 1),
+        ),
         (
             place(together, Some(names[1])),
             place(alone + 1, None),
-            (2, 1),
+            (3, 1, 1),
         ),
-        (place(alone, None), place(together, None), (0, 0)),
+        (place(alone, None), place(together, None), (0, 0, 0)),
     ] {
+        let (entries, of_payments, of_refunds) = counted;
         assert_eq!(
             counted_between(&mut reader, &from, &to).await.unwrap(),
-            counted,
+            Counted {
+                entries,
+                of_payments,
+                of_refunds,
+            },
             "{from:?} {to:?}"
         );
     }
@@ -742,6 +775,293 @@ async fn a_captured_hold_and_a_linked_adjustment_are_of_another_flow_until_the_l
         if !mends.is_empty() {
             owner_runs(&money, mends, bound).await;
         }
+    }
+}
+
+fn refund(payment: &str, number: &str, after_payout: bool, fee: i64) -> PaymentRefund {
+    PaymentRefund {
+        payment_id: payment.to_owned(),
+        refund_id: number.to_owned(),
+        debit_request_id: format!("payment-{payment}-decrease"),
+        payer_id: "7".to_owned(),
+        merchant_id: "9".to_owned(),
+        amount: PRICE,
+        fee,
+        after_payout,
+    }
+}
+
+async fn journaled(money: &Money, entries: &[Entry]) {
+    let mut together = opened(money).await;
+    for entry in entries {
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(entry.key())
+            .execute(&mut *together)
+            .await
+            .unwrap();
+        for line in entry.lines() {
+            sqlx::query(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
+            )
+            .bind(entry.key())
+            .bind(line.account.kind.name())
+            .bind(&line.account.owner)
+            .bind(line.amount)
+            .execute(&mut *together)
+            .await
+            .unwrap();
+        }
+    }
+    together.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refund_is_told_beside_the_payments_with_its_lines() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5_000).await;
+    let merchant = new_member();
+    paid(&money, "payment-1-decrease", &payer, &merchant, 9).await;
+    closed(&money).await;
+    let from = walked(&money, 100, None).await.until;
+
+    let refunded = json!({
+        "paymentId": "1",
+        "refundId": "4",
+        "debitRequestId": "payment-1-decrease",
+        "payerId": payer,
+        "merchantId": merchant,
+        "amount": 100,
+        "fee": 3,
+        "afterPayout": false,
+    });
+    done(&money, CALLER, "/ledger/refund-decisions", &refunded).await;
+    paid(&money, "payment-2-decrease", &payer, &merchant, 0).await;
+    closed(&money).await;
+
+    let answer = page(&money, 100, Some(&from), None).await;
+    assert_eq!(counts(&answer), [2, 2, 1, 0], "{answer}");
+    assert_eq!(keys(&answer), ["payment-2-decrease"]);
+    assert_eq!(refund_keys(&answer), ["refund:1:4"]);
+    let told = &answer["refundEntries"][0];
+    assert_eq!(
+        told["postingXid"],
+        transaction_of(&money, "refund:1:4").await.to_string()
+    );
+    assert!(told["recordedAt"].is_string());
+    assert_eq!(told["lineCount"], 3);
+    assert_eq!(
+        told["lines"],
+        json!([
+            {"accountType": PAYABLES, "accountOwner": merchant, "currency": "KRW", "amount": 97},
+            {"accountType": "FEE_REVENUE", "accountOwner": "", "currency": "KRW", "amount": 3},
+            {"accountType": WALLET, "accountOwner": payer, "currency": "KRW", "amount": -100},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_debit_of_a_payment_that_was_taken_back_whole_is_told_among_the_refunds() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5_000).await;
+    paid(&money, "payment-1-decrease", &payer, &new_member(), 9).await;
+    let taken_back = new_request_id();
+    let body = json!({"requestId": taken_back, "refundedRequestId": "payment-1-decrease"});
+    done(&money, "remittance-service", "/money/refund", &body).await;
+    closed(&money).await;
+
+    let answer = page(&money, 100, None, None).await;
+    assert_eq!(keys(&answer), ["payment-1-decrease"]);
+    assert_eq!(refund_keys(&answer), [taken_back]);
+    assert_eq!(answer["refundEntries"][0]["lineCount"], 3);
+}
+
+#[tokio::test]
+async fn an_entry_is_told_among_the_refunds_by_its_key_or_by_its_lines() {
+    let money = Money::start().await;
+    posted(
+        &money,
+        &[
+            ("a-1", (PAYABLES, "9"), (WALLET, "7")),
+            ("a-2", (RECEIVABLES, "9"), (WALLET, "7")),
+            ("a-3", ("FEE_REVENUE", ""), (WALLET, "7")),
+            ("b-1", ("BANK", ""), (WALLET, "7")),
+            ("b-2", (WALLET, "8"), (WALLET, "7")),
+            ("b-3", (WALLET, "7"), (RECEIVABLES, "9")),
+            ("refund:1:1", ("BANK", ""), (WALLET, "70000001")),
+            ("refund:1:2", (WALLET, "7"), (PAYABLES, "9")),
+            ("refund:1:", ("BANK", ""), (WALLET, "7")),
+            ("refund:1:2:3", ("BANK", ""), (WALLET, "7")),
+            ("xrefund:1:2", ("BANK", ""), (WALLET, "7")),
+            ("payment-1-decrease", (PAYABLES, "9"), (WALLET, "7")),
+        ],
+    )
+    .await;
+    let line = |account, amount| Line { account, amount };
+    journaled(
+        &money,
+        &[
+            Entry::found(
+                "c-1",
+                vec![
+                    line(Account::wallet("7"), 200),
+                    line(Account::merchant_payables("9"), 100),
+                    line(Account::bank(), -300),
+                ],
+            )
+            .unwrap(),
+            Entry::found(
+                "c-2",
+                vec![
+                    line(Account::bank(), 300),
+                    line(Account::wallet("7"), -200),
+                    line(Account::merchant_payables("9"), -100),
+                ],
+            )
+            .unwrap(),
+        ],
+    )
+    .await;
+    closed(&money).await;
+
+    let answer = page(&money, 100, None, None).await;
+    assert_eq!(refund_keys(&answer), ["a-1", "a-2", "a-3", "refund:1:1"]);
+    assert_eq!(keys(&answer), ["payment-1-decrease", "refund:1:2"]);
+    assert_eq!(counts(&answer), [14, 14, 2, 0]);
+    let refunds = answer["refundEntries"].as_array().unwrap();
+    assert_eq!(refunds[1]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(refunds[3]["lines"], json!([]));
+    assert!(!answer.to_string().contains("70000001"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_adjustment_that_gives_back_is_of_another_flow_until_its_link_is_broken() {
+    let money = Money::start().await;
+    let (payer, merchant) = (money.member_with_balance(1_000).await, new_member());
+    paid(&money, "payment-1-decrease", &payer, &merchant, 0).await;
+    let adjusted = done(
+        &money,
+        CALLER,
+        "/ledger/adjustment-requests",
+        &json!({
+            "requestId": new_request_id(),
+            "lines": [
+                {"accountType": PAYABLES, "accountOwner": merchant, "amount": 100},
+                {"accountType": WALLET, "accountOwner": payer, "amount": -100},
+            ],
+            "incident": "INC-8",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "The payer paid too much",
+            "reference": "ticket 8",
+        }),
+    )
+    .await;
+    let adjustment = text(&adjusted, "entryKey");
+    closed(&money).await;
+
+    let linked = page(&money, 100, None, None).await;
+    assert_eq!(refund_keys(&linked), Vec::<String>::new());
+    assert_eq!(counts(&linked)[2..], [1, 1], "{linked}");
+
+    owner_runs(
+        &money,
+        "UPDATE ledger_command SET result = 'REFUSED' WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+        &adjustment,
+    )
+    .await;
+    let broken = page(&money, 100, None, None).await;
+    assert_eq!(refund_keys(&broken), [adjustment]);
+    assert_eq!(counts(&broken)[2..], [1, 0], "{broken}");
+}
+
+#[tokio::test]
+async fn every_entry_the_ledger_can_write_is_told_as_what_it_is() {
+    let money = Money::start().await;
+    let payee = Payee {
+        merchant_id: "9".to_owned(),
+        fee: 30,
+    };
+    let payout = Entry::payout("1", "9", PRICE, 10);
+    let payment = Entry::payment("payment-1-decrease", "7", PRICE, &payee);
+    let refunds = [
+        Entry::refund(&refund("1", "1", false, 30)),
+        Entry::refund(&refund("1", "2", true, 30)),
+        Entry::refund(&refund("1", "3", true, 0)),
+        Entry::refund(&refund("1", "4", false, PRICE)),
+        payment.reversed_as("reversed-payment"),
+    ];
+    let others = [
+        Entry::bank_to_wallet("bank-to-wallet", "7", PRICE),
+        Entry::recharge_held("held", PRICE),
+        Entry::recharge_held_by_the_release_before("held-before", PRICE),
+        Entry::recharge_released("held", PRICE),
+        Entry::recharge_released_by_the_release_before("held-before", PRICE),
+        Entry::direct_top_up("top-up", "7", PRICE),
+        Entry::wallet_to_bank("wallet-to-bank", "7", PRICE),
+        Entry::wallet_to_bank_transfer("transfer", "7", PRICE),
+        Entry::wallet_to_bank("returned", "7", PRICE).reversed_as("reversed-debit"),
+        Entry::wallet_to_bank_transfer("returned", "7", PRICE).reversed_as("reversed-transfer"),
+        payout.confirmed_by_the_bank().unwrap(),
+        payout,
+        Entry::paid_ahead_of_bank("ahead", "transfer", "7", PRICE),
+        Entry::paid_twice("1", "transfer", PRICE),
+        Entry::recovered("transfer", PRICE),
+        Entry::not_paid_by_the_bank("transfer", PRICE),
+        Entry::capture_of_a_hold(
+            "between-wallets",
+            &Account::wallet("7"),
+            PRICE,
+            &[Line {
+                account: Account::wallet("8"),
+                amount: PRICE,
+            }],
+        )
+        .unwrap(),
+    ];
+    journaled(&money, std::slice::from_ref(&payment)).await;
+    journaled(&money, &refunds).await;
+    journaled(&money, &others).await;
+    closed(&money).await;
+
+    let answer = page(&money, 100, None, None).await;
+    let mut expected: Vec<_> = refunds.iter().map(Entry::key).collect();
+    expected.sort_unstable();
+    assert_eq!(keys(&answer), [payment.key()]);
+    assert_eq!(refund_keys(&answer), expected);
+    assert_eq!(counts(&answer), [23, 23, 1, 0]);
+}
+
+#[tokio::test]
+async fn pages_of_refunds_and_payments_tell_each_once_whatever_their_size() {
+    let money = Money::start().await;
+    let refunds = ["refund:1:1", "refund:1:2", "refund:2:1"];
+    posted(
+        &money,
+        &refunds.map(|key| (key, (PAYABLES, "9"), (WALLET, "7"))),
+    )
+    .await;
+    posted(
+        &money,
+        &[
+            ("payment-3-decrease", (WALLET, "7"), (PAYABLES, "9")),
+            ("refund:3:1", (RECEIVABLES, "9"), (WALLET, "7")),
+        ],
+    )
+    .await;
+    closed(&money).await;
+
+    let first = page(&money, 2, None, None).await;
+    assert_eq!(keys(&first), Vec::<String>::new());
+    assert_eq!(refund_keys(&first), refunds[..2]);
+    assert!(first["next"].is_string());
+    for size in [1, 2, 3, 5, 100] {
+        let walk = walked(&money, size, None).await;
+        assert_eq!(walk.keys, ["payment-3-decrease"], "{size}");
+        assert_eq!(
+            walk.refund_keys,
+            [refunds.as_slice(), &["refund:3:1"]].concat(),
+            "{size}"
+        );
+        assert_eq!(walk.read, 5, "{size}");
     }
 }
 

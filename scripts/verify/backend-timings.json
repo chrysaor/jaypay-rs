@@ -37,7 +37,6 @@
     "orders_of_events": 11,
     "payment_refunds": 38,
     "payout_control": 65,
-    "payout_handover": 60,
     "payout_obligations": 67,
     "persistence": 6,
     "posting_xid": 29,
