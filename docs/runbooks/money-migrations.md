@@ -45,7 +45,7 @@ A backup taken before 0.22.0 does not give `jaypay` `CONNECT` on `money`. Where 
 
 ### The walk of the new entries
 
-[`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) goes on from a transaction id, so a restore makes every place a caller kept worthless. Replacing the incarnation, as above, is what tells a caller so, also when no page answers 409 `LEDGER_WENT_BACK`. Do it after every restore, and after a failover that may have lost commits. The caller then compares from the start.
+[`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) goes on from a transaction id, so a restore makes every place a caller kept worthless. Replacing the incarnation, as above, is what tells a caller so, also when no page answers 409 `LEDGER_WENT_BACK`. Do it after every restore, and after a failover that may have lost commits. The caller, the [check of the payments](payments-against-the-ledger.md#the-walk-of-the-journal-stopped), then compares from the start.
 
 When a walk without `after` answers 409 too, the journal holds ids this server never gave. That is so after a dump was loaded into another server. See how far it is, in the database `money`:
 
@@ -58,7 +58,7 @@ The walk answers again, from the start, once `next_of_the_server` is larger. Unt
 
 - Do not change `posting_xid`: the checkpoint of the bank balance reads it too, see [its runbook](bank-balance-checkpoint.md).
 - There is no tried way to raise the ids of the server. Do not try one on this database first.
-- The [reconciliation of the merchants](merchant-reconciliation.md) and that [of the ledger](ledger-reconciliation.md) do not read `posting_xid` and go on. [`POST /ledger/payment-records`](../api-contract.md#post-ledgerpayment-records) answers for payments by their ids. An entry of no payment is not looked for one by one in that time: write that down with the incident.
+- The [reconciliation of the merchants](merchant-reconciliation.md) and that [of the ledger](ledger-reconciliation.md) do not read `posting_xid` and go on. [`POST /ledger/payment-records`](../api-contract.md#post-ledgerpayment-records) answers for payments by their ids. An entry of no payment is not looked for one by one in that time, [#899](https://github.com/chrysaor/jaypay-rs/issues/899): write that down with the incident.
 
 Where there is a choice, restore a physical backup and not a dump: it keeps the counter of the ids of the time it was taken at.
 

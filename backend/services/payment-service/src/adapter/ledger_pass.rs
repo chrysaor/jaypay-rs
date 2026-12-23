@@ -20,10 +20,14 @@ use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+mod walk;
+
 use super::{
     ledger::{Ledger, PAYMENTS_ASKED_AT_ONCE},
     payment_reads::{Look, read_after, read_these},
 };
+use walk::{Walked, log_entries};
+
 use crate::domain::{
     debit_request_id,
     ledger_check::{Finding, Kept, PaymentSeen, Verdict, cut, judge},
@@ -36,6 +40,9 @@ pub const CHECKED_HELP: &str = "Unix time at which the newest pass over the paym
 pub const OLDEST_OPEN: &str = "jaypay_payment_ledger_oldest_open_payment_age_seconds";
 pub const OLDEST_OPEN_HELP: &str = "Time since the request of the oldest payment that a pass over the payments and the ledger left open and that is still open, 0 when there is none";
 
+pub const WALK_HELD_BACK: &str = "jaypay_payment_ledger_walk_held_back_seconds";
+pub const WALK_HELD_BACK_HELP: &str = "Time since the ledger first told the walk of its new entries the bound that the newest pass over the payments was told again, because a transaction there stays open, 0 when the bound moved";
+
 pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
@@ -46,7 +53,7 @@ pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = Duration::from_secs(
     3 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
         + REQUEST_TIMEOUT.as_secs()
         + POOL_WAIT.as_secs()
-        + 3 * STATEMENT.as_secs(),
+        + 4 * STATEMENT.as_secs(),
 );
 const ASKS_FAILED_AND_THE_LEDGER_IS_SILENT: i16 = 8;
 
@@ -71,6 +78,8 @@ impl Default for PassTiming {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    Walking,
+    LookingAtEntries,
     LookingBack,
     Comparing,
     LookingAgain,
@@ -79,6 +88,8 @@ pub enum Phase {
 impl Phase {
     fn name(self) -> &'static str {
         match self {
+            Self::Walking => "WALKING",
+            Self::LookingAtEntries => "LOOKING_AT_ENTRIES",
             Self::LookingBack => "LOOKING_BACK",
             Self::Comparing => "COMPARING",
             Self::LookingAgain => "LOOKING_AGAIN",
@@ -86,9 +97,15 @@ impl Phase {
     }
 
     fn named(name: &str) -> Option<Self> {
-        [Self::LookingBack, Self::Comparing, Self::LookingAgain]
-            .into_iter()
-            .find(|phase| phase.name() == name)
+        [
+            Self::Walking,
+            Self::LookingAtEntries,
+            Self::LookingBack,
+            Self::Comparing,
+            Self::LookingAgain,
+        ]
+        .into_iter()
+        .find(|phase| phase.name() == name)
     }
 }
 
@@ -120,6 +137,13 @@ pub struct Pass {
     compared_to: i64,
     looked_after: i64,
     asks_failed: i16,
+    walk_from: Option<String>,
+    walk_until: Option<String>,
+    walk_after: Option<String>,
+    ledger_incarnation: Option<String>,
+    walked: bool,
+    walk_stopped_by: Option<String>,
+    ledger_went_back: bool,
 }
 
 impl<'r> FromRow<'r, PgRow> for Pass {
@@ -138,18 +162,29 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             compared_to: row.try_get("compared_to")?,
             looked_after: row.try_get("looked_after")?,
             asks_failed: row.try_get("asks_failed")?,
+            walk_from: row.try_get("walk_from")?,
+            walk_until: row.try_get("walk_until")?,
+            walk_after: row.try_get("walk_after")?,
+            ledger_incarnation: row.try_get("ledger_incarnation")?,
+            walked: row.try_get("walked")?,
+            walk_stopped_by: row.try_get("walk_stopped_by")?,
+            ledger_went_back: row.try_get("ledger_went_back")?,
         })
     }
 }
 
 impl Pass {
+    fn asks_at_once(&self) -> usize {
+        (PAYMENTS_ASKED_AT_ONCE >> self.asks_failed).max(1)
+    }
+
     fn past(&self, last: i64) -> Self {
         match self.phase {
             Phase::Comparing => Self {
                 compared_to: last,
                 ..self.clone()
             },
-            Phase::LookingBack | Phase::LookingAgain => Self {
+            _ => Self {
                 looked_after: last,
                 ..self.clone()
             },
@@ -189,6 +224,7 @@ struct Looked {
     not_compared: i64,
     shown: Vec<Shown>,
     judged: Vec<i64>,
+    walked: Walked,
 }
 
 impl Looked {
@@ -213,12 +249,12 @@ impl Looked {
 
     fn counted_once_in(self, phase: Phase) -> Self {
         match phase {
-            Phase::LookingBack | Phase::Comparing => self,
             Phase::LookingAgain => Self {
                 payments_read: 0,
                 not_compared: self.not_compared - self.payments_read,
                 ..self
             },
+            _ => self,
         }
     }
 }
@@ -335,7 +371,8 @@ fn log(pass_id: i64, written: &[Written]) {
 
 macro_rules! leased {
     () => {
-        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, looked_after, asks_failed"
+        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, looked_after, asks_failed, \
+         walk_from, walk_until, walk_after, ledger_incarnation, walked, walk_stopped_by, ledger_went_back"
     };
 }
 
@@ -347,15 +384,18 @@ const LEASE: &str = concat!(
 
 const START: &str = concat!(
     "INSERT INTO payment_ledger_pass (lease_id, leased_by, leased_until, compare_from, compared_to, \
-         compare_until, ceiling_id, ceiling_read_at) \
+         compare_until, ceiling_id, ceiling_read_at, walk_from, walk_bound_since, ledger_incarnation) \
      SELECT $1, $2, now() + make_interval(secs => $3), \
          coalesce(before.compared_to, 0), coalesce(before.compared_to, 0), \
          CASE WHEN before.waited THEN before.ceiling_id ELSE coalesce(before.compare_until, 0) END, \
          CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.payment_id, before.ceiling_id, 0) \
              ELSE before.ceiling_id END, \
-         CASE WHEN before.waited IS NOT FALSE THEN now() ELSE before.ceiling_read_at END \
+         CASE WHEN before.waited IS NOT FALSE THEN now() ELSE before.ceiling_read_at END, \
+         before.place, CASE WHEN before.walked THEN before.walk_bound_since END, \
+         CASE WHEN before.place IS NOT NULL THEN before.ledger_incarnation END \
      FROM (SELECT max(payment_id) AS payment_id FROM payment) newest \
      LEFT JOIN (SELECT compared_to, compare_until, ceiling_id, ceiling_read_at, \
+             walked, walk_bound_since, ledger_incarnation, CASE WHEN walked THEN walk_until ELSE walk_from END AS place, \
              ceiling_read_at <= now() - make_interval(secs => $5) AS waited \
          FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1) before ON true \
      WHERE NOT EXISTS (SELECT 1 FROM payment_ledger_pass WHERE started_at > now() - make_interval(secs => $4)) \
@@ -367,14 +407,25 @@ const MOVE: &str = concat!(
     "UPDATE payment_ledger_pass SET leased_until = now() + make_interval(secs => $4), moved_at = now(), \
      steps = steps + 1, phase = $5, compared_to = $6, looked_after = $7, asks_failed = $8, \
      payments_read = payments_read + $9, matched = matched + $10, still_open = still_open + $11, \
-     differing = differing + $12, not_compared = not_compared + $13 \
+     differing = differing + $12, not_compared = not_compared + $13, \
+     compare_from = $14, walk_from = $15, walk_until = $16, walk_after = $17, ledger_incarnation = $18, \
+     walked = $19, walk_stopped_by = $20, ledger_went_back = $21, \
+     walk_bound_since = CASE \
+         WHEN $16 IS NULL AND $15 IS NULL THEN NULL \
+         WHEN $16 IS NULL THEN walk_bound_since \
+         WHEN walk_until IS NULL AND $16 IS DISTINCT FROM $15 THEN now() \
+         ELSE coalesce(walk_bound_since, now()) END, \
+     entries_read = entries_read + $22, payment_entries = payment_entries + $23, \
+     entries_not_asked = entries_not_asked + $24, \
+     entries_without_a_transaction_id = entries_without_a_transaction_id OR $25 \
      WHERE pass_id = $1 AND lease_id = $2 AND steps = $3 AND ended_at IS NULL RETURNING ",
     leased!()
 );
 
 const END: &str = "UPDATE payment_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
      lease_id = NULL, leased_by = NULL, leased_until = NULL, gave_up = $4, findings = seen.findings, \
-     result = CASE WHEN $4 OR pass.not_compared > 0 THEN 'INCOMPLETE' \
+     result = CASE WHEN $4 OR pass.not_compared > 0 OR pass.entries_not_asked > 0 \
+             OR NOT pass.walked OR pass.ledger_went_back THEN 'INCOMPLETE' \
          WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
      FROM (SELECT count(*) AS findings FROM payment_ledger_finding \
          WHERE last_pass_id = $1 AND kind NOT IN ('STILL_OPEN', 'NOT_COMPARED')) seen \
@@ -386,8 +437,15 @@ const RELEASE: &str = "UPDATE payment_ledger_pass SET lease_id = NULL, leased_by
 
 const SILENT_TOO_LONG: &str = "SELECT moved_at <= now() - make_interval(secs => $2) FROM payment_ledger_pass WHERE pass_id = $1";
 
-const KEPT_OPEN_BEFORE: &str = "SELECT DISTINCT payment_id FROM payment_ledger_finding \
-     WHERE cleared_at IS NULL AND payment_id > $1 AND payment_id <= $2 ORDER BY payment_id LIMIT $3";
+const KEPT_OPEN_OR_DEBITED_LATE: &str = "(SELECT DISTINCT payment_id FROM payment_ledger_finding kept \
+         WHERE cleared_at IS NULL AND payment_id > $1 AND (payment_id <= $2 \
+             OR NOT EXISTS (SELECT 1 FROM payment WHERE payment.payment_id = kept.payment_id)) \
+         ORDER BY payment_id LIMIT $3) \
+     UNION (SELECT payment_id FROM payment_ledger_late_debit late \
+         WHERE payment_id > $1 AND (payment_id <= $2 \
+             OR NOT EXISTS (SELECT 1 FROM payment WHERE payment.payment_id = late.payment_id)) \
+         ORDER BY payment_id LIMIT $3) \
+     ORDER BY payment_id LIMIT $3";
 
 const LEFT_BY_THE_PASS: &str = "SELECT payment_id FROM payment_ledger_finding \
      WHERE kind = 'NOT_COMPARED' AND cleared_at IS NULL AND payment_id > $1 AND last_pass_id = $2 \
@@ -407,6 +465,8 @@ const CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger
      WHERE payment_id = ANY($2) AND cleared_at IS NULL \
      AND (payment_id, kind) NOT IN (SELECT shown.payment_id, shown.kind \
          FROM unnest($3::bigint[], $4::text[]) AS shown (payment_id, kind))";
+
+const NO_LONGER_LATE: &str = "DELETE FROM payment_ledger_late_debit WHERE payment_id = ANY($1)";
 
 #[derive(Clone)]
 pub struct LedgerPass {
@@ -476,6 +536,18 @@ impl LedgerPass {
             .bind(looked.still_open)
             .bind(looked.differing)
             .bind(looked.not_compared)
+            .bind(next.compare_from)
+            .bind(&next.walk_from)
+            .bind(&next.walk_until)
+            .bind(&next.walk_after)
+            .bind(&next.ledger_incarnation)
+            .bind(next.walked)
+            .bind(&next.walk_stopped_by)
+            .bind(next.ledger_went_back)
+            .bind(looked.walked.entries_read)
+            .bind(looked.walked.payment_entries)
+            .bind(looked.walked.entries_not_asked)
+            .bind(looked.walked.some_have_no_transaction_id)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -517,29 +589,30 @@ impl LedgerPass {
                 .execute(&mut *transaction)
                 .await?;
         }
+        let looked_at: Vec<i64> = ids.iter().chain(&looked.judged).copied().collect();
+        if !looked_at.is_empty() {
+            sqlx::query(NO_LONGER_LATE)
+                .bind(looked_at)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let new_entries = looked.walked.write(&mut transaction, next.pass_id).await?;
         transaction.commit().await?;
         log(next.pass_id, &written);
+        log_entries(next.pass_id, &new_entries);
         Ok(Stepped::Moved(moved))
     }
 
-    async fn first_look(&self, pass: &Pass) -> Result<Vec<(i64, Option<Look>)>, sqlx::Error> {
-        let size = (PAYMENTS_ASKED_AT_ONCE >> pass.asks_failed).max(1);
-        let (kept, within) = match pass.phase {
-            Phase::Comparing => {
-                let read =
-                    read_after(&self.pool, pass.compared_to, pass.compare_until, size).await?;
-                return Ok(read
-                    .into_iter()
-                    .map(|(id, look)| (id, Some(look)))
-                    .collect());
-            }
-            Phase::LookingBack => (KEPT_OPEN_BEFORE, pass.compare_from),
-            Phase::LookingAgain => (LEFT_BY_THE_PASS, pass.pass_id),
-        };
-        let ids: Vec<i64> = sqlx::query_scalar(kept)
+    async fn kept(
+        &self,
+        pass: &Pass,
+        which: &'static str,
+        within: i64,
+    ) -> Result<Vec<(i64, Option<Look>)>, sqlx::Error> {
+        let ids: Vec<i64> = sqlx::query_scalar(which)
             .bind(pass.looked_after)
             .bind(within)
-            .bind(i64::try_from(size).unwrap_or(i64::MAX))
+            .bind(i64::try_from(pass.asks_at_once()).unwrap_or(i64::MAX))
             .fetch_all(&self.pool)
             .await?;
         if ids.is_empty() {
@@ -550,7 +623,33 @@ impl LedgerPass {
     }
 
     pub async fn step(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
-        let first = self.first_look(pass).await?;
+        let first = match pass.phase {
+            Phase::Walking => return self.walk(pass).await,
+            Phase::LookingAtEntries => return self.ask_for_an_entry(pass).await,
+            Phase::LookingBack => {
+                self.kept(pass, KEPT_OPEN_OR_DEBITED_LATE, pass.compare_from)
+                    .await?
+            }
+            Phase::Comparing => read_after(
+                &self.pool,
+                pass.compared_to,
+                pass.compare_until,
+                pass.asks_at_once(),
+            )
+            .await?
+            .into_iter()
+            .map(|(id, look)| (id, Some(look)))
+            .collect(),
+            Phase::LookingAgain => self.kept(pass, LEFT_BY_THE_PASS, pass.pass_id).await?,
+        };
+        self.look(pass, first).await
+    }
+
+    async fn look(
+        &self,
+        pass: &Pass,
+        first: Vec<(i64, Option<Look>)>,
+    ) -> Result<Stepped, sqlx::Error> {
         let Some((last, _)) = first.last() else {
             return self.next_phase(pass).await;
         };
@@ -660,6 +759,10 @@ impl LedgerPass {
 
     async fn next_phase(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
         let next = match pass.phase {
+            Phase::Walking | Phase::LookingAtEntries => Pass {
+                phase: Phase::LookingBack,
+                ..pass.clone()
+            },
             Phase::LookingBack => Pass {
                 phase: Phase::Comparing,
                 ..pass.clone()
@@ -696,6 +799,9 @@ impl LedgerPass {
             findings = ended.findings,
             compared_from = pass.compare_from,
             compared_to = pass.compared_to,
+            walked_from = pass.walk_from,
+            walked_until = pass.walk_until,
+            walked = pass.walked,
             "A pass over the payments and the ledger ended"
         );
         Ok(Stepped::Ended(ended))
@@ -762,6 +868,7 @@ pub struct PassGauges {
     findings: FindingsByKind,
     checked: Gauge,
     oldest_open: Gauge,
+    walk_held_back: Gauge,
 }
 
 impl PassGauges {
@@ -772,6 +879,7 @@ impl PassGauges {
             findings,
             checked: metrics.gauge(CHECKED, CHECKED_HELP),
             oldest_open: metrics.gauge(OLDEST_OPEN, OLDEST_OPEN_HELP),
+            walk_held_back: metrics.gauge(WALK_HELD_BACK, WALK_HELD_BACK_HELP),
         }
     }
 
@@ -783,14 +891,17 @@ impl PassGauges {
         .bind(Finding::ALL.map(Finding::name))
         .fetch_all(pool)
         .await?;
-        let (checked, oldest_open): (i64, i64) = sqlx::query_as(
+        let (checked, oldest_open, walk_held_back): (i64, i64, i64) = sqlx::query_as(
             "SELECT floor(coalesce( \
                  (SELECT extract(epoch FROM max(ended_at)) FROM payment_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
                  (SELECT extract(epoch FROM min(started_at)) FROM payment_ledger_pass), 0))::bigint, \
              (SELECT floor(coalesce(extract(epoch FROM now() - min(payment.requested_at)), 0))::bigint \
                  FROM payment_ledger_finding finding JOIN payment USING (payment_id) \
                  WHERE finding.kind = 'STILL_OPEN' AND finding.cleared_at IS NULL \
-                 AND payment.payment_status = 'REQUESTED')",
+                 AND payment.payment_status = 'REQUESTED'), \
+             coalesce((SELECT CASE WHEN walk_until = walk_from \
+                     THEN floor(extract(epoch FROM now() - walk_bound_since)) ELSE 0 END \
+                 FROM payment_ledger_pass WHERE walk_until IS NOT NULL ORDER BY pass_id DESC LIMIT 1), 0)::bigint",
         )
         .fetch_one(pool)
         .await?;
@@ -802,6 +913,7 @@ impl PassGauges {
             Some(findings.into_iter().collect());
         self.checked.set(checked);
         self.oldest_open.set(oldest_open);
+        self.walk_held_back.set(walk_held_back);
         Ok(())
     }
 
@@ -844,7 +956,7 @@ mod tests {
 
     #[test]
     fn the_lease_of_a_pass_is_three_times_the_longest_time_between_two_renewals() {
-        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(82));
+        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(92));
         assert!(PASS_LEASED_FOR >= 3 * LONGEST_BETWEEN_TWO_RENEWALS);
         assert_eq!((PAYMENTS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);

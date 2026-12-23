@@ -810,7 +810,7 @@ tests:
               service: payment-service
               kind: DEBIT_DIFFERS
             exp_annotations:
-              summary: 2 payments differ between payment-service and the ledger, kind DEBIT_DIFFERS, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed
+              summary: 2 payments or entries differ between payment-service and the ledger, kind DEBIT_DIFFERS, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed
       - eval_time: 8m
         alertname: FailedPaymentWasDebited
         exp_alerts: []
@@ -883,6 +883,30 @@ tests:
               service: payment-service
             exp_annotations:
               summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+
+  - name: a walk of the ledger that is held back for more than an hour raises the alert until its bound moves
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_walk_held_back_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 3590x2 3700x12 0x5'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: A transaction on the server of the ledger has held back the walk of its new entries for 1h 1m 40s, so the check of the payments does not look for late debits and debits without a payment meanwhile
+      - eval_time: 24m
+        alertname: PaymentLedgerWalkHeldBack
+        exp_alerts: []
 
   - name: a payment still open an hour after its request raises the alert after ten minutes
     interval: 1m

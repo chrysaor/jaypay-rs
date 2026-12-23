@@ -143,7 +143,7 @@ groups:
           service: payment-service
         expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind!="DEBIT_OF_A_FAILED_PAYMENT"}) > 0
         annotations:
-          summary: '{{ $value }} payments differ between payment-service and the ledger, kind {{ $labels.kind }}, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed'
+          summary: '{{ $value }} payments or entries differ between payment-service and the ledger, kind {{ $labels.kind }}, the check stops and mends nothing, and payment_ledger_finding of the database payment holds what both sides showed'
       - alert: FailedPaymentWasDebited
         labels:
           severity: critical
@@ -159,6 +159,14 @@ groups:
         for: 5m
         annotations:
           summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and payment_ledger_pass of the database payment shows where the last passes stopped
+      - alert: PaymentLedgerWalkHeldBack
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_walk_held_back_seconds) > 3600
+        for: 5m
+        annotations:
+          summary: A transaction on the server of the ledger has held back the walk of its new entries for {{ $value | humanizeDuration }}, so the check of the payments does not look for late debits and debits without a payment meanwhile
       - alert: PaymentStaysOpen
         labels:
           severity: warning

@@ -275,3 +275,28 @@ proptest::proptest! {
         proptest::prop_assert_eq!(cell(Some(&paid), &Kept::Debited(another)), expected);
     }
 }
+
+#[test]
+fn only_the_key_payment_service_gives_a_debit_names_a_payment() {
+    for id in [1, 42, i64::MAX] {
+        assert_eq!(payment_of(&debit_request_id(id)), Some(id));
+    }
+    for key in [
+        "payment-0-decrease",
+        "payment-007-decrease",
+        "payment--5-decrease",
+        "payment-+5-decrease",
+        "payment-9223372036854775808-decrease",
+        "payment-99999999999999999999-decrease",
+        "payment-٣-decrease",
+        "payment--decrease",
+        "payment-decrease",
+        "payment-5",
+        "payment-5-decrease ",
+        "Payment-5-decrease",
+        "hold:payment-5-decrease",
+        "order-77",
+    ] {
+        assert_eq!(payment_of(key), None, "{key}");
+    }
+}

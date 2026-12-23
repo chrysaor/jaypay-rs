@@ -1,4 +1,4 @@
-use super::{PaymentStatus, Price};
+use super::{PaymentStatus, Price, debit_request_id};
 
 pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
@@ -8,6 +8,15 @@ pub fn cut(evidence: String) -> String {
         Some((end, _)) => evidence[..end].to_owned(),
         None => evidence,
     }
+}
+
+pub fn payment_of(entry_key: &str) -> Option<i64> {
+    entry_key
+        .strip_prefix("payment-")?
+        .strip_suffix("-decrease")?
+        .parse()
+        .ok()
+        .filter(|id| *id > 0 && debit_request_id(*id) == entry_key)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
