@@ -43,6 +43,25 @@ A Job that completed before the restore does not run again by itself. Raise `mig
 
 A backup taken before 0.22.0 does not give `jaypay` `CONNECT` on `money`. Where `jaypay` is not a superuser, grant it the membership of `money_owner` as the rollback section shows before the Jobs run again, so the bootstrap can sign in; the bootstrap takes it back.
 
+### The walk of the new entries
+
+[`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) goes on from a transaction id, so a restore makes every place a caller kept worthless. Replacing the incarnation, as above, is what tells a caller so, also when no page answers 409 `LEDGER_WENT_BACK`. Do it after every restore, and after a failover that may have lost commits. The caller then compares from the start.
+
+When a walk without `after` answers 409 too, the journal holds ids this server never gave. That is so after a dump was loaded into another server. See how far it is, in the database `money`:
+
+```sql
+SELECT (SELECT posting_xid FROM ledger_entry WHERE posting_xid IS NOT NULL ORDER BY posting_xid DESC LIMIT 1) AS last_of_the_journal,
+       pg_snapshot_xmax(pg_current_snapshot()) AS next_of_the_server;
+```
+
+The walk answers again, from the start, once `next_of_the_server` is larger. Until then:
+
+- Do not change `posting_xid`: the checkpoint of the bank balance reads it too, see [its runbook](bank-balance-checkpoint.md).
+- There is no tried way to raise the ids of the server. Do not try one on this database first.
+- The [reconciliation of the merchants](merchant-reconciliation.md) and that [of the ledger](ledger-reconciliation.md) do not read `posting_xid` and go on. [`POST /ledger/payment-records`](../api-contract.md#post-ledgerpayment-records) answers for payments by their ids. An entry of no payment is not looked for one by one in that time: write that down with the incident.
+
+Where there is a choice, restore a physical backup and not a dump: it keeps the counter of the ids of the time it was taken at.
+
 ## Rollback
 
 A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. Where `jaypay` is not a superuser, the bootstrap of 0.21.x needs the membership of `money_owner` that the bootstrap of 0.22.0 took back, so grant it as `jaypay` before the Jobs of 0.21.x run, whether or not the Job `databases` rolls back with them:
