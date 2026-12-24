@@ -282,11 +282,12 @@ async fn changes(
         .collect();
     let mut allocated = HashMap::new();
     let mut of_the_day = HashSet::new();
+    let listed_or_kept: Vec<i64> = numbers.iter().chain(items.keys()).copied().collect();
     for row in sqlx::query_as::<_, AllocatedRow>(ALLOCATED)
         .bind(account)
         .bind(CURRENCY)
         .bind(day)
-        .bind(&numbers)
+        .bind(&listed_or_kept)
         .fetch_all(&mut *connection)
         .await?
     {

@@ -9,7 +9,7 @@ const SENDER: &str = "7";
 const RECEIVER: &str = "8";
 
 #[derive(Clone)]
-struct Change {
+pub(super) struct Change {
     id: String,
     member: &'static str,
     kind: &'static str,
@@ -47,7 +47,7 @@ impl Change {
         self
     }
 
-    fn sql(&self) -> String {
+    pub(super) fn sql(&self) -> String {
         let refunds = self
             .refunds
             .as_ref()
@@ -111,7 +111,7 @@ fn top_up(id: &str, amount: i64) -> Change {
     }
 }
 
-fn given_up(id: &str, amount: i64) -> Change {
+pub(super) fn given_up(id: &str, amount: i64) -> Change {
     top_up(id, amount).ended("FAILED").naming(&[])
 }
 

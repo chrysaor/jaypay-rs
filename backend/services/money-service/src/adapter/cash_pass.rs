@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+pub(crate) mod days;
 mod entries;
 mod inside;
 mod lines;
@@ -28,6 +29,7 @@ pub use entries::{Movement, bank_movements};
 use super::banking_statements::{Asked, InForce, StatementReads};
 use crate::domain::{
     CURRENCY,
+    checkpoint::PostingXid,
     statement::{
         self, Controls, ExpectedIssue, Issued, Line, Statement, StatementId,
         intake::{Incomplete, Issue, Kept, Listed, Pinned, Said, Watch, is_the_listed, plan},
@@ -127,6 +129,8 @@ struct Sight {
     not_in_force: BTreeSet<Date>,
     reading: Reading,
     start_is_not_the_ledger: Option<Date>,
+    account: String,
+    read_from: Date,
 }
 
 #[derive(Default)]
@@ -154,7 +158,7 @@ enum Written {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reached {
-    TheEnd,
+    TheEnd(PostingXid),
     TheMostPages,
 }
 
@@ -192,6 +196,7 @@ struct Verified {
     opening: i64,
     closing: i64,
     lines: usize,
+    kept_revision: i32,
 }
 
 enum Fetched {
@@ -293,8 +298,8 @@ const NEWEST_PIN_OF_A_DAY: &str = "SELECT revision, digest FROM cash_statement_p
      WHERE account = $1 AND currency = $2 AND statement_day = $3 ORDER BY revision DESC LIMIT 1";
 
 const PIN: &str = "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
-     document, digest, opening_balance, closing_balance, line_count, listed_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING";
+     document, digest, opening_balance, closing_balance, line_count, listed_at, kept_revision) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING";
 
 const BEGIN: &str = "INSERT INTO cash_genesis (account, currency, source, statement_day, revision, \
      document, digest, bank_close, listed_at, basis_id, ledger_cut_off, ledger_watermark, \
@@ -494,8 +499,19 @@ impl CashPass {
             mut not_in_force,
             reading,
             start_is_not_the_ledger,
+            account,
+            read_from,
         } = sight;
-        let matching = match self.matched(lease, &mut not_in_force, walked).await {
+        let mut every_item_looked_at_through = None;
+        let matching = match self
+            .matched(
+                lease,
+                &mut not_in_force,
+                walked,
+                &mut every_item_looked_at_through,
+            )
+            .await
+        {
             Ok(Matching::Done) => None,
             Ok(Matching::Overtaken) => return (Looked::Overtaken, reading),
             Ok(Matching::LeaseLost) => return (Looked::LeaseLost, reading),
@@ -515,6 +531,26 @@ impl CashPass {
             None => stop.map(|(reason, day)| (reason, Some(day))),
         }
         .or(start_is_not_the_ledger.map(|day| (Incomplete::StartNotTheLedger, Some(day))));
+        let judges_before = match stop {
+            None => Some(None),
+            Some((_, Some(day))) if start_is_not_the_ledger.is_none() => Some(Some(day)),
+            Some(_) => None,
+        };
+        let stop = match judges_before.zip(every_item_looked_at_through) {
+            None => stop,
+            Some((before, walked_through)) => match self
+                .within(self.days_judged(lease, &account, read_from, before, walked_through))
+                .await
+            {
+                Ok(Some(_)) => stop,
+                Ok(None) => return (Looked::LeaseLost, reading),
+                Err(failure) => {
+                    jaypay_common::database::noted(&failure);
+                    warn!(error = %failure, "The store of the results of the days failed");
+                    stop.or(Some((Incomplete::StoreFailed, None)))
+                }
+            },
+        };
         let looked = match stop {
             Some((reason, day)) => Looked::Incomplete {
                 pinned,
@@ -531,34 +567,42 @@ impl CashPass {
         lease: Lease,
         not_in_force: &mut BTreeSet<Date>,
         walked: Option<Reached>,
+        every_item_looked_at_through: &mut Option<PostingXid>,
     ) -> Result<Matching, sqlx::Error> {
         let Some(start) = self.start().await? else {
             return Ok(Matching::Done);
         };
         let taken = self.lines_taken(lease, &start, not_in_force).await?;
-        if walked != Some(Reached::TheEnd)
+        if !matches!(walked, Some(Reached::TheEnd(_)))
             || matches!(taken, Matching::Overtaken | Matching::LeaseLost)
         {
             return Ok(taken);
         }
-        match self.entries_walked(lease).await? {
-            Walked::To(Reached::TheEnd) => {}
+        let walked_through = match self.entries_walked(lease).await? {
+            Walked::To(Reached::TheEnd(through)) => through,
             Walked::To(Reached::TheMostPages) => return Ok(taken),
             Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
             Walked::LeaseLost => return Ok(Matching::LeaseLost),
-        }
+        };
         let stop_of = |matching: &Matching| match matching {
             Matching::Stopped(reason, day) => Some((*reason, *day)),
             _ => None,
         };
-        let not_read_again = match self.inside_paired(lease, &start, not_in_force).await? {
+        let mut left_some = false;
+        let not_read_again = match self
+            .inside_paired(lease, &start, not_in_force, &mut left_some)
+            .await?
+        {
             paired @ (Matching::Done | Matching::Stopped(..)) => stop_of(&paired),
             stopped => return Ok(stopped),
         };
-        let matched = self.pairs_matched(lease, &start, not_in_force).await?;
+        let matched = self
+            .pairs_matched(lease, &start, not_in_force, &mut left_some)
+            .await?;
         if !matches!(matched, Matching::Done | Matching::Stopped(..)) {
             return Ok(matched);
         }
+        *every_item_looked_at_through = (!left_some).then_some(walked_through);
         let stop = earlier(earlier(stop_of(&taken), not_read_again), stop_of(&matched));
         Ok(stop.map_or(Matching::Done, |(reason, day)| {
             Matching::Stopped(reason, day)
@@ -699,6 +743,8 @@ impl CashPass {
                 not_in_force,
                 reading,
                 start_is_not_the_ledger: (!seen.starts_as_accepted).then_some(start.issue.day),
+                account: start.account,
+                read_from: from,
             }));
         }
         let mut verified = Vec::with_capacity(days.len());
@@ -731,6 +777,7 @@ impl CashPass {
                 opening: head.opening,
                 closing: head.closing,
                 lines: head.line_count,
+                kept_revision: head.revision,
             });
         }
         if verified.is_empty() {
@@ -1040,6 +1087,7 @@ impl CashPass {
                 .bind(verified.closing)
                 .bind(i64::try_from(verified.lines).unwrap_or(i64::MAX))
                 .bind(verified.listed.listed_at)
+                .bind(verified.kept_revision)
                 .execute(&mut *transaction)
                 .await?
                 .rows_affected();

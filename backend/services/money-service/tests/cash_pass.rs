@@ -2,6 +2,8 @@ mod support;
 
 #[path = "cash_pass/corrections.rs"]
 mod corrections;
+#[path = "cash_pass/days.rs"]
+mod days;
 #[path = "cash_pass/inside.rs"]
 mod inside;
 #[path = "cash_pass/pairing.rs"]
