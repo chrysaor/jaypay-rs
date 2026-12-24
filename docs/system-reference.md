@@ -57,7 +57,7 @@ Every service and site has a section in [services.md](services.md) with what it 
 | [money-aggregation-service](services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
 | [money-query-service](services.md#money-query-service) | Read model of top-ups per address | none |
 | [event-flow-service](services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |
-| [wallet-service](services.md#wallet-service) | Runs the top-ups started on its route, which no customer reaches until the handover | none |
+| [wallet-service](services.md#wallet-service) | Runs the top-ups of the customers | none |
 | [traffic-generator](services.md#traffic-generator) | Keeps a few members topping up, sending and paying, so a quiet stack has data | none |
 | [frontend-web](services.md#frontend-web) | Customer site | none |
 | [frontend-admin](services.md#frontend-admin) | Admin console | none |

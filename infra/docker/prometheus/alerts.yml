@@ -290,7 +290,7 @@ groups:
         expr: jaypay_ledger_mismatched_account_balances != 0
         for: 10m
         annotations:
-          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal
       - alert: WalletReservesOtherThanItsHolds
         labels:
           severity: warning
