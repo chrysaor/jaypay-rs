@@ -1925,7 +1925,8 @@ async fn a_record_parked_for_the_entries_of_the_ledger_is_listed_and_taken_again
         .await
         .unwrap();
 
-    assert_eq!(listed["count"], json!(1));
+    assert_eq!(listed["total"], json!(1));
+    assert_eq!(listed["nextAfter"], Value::Null);
     assert_eq!(
         listed["records"][0]["topic"],
         json!("jaypay.ledger.entries")
