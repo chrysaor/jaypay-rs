@@ -96,19 +96,6 @@ pub fn key_of_an_entry(posted: &Posted<'_>) -> Option<String> {
         .or_else(|| well_formed_request_id(entry.key()).then(|| entry.key().to_owned()))
 }
 
-pub fn key_of_a_line(request_id: &str) -> Option<String> {
-    let top_up = top_up_charged_as(request_id)?;
-    Some(
-        match top_up
-            .strip_suffix(REFUND_SUFFIX)
-            .filter(|charged| !charged.is_empty())
-        {
-            Some(charged) => format!("{RECHARGE_PREFIX}{charged}"),
-            None => request_id.to_owned(),
-        },
-    )
-}
-
 pub fn top_up_charged_as(request_id: &str) -> Option<&str> {
     request_id
         .strip_prefix(RECHARGE_PREFIX)

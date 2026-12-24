@@ -1035,14 +1035,6 @@ fn the_items_of_one_business_are_found_under_one_key() {
     );
     let payout = Entry::wallet_to_bank("payout:12", SENDER, 500);
     assert_eq!(key_of_an_entry(&posted(&payout)), None);
-    assert_eq!(key_of_a_line(CHARGE).as_deref(), Some(CHARGE));
-    assert_eq!(key_of_a_line(CHARGE_REFUND).as_deref(), Some(CHARGE));
-    assert_eq!(key_of_a_line("recharge-"), None);
-    assert_eq!(
-        key_of_a_line("recharge--refund").as_deref(),
-        Some("recharge--refund")
-    );
-    assert_eq!(key_of_a_line("payout-12"), None);
 }
 
 #[test]

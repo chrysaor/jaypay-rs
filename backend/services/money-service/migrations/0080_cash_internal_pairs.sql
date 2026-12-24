@@ -2,34 +2,8 @@ SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE cash_item ADD COLUMN pair_key text CHECK (btrim(pair_key) <> '');
 
-UPDATE cash_item SET pair_key = CASE
-        WHEN right(request_id, 7) = '-refund' AND length(request_id) > 16 THEN left(request_id, -7)
-        ELSE request_id
-    END
-WHERE side = 'BANK' AND left(request_id, 9) = 'recharge-' AND length(request_id) > 9;
-
-UPDATE cash_item SET pair_key = keyed.pair_key
-FROM (SELECT item.item_id, CASE
-            WHEN held.top_up IS NOT NULL THEN held.top_up
-            WHEN change.refunded_request_id IS NOT NULL THEN
-                CASE WHEN change.refunded_request_id ~ '^remittance-.+-decrease$'
-                    THEN change.refunded_request_id END
-            WHEN item.entry_key ~ '^remittance-.+-increase$'
-                THEN left(item.entry_key, -9) || '-decrease'
-            WHEN item.entry_key ~ '^[A-Za-z0-9_-]{1,64}$' THEN item.entry_key
-        END AS pair_key
-    FROM cash_item item
-    LEFT JOIN LATERAL (SELECT min(line.account_owner) AS top_up FROM ledger_line line
-        WHERE line.entry_key = item.entry_key AND line.account_type = 'RECHARGE_SUSPENSE'
-          AND btrim(line.account_owner) <> '') held ON true
-    LEFT JOIN wallet_change change ON change.request_id = item.entry_key
-    WHERE item.side = 'LEDGER') keyed
-WHERE keyed.item_id = cash_item.item_id AND keyed.pair_key IS NOT NULL;
-
 CREATE INDEX cash_item_open_of_pair_key ON cash_item (account, side, pair_key)
     WHERE closed_at IS NULL AND pair_key IS NOT NULL;
-
-GRANT UPDATE (pair_key) ON cash_item TO money_service;
 
 CREATE TABLE cash_internal_pair (
     pair_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

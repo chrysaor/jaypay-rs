@@ -26,7 +26,8 @@ Option 1. The keys and the amounts say what was posted, not that the business en
 
 - Both legs of a remittance between members have a row of `wallet_change` and one of `ledger_command` each, which `tests/bank_request_ids.rs` holds against the running services. The same holds for the refund and for a top-up, whose one command names the entries of every step.
 - A pair needs all five: the same business by the exact keys, amounts that add up to 0, `KRW` on both, the kind of the rows and the commands with entries that have exactly the lines of their families, and the final status of the rows and the commands. [Flow states](../flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) has the table of the kinds.
-- The start of a key, such as `recharge-` or `remittance-`, only finds the candidates in `cash_item.pair_key`. Nothing is closed by it.
+- The start of a key, such as `remittance-`, only finds the candidate entries in `cash_item.pair_key`. Nothing is closed by it. A line of the bank has no such key: its candidate is the open line whose request is exactly its own followed by `-refund`, so the id of a top-up is never taken apart, and a top-up whose id ends in `-refund` is paired like any other.
+- Migration `0080` fills no `pair_key` of a row that is there. `cash_item` came with migration `0078` of the same release, so a database that comes from 0.21.0 has no row in it.
 - A top-up without an entry is paired only while its row of `wallet_change` is locked, so no hold is posted between the check and the pair. The other kinds rest on entries and records that are there, and lock no row of `wallet_change`.
 - The two lines of the bank of a refunded top-up are read again and held against their pins, under the locks of their days, like a match.
 - `cash_internal_pair` is the one table. It names the business, the two items, the entry, line and transaction id of each leg or the transaction number, the request, the time and the revision of the statement of each line. The status is not kept: the kind says which one was read. The service only inserts into it.
@@ -41,6 +42,7 @@ Option 1. The keys and the amounts say what was posted, not that the business en
 - A pair is found only while both items are open. A refund that comes after a remittance was paired with its credit stays open.
 - One row of `cash_internal_pair` cannot be held against another by the database: that an item is in one pair only is held by closing both items in the transaction of the pair.
 - Payouts stay open.
+- An entry that a build of `develop` kept before migration `0080` has no `pair_key` and stays open.
 
 ## When to decide again
 
