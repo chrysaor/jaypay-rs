@@ -119,11 +119,14 @@ use crate::{
         revision::RevisionTiming,
         web,
     },
-    application::{AskedReads, BankBalances, MoneyService, ReconciliationTiming},
+    application::{AskedReads, BankBalances, MoneyService, ReconciliationTiming, TopUpDrain},
     domain::{VerificationTiming, VerifyWhen},
 };
 
 pub const NAME: &str = "money-service";
+pub const OLD_TOP_UPS_NOT_RETIRED: &str = "OLD_TOP_UPS_NOT_RETIRED";
+pub const OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT: &str = "OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT";
+pub const RETIREMENT_OF_THE_RELEASE_BEFORE: &str = "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/wallet-top-ups.md#retiring-the-old-top-ups";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
 pub const SCHEDULED_RECONCILIATION_BUDGET: Duration = Duration::from_secs(25);
@@ -228,6 +231,30 @@ impl Settings {
     }
 }
 
+pub fn starts_after_the_old_top_ups(drain: TopUpDrain, retired: bool) -> Result<(), String> {
+    let left = drain.left_of_the_old_top_ups();
+    if retired && left.is_empty() {
+        return Ok(());
+    }
+    let named = if left.is_empty() {
+        "no work".to_owned()
+    } else {
+        left.iter()
+            .map(|(what, left)| format!("{what} {left}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(if retired {
+        format!(
+            "{OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT}: the top-ups that money-service started in this database were retired, and work of them is there again: {named}. No action of money-service settles it, and this release does not start on it. Nothing was changed. Find the instance or the restore that wrote it, as {RETIREMENT_OF_THE_RELEASE_BEFORE} says after its steps, and report it"
+        )
+    } else {
+        format!(
+            "{OLD_TOP_UPS_NOT_RETIRED}: the top-ups that money-service started in this database were not retired, and this release does not start on them. Left of them: {named}. Nothing was changed. Run money-service 0.21.0 on this database, retire them as {RETIREMENT_OF_THE_RELEASE_BEFORE} says, then start this release"
+        )
+    })
+}
+
 pub async fn bootstrap(metrics: Metrics) -> Result<(), Box<dyn Error>> {
     let database = Database::one_from_env(&metrics).await?;
     adapter::schema::bootstrap(&database).await?;
@@ -249,6 +276,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let ready = adapter::schema::ready_to_serve(&reconciling_pool).await;
     reconciling_pool.close().await;
     ready?;
+    let (drain, retired) = adapter::persistence::legacy_top_up_work(database.pool()).await?;
+    starts_after_the_old_top_ups(drain, retired)?;
     let flow = FlowEvents::start(&kafka, &metrics);
     let pool = database.pool().clone();
     let workers = Workers::new(&metrics);

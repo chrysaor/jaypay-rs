@@ -42,6 +42,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0229](0229-agent-guides-in-three-languages.md) | Agent guides in three languages | 0.22.0 (unreleased) | accepted | [#953](https://github.com/chrysaor/jaypay-rs/issues/953) |
 | [0230](0230-a-reserved-payout-is-matched-only-with-the-line-its-receipt-names.md) | A reserved payout is matched only with the line its receipt names | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0231](0231-one-alert-for-each-thing-a-person-does-about-the-bank-balance.md) | One alert for each thing a person does about the bank balance | 0.22.0 (unreleased) | accepted | [#939](https://github.com/chrysaor/jaypay-rs/issues/939) |
+| [0233](0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md) | A new database starts with the old top-ups retired, and money-service does not start on one that is not | 0.22.0 (unreleased) | accepted | [#831](https://github.com/chrysaor/jaypay-rs/issues/831) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

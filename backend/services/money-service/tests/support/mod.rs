@@ -250,7 +250,18 @@ impl Postgres {
     pub fn migrations(&self) -> Migrator {
         migrations()
     }
+
+    pub async fn before_its_top_ups_were_retired(&self) {
+        sqlx::query(BEFORE_ITS_TOP_UPS_WERE_RETIRED)
+            .execute(self.owner().await.pool())
+            .await
+            .unwrap();
+    }
 }
+
+const BEFORE_ITS_TOP_UPS_WERE_RETIRED: &str = "\
+WITH born AS (DELETE FROM top_up_retirement WHERE method = 'FRESH_INSTALL' RETURNING 1) \
+UPDATE top_up_admission SET closed_at = NULL, closed_by = NULL WHERE EXISTS (SELECT 1 FROM born)";
 
 const AS_THE_OWNER_OF_MONEY: &str = "SET ROLE money_owner";
 const THE_RELEASE_BEFORE: i64 = 69;
@@ -653,7 +664,43 @@ impl Money {
         (money, steps.unwrap())
     }
 
+    pub async fn start_as_the_database_was_born() -> Self {
+        Self::start_as_born_on(Postgres::start().await).await
+    }
+
+    pub async fn start_as_born_on(postgres: Postgres) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            top_ups_open: true,
+            starts_top_ups: true,
+            compares_bank_balances: true,
+            failpoints: Arc::default(),
+        };
+        Self::start_as_it_is(postgres, members, settings, None, Pool::default())
+            .await
+            .0
+    }
+
     async fn start_woken(
+        postgres: Postgres,
+        members: Members,
+        settings: Settings,
+        steps_poll_every: Option<Duration>,
+        pool: Pool,
+    ) -> (Self, Option<Dispatcher<Calls>>) {
+        postgres.before_its_top_ups_were_retired().await;
+        Self::start_as_it_is(postgres, members, settings, steps_poll_every, pool).await
+    }
+
+    async fn start_as_it_is(
         postgres: Postgres,
         members: Members,
         settings: Settings,
