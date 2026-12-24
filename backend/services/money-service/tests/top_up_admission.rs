@@ -3,7 +3,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
-use support::{Money, Postgres, banking::Banking, change_body, new_request_id};
+use support::{Money, banking::Banking, change_body, new_request_id};
 use tokio::task::yield_now;
 
 async fn recorded(money: &Money, request_id: &str) -> i64 {
@@ -154,11 +154,13 @@ async fn the_closing_waits_for_a_top_up_that_is_being_started_and_that_top_up_ke
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_clean_database_holds_one_admission_row_that_is_open_and_takes_no_second_row() {
-    let postgres = Postgres::start().await;
-    let money = Money::start_on(postgres).await;
+async fn a_clean_database_holds_one_admission_row_that_is_closed_and_takes_no_second_row() {
+    let money = Money::start_as_the_database_was_born().await;
 
-    assert_eq!(closed(&money).await, (false, None));
+    assert_eq!(
+        closed(&money).await,
+        (true, Some("money-service".to_owned()))
+    );
     let second = sqlx::query("INSERT INTO top_up_admission (the_only_row) VALUES (false)")
         .execute(money.owner.pool())
         .await;

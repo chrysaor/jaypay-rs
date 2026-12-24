@@ -952,6 +952,13 @@ impl TopUpDrain {
         ]
     }
 
+    pub fn left_of_the_old_top_ups(self) -> Vec<(&'static str, i64)> {
+        self.by_name()
+            .into_iter()
+            .filter(|(what, left)| *what != "unknown" && *left != 0)
+            .collect()
+    }
+
     pub fn drained(self) -> bool {
         !self.starts_top_ups
             && [
