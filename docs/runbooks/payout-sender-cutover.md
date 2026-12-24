@@ -4,6 +4,10 @@ Use an isolated environment and synthetic payments. The rehearsal starts after t
 
 For a local walkthrough, read `build/models/settlement-gate/cutover_rollback_after_verification/log.txt`. The witness intentionally violates `NoRollback`. Follow `Drain` through `Probe` and `Verified` to `ProbeRollback` and `RolledBack`. Check that the first set of denials is cleared before the second set is collected. The model assumes successful revocation and represents evidence as transitions. The following steps require separate observations from a real rehearsal.
 
+Before the rehearsal and after a rollback, check the banking database for shared request IDs with `SELECT count(*) FROM payout_attempt p JOIN bank_transfer t ON t.request_id = p.attempt_key`. Require zero. For any overlap keep sending stopped, retain both records and reconcile each against independent bank evidence. Ordinary inquiry can cancel a request on an older instance. Do not use it to investigate an overlap or retry under a replacement ID.
+
+All banking writers must run the request lock before relying on this check. Earlier binaries and direct SQL can bypass it. Keep the stop through mixed versions and rollback. A different request ID can still reach the legacy sender. Complete the separate credential and sender checks below.
+
 Use read-only requests for this assessment. On 0.22.0 the handover command is gone. If authority has not reached `MONEY`, stop the rehearsal and follow the [upgrade instructions](payout-authority-cutover.md).
 
 - Read `GET /settlement/payout-authority`. In `MONEY`, `newEffectsAdmitted` is true even under a global stop. A true `drained` value means there are no open permits. Account for every unresolved attempt in the drain step.
@@ -22,7 +26,9 @@ Use read-only requests for this assessment. On 0.22.0 the handover command is go
 
 Keep the new dispatch grant route outside the running services during the rehearsal. Migration 0020 adds the control incarnation and both revisions to the bank attempt. Inventory rows without these values and reconcile them separately. Preserve legacy permits so that the drain and denial probes can account for earlier requests. Use the isolated route with synthetic attempts when exercising the new grant contract. See [0228](../decisions/0228-bankings-first-dispatch-grant-keeps-the-original-control-version.md).
 
-Before enabling a sender, check that the statement matcher compares the bank transaction number with the [confirmed movement](../testing.md#models) in the same snapshot. Rehearse a correction that replaces transaction 100 with 101 under the same request and amount before the first match. The payout must stay unresolved. The reservation key alone cannot establish that match. Keep dispatch off until this check passes.
+Before enabling a sender, check that the statement matcher compares the bank transaction number with the [confirmed movement](../testing.md#models) in the same snapshot. Rehearse a correction that replaces transaction 100 with 101 under the same request and amount before the first match. The payout must stay unresolved. The reservation key alone cannot establish that match. Keep dispatch off until this check passes. The [payout matching tests](../../backend/services/money-service/tests/cash_pass/payouts.rs) play that correction on fixture rows, [0230](../decisions/0230-a-reserved-payout-is-matched-only-with-the-line-its-receipt-names.md). They do not replace the rehearsal in the environment.
+
+A hold that reaches the ledger after the statement matcher closed the payout changes neither the match nor the result of its day. Decide again how the matcher treats such a hold before enabling a sender or the delivery of payout evidence.
 
 Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters. Test the worker only with synthetic evidence and a simulated ledger. It cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
 

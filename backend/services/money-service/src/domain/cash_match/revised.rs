@@ -41,8 +41,7 @@ pub fn listed(day: Date, line: &Booked, item: Option<&Kept>, allocated: Option<&
     match (allocated, open) {
         (Some(allocated), _) if allocated != line => Change::ReviewChanged,
         (Some(_), None) => Change::Nothing,
-        (Some(_), Some(review)) if review.day != day => Change::ReviewChanged,
-        (Some(_), Some(_)) => Change::Carry,
+        (Some(_), Some(_)) => Change::ReviewChanged,
         (None, Some(open)) if open.day == day && open.booked.same_to_the_microsecond(line) => {
             Change::Carry
         }
@@ -152,11 +151,11 @@ mod tests {
     }
 
     #[test]
-    fn a_review_stays_open_when_the_bank_says_the_matched_line_again() {
+    fn a_review_is_written_again_as_listed_when_the_bank_says_the_matched_line_again() {
         let matched = booked(100);
         assert_eq!(
             listed(day(12), &matched, Some(&kept(true, 12, 90)), Some(&matched)),
-            Change::Carry
+            Change::ReviewChanged
         );
         assert_eq!(
             listed(day(12), &matched, Some(&kept(true, 13, 90)), Some(&matched)),

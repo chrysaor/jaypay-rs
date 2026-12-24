@@ -718,6 +718,7 @@ impl CashPass {
         lease: Lease,
         start: &Start,
         not_in_force: &BTreeSet<Date>,
+        left_some: &mut bool,
     ) -> Result<Matching, sqlx::Error> {
         let most = self.timing.most_pairs_of_a_look;
         let candidates: Vec<(String, String)> = self
@@ -735,6 +736,7 @@ impl CashPass {
             )
             .await?;
         if candidates.len() >= most {
+            *left_some = true;
             info!(
                 most,
                 "More open items share a business than one look reads, so the oldest of them wait for a later look"

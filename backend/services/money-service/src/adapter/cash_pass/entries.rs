@@ -77,14 +77,15 @@ const GIVE_UP_THE_PLACE: &str = "UPDATE cash_pass SET walked_to = $2, \
      WHERE lease_id = $1";
 
 const ADD: &str = "INSERT INTO cash_item (account, currency, side, line_id, entry_key, request_id, amount, \
-       occurred_at, first_day, state, detail, pair_key) \
+       occurred_at, first_day, state, detail, pair_key, ledger_xid) \
      SELECT $1, posted.currency, 'LEDGER', posted.line_id, posted.entry_key, posted.request_id, posted.amount, \
        posted.occurred_at, posted.first_day, \
-       CASE WHEN posted.request_id IS NULL THEN 'SOURCE_INCOMPLETE' ELSE 'UNMATCHED' END, posted.detail, posted.pair_key \
+       CASE WHEN posted.request_id IS NULL THEN 'SOURCE_INCOMPLETE' ELSE 'UNMATCHED' END, posted.detail, posted.pair_key, \
+       posted.ledger_xid::xid8 \
      FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::timestamptz[], \
-       $8::date[], $9::text[], $10::text[]) \
+       $8::date[], $9::text[], $10::text[], $11::text[]) \
        AS posted (currency, line_id, entry_key, request_id, amount, occurred_at, first_day, detail, \
-         pair_key) \
+         pair_key, ledger_xid) \
      ORDER BY posted.line_id \
      ON CONFLICT (line_id) DO NOTHING";
 
@@ -218,7 +219,7 @@ impl CashPass {
                 continue;
             }
             if read.entries.is_empty() {
-                return Ok(Walked::To(Reached::TheEnd));
+                return Ok(Walked::To(Reached::TheEnd(read.until)));
             }
             let not_in_the_start: Vec<String> = read
                 .entries
@@ -233,8 +234,13 @@ impl CashPass {
                 .await?;
             drop(snapshot);
             let place = read.read_to().text();
+            let posted_in: HashMap<&str, String> = read
+                .entries
+                .iter()
+                .map(|entry| (entry.key.as_str(), entry.posting_xid.text()))
+                .collect();
             let Some(added) = self
-                .within(self.add_movements(lease, &ground, &place, &movements))
+                .within(self.add_movements(lease, &ground, &place, &movements, &posted_in))
                 .await?
             else {
                 return Ok(Walked::LeaseLost);
@@ -246,7 +252,7 @@ impl CashPass {
                 );
             }
             if read.next.is_none() {
-                return Ok(Walked::To(Reached::TheEnd));
+                return Ok(Walked::To(Reached::TheEnd(read.until)));
             }
         }
         info!(
@@ -323,7 +329,17 @@ impl CashPass {
         ground: &Ground,
         place: &str,
         movements: &[Movement],
+        posted_in: &HashMap<&str, String>,
     ) -> Result<Option<u64>, sqlx::Error> {
+        let transactions = movements
+            .iter()
+            .map(|movement| {
+                posted_in
+                    .get(movement.entry_key.as_str())
+                    .map(String::as_str)
+            })
+            .collect::<Option<Vec<&str>>>()
+            .ok_or_else(|| unreadable("a movement of an entry that was not read"))?;
         let days = movements
             .iter()
             .map(|movement| day_of(movement.recorded_at))
@@ -369,6 +385,7 @@ impl CashPass {
                     .map(|movement| movement.pair_key.as_deref())
                     .collect::<Vec<_>>(),
             )
+            .bind(transactions)
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;

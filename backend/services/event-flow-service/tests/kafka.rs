@@ -72,6 +72,7 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
  {
     let (kafka, postgres) = tokio::join!(Kafka::start(), Postgres::start());
     let flows = EventFlow::start_on(postgres).await;
+    support::topic::create_topic(&kafka.from_host, TOPIC, 3).await;
     let events = FlowEvents::start(&kafka.from_host, &Metrics::default());
     let ids: Vec<String> = (0..6).map(|_| flow_id()).collect();
     for id in &ids {

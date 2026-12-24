@@ -109,6 +109,7 @@ impl CashPass {
         lease: Lease,
         start: &Start,
         not_in_force: &BTreeSet<Date>,
+        left_some: &mut bool,
     ) -> Result<Matching, sqlx::Error> {
         let not_in_force: Vec<Date> = not_in_force.iter().copied().collect();
         let mut from = Date::MIN;
@@ -140,6 +141,7 @@ impl CashPass {
             };
             from = next;
         }
+        *left_some |= left == 0;
         Ok(first_stop.map_or(Matching::Done, |(reason, day)| {
             Matching::Stopped(reason, day)
         }))
@@ -269,7 +271,10 @@ impl CashPass {
         match recorded {
             Recorded::Added => Ok(Paired::Matched),
             Recorded::Superseded => Ok(Paired::Overtaken),
-            refused @ (Recorded::Replay | Recorded::Conflict | Recorded::PostingMismatch) => {
+            refused @ (Recorded::Replay
+            | Recorded::Conflict
+            | Recorded::PostingMismatch
+            | Recorded::PayoutEvidenceMismatch) => {
                 let judged = self
                     .judged(lease, start, group, ALLOCATION_CONFLICT)
                     .await?;

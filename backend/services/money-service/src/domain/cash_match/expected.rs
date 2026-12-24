@@ -37,6 +37,10 @@ pub fn payout_confirmed_by(entry_key: &str) -> Option<&str> {
         .filter(|payment_id| canonical_number(payment_id))
 }
 
+pub fn keys_of_confirmed_payouts_begin_with() -> String {
+    format!("{CONFIRMED_PREFIX}{PAYOUT_PREFIX}")
+}
+
 pub fn request_of(posted: &Posted<'_>) -> Result<String, Unnamed> {
     let entry = posted.entry;
     let mut of_the_bank = entry
