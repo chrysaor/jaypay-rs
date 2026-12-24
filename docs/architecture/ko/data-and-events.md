@@ -66,6 +66,7 @@ flowchart LR
 - `failpoints` 빌드의 격리 시험에서 모의 은행의 전액 반환을 지급 확정 분개의 역분개로 기록합니다. 역분개로 원래 지급의 정산 대기 잔액이 다시 생기며, 기존 지급 확정 기록과 회차 사용량은 유지됩니다. [시험](../../testing.md#models)을 참고하세요.
 - banking-service 테스트는 각 조회 결과를 원래 지급 시도에 추가로 기록합니다. 원장에서 자금 이동을 확정하거나 미확정 지급 한도를 해제하려면 별도로 검증한 증거가 필요합니다. [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
 - banking-service 시험은 보류된 지급 시도의 최초 사유, 담당자와 검토 기한을 보존합니다. 저장된 보류 기록은 새 복구와 증거 조회를 차단하며 은행 조회 결과는 계속 기록할 수 있습니다. [시험](../../testing.md#models)을 참고하세요.
+- 격리 시험은 최초 지급 허가와 같은 잠금을 사용해 은행의 보류 건을 원장에 반영합니다. 원장에 보류가 커밋되면 신규 허가와 지급 처리가 차단됩니다. 먼저 커밋된 허가는 한도 사용량을 유지하며 조회만 허용합니다. [시험](../../testing.md#models)을 참고하세요.
 - projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
 - 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 제안 단계이고 결정되지 않은 것: 메시지를 outbox worker가 나를지 change data capture가 나를지. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
