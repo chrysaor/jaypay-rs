@@ -26,6 +26,8 @@ Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters. Test t
 
 Read `payout_movement_delivery` by attempt. A due `PENDING` receipt can be claimed by another instance after the lease expires. Compare the original transaction and amount with the ledger after an unknown reply. An `ACKNOWLEDGED` receipt records acceptance at that time. A later contradiction can still require review. Leave `HELD` evidence unresolved and reconcile the original confirmation, bank observations, any return and the statement. A conflicting observation during delivery can arrive after the ledger committed. Holding a receipt cannot reverse that entry. Never clear a hold, create another attempt or release a limit to make a retry succeed.
 
+A committed movement frees unresolved capacity in money-service. Its charge for the original round stays in place. A hold in the ledger counts the reservation as unresolved again, even in a later round. A `HELD` row in banking-service alone does not reach the ledger. Only isolated tests apply the ledger hold today. Keep dispatch disabled until the handoff of conflicting evidence and its effect on both limits have been verified across instances.
+
 To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Older instances do not process this queue.
 
 During a mixed rollout an earlier money-service instance may reject the [movement receipt](../api-contract.md#post-ledgerpayoutsmovements). An unknown outcome requires inquiry. A later return or hold can cause a conflict even after a successful commit. Preserve the original evidence and never resend the payment on that basis.
