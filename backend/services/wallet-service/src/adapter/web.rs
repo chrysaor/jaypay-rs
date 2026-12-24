@@ -16,7 +16,7 @@ use jaypay_common::{
     database,
     error::default_error,
     instant,
-    paging::{HistoryPage, Mark, sends_no_page},
+    paging::{HistoryPage, Mark},
     parked::{self, ParkedRecords},
 };
 use outlast::outbox::Wake;
@@ -35,7 +35,6 @@ use super::{
 };
 
 pub const AMOUNT_MAX: u64 = 10_000_000;
-pub const TOP_UPS_SHOWN: i64 = 50;
 pub const START_TOP_UP_ROUTE: &str = "/money/increase-eda";
 pub const TOP_UPS_ROUTE: &str = "/money/top-ups/{membershipId}";
 const INCREASE: u8 = 1;
@@ -641,13 +640,6 @@ struct TopUpHistory {
     next_before: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum TopUpsAnswer {
-    Whole(Vec<TopUpDetail>),
-    Paged(TopUpHistory),
-}
-
 async fn top_ups_of_a_member(
     State(top_ups): State<Arc<TopUps>>,
     uri: Uri,
@@ -666,20 +658,12 @@ async fn listed(
     headers: &HeaderMap,
     member: String,
     pairs: &[(String, String)],
-) -> Result<TopUpsAnswer, Refused> {
+) -> Result<TopUpHistory, Refused> {
     may_act_for(headers, Some(&member))?;
     if !well_formed_number(&member) {
         return Err(rejected(
             "INVALID_MEMBERSHIP_ID",
             "Send the membershipId as a member number.",
-        ));
-    }
-    if sends_no_page(pairs) {
-        let found = history::of_member(&top_ups.pool, &member, None, TOP_UPS_SHOWN)
-            .await
-            .map_err(not_read)?;
-        return Ok(TopUpsAnswer::Whole(
-            found.into_iter().map(TopUpDetail::from).collect(),
         ));
     }
     let page = HistoryPage::<String>::asked(pairs).map_err(Refused::Page)?;
@@ -691,8 +675,8 @@ async fn listed(
         since: known.requested_at,
         id: known.request_id.clone(),
     });
-    Ok(TopUpsAnswer::Paged(TopUpHistory {
+    Ok(TopUpHistory {
         top_ups: listed.items.into_iter().map(TopUpDetail::from).collect(),
         next_before: listed.next_before,
-    }))
+    })
 }
