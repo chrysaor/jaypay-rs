@@ -47,6 +47,12 @@ What each fault is answered with, and the test that shows it. The sections below
 | PostgreSQL fails over or loses its volume | Recovery from a backup | nothing | no |
 | A whole availability zone or the cluster is lost | Recovery in another place | nothing | no |
 
+### Isolated payout writer cutover
+
+The `payout_cutover` module in [money-service's role tests](../backend/services/money-service/tests/schema_roles/payout_cutover.rs) provisions and migrates a disposable PostgreSQL database. The previous writer is represented by a test login that inherits the service role. Revoking direct table grants leaves that login able to write. Removing its membership makes PostgreSQL refuse protected inserts on both an existing connection with cached statements and a fresh connection with SQLSTATE `42501`.
+
+After `NOLOGIN` is set, the old login fails with SQLSTATE `28000` before and after termination of the identified sessions. Termination rolls back an insert held open by the test. The protected tables stay empty and the current writer retains access. For evidence from the actual previous binary and bank access checks, follow the [stopped payout sender rehearsal](runbooks/payout-sender-cutover.md).
+
 ## Models
 
 `make verify STEPS=models` checks the models of the settlement gate with TLC: the rules that [decision 0172](decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md) chose pass over every state, and the rules it refused still give their counterexample. [`docs/models/settlement-gate/`](models/settlement-gate/README.md) says what each module models, what each case showed and which test of the code has to reproduce it. A counterexample found later is added to a model before the code is changed.
