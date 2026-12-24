@@ -1,4 +1,8 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use money_service::domain::Entry;
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use tokio::{sync::Semaphore, task::JoinHandle};
 
 use super::*;
 
@@ -673,14 +677,14 @@ async fn a_long_history_is_taken_over_several_looks_and_none_of_it_twice() {
     }
 
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..6 {
         turned(&pass).await;
         let entries = books
             .counted("SELECT count(*) FROM cash_item WHERE side = 'LEDGER'")
             .await;
         seen.push((entries, books.matched().await.len()));
     }
-    assert_eq!(seen, [(4, 3), (8, 6), (9, 9), (9, 9)]);
+    assert_eq!(seen, [(4, 0), (8, 0), (9, 3), (9, 6), (9, 9), (9, 9)]);
 }
 
 #[tokio::test]
@@ -907,4 +911,426 @@ async fn the_old_pin_behind_a_corrected_day_is_neither_taken_nor_matched_until_i
     assert!(matches!(turned(&pass).await, Some(Looked::Whole { .. })));
     assert_eq!(books.matched().await.len(), 2);
     assert_eq!(books.open_items().await, [unmatched("3", "recharge-c", 30)]);
+}
+
+struct Paused {
+    pass: CashPass,
+    reached: Arc<Semaphore>,
+    goes_on: Arc<Semaphore>,
+}
+
+const WAITS: CashTiming = CashTiming {
+    leased_for: Duration::from_secs(1),
+    a_step_takes_at_most: Duration::from_secs(60),
+    ..QUICK
+};
+
+impl Books {
+    fn pass_of(&self, pool: PgPool) -> CashPass {
+        cash_pass(pool, &self.settings, Metrics::default(), WAITS).unwrap()
+    }
+
+    fn patient_pool(&self) -> PgPoolOptions {
+        PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(60))
+    }
+
+    async fn patient_pass(&self) -> CashPass {
+        self.pass_of(
+            self.patient_pool()
+                .connect(&self.postgres.url)
+                .await
+                .unwrap(),
+        )
+    }
+
+    async fn paused_after_its_last_renewal(&self, question: &str, times: usize) -> Paused {
+        let (reached, goes_on) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+        let asked_for = (self.bank.clone(), question.to_owned());
+        let taken_since = Arc::new(AtomicUsize::new(0));
+        let gate = (reached.clone(), goes_on.clone());
+        let pool = self
+            .patient_pool()
+            .before_acquire(move |_, _| {
+                let is_the_write = asked_for.0.asked(&asked_for.1) >= times
+                    && taken_since.fetch_add(1, Ordering::SeqCst) == 1;
+                let (reached, goes_on) = gate.clone();
+                Box::pin(async move {
+                    if is_the_write {
+                        reached.add_permits(1);
+                        goes_on.acquire().await.unwrap().forget();
+                    }
+                    Ok(true)
+                })
+            })
+            .connect(&self.postgres.url)
+            .await
+            .unwrap();
+        Paused {
+            pass: self.pass_of(pool),
+            reached,
+            goes_on,
+        }
+    }
+
+    async fn the_lease_ran_out(&self) {
+        self.sql("UPDATE cash_pass SET leased_until = now() - interval '1 second'")
+            .await;
+    }
+
+    async fn new_lines_wait(&self) -> Transaction<'static, Pg> {
+        self.sql(
+            "CREATE FUNCTION waits() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_advisory_xact_lock_shared(687); RETURN NULL; END $$; \
+             CREATE TRIGGER waits BEFORE INSERT ON cash_item FOR EACH STATEMENT EXECUTE FUNCTION waits()",
+        )
+        .await;
+        let mut barrier = self.postgres.owner().await.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(687)")
+            .execute(&mut *barrier)
+            .await
+            .unwrap();
+        barrier
+    }
+
+    async fn waiting(&self) -> i64 {
+        self.counted("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted")
+            .await
+    }
+}
+
+async fn until(what: &str, mut is_so: impl AsyncFnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !is_so().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} did not happen"));
+}
+
+impl Paused {
+    async fn looking(&self) -> JoinHandle<Option<Looked>> {
+        let pass = self.pass.clone();
+        let looking = tokio::spawn(async move { turned(&pass).await });
+        tokio::time::timeout(Duration::from_secs(20), self.reached.acquire())
+            .await
+            .expect("the pass did not come to its write")
+            .unwrap()
+            .forget();
+        looking
+    }
+
+    fn go_on(&self) {
+        self.goes_on.add_permits(1);
+    }
+}
+
+#[tokio::test]
+async fn an_instance_whose_lease_was_taken_after_its_last_renewal_writes_nothing() {
+    let lines = format!("lines {D1}");
+    for (question, times, entry) in [
+        ("issues", 1, 10),
+        (lines.as_str(), 1, 10),
+        (lines.as_str(), 2, 10),
+        (lines.as_str(), 3, 10),
+        (lines.as_str(), 3, 11),
+    ] {
+        let books = Books::started_on(&[]).await;
+        books
+            .bank
+            .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+        if question != "issues" {
+            let only_the_start = books.pass(CashTiming {
+                most_lines_of_a_day: 0,
+                ..QUICK
+            });
+            turned(&only_the_start).await;
+            books.the_wait_is_over().await;
+            books.bank.forget_what_was_asked();
+        }
+        books.top_up("a", entry, NOON_OF_D1).await;
+        let old = books.paused_after_its_last_renewal(question, times).await;
+        let looking = old.looking().await;
+        let written = "SELECT concat_ws(' ', (SELECT count(*) FROM cash_genesis), \
+               (SELECT count(*) FROM cash_statement_pin), (SELECT count(*) FROM cash_statement_taken), \
+               (SELECT count(*) FROM cash_allocation), \
+               (SELECT string_agg(xmin::text, ',' ORDER BY item_id) FROM cash_item))";
+        let before = books.text(written).await;
+        books
+            .sql(&format!(
+                "UPDATE cash_pass SET lease_id = '{}', leased_by = 'another-instance'",
+                Uuid::new_v4()
+            ))
+            .await;
+        old.go_on();
+
+        assert_eq!(
+            looking.await.unwrap(),
+            Some(Looked::LeaseLost),
+            "{question} {times}"
+        );
+        assert_eq!(books.text(written).await, before, "{question} {times}");
+    }
+}
+
+#[tokio::test]
+async fn a_judgement_computed_before_the_lease_was_lost_does_not_reach_a_corrected_line() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    books.top_up("a", 12, NOON_OF_D1).await;
+    books.bank.forget_what_was_asked();
+    let old = books
+        .paused_after_its_last_renewal(&format!("lines {D1}"), 1)
+        .await;
+    let looking = old.looking().await;
+
+    books.the_lease_ran_out().await;
+    books
+        .bank
+        .issue_lines(D1, 2, OPENING, &[(1, "recharge-b", 10)]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    old.go_on();
+
+    assert_eq!(looking.await.unwrap(), Some(Looked::LeaseLost));
+    assert_eq!(
+        books.open_items().await,
+        [
+            unmatched("1", "recharge-b", 10),
+            unmatched("a", "recharge-a", 12)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_judgement_is_written_only_on_the_request_and_the_revision_it_was_made_of() {
+    for changed in [
+        "UPDATE cash_item SET request_id = 'recharge-b' WHERE side = 'BANK'",
+        "UPDATE cash_item SET statement_revision = 2 WHERE side = 'BANK'",
+    ] {
+        let (books, pass) = Books::pinned_on(&[]).await;
+        books
+            .bank
+            .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+        books.top_up("a", 12, NOON_OF_D1).await;
+        books.bank.forget_what_was_asked();
+        let old = books
+            .paused_after_its_last_renewal(&format!("lines {D1}"), 1)
+            .await;
+        let looking = old.looking().await;
+        books.sql(changed).await;
+        old.go_on();
+
+        assert_eq!(looking.await.unwrap(), Some(Looked::Overtaken), "{changed}");
+        let open = books.open_items().await;
+        assert!(
+            open.iter().all(|item| item.state == "UNMATCHED"),
+            "{changed}: {open:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_instances_that_take_the_lines_of_two_days_do_not_wait_for_each_other() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books
+        .bank
+        .issue_lines(D2, 1, closing, &[(2, "recharge-b", 20)]);
+    books.top_up("a", 11, NOON_OF_D1).await;
+    books.top_up("b", 21, NOON_OF_D2).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    books
+        .bank
+        .issue_lines(D2, 2, closing, &[(2, "recharge-a", 20)]);
+    books.bank.forget_what_was_asked();
+    let old = books
+        .paused_after_its_last_renewal(&format!("lines {D2}"), 2)
+        .await;
+    let old_looks = old.looking().await;
+
+    books.the_lease_ran_out().await;
+    books
+        .bank
+        .issue_lines(D1, 2, OPENING, &[(1, "recharge-b", 10)]);
+    let barrier = books.new_lines_wait().await;
+    let new = books.patient_pass().await;
+    let new_looks = tokio::spawn(async move { turned(&new).await });
+    until("the new instance writing lines", async || {
+        books.waiting().await == 1
+    })
+    .await;
+    old.go_on();
+    until("the old instance writing lines or giving up", async || {
+        old_looks.is_finished() || books.waiting().await == 2
+    })
+    .await;
+    barrier.commit().await.unwrap();
+
+    assert_eq!(new_looks.await.unwrap(), Some(Looked::Whole { pinned: 1 }));
+    assert_eq!(old_looks.await.unwrap(), Some(Looked::LeaseLost));
+}
+
+#[tokio::test]
+async fn a_lease_that_ran_out_during_a_write_is_taken_only_after_that_write() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    let barrier = books.new_lines_wait().await;
+    let old = books.patient_pass().await;
+    let old_looks = tokio::spawn(async move { turned(&old).await });
+    until("the old instance writing lines", async || {
+        books.waiting().await == 1
+    })
+    .await;
+    until("the end of the lease", async || {
+        books
+            .counted("SELECT count(*) FROM cash_pass WHERE leased_until <= now()")
+            .await
+            == 1
+    })
+    .await;
+
+    assert_eq!(turned(&pass).await, None);
+    barrier.commit().await.unwrap();
+
+    assert_eq!(old_looks.await.unwrap(), Some(Looked::Whole { pinned: 1 }));
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.open_items().await, [unmatched("1", "recharge-a", 10)]);
+}
+
+#[tokio::test]
+async fn nothing_is_matched_before_the_walk_has_read_every_entry() {
+    let books = Books::started_on(&[]).await;
+    let pass = books.pass(CashTiming {
+        entries_of_a_page: 2,
+        most_pages_of_a_look: 1,
+        ..QUICK
+    });
+    assert_eq!(turned(&pass).await, WHOLE);
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-a", 10), (2, "recharge-b", 20)],
+    );
+    books
+        .posted(&Entry::recharge_held("a", 10), NOON_OF_D1)
+        .await;
+    books.top_up("b", 20, NOON_OF_D1).await;
+    books.top_up("a", 10, NOON_OF_D1).await;
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    assert!(books.matched().await.is_empty());
+    assert_eq!(books.open_items().await.len(), 4);
+
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(
+        books.matched().await,
+        [("recharge-b".to_owned(), 2, "b".to_owned())]
+    );
+    let open = books.open_items().await;
+    assert_eq!(open.len(), 3);
+    assert!(
+        open.iter()
+            .all(|item| item.detail.as_deref() == Some("SEVERAL_CANDIDATES")),
+        "{open:?}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_matched_while_the_walk_reads_again_from_the_first_entry() {
+    let books = Books::started_on(&[]).await;
+    let pass = books.pass(CashTiming {
+        entries_of_a_page: 2,
+        most_pages_of_a_look: 2,
+        ..QUICK
+    });
+    for id in ["a", "b", "c", "d"] {
+        books.top_up(id, 10, NOON_OF_D1).await;
+    }
+    for _ in 0..3 {
+        assert_eq!(turned(&pass).await, WHOLE);
+    }
+    books
+        .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    assert!(books.matched().await.is_empty());
+    for _ in 0..2 {
+        assert_eq!(turned(&pass).await, WHOLE);
+    }
+    assert_eq!(books.matched().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_entry_posted_while_the_statements_were_read_is_seen_before_its_request_is_matched() {
+    let (books, _) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books.top_up("a", 10, NOON_OF_D1).await;
+    let slow = books.paused_after_its_last_renewal("issues", 1).await;
+    let looking = slow.looking().await;
+    books
+        .posted(&Entry::recharge_held("a", 10), NOON_OF_D1)
+        .await;
+    slow.go_on();
+
+    assert_eq!(looking.await.unwrap(), Some(Looked::Whole { pinned: 1 }));
+    assert!(books.matched().await.is_empty());
+    let open = books.open_items().await;
+    assert_eq!(open.len(), 3);
+    assert!(
+        open.iter()
+            .all(|item| item.detail.as_deref() == Some("SEVERAL_CANDIDATES")),
+        "{open:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_look_whose_write_was_cut_off_is_recorded_and_gives_its_lease_back() {
+    let (books, _) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books
+        .sql(
+            "CREATE FUNCTION lasts() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_sleep(4.5); RETURN NULL; END $$; \
+             CREATE TRIGGER lasts BEFORE INSERT ON cash_item FOR EACH STATEMENT EXECUTE FUNCTION lasts()",
+        )
+        .await;
+    let pass = books.pass(CashTiming {
+        a_step_takes_at_most: Duration::from_secs(3),
+        ..QUICK
+    });
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(60), pass.turn())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(incomplete(1, Incomplete::StoreFailed, None))
+    );
+    books.incomplete_for("STORE_FAILED", None).await;
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM cash_pass WHERE lease_id IS NULL")
+            .await,
+        1
+    );
+    assert!(books.items().await.is_empty());
 }

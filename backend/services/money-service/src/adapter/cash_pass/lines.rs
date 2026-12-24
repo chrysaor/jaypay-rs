@@ -139,6 +139,7 @@ enum Taken {
     Lines(usize),
     Already,
     Overtaken,
+    LeaseLost,
 }
 
 impl CashPass {
@@ -174,7 +175,7 @@ impl CashPass {
                 return Ok(Matching::LeaseLost);
             }
             match self
-                .within(self.take(start, &issue, kept.issued.statement))
+                .within(self.take(lease, start, &issue, kept.issued.statement))
                 .await?
             {
                 Taken::Lines(lines) => {
@@ -182,17 +183,21 @@ impl CashPass {
                 }
                 Taken::Already => {}
                 Taken::Overtaken => return Ok(Matching::Overtaken),
+                Taken::LeaseLost => return Ok(Matching::LeaseLost),
             }
         }
     }
 
     async fn take(
         &self,
+        lease: Lease,
         start: &Start,
         issue: &Issue,
         statement: Statement,
     ) -> Result<Taken, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
+        let Some(mut transaction) = self.held(lease).await? else {
+            return Ok(Taken::LeaseLost);
+        };
         lock_day(&mut transaction, &start.account, issue.day).await?;
         if newest_pin(&mut transaction, &start.account, issue.day).await?
             != Some((issue.revision, issue.digest))

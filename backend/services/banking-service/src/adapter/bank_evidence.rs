@@ -150,6 +150,37 @@ pub async fn inspect_movement<'a>(
     Ok(evidence)
 }
 
+pub struct EvidenceCase<'a> {
+    attempt: &'a Attempt<'a>,
+}
+
+impl EvidenceCase<'_> {
+    pub fn attempt(&self) -> &Attempt<'_> {
+        self.attempt
+    }
+}
+
+pub async fn evidence_case<'a>(
+    database: &Database,
+    attempt: &'a Attempt<'a>,
+) -> Result<Option<EvidenceCase<'a>>, sqlx::Error> {
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_attempt a
+         JOIN payout_evidence_case c USING (attempt_key)
+         WHERE a.payment_id = $1 AND a.attempt_key = $2 AND a.merchant_id = $3
+           AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .fetch_one(database.pool())
+    .await?;
+    Ok(recorded.then_some(EvidenceCase { attempt }))
+}
+
 pub async fn open_evidence_case(
     database: &Database,
     attempt: &Attempt<'_>,
