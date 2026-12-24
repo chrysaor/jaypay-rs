@@ -154,7 +154,8 @@ pub async fn apply_evidence_hold(
            AND p.provenance = 'LIVE' AND p.control_revision = $11 AND p.control_revision > 0
            AND NOT EXISTS (SELECT 1 FROM payout_reservation
                            WHERE attempt_key = $2 AND payment_id <> p.payment_id)
-           AND (r.payment_id IS NULL OR
+           AND ((r.payment_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key)) OR
                 (r.attempt_key = $2 AND r.account_id = $3 AND r.merchant_id = p.merchant_id
                  AND r.sent = p.sent AND r.currency = p.currency AND r.incarnation = p.control_incarnation
                  AND r.control_revision >= p.control_revision))",

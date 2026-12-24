@@ -42,7 +42,13 @@ async fn holds(db: &Database) -> i64 {
 }
 
 async fn unresolved(money: &Money, payout: &PayoutObligation) {
-    let count:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM payout_movement) + (SELECT count(*) FROM payout_cancellation)").fetch_one(money.database.pool()).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM payout_movement)
+              + (SELECT count(*) FROM payout_cancellation)",
+    )
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap();
     assert_eq!(count, 0);
     assert_eq!(
         money
@@ -238,4 +244,54 @@ async fn grant_wins_but_hold_keeps_the_charge_and_blocks_stale_proof() {
     );
     unresolved(&money, &payout).await;
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_case_cannot_block_replay_after_a_lost_legacy_confirmation_response() {
+    let (money, bank, payout, account, key) = setup().await;
+    let request = attempt(&payout, account, &key);
+    let db = &money.database;
+    let seen = control(&money).await;
+    let (verifier, headers) = identity().await;
+    let path = "/ledger/payouts/confirm";
+    let body = serde_json::json!({"paymentId": payout.payment_id}).to_string();
+    assert_eq!(
+        money.post_json(path, &body).await.0,
+        reqwest::StatusCode::OK
+    );
+
+    let landed = BankLookup::Received {
+        decision: super::BankDecision::Accepted,
+        money_moved: true,
+    };
+    assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
+    open(&bank, &request, &new_member()).await;
+    let case = evidence_case(&bank, &request).await.unwrap().unwrap();
+    assert_eq!(
+        apply_evidence_hold(db, &payout, &case, &verifier, &headers)
+            .await
+            .unwrap(),
+        HoldResult::Refused
+    );
+    assert_eq!(holds(db).await, 0);
+    assert_eq!(
+        money.post_json(path, &body).await.0,
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&request), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::Refused
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = 'confirmed:' || $1",
+                &payout.entry_key
+            )
+            .await,
+        1
+    );
+    assert_eq!(recorded_usage(&money).await, (0, 0));
 }
