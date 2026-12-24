@@ -32,7 +32,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0219](0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md) | A refund is closed only after the ledger made it void | 0.22.0 (unreleased) | accepted | [#913](https://github.com/chrysaor/jaypay-rs/issues/913) |
 | [0220](0220-the-list-of-the-bank-is-kept-apart-and-an-answer-that-contradicts-it-replaces-nothing.md) | The list of the bank is kept apart, and an answer that contradicts it replaces nothing | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0221](0221-the-matching-starts-at-a-compared-close-and-stops-at-the-first-day-it-cannot-verify.md) | The matching starts at a compared close and stops at the first day it cannot verify | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
-| [0222](0222-an-entry-is-matched-only-by-the-request-its-family-names-and-the-rest-stays-open.md) | An entry is matched only by the request its family names, and the rest stays open | 0.22.0 (unreleased) | proposed | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
+| [0222](0222-an-entry-is-matched-only-by-the-request-its-family-names-and-the-rest-stays-open.md) | An entry is matched only by the request its family names, and the rest stays open | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
