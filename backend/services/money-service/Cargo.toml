@@ -37,6 +37,8 @@ ring.workspace = true
 jsonschema.workspace = true
 banking-service.workspace = true
 outlast = { workspace = true, features = ["inbox"] }
+payment-service.workspace = true
+remittance-service.workspace = true
 money-service = { workspace = true, features = ["failpoints"] }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true

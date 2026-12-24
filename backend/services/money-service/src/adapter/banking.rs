@@ -1,6 +1,7 @@
 use std::fmt;
 
 use jaypay_common::{
+    bank_ids::RECHARGE_PREFIX,
     http_client::{HttpClient, Method, Unanswered, Url},
     java::is_blank,
 };
@@ -29,7 +30,6 @@ pub enum ChargeInquiry {
     NotSettled,
 }
 
-const RECHARGE_PREFIX: &str = "recharge-";
 const REFUSED: &str = "REFUSED";
 const ACCOUNT_NOT_VALID: &str = "INVALID_BANK_ACCOUNT";
 

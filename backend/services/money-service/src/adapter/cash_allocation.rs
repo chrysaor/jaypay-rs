@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::Date;
 
+use super::cash_pass::{lock_day, newest_pin};
 use crate::domain::cash_match::Allocation;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -10,14 +12,25 @@ pub enum Recorded {
     Replay,
     Conflict,
     PostingMismatch,
+    Superseded,
 }
 
-pub async fn allocate(pool: &PgPool, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await?;
-    let outcome = record(&mut tx, group).await?;
+#[derive(Clone, Copy, Debug)]
+pub struct Evidence<'a> {
+    pub digest: [u8; 32],
+    pub ledger_day: Date,
+    pub items: &'a [i64],
+}
+
+pub async fn allocate(
+    mut tx: Transaction<'_, Postgres>,
+    group: &Allocation<'_>,
+    evidence: &Evidence<'_>,
+) -> Result<Recorded, sqlx::Error> {
+    let mut outcome = record(&mut tx, group, evidence).await?;
+    if outcome == Recorded::Added && !closed(&mut tx, group, evidence.items).await? {
+        outcome = Recorded::Superseded;
+    }
     if outcome == Recorded::Added {
         tx.commit().await?;
     } else {
@@ -35,21 +48,37 @@ fn posting_locks(lines: impl IntoIterator<Item = i64>) -> Vec<i64> {
         .collect()
 }
 
-async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
-    let id = group.id;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
-         hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))",
+async fn closed(
+    db: &mut PgConnection,
+    Allocation { id, request, .. }: &Allocation<'_>,
+    items: &[i64],
+) -> Result<bool, sqlx::Error> {
+    let closed = sqlx::query(
+        "UPDATE cash_item SET closed_at = now(), judged_at = now(), state = 'UNMATCHED', detail = NULL \
+         WHERE item_id = ANY($1) AND closed_at IS NULL AND request_id = $4 \
+           AND (side = 'LEDGER' OR (statement_day = $2 AND statement_revision = $3))",
     )
-    .bind(&id.account)
-    .bind(&id.currency)
+    .bind(items)
     .bind(id.day)
-    .execute(&mut *db)
-    .await?;
+    .bind(id.revision)
+    .bind(request)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(usize::try_from(closed).is_ok_and(|closed| closed == items.len()))
+}
+
+async fn record(
+    db: &mut PgConnection,
+    group: &Allocation<'_>,
+    evidence: &Evidence<'_>,
+) -> Result<Recorded, sqlx::Error> {
+    let id = group.id;
+    lock_day(db, &id.account, id.day).await?;
 
     let added = sqlx::query(
-        "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, batch_id) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, batch_id, ledger_day) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
     )
     .bind(&id.account)
     .bind(&id.currency)
@@ -57,6 +86,7 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
     .bind(id.day)
     .bind(id.revision)
     .bind(group.batch)
+    .bind(evidence.ledger_day)
     .execute(&mut *db)
     .await?;
     if added.rows_affected() == 0 {
@@ -67,18 +97,9 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
         });
     }
 
-    let superseded: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM cash_allocation WHERE account = $1 AND currency = $2 \
-         AND statement_day = $3 AND revision > $4)",
-    )
-    .bind(&id.account)
-    .bind(&id.currency)
-    .bind(id.day)
-    .bind(id.revision)
-    .fetch_one(&mut *db)
-    .await?;
-    if superseded {
-        return Ok(Recorded::Conflict);
+    let pinned = newest_pin(db, &id.account, id.day).await?;
+    if pinned != Some((id.revision, evidence.digest)) {
+        return Ok(Recorded::Superseded);
     }
 
     for line in &group.bank {

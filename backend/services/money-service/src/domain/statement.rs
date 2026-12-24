@@ -81,8 +81,11 @@ pub(super) fn cut_off(day: Date) -> Option<OffsetDateTime> {
     Some(day.next_day()?.midnight().assume_offset(business_offset()?))
 }
 
+pub fn day_of(at: OffsetDateTime) -> Option<Date> {
+    Some(at.checked_to_offset(business_offset()?)?.date())
+}
+
 fn totals(lines: &[Line], id: &StatementId) -> Option<(i128, i128)> {
-    let seoul = business_offset()?;
     let mut numbers = HashSet::new();
     let (mut credits, mut debits) = (0_i128, 0_i128);
     for line in lines {
@@ -91,7 +94,7 @@ fn totals(lines: &[Line], id: &StatementId) -> Option<(i128, i128)> {
             || !numbers.insert(line.transaction_number)
             || line.request_id.trim().is_empty()
             || line.amount == 0
-            || line.booked_at.checked_to_offset(seoul)?.date() != id.day
+            || day_of(line.booked_at)? != id.day
         {
             return None;
         }

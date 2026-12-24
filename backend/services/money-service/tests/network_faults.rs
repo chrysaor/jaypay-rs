@@ -19,6 +19,7 @@ use serde_json::json;
 use support::{
     Members, Money, Postgres, Process, RECHARGE_TIMING, TEST_TIMEOUT, change_body, free_port,
     new_request_id,
+    request_ids::{booked_by_the_bank, named_by_the_ledger},
     toxiproxy::{Toxic, Toxiproxy},
 };
 use tokio::{
@@ -314,6 +315,14 @@ impl Stack {
     }
 
     async fn ended_credited_once(&self) {
+        assert_eq!(
+            named_by_the_ledger(&self.money.database).await,
+            [(self.id.clone(), Ok(self.charge()), 700)]
+        );
+        assert_eq!(
+            booked_by_the_bank(&self.banking).await,
+            [(self.charge(), 700)]
+        );
         assert_eq!(self.status().await, "SUCCEEDED");
         assert_eq!(self.credits().await, 1);
         assert_eq!(self.money.balance_of(&self.member).await, 700);
@@ -325,6 +334,11 @@ impl Stack {
     }
 
     async fn ended_refunded_once(&self) {
+        assert!(named_by_the_ledger(&self.money.database).await.is_empty());
+        assert_eq!(
+            booked_by_the_bank(&self.banking).await,
+            [(self.charge(), 700), (self.refund(), -700)]
+        );
         assert_eq!(self.status().await, "FAILED");
         assert_eq!(self.credits().await, 0);
         assert_eq!(self.money.balance_of(&self.member).await, 0);

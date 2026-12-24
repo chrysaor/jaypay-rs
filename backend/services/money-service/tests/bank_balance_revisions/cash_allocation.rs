@@ -1,6 +1,6 @@
 use crate::support::Postgres;
 use money_service::{
-    adapter::cash_allocation::{Recorded, allocate},
+    adapter::cash_allocation::{Evidence, Recorded, allocate},
     domain::{
         cash_match::{Batch, Expected, match_request},
         statement::{
@@ -113,7 +113,43 @@ async fn record_lines(
     };
     let verified = verify_chain("bank", &id(), Some(&anchor), &[expected_issue], &issued);
     let allocation = match_request(verified, request, expected, batch.as_ref()).unwrap();
-    allocate(pool, &allocation).await.unwrap()
+    let evidence = Evidence {
+        digest: pinned(pool, &issued[0]).await,
+        ledger_day: day,
+        items: &[],
+    };
+    let transaction = pool.begin().await.unwrap();
+    allocate(transaction, &allocation, &evidence).await.unwrap()
+}
+
+async fn pinned(pool: &PgPool, issued: &Issued) -> [u8; 32] {
+    let id = &issued.statement.id;
+    sqlx::query(
+        "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, document, \
+         digest, opening_balance, closing_balance, line_count, listed_at) \
+         VALUES ($1, $2, $3, $4, 'bank', $5, $6, $7, $8, $9, now()) ON CONFLICT DO NOTHING",
+    )
+    .bind(&id.account)
+    .bind(&id.currency)
+    .bind(id.day)
+    .bind(id.revision)
+    .bind(&issued.document)
+    .bind(issued.digest().as_slice())
+    .bind(issued.statement.opening)
+    .bind(issued.statement.closing)
+    .bind(i64::try_from(issued.statement.lines.len()).unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    let digest: Vec<u8> = sqlx::query_scalar(
+        "SELECT digest FROM cash_statement_pin WHERE statement_day = $1 AND revision = $2",
+    )
+    .bind(id.day)
+    .bind(id.revision)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    digest.try_into().unwrap()
 }
 
 #[tokio::test]
@@ -254,7 +290,10 @@ async fn a_late_replica_cannot_allocate_a_new_request_from_an_older_statement() 
     older[0].request_id = "late".into();
 
     assert_eq!(record(current.pool(), 2, 2, &newer).await, Recorded::Added);
-    assert_eq!(record(late.pool(), 1, 1, &older).await, Recorded::Conflict);
+    assert_eq!(
+        record(late.pool(), 1, 1, &older).await,
+        Recorded::Superseded
+    );
     let counts: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM cash_allocation), \
                 (SELECT count(*) FROM cash_allocation_bank), \
@@ -322,5 +361,5 @@ async fn an_overlapping_older_statement_waits_for_the_newer_allocation_to_commit
     }
     hold.commit().await.unwrap();
     assert_eq!(first.await, Recorded::Added);
-    assert_eq!(second.await, Recorded::Conflict);
+    assert_eq!(second.await, Recorded::Superseded);
 }
