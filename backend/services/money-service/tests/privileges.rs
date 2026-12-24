@@ -137,6 +137,7 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
             "stopped_times",
             "read_again_at",
             "walked_to",
+            "walked_incarnation",
         ],
     ),
     (

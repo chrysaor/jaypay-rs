@@ -25,6 +25,7 @@ Option 1. A match by amount can hide two different movements behind equal number
 - One open line and one open entry of a request with the same amount are matched. Several of either, or another amount, are kept open and nothing is chosen.
 - A corrected statement never changes a match. The changed or withdrawn line is opened for a review.
 - The matching writes no entry and decides nothing about a balance.
+- The walk of the entries gives up its place by the rule of [0216](0216-a-place-in-the-journal-is-given-up-for-good-and-an-entry-without-a-payment-is-asked-for-again.md).
 
 ## What we gave up
 

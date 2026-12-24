@@ -581,6 +581,72 @@ async fn a_ledger_behind_the_place_of_the_walk_is_named_and_nothing_is_matched()
     assert!(books.pins().await.is_empty());
 }
 
+const AHEAD: &str = "(pg_current_xact_id()::text::bigint + 300)::text";
+
+async fn the_server_gives_ids_past_the_place(books: &Books) {
+    books
+        .sql(
+            "DO $$ BEGIN FOR given IN 1..400 LOOP \
+               PERFORM pg_current_xact_id(); COMMIT; END LOOP; END $$",
+        )
+        .await;
+}
+
+async fn posted_on_both_sides_of_the_place(books: &Books) {
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-a", 10), (2, "recharge-b", 20)],
+    );
+    books.top_up("a", 10, NOON_OF_D1).await;
+}
+
+#[tokio::test]
+async fn entries_posted_while_the_ledger_was_behind_the_place_are_taken_once_it_passed() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books
+        .sql(&format!("UPDATE cash_pass SET walked_to = {AHEAD}"))
+        .await;
+    posted_on_both_sides_of_the_place(&books).await;
+    let behind = Some(incomplete(0, Incomplete::LedgerWentBack, None));
+    assert_eq!(turned(&pass).await, behind);
+
+    the_server_gives_ids_past_the_place(&books).await;
+    books.top_up("b", 20, NOON_OF_D1).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    assert_eq!(books.matched().await.len(), 2);
+    assert!(books.open_items().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_replaced_incarnation_gives_up_the_place_although_no_look_saw_the_ledger_behind_it() {
+    for place in [
+        format!("UPDATE cash_pass SET walked_to = {AHEAD}"),
+        format!(
+            "ALTER TABLE cash_genesis \
+               DROP CONSTRAINT cash_genesis_walks_from_no_later_than_its_watermark; \
+             UPDATE cash_genesis SET walk_from = {AHEAD}::xid8"
+        ),
+    ] {
+        let (books, pass) = Books::pinned_on(&[]).await;
+        books.sql(&place).await;
+        posted_on_both_sides_of_the_place(&books).await;
+        the_server_gives_ids_past_the_place(&books).await;
+        books
+            .sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
+            .await;
+        books.top_up("b", 20, NOON_OF_D1).await;
+
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+        assert_eq!(books.matched().await.len(), 2, "{place}");
+        assert!(books.open_items().await.is_empty());
+        let written = books.written().await;
+        assert_eq!(turned(&pass).await, WHOLE);
+        assert_eq!(books.written().await, written);
+    }
+}
+
 #[tokio::test]
 async fn a_long_history_is_taken_over_several_looks_and_none_of_it_twice() {
     let books = Books::started_on(&[]).await;

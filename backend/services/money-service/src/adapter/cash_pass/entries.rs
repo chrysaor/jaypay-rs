@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use sqlx::{FromRow, PgConnection, Row};
 use time::{Date, OffsetDateTime};
 use tokio::time::timeout;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{CashPass, Lease, Walked};
 use crate::{
@@ -42,10 +42,12 @@ struct Ground {
     cut_off: OffsetDateTime,
     watermark: PostingXid,
     place: Place,
+    incarnation: Option<String>,
 }
 
 const GROUND: &str = "SELECT genesis.account, genesis.ledger_cut_off, \
-     genesis.ledger_watermark::text AS watermark, genesis.walk_from::text AS walk_from, pass.walked_to \
+     genesis.ledger_watermark::text AS watermark, genesis.walk_from::text AS walk_from, pass.walked_to, \
+     pass.walked_incarnation::text AS walked_incarnation \
      FROM cash_genesis genesis CROSS JOIN cash_pass pass";
 
 const LINES_OF_THE_BANK_ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_at, line.line_id, \
@@ -62,6 +64,13 @@ const REFUNDS: &str = "SELECT request_id FROM wallet_change \
      WHERE request_id = ANY($1) AND refunded_request_id IS NOT NULL";
 
 const MOVE: &str = "UPDATE cash_pass SET walked_to = $2 WHERE lease_id = $1";
+
+const WALKED_IN: &str =
+    "UPDATE cash_pass SET walked_incarnation = $2::text::uuid WHERE lease_id = $1";
+
+const GIVE_UP_THE_PLACE: &str = "UPDATE cash_pass SET walked_to = $2, \
+       walked_incarnation = coalesce($3::text::uuid, walked_incarnation) \
+     WHERE lease_id = $1";
 
 const ADD: &str = "INSERT INTO cash_item (account, currency, side, line_id, entry_key, request_id, amount, \
        occurred_at, first_day, state, detail) \
@@ -171,13 +180,33 @@ impl CashPass {
             .unwrap_or(Err(NotWalked::StoreFailed));
             let (mut snapshot, read) = match read {
                 Ok(read) => read,
-                Err(NotWalked::LedgerWentBack) => return Ok(Walked::LedgerWentBack),
+                Err(NotWalked::LedgerWentBack) => {
+                    return Ok(if self.place_given_up(lease, &ground, None).await? {
+                        Walked::LedgerWentBack
+                    } else {
+                        Walked::LeaseLost
+                    });
+                }
                 Err(NotWalked::StoreFailed | NotWalked::EndsBeforeItStarts) => {
                     return Err(sqlx::Error::Protocol(
                         "the new entries of the ledger were not read".into(),
                     ));
                 }
             };
+            if let Some(incarnation) = &read.incarnation
+                && ground.incarnation.as_ref() != Some(incarnation)
+            {
+                let kept = if ground.incarnation.is_none() {
+                    self.walks_in(lease, incarnation).await?
+                } else {
+                    self.place_given_up(lease, &ground, Some(incarnation))
+                        .await?
+                };
+                if !kept {
+                    return Ok(Walked::LeaseLost);
+                }
+                continue;
+            }
             if read.entries.is_empty() {
                 return Ok(Walked::Read);
             }
@@ -213,6 +242,45 @@ impl CashPass {
         Ok(Walked::Read)
     }
 
+    async fn walks_in(&self, Lease(lease): Lease, incarnation: &str) -> Result<bool, sqlx::Error> {
+        let written = self
+            .within(
+                sqlx::query(WALKED_IN)
+                    .bind(lease)
+                    .bind(incarnation)
+                    .execute(&self.pool),
+            )
+            .await?;
+        Ok(written.rows_affected() > 0)
+    }
+
+    async fn place_given_up(
+        &self,
+        Lease(lease): Lease,
+        ground: &Ground,
+        incarnation: Option<&str>,
+    ) -> Result<bool, sqlx::Error> {
+        let first = Place::before(PostingXid::new(0));
+        if incarnation.is_none() && ground.place == first {
+            return Ok(true);
+        }
+        warn!(
+            place = ground.place.text(),
+            incarnation,
+            "The ledger was restored or moved, so the walk of the matching gives up its place and begins at the first entry"
+        );
+        let written = self
+            .within(
+                sqlx::query(GIVE_UP_THE_PLACE)
+                    .bind(lease)
+                    .bind(first.text())
+                    .bind(incarnation)
+                    .execute(&self.pool),
+            )
+            .await?;
+        Ok(written.rows_affected() > 0)
+    }
+
     async fn ground(&self) -> Result<Ground, sqlx::Error> {
         let row = self
             .within(sqlx::query(GROUND).fetch_one(&self.pool))
@@ -232,6 +300,7 @@ impl CashPass {
                 }
                 None => Place::before(transaction("walk_from")?),
             },
+            incarnation: row.try_get("walked_incarnation")?,
         })
     }
 

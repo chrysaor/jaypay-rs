@@ -57,6 +57,7 @@ CREATE INDEX cash_allocation_of_ledger_day ON cash_allocation (account, currency
 
 ALTER TABLE cash_pass
     ADD COLUMN walked_to text CHECK (btrim(walked_to) <> ''),
+    ADD COLUMN walked_incarnation uuid,
     DROP CONSTRAINT cash_pass_incomplete_reason_check,
     ADD CONSTRAINT cash_pass_incomplete_reason_check CHECK (incomplete_reason IN (
         'BANKING_DID_NOT_ANSWER', 'LIST_IS_STALE', 'STATEMENT_NOT_KEPT', 'CHAIN_NOT_VERIFIED',
@@ -67,4 +68,4 @@ ALTER TABLE cash_pass
 GRANT SELECT, INSERT ON cash_statement_taken, cash_item TO money_service;
 GRANT UPDATE (statement_day, statement_revision, request_id, amount, occurred_at, first_day, state, detail,
     judged_at, closed_at) ON cash_item TO money_service;
-GRANT UPDATE (walked_to) ON cash_pass TO money_service;
+GRANT UPDATE (walked_to, walked_incarnation) ON cash_pass TO money_service;
