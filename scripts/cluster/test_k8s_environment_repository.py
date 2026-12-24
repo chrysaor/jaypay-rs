@@ -67,7 +67,7 @@ class EnvironmentRepository(unittest.TestCase):
         self.write("dev/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
         self.write("dev/service.yaml",
                    f"image:\n  tag: 0.8.0-rc.2c97a3a\n  digests:\n    first-service: {DIGEST}\n")
-        self.write("dev/service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
+        self.write("dev/service/first-service.yaml", "env:\n  OTEL_SERVICE_NAME: first\n")
 
     def write(self, path, content):
         target = self.environments / path
