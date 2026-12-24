@@ -133,6 +133,8 @@ jobs:
           workspaces: backend
           key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/develop' && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
+      - run: make knowledge
+        if: matrix.part == 'rest'
       - run: make verify STEPS=backend
 
   backend:
