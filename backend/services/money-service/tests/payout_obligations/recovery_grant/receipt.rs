@@ -582,3 +582,88 @@ async fn receipt_budget_after_restart(held: bool) {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispatch_checks_the_direct_peer_the_live_obligation_and_the_original_control() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let seen = control(&money).await;
+    let (verifier, mut headers) = identity().await;
+    headers.insert(SERVICE_HEADER, "banking-service".parse().unwrap());
+    let metrics = Metrics::default();
+    let routes = money_service::adapter::web::dispatch_routes(money.database.clone());
+    let address = serve(guard(
+        routes.clone(),
+        Guard::proven("money-service", &metrics, verifier),
+    ))
+    .await;
+    let declared = serve(guard(routes, Guard::declared("money-service", &metrics))).await;
+    let body = json!({
+        "paymentId": payout.payment_id, "merchantId": payout.merchant_id,
+        "accountId": account.to_string(), "attemptKey": key, "amount": original.amount,
+        "currency": original.currency, "controlIncarnation": seen.incarnation.to_string(),
+        "controlRevision": seen.revision, "obligationRevision": payout.control_revision,
+        "callId": uuid::Uuid::new_v4().to_string()
+    });
+    let post = |at: SocketAddr, data: Value| {
+        money
+            .client()
+            .post(format!("http://{at}/ledger/payouts/dispatch-grants"))
+            .headers(headers.clone())
+            .json(&data)
+            .send()
+    };
+    assert_eq!(
+        money
+            .client()
+            .post(format!("{}/ledger/payouts/dispatch-grants", money.service))
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post(declared, body.clone()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    for (field, value, expected) in [
+        ("callId", json!(""), StatusCode::BAD_REQUEST),
+        ("outcome", json!("LANDED"), StatusCode::BAD_REQUEST),
+        ("accountId", json!("01"), StatusCode::BAD_REQUEST),
+        ("amount", json!(original.amount + 1), StatusCode::CONFLICT),
+        (
+            "controlIncarnation",
+            json!(uuid::Uuid::new_v4().to_string()),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "controlRevision",
+            json!(seen.revision + 1),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            post(address, wrong).await.unwrap().status(),
+            expected,
+            "{field}"
+        );
+    }
+    assert_eq!(super::recorded_usage(&money).await, (0, 0));
+    super::stop_every_payout(&money).await;
+    assert_eq!(
+        post(address, body).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(super::recorded_usage(&money).await, (0, 0));
+}

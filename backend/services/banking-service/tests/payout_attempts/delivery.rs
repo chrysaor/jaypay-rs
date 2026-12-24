@@ -541,7 +541,12 @@ async fn old_held_rows_are_not_queued_by_the_upgrade_or_a_repeat() {
     drop(connection);
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(&db, &attempt).await.unwrap(), Outcome::Recorded);
+    let inserted = sqlx::query(super::PAYOUT)
+        .bind(&key)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
     sqlx::query("INSERT INTO payout_movement_delivery (attempt_key,state) VALUES ($1,'HELD')")
         .bind(&key)
         .execute(db.pool())
