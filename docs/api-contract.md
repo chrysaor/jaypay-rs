@@ -124,6 +124,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/payouts/movements` |
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds` |
@@ -3275,6 +3276,27 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/payouts/movements`
+
+Only banking-service may submit a verified payout movement directly to money-service. A gateway call, a declared service name or a payment number alone cannot confirm it. This internal route has no public gateway mapping. The sender remains off.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `transactionNumber` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+| `outcome` | `string` |
+
+The four IDs and numbers are positive canonical decimal strings. The account is the registered destination. The attempt key identifies the original reservation. The amount is the positive net payout in KRW. Only `LANDED` qualifies. The ledger checks the obligation, destination, reservation and posting under the budget and obligation locks. It records the bank transaction, balanced entry and confirmation command together.
+
+An exact repeat of a confirmed, unheld movement also returns 200. A conflict, missing reservation, hold, cancellation or return gives 409. A malformed request gives 400. A missing direct peer gives 403 at the handler. Authentication can reject the request earlier. Storage failure gives 503. An unanswered request remains unresolved. Retry the same evidence only. If a hold or return intervenes after a lost reply, a retry can give 409 even after a successful commit. Check the original movement and refer unresolved evidence for review. Never infer a failed transfer or resend money from this response. This route cannot grant permission to send or raise a limit.
 
 ### POST `/ledger/refund-decisions`
 
