@@ -2141,6 +2141,9 @@ fn payout_control_not_read() -> Rejection {
     )
 }
 
+mod payout_receipt;
+pub use payout_receipt::movement_routes;
+
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
         .route("/ledger/payout-control", get(payout_control_read))

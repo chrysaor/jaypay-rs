@@ -1,0 +1,72 @@
+use jaypay_common::database::Database;
+
+use super::{
+    ConfirmedMovement, Prepared, commit_movement, confirmed_movement, eligible, lock_budget,
+};
+use crate::{
+    adapter::payout_control::lock_obligation,
+    domain::{Entry, PayoutObligation},
+};
+
+pub(in crate::adapter) async fn record_movement(
+    database: &Database,
+    movement: &ConfirmedMovement,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = lock_budget(database).await?;
+    let payment_id = movement.payment_id.to_string();
+    let entry_key = Entry::payout_key(&payment_id);
+    lock_obligation(&mut tx, &entry_key).await?;
+    let confirmation = format!("confirmed:{entry_key}");
+    if let Some(prior) = confirmed_movement(&mut tx, &confirmation).await? {
+        return Ok(&prior == movement);
+    }
+    let Some((debit_request_id, merchant_id, owed, offset, control_revision)) =
+        sqlx::query_as::<_, (String, String, i64, i64, i64)>(
+            "SELECT debit_request_id, merchant_id::text, owed, offset_kept, control_revision
+             FROM payout_obligation WHERE payment_id = $1 AND entry_key = $2
+               AND provenance = 'LIVE' AND control_revision > 0",
+        )
+        .bind(movement.payment_id)
+        .bind(&entry_key)
+        .fetch_optional(&mut *tx)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let binding = PayoutObligation {
+        payment_id,
+        debit_request_id,
+        merchant_id,
+        owed,
+        offset,
+        entry_key,
+        control_revision: Some(control_revision),
+    };
+    let attempt = Prepared {
+        payment_id: movement.payment_id,
+        merchant_id: movement.merchant_id,
+        account_id: movement.account_id,
+        amount: movement.amount,
+        currency: &movement.currency,
+        attempt_key: &movement.attempt_key,
+    };
+    if !eligible(
+        &mut tx,
+        &binding,
+        &attempt,
+        movement.transaction_number,
+        None,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    commit_movement(
+        tx,
+        &binding,
+        movement.payment_id,
+        movement.amount,
+        movement.transaction_number,
+    )
+    .await
+}

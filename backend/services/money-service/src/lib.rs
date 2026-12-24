@@ -398,6 +398,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     });
     Ok(App::with_database(
         router(money, approving, &settings)
+            .merge(web::movement_routes(database.clone()))
             .merge(web::bank_balance_routes(balances))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
             .merge(web::reconciliation_routes(reconciliations)),
