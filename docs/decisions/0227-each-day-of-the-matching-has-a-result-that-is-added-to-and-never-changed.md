@@ -12,7 +12,7 @@ accepted
 
 The matching of the lines of the bank with the ledger, [0222](0222-an-entry-is-matched-only-by-the-request-its-family-names-and-the-rest-stays-open.md) to [0224](0224-a-day-the-pass-cannot-verify-holds-only-itself.md), kept items, matches and pairs, and said nothing of a day. An operator read `cash_item` with SQL, and nothing showed which days wait, which lines are under review or by how much a corrected close of the day of the start differs from the start. That was the next step of [#687](https://github.com/chrysaor/jaypay-rs/issues/687).
 
-On 2026-12-24 the owner set the rules of operation for that step in #687, after the choice of 0224:
+On 2026-12-24 the owner chose how JayPay operates, as 0224 records it: the verdict of a closed day stays as it was given, a late correction is an item to review, everything else goes on and nobody picks a new start. The rules of this step were written from that choice. The owner did not answer them one by one:
 
 1. The result of a day stays as it was given. When it comes out different later, a new result is added with the next number, and the reads show the newest one and the first one, and `corrected` when the newest one was computed from another revision of the statement than the first.
 2. From `cash_pass.incomplete_day` on no day is judged. The days before it are judged, and the items stay visible.
@@ -23,7 +23,7 @@ On 2026-12-24 the owner set the rules of operation for that step in #687, after 
 7. The evidence of a statement is the time banking-service listed it when it was pinned. It is not named a time of a last check, and a day the pass no longer reads says so.
 8. The entry of a confirmed payout to a merchant is an open item and is not counted as balanced. It is open because no flow reserves a payout yet, so nothing matches it with its line.
 
-The owner also set the size of the step: one table, two reads, and no alert, gauge, screen, action or new state of the business, no column nobody reads, and enough in a row to count it again in 0.23.0.
+The owner also set the size of the step: a result for each day and the reads of it, no new alert, and enough kept to count a result again in 0.23.0.
 
 ## Options
 
@@ -33,7 +33,7 @@ The owner also set the size of the step: one table, two reads, and no alert, gau
 
 ## Decision
 
-Option 3, by rule 1 of the owner. Option 1 keeps no result as it was given, and option 2 loses the first one.
+Option 3, because the owner keeps each verdict as it was given. Option 1 keeps no result as it was given, and option 2 loses the first one.
 
 The pass judges at the end of a look, under its lease, and the reads only show what it kept. A day is `BALANCED` when `gap = 0` and it has no exception, and `DIFFERENCE` otherwise:
 
@@ -72,7 +72,7 @@ The columns of `cash_bridge_result`, and who reads each:
 - `acknowledged`, a count of overdue items, a count of items of another currency and a fingerprint of the items of a day were left out: nothing reads them. Two different sets of items with the same sums and counts are one result.
 - The result is as old as the last look that judged, a minute at most while the pass runs.
 - A day before the days the pass reads keeps its last result, and a match of two such days is not looked for when a later day is judged.
-- A line under review that the bank lists again as it was matched keeps the amount of the change before. Closing a review is a step of a person that does not exist yet.
+- A line under review stays under review when the bank lists it again as it was matched, and its day stays `DIFFERENCE` with a gap of 0. Closing a review is a step of a person that does not exist yet.
 - Every day with a confirmed payout is `DIFFERENCE` until a flow reserves the payouts and they are matched.
 - The lines of a statement the bank corrected since can be read from the table of banking-service and through no endpoint, so a full recount of an old result from the lines is not offered over HTTP. No endpoint was added to banking-service for it.
 - The older module `cash_bridge` of the domain, which nothing in the service calls, was left as it is.
