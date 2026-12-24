@@ -48,7 +48,8 @@ struct Ground {
 const GROUND: &str = "SELECT genesis.account, genesis.ledger_cut_off, \
      genesis.ledger_watermark::text AS watermark, genesis.walk_from::text AS walk_from, pass.walked_to, \
      pass.walked_incarnation::text AS walked_incarnation \
-     FROM cash_genesis genesis CROSS JOIN cash_pass pass";
+     FROM (SELECT * FROM cash_genesis ORDER BY generation DESC LIMIT 1) genesis \
+     CROSS JOIN cash_pass pass";
 
 const LINES_OF_THE_BANK_ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_at, line.line_id, \
        line.account_type, line.account_owner, line.amount, line.currency \

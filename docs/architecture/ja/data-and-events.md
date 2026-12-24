@@ -58,7 +58,7 @@ flowchart LR
 
 - 元帳は記録したものを事実として発行し、コマンドの結果をその識別子で答えます。[#359](https://github.com/chrysaor/jaypay-rs/issues/359)
 - money-service は銀行取引を予定された資金移動と元帳行に結び付ける不変の割当記録を保存できます。割当処理はテストで検証します。 [0200](../../decisions/0200-cash-reconciliation-allocates-each-movement-once.md)
-- banking-service は、銀行が発行したと伝えた明細書の一覧を、受け取った明細書とは別に保管し、両方を money-service が読めるようにします。money-service は 1 分ごとに両方を読み、欠けた日がないこと、各日が前日の終了残高で始まることを確認して `cash_statement_pin` に固定します。各行は同じ依頼を指す元帳の仕訳と突き合わせ、相手のないものは `cash_item` に未解決のまま残します。判定は引き続き毎日の残高比較が行います。 [#687](https://github.com/chrysaor/jaypay-rs/issues/687)
+- banking-service は、銀行が発行したと伝えた明細書の一覧を、受け取った明細書とは別に保管し、両方を money-service が読めるようにします。money-service は 1 分ごとに両方を読み、欠けた日がないこと、各日が前日の終了残高で始まることを確認して `cash_statement_pin` に固定します。銀行が確定済みの日を訂正したときは admin が突き合わせの新しい開始点を決め、`cash_genesis` に 1 行を追加します。各行は同じ依頼を指す元帳の仕訳と突き合わせ、相手のないものは `cash_item` に未解決のまま残します。判定は引き続き毎日の残高比較が行います。 [#687](https://github.com/chrysaor/jaypay-rs/issues/687)
 - money-service のテストは、初回の支払い試行に PostgreSQL の共有上限を適用します。各予約は通貨と加盟店の上限内で支払い債務と試行を一度だけ記録します。 [0203](../../decisions/0203-payout-reservations-share-a-durable-budget.md)
 - banking-service のテストは、初回の支払い試行に加盟店の受取口座の登録 ID を変更できない参照として記録します。再試行でも最初の受取口座を維持します。 [0204](../../decisions/0204-banking-keeps-the-first-payout-attempt.md)
 - 隔離したテストでは、模擬銀行で検証した取消証拠に基づき、未確定の支払いが使用している枠を一度だけ解放します。元の予約は元のラウンドの使用量に含まれます。解放処理は `failpoints` ビルドでのみ実行されます。 [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)

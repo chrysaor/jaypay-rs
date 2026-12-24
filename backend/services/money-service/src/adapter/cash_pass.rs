@@ -28,7 +28,10 @@ use crate::domain::{
     CURRENCY,
     statement::{
         self, Anchor, Controls, ExpectedIssue, Issued, Line, PriorClose, Statement, StatementId,
-        intake::{Following, Incomplete, Issue, Kept, Listed, Pinned, Plan, Said, Watch, plan},
+        intake::{
+            FINAL_DAYS_ASKED_AGAIN, Following, Incomplete, Issue, Kept, Listed, Pinned, Plan, Said,
+            Watch, plan, start_among,
+        },
         verify_chain,
     },
 };
@@ -146,18 +149,22 @@ enum Matching {
 }
 
 struct Start {
+    generation: i32,
     account: String,
     issue: Issue,
+    first_day: Date,
 }
 
 struct Known {
     owed_through: Option<Date>,
     settled: Option<Date>,
+    pinned_through: Option<Date>,
     stopped_on: Option<Vec<u8>>,
     waits: bool,
     reason: Option<String>,
     day: Option<Date>,
     starts_as_accepted: bool,
+    ledger_day: Date,
 }
 
 struct Verified {
@@ -218,51 +225,74 @@ const RECORD: &str = "UPDATE cash_pass SET lease_id = NULL, leased_by = NULL, le
          * power(2, CASE WHEN stopped_on = $4 THEN least(stopped_times, 30) ELSE 0 END))) END \
      WHERE lease_id = $1";
 
-const SEEN: &str = "SELECT (SELECT max(day) FROM bank_balance_comparison) AS owed_through, \
-       (SELECT max(statement_day) FROM cash_statement_pin \
-         WHERE account = $1 AND currency = $2) AS settled, \
-       pass.stopped_on, coalesce(pass.read_again_at > now(), false) AS waits, \
-       pass.incomplete_reason, pass.incomplete_day, \
-       coalesce((SELECT basis.total[1] + basis.total[2] + basis.total[3] + basis.total[4] \
-                   - basis.tail[1] - basis.tail[2] - basis.tail[3] - basis.tail[4] \
-                   = genesis.ledger_balance \
-                 AND basis.cut_off = genesis.ledger_cut_off \
-                 AND basis.watermark = genesis.ledger_watermark \
-          FROM cash_genesis genesis JOIN LATERAL ( \
-            SELECT total, tail, cut_off, watermark FROM bank_balance_accepted_basis \
-            WHERE day = genesis.statement_day ORDER BY number DESC LIMIT 1) basis ON true), false) \
-         AS starts_as_accepted \
-     FROM cash_pass pass";
+pub(super) const PINNED_THROUGH: &str = "(SELECT max(statement_day) FROM cash_statement_pin \
+       WHERE generation >= (SELECT max(generation) FROM cash_genesis \
+         WHERE stopped_for IS DISTINCT FROM 'START_NOT_THE_LEDGER'))";
 
-const START: &str = "SELECT account, statement_day, revision, document, digest, \
-     bank_close AS closing FROM cash_genesis";
+pub(super) const LEDGER_OF_THE_START: &str = "SELECT counted.day AS ledger_day, basis.basis_id, \
+       basis.total[1] + basis.total[2] + basis.total[3] + basis.total[4] \
+       - basis.tail[1] - basis.tail[2] - basis.tail[3] - basis.tail[4] AS accepted, \
+       basis.cut_off = genesis.ledger_cut_off AND basis.watermark = genesis.ledger_watermark \
+         AS same_boundary, \
+       genesis.ledger_balance AS kept \
+     FROM (SELECT * FROM cash_genesis ORDER BY generation DESC LIMIT 1) genesis \
+     JOIN bank_balance_accepted_basis counted ON counted.basis_id = genesis.basis_id \
+     JOIN LATERAL (SELECT basis_id, total, tail, cut_off, watermark FROM bank_balance_accepted_basis \
+       WHERE day = counted.day ORDER BY number DESC LIMIT 1) basis ON true";
+
+fn seen() -> String {
+    format!(
+        "SELECT (SELECT max(day) FROM bank_balance_comparison) AS owed_through, \
+           (SELECT max(statement_day) FROM cash_statement_pin \
+             WHERE account = $1 AND currency = $2) AS settled, \
+           {PINNED_THROUGH} AS pinned_through, \
+           pass.stopped_on, coalesce(pass.read_again_at > now(), false) AS waits, \
+           pass.incomplete_reason, pass.incomplete_day, \
+           ledger.accepted = ledger.kept AND ledger.same_boundary AS starts_as_accepted, \
+           ledger.ledger_day \
+         FROM cash_pass pass CROSS JOIN ({LEDGER_OF_THE_START}) ledger"
+    )
+}
+
+const START: &str = "SELECT generation, account, statement_day, revision, document, digest, \
+     bank_close AS closing, \
+     (SELECT statement_day FROM cash_genesis ORDER BY generation LIMIT 1) AS first_day \
+     FROM cash_genesis ORDER BY generation DESC LIMIT 1";
 
 const NEWEST_PINS_FROM: &str = "SELECT DISTINCT ON (statement_day) statement_day, revision, document, \
      digest, opening_balance AS opening, closing_balance AS closing FROM cash_statement_pin \
      WHERE account = $1 AND currency = $2 AND statement_day >= $3 \
      ORDER BY statement_day, revision DESC";
 
-const COMPARED_DAYS: &str =
-    "SELECT DISTINCT day FROM bank_balance_accepted_basis ORDER BY day DESC LIMIT $1";
+const COMPARED_DAYS: &str = "SELECT (SELECT max(day) FROM bank_balance_comparison) AS owed_through, \
+       array(SELECT DISTINCT day FROM bank_balance_accepted_basis \
+         WHERE day >= (SELECT max(day) FROM bank_balance_accepted_basis) - $1::integer \
+         ORDER BY day) AS compared";
+
+const STARTS_UNDER: &str = "SELECT generation FROM cash_genesis ORDER BY generation DESC LIMIT 1";
 
 const LOCK_DAY: &str = "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
      hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))";
 
-const PIN_IN_FORCE: &str = "SELECT statement_day, revision, document, digest, closing_balance AS closing \
-     FROM cash_statement_pin WHERE account = $1 AND currency = $2 AND statement_day = $3 \
-     ORDER BY revision DESC LIMIT 1";
+const KEPT_OF_A_DAY: &str = "SELECT statement_day, revision, document, digest, closing FROM ( \
+       SELECT statement_day, revision, document, digest, closing_balance AS closing, true AS pinned \
+       FROM cash_statement_pin WHERE account = $1 AND currency = $2 AND statement_day = $3 \
+       UNION ALL \
+       SELECT statement_day, revision, document, digest, bank_close, false \
+       FROM cash_genesis WHERE account = $1 AND currency = $2 AND statement_day = $3) kept \
+     ORDER BY pinned DESC, revision DESC LIMIT 1";
 
 const NEWEST_PIN_OF_A_DAY: &str = "SELECT revision, digest FROM cash_statement_pin \
      WHERE account = $1 AND currency = $2 AND statement_day = $3 ORDER BY revision DESC LIMIT 1";
 
 const PIN: &str = "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
-     document, digest, opening_balance, closing_balance, line_count, listed_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING";
+     document, digest, opening_balance, closing_balance, line_count, listed_at, generation) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING";
 
-const BEGIN: &str = "INSERT INTO cash_genesis (account, currency, source, statement_day, revision, \
-     document, digest, bank_close, listed_at, basis_id, ledger_cut_off, ledger_watermark, \
+const BEGIN: &str = "INSERT INTO cash_genesis (generation, account, currency, source, statement_day, \
+     revision, document, digest, bank_close, listed_at, basis_id, ledger_cut_off, ledger_watermark, \
      ledger_balance, walk_from) \
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, basis.basis_id, basis.cut_off, basis.watermark, \
+     SELECT 1, $1, $2, $3, $4, $5, $6, $7, $8, $9, basis.basis_id, basis.cut_off, basis.watermark, \
             basis.total[1] + basis.total[2] + basis.total[3] + basis.total[4] \
             - basis.tail[1] - basis.tail[2] - basis.tail[3] - basis.tail[4], \
             least(basis.watermark, (SELECT min(posting_xid) FROM ledger_entry \
@@ -273,7 +303,7 @@ const BEGIN: &str = "INSERT INTO cash_genesis (account, currency, source, statem
                        WHERE posting_xid IS NULL AND recorded_at >= basis.cut_off) \
      ON CONFLICT DO NOTHING";
 
-fn issue_of(row: &PgRow) -> Result<Issue, sqlx::Error> {
+pub(super) fn issue_of(row: &PgRow) -> Result<Issue, sqlx::Error> {
     let digest: Vec<u8> = row.try_get("digest")?;
     Ok(Issue {
         day: row.try_get("statement_day")?,
@@ -509,7 +539,7 @@ impl CashPass {
         if !seen.starts_as_accepted {
             return Ok(stopped(
                 Incomplete::StartNotTheLedger,
-                Some(start.issue.day),
+                Some(seen.ledger_day),
             ));
         }
         if !*walked {
@@ -544,7 +574,11 @@ impl CashPass {
             disputed: &list.disputed,
             owed_through: seen.owed_through,
         };
-        let kept = Kept { from, pins: &pins };
+        let kept = Kept {
+            from,
+            pins: &pins,
+            pinned_through: seen.pinned_through,
+        };
         let (anchor, days) = match plan(&start.issue, kept, said, watch, OffsetDateTime::now_utc())
         {
             Plan::NothingNew => return Ok(Step::Settled),
@@ -627,7 +661,7 @@ impl CashPass {
     async fn seen(&self, account: &str) -> Result<Known, sqlx::Error> {
         let row = self
             .within(
-                sqlx::query(SEEN)
+                sqlx::query(sqlx::AssertSqlSafe(seen()))
                     .bind(account)
                     .bind(CURRENCY)
                     .fetch_one(&self.pool),
@@ -636,11 +670,13 @@ impl CashPass {
         Ok(Known {
             owed_through: row.try_get("owed_through")?,
             settled: row.try_get("settled")?,
+            pinned_through: row.try_get("pinned_through")?,
             stopped_on: row.try_get("stopped_on")?,
             waits: row.try_get("waits")?,
             reason: row.try_get("incomplete_reason")?,
             day: row.try_get("incomplete_day")?,
             starts_as_accepted: row.try_get("starts_as_accepted")?,
+            ledger_day: row.try_get("ledger_day")?,
         })
     }
 
@@ -657,8 +693,10 @@ impl CashPass {
             .await?;
         row.map(|row| {
             Ok(Start {
+                generation: row.try_get("generation")?,
                 account: row.try_get("account")?,
                 issue: issue_of(&row)?,
+                first_day: row.try_get("first_day")?,
             })
         })
         .transpose()
@@ -693,7 +731,7 @@ impl CashPass {
             return Ok(Some(start.issue.clone()));
         }
         self.within(
-            sqlx::query(PIN_IN_FORCE)
+            sqlx::query(KEPT_OF_A_DAY)
                 .bind(&start.account)
                 .bind(CURRENCY)
                 .bind(day)
@@ -748,35 +786,42 @@ impl CashPass {
     }
 
     async fn begin(&self, lease: Lease) -> Result<Step, sqlx::Error> {
-        let most = i64::try_from(self.timing.watch.days_at_once()).unwrap_or(i64::MAX);
-        let compared: Vec<Date> = self
+        let watch = &self.timing.watch;
+        let back = watch
+            .days
+            .saturating_add(1)
+            .saturating_add(FINAL_DAYS_ASKED_AGAIN);
+        let row = self
             .within(
-                sqlx::query_scalar(COMPARED_DAYS)
-                    .bind(most)
-                    .fetch_all(&self.pool),
+                sqlx::query(COMPARED_DAYS)
+                    .bind(i32::try_from(back).unwrap_or(i32::MAX))
+                    .fetch_one(&self.pool),
             )
             .await?;
-        let (Some(newest), Some(oldest)) = (compared.first(), compared.last()) else {
+        let compared: Vec<Date> = row.try_get("compared")?;
+        let Some(oldest) = compared.first() else {
             return Ok(stopped(Incomplete::NoAnchor, None));
         };
+        let to = OffsetDateTime::now_utc()
+            .date()
+            .next_day()
+            .unwrap_or(Date::MAX);
         if !self.renewed(lease).await? {
             return Ok(Step::LeaseLost);
         }
-        let Asked::Answered(list) = self.asked(self.issues(*oldest, *newest)).await else {
+        let Asked::Answered(list) = self.asked(self.issues(*oldest, to)).await else {
             return Ok(stopped(Incomplete::BankingDidNotAnswer, None));
         };
-        let Some(listed) = list
-            .issues
-            .iter()
-            .filter(|listed| compared.contains(&listed.issue.day))
-            .max_by_key(|listed| listed.issue.day)
-        else {
-            return Ok(stopped(Incomplete::NoAnchor, None));
+        let said = Said {
+            listed: &list.issues,
+            disputed: &list.disputed,
+            owed_through: row.try_get("owed_through")?,
+        };
+        let listed = match start_among(&compared, said, watch, OffsetDateTime::now_utc()) {
+            Ok(listed) => listed,
+            Err((reason, day)) => return Ok(stopped(reason, day)),
         };
         let day = listed.issue.day;
-        if OffsetDateTime::now_utc() - listed.listed_at > self.timing.watch.fresh_for {
-            return Ok(stopped(Incomplete::ListIsStale, Some(day)));
-        }
         if !self.renewed(lease).await? {
             return Ok(Step::LeaseLost);
         }
@@ -896,6 +941,12 @@ impl CashPass {
         for verified in days {
             lock_day(&mut transaction, &start.account, verified.listed.issue.day).await?;
         }
+        let starts_under: i32 = sqlx::query_scalar(STARTS_UNDER)
+            .fetch_one(&mut *transaction)
+            .await?;
+        if starts_under != start.generation {
+            return Ok(Written::Overtaken);
+        }
         if anchor.day != start.issue.day {
             let newest = newest_pin(&mut transaction, &start.account, anchor.day).await?;
             if newest != Some((anchor.revision, anchor.digest)) {
@@ -923,6 +974,7 @@ impl CashPass {
                 .bind(verified.closing)
                 .bind(i64::try_from(verified.lines).unwrap_or(i64::MAX))
                 .bind(verified.listed.listed_at)
+                .bind(start.generation)
                 .execute(&mut *transaction)
                 .await?
                 .rows_affected();

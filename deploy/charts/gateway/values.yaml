@@ -105,6 +105,8 @@ adminConsole:
     - { role: admin, service: money, method: POST, path: "/ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition", roles: true }
     - { role: admin, service: money, method: POST, path: /ledger/bank-balance/checkpoints/restart, roles: true }
     - { role: admin, service: money, method: POST, path: "/ledger/bank-balance/coverage-obligations/[0-9]+/end", roles: true }
+    - { role: viewer, service: money, method: GET, path: /ledger/cash-reconciliation/start }
+    - { role: admin, service: money, method: POST, path: /ledger/cash-reconciliation/start, roles: true }
     - { role: viewer, service: wallet, method: GET, path: /wallet/reviews }
     - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }

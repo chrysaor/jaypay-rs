@@ -107,6 +107,10 @@ fn posting(entry: &Entry, at: &str, currency: &str) -> String {
     )
 }
 
+pub fn posting_of_a_top_up(id: &str, amount: i64, at: &str) -> String {
+    posting(&Entry::bank_to_wallet(id, "7", amount), at, "KRW")
+}
+
 fn request(id: &str) -> String {
     format!("recharge-{id}")
 }
@@ -329,6 +333,7 @@ async fn an_entry_is_left_to_the_start_only_when_its_time_and_its_transaction_ar
     books.compared(D0).await;
     late.commit().await.unwrap();
     books.bank.issue(D0, 1, 0, &[OPENING]);
+    books.begun_at(D0, D3).await;
 
     assert_eq!(turned(&books.pass(QUICK)).await, WHOLE);
 
@@ -475,9 +480,9 @@ async fn a_match_that_waits_for_a_correction_of_its_day_is_not_written_from_the_
     .unwrap();
     sqlx::query(
         "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, document, \
-           digest, opening_balance, closing_balance, line_count, listed_at) \
+           digest, opening_balance, closing_balance, line_count, listed_at, generation) \
          SELECT account, currency, statement_day, 2, source, document || '-newer', digest, \
-           opening_balance, closing_balance, line_count, now() FROM cash_statement_pin",
+           opening_balance, closing_balance, line_count, now(), generation FROM cash_statement_pin",
     )
     .execute(&mut *correcting)
     .await

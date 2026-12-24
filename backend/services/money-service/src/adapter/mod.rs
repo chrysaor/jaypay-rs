@@ -6,6 +6,7 @@ pub mod banking;
 pub mod banking_statements;
 pub mod cash_allocation;
 pub mod cash_pass;
+pub mod cash_start;
 pub mod checkpoint;
 mod checkpoint_state;
 mod checkpoint_steps;

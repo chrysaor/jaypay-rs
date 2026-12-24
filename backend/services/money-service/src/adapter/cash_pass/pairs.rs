@@ -145,7 +145,7 @@ impl CashPass {
         before: Date,
         most: usize,
     ) -> Result<Vec<Group>, sqlx::Error> {
-        let from = from.max(start.issue.day);
+        let from = from.max(start.first_day);
         self.within(async {
             let mut transaction = self.pool.begin().await?;
             sqlx::query(WITHOUT_A_LOOP_OVER_BOTH_SIDES)

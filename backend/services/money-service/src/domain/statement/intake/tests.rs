@@ -46,9 +46,12 @@ fn list(issues: &[Issue]) -> Vec<Listed> {
 }
 
 fn plan(start: &Issue, pins: &[Issue], said: Said<'_>, watch: &Watch, now: OffsetDateTime) -> Plan {
-    let from = Date::MIN;
-    let pins = &joined(start, pins);
-    super::plan(start, Kept { from, pins }, said, watch, now)
+    let kept = Kept {
+        from: Date::MIN,
+        pins: &joined(start, pins),
+        pinned_through: pins.last().map(|pin| pin.day),
+    };
+    super::plan(start, kept, said, watch, now)
 }
 
 fn joined(start: &Issue, issues: &[Issue]) -> Vec<Pinned> {
@@ -483,6 +486,7 @@ fn a_history_of_any_length_is_read_and_listed_from_one_day_and_goes_on() {
         let kept = Kept {
             from,
             pins: &joined(&start, &pins),
+            pinned_through: pins.last().map(|pin| pin.day),
         };
         assert_eq!(
             super::plan(
@@ -507,6 +511,7 @@ fn a_history_of_any_length_is_read_and_listed_from_one_day_and_goes_on() {
         let more = Kept {
             from,
             pins: &joined(&start, &every),
+            pinned_through: every.last().map(|pin| pin.day),
         };
         assert_eq!(
             super::plan(&start, more, listing(&all), &WATCH, now()),
@@ -578,6 +583,7 @@ fn a_kept_day_before_the_watched_days_that_the_list_no_longer_names_is_not_nothi
     let kept = Kept {
         from,
         pins: &joined(&issues[0], &issues[2..]),
+        pinned_through: Some(day(8)),
     };
     assert_eq!(
         super::plan(
@@ -629,7 +635,8 @@ fn a_correction_of_the_day_of_the_start_is_final_even_while_the_bank_still_watch
 }
 
 #[test]
-fn a_correction_seen_only_after_its_day_left_the_watched_days_is_final() {
+fn a_correction_seen_only_after_its_day_left_the_watched_days_is_verified_again_from_the_pin_before()
+ {
     let issues = first_issues(1..=5);
     let mut corrected = issues.clone();
     corrected[4] = issue(5, 2, 150);
@@ -644,15 +651,220 @@ fn a_correction_seen_only_after_its_day_left_the_watched_days_is_final() {
 
     let mut later = corrected.clone();
     later.extend([issue(6, 1, 150), issue(7, 1, 150), issue(8, 1, 150)]);
+    let seen_later = plan(
+        &issues[0],
+        &issues[1..],
+        listing(&list(&later)),
+        &WATCH,
+        now(),
+    );
+    assert_eq!(anchor_of(&seen_later), issues[3]);
+    assert_eq!(days_of(&seen_later), [day(5), day(6), day(7)]);
+}
+
+fn corrected_under(pinned_through: Option<Date>, corrected: u8, listed_through: u8) -> Plan {
+    let issues = first_issues(1..=6);
+    let mut said: Vec<Issue> = first_issues(1..=listed_through);
+    said[usize::from(corrected) - 1] = issue(corrected, 2, 150);
+    let kept = Kept {
+        from: Date::MIN,
+        pins: &joined(&issues[0], &issues[1..]),
+        pinned_through,
+    };
+    super::plan(&issues[0], kept, listing(&list(&said)), &WATCH, now())
+}
+
+#[test]
+fn a_corrected_day_is_final_once_a_day_past_its_watched_days_was_pinned_after_it() {
+    let still_followed = corrected_under(Some(day(5)), 3, 9);
+    assert_eq!(anchor_of(&still_followed), issue(2, 1, 100));
+    assert_eq!(days_of(&still_followed), [day(3), day(4), day(5)]);
+    assert_eq!(
+        corrected_under(Some(day(6)), 3, 9),
+        Plan::Incomplete(Incomplete::FinalDayCorrected, day(3))
+    );
+}
+
+#[test]
+fn a_new_start_of_the_bank_side_lets_the_days_after_it_be_verified_again() {
+    let after_a_new_start = corrected_under(None, 3, 9);
+    assert_eq!(anchor_of(&after_a_new_start), issue(2, 1, 100));
+    assert_eq!(days_of(&after_a_new_start), [day(3), day(4), day(5)]);
+}
+
+#[test]
+fn a_final_day_the_list_names_with_an_older_or_the_same_revision_is_not_taken_as_corrected() {
+    let mut issues = first_issues(1..=8);
+    issues[2] = issue(3, 2, 100);
+    let mut older = issues.clone();
+    older[2] = issue(3, 1, 100);
+    let mut other = issues.clone();
+    other[2].closing = 170;
+    for said in [older, other] {
+        for pinned_through in [None, Some(day(8))] {
+            let kept = Kept {
+                from: Date::MIN,
+                pins: &joined(&issues[0], &issues[1..]),
+                pinned_through,
+            };
+            assert_eq!(
+                super::plan(&issues[0], kept, listing(&list(&said)), &WATCH, now()),
+                Plan::Incomplete(Incomplete::ChainNotVerified, day(3))
+            );
+        }
+    }
+    let mut start = issues.clone();
+    start[0] = issue(1, 2, 100);
+    let mut older_start = start.clone();
+    older_start[0] = issue(1, 1, 100);
     assert_eq!(
         plan(
-            &issues[0],
-            &issues[1..],
-            listing(&list(&later)),
+            &start[0],
+            &start[1..],
+            listing(&list(&older_start)),
             &WATCH,
             now()
         ),
-        Plan::Incomplete(Incomplete::FinalDayCorrected, day(5))
+        Plan::Incomplete(Incomplete::ChainNotVerified, day(1))
+    );
+}
+
+#[test]
+fn a_corrected_day_at_the_beginning_of_the_days_read_has_no_pin_before_it_to_follow() {
+    let issues = first_issues(1..=8);
+    let mut corrected = issues.clone();
+    corrected[2] = issue(3, 2, 150);
+    let kept = Kept {
+        from: day(3),
+        pins: &joined(&issues[1], &issues[2..]),
+        pinned_through: None,
+    };
+    assert_eq!(
+        super::plan(
+            &issues[0],
+            kept,
+            listing(&list(&corrected[2..])),
+            &WATCH,
+            now()
+        ),
+        Plan::Incomplete(Incomplete::ChainNotVerified, day(3))
+    );
+}
+
+#[test]
+fn a_day_verified_again_that_the_later_pins_do_not_follow_is_named_at_the_next_one() {
+    let issues = first_issues(1..=8);
+    let mut pins = joined(&issues[0], &issues[1..]);
+    pins[1] = Pinned {
+        issue: issue(3, 2, 150),
+        opening: 100,
+    };
+    let mut said = issues.clone();
+    said[2] = issue(3, 2, 150);
+    let kept = Kept {
+        from: Date::MIN,
+        pins: &pins,
+        pinned_through: Some(day(3)),
+    };
+    assert_eq!(
+        super::plan(&issues[0], kept, listing(&list(&said)), &WATCH, now()),
+        Plan::Incomplete(Incomplete::ChainNotVerified, day(4))
+    );
+}
+
+fn compared(days: std::ops::RangeInclusive<u8>) -> Vec<Date> {
+    days.map(day).collect()
+}
+
+#[test]
+fn the_start_is_the_newest_compared_day_the_bank_corrects_no_longer() {
+    let issues = list(&first_issues(1..=9));
+    let found = |named_through: usize, compared: &[Date]| {
+        start_among(compared, listing(&issues[..named_through]), &WATCH, now())
+    };
+    assert_eq!(found(9, &compared(1..=9)), Ok(issues[5].clone()));
+    assert_eq!(found(9, &compared(1..=4)), Ok(issues[3].clone()));
+    assert_eq!(found(9, &[day(2), day(7)]), Ok(issues[1].clone()));
+    assert_eq!(found(4, &compared(1..=4)), Ok(issues[0].clone()));
+    assert_eq!(
+        found(3, &compared(1..=3)),
+        Err((Incomplete::StartStillWatched, Some(day(1))))
+    );
+    assert_eq!(
+        found(9, &compared(7..=9)),
+        Err((Incomplete::StartStillWatched, Some(day(7))))
+    );
+}
+
+#[test]
+fn a_day_the_bank_only_owes_or_disagrees_about_or_money_compared_counts_as_the_newest_day_named() {
+    let issues = list(&first_issues(1..=3));
+    let said = |disputed: &'static [Date], owed_through| Said {
+        listed: &issues[..1],
+        disputed,
+        owed_through,
+    };
+    let waits = Err((Incomplete::StartStillWatched, Some(day(1))));
+    let at = |said, compared: &[Date]| start_among(compared, said, &WATCH, now());
+    assert_eq!(at(said(&[], None), &[day(1)]), waits);
+    assert_eq!(at(said(&[], Some(day(3))), &[day(1)]), waits);
+    assert_eq!(
+        at(said(&[], Some(day(4))), &[day(1)]),
+        Ok(issues[0].clone())
+    );
+    let disputed: &'static [Date] = Box::leak(Box::new([day(4)]));
+    assert_eq!(at(said(disputed, None), &[day(1)]), Ok(issues[0].clone()));
+    assert_eq!(
+        at(said(&[], None), &[day(1), day(4)]),
+        Ok(issues[0].clone())
+    );
+}
+
+#[test]
+fn nothing_starts_without_a_compared_day_that_the_list_names() {
+    let issues = list(&first_issues(1..=9));
+    let at = |compared: &[Date]| start_among(compared, listing(&issues[1..]), &WATCH, now());
+    assert_eq!(at(&[]), Err((Incomplete::NoAnchor, None)));
+    assert_eq!(at(&[day(1)]), Err((Incomplete::NoAnchor, None)));
+    assert_eq!(at(&[day(1), day(20)]), Err((Incomplete::NoAnchor, None)));
+}
+
+#[test]
+fn a_bank_that_watches_no_day_starts_at_the_day_before_the_newest_one() {
+    let nothing_watched = Watch {
+        days: 0,
+        fresh_for: Duration::hours(26),
+    };
+    let issues = list(&first_issues(1..=3));
+    let at = |named: &[Listed], compared: &[Date]| {
+        start_among(compared, listing(named), &nothing_watched, now())
+    };
+    assert_eq!(at(&issues, &compared(1..=3)), Ok(issues[1].clone()));
+    assert_eq!(
+        at(&issues[..1], &[day(1)]),
+        Err((Incomplete::StartStillWatched, Some(day(1))))
+    );
+}
+
+#[test]
+fn the_start_may_have_been_listed_long_ago_and_a_watched_day_may_not() {
+    let mut issues = list(&first_issues(1..=5));
+    issues[0] = long_ago(issues[0].clone());
+    issues[1] = long_ago(issues[1].clone());
+    let at = |named: &[Listed]| start_among(&compared(1..=5), listing(named), &WATCH, now());
+    assert_eq!(at(&issues), Ok(issues[1].clone()));
+    issues[3] = long_ago(issues[3].clone());
+    issues[4] = long_ago(issues[4].clone());
+    assert_eq!(at(&issues), Err((Incomplete::ListIsStale, Some(day(4)))));
+}
+
+#[test]
+fn a_day_listed_twice_starts_nothing() {
+    let mut issues = list(&first_issues(1..=9));
+    issues.push(listed(issue(2, 2, 100)));
+    assert_eq!(
+        start_among(&compared(1..=9), listing(&issues), &WATCH, now()),
+        Err((Incomplete::ChainNotVerified, Some(day(2))))
     );
 }
 
@@ -815,6 +1027,7 @@ fn a_pin_that_does_not_open_with_the_close_before_it_is_never_nothing_new() {
         let kept = Kept {
             from: Date::MIN,
             pins: &pins,
+            pinned_through: Some(day(8)),
         };
         let found = super::plan(&issues[0], kept, listing(&list(&issues)), &WATCH, now());
         if day(broken) < day(6) {

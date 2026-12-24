@@ -245,6 +245,8 @@ const routesWithoutAScreenYet = [
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',
+  'GET /ledger/cash-reconciliation/start',
+  'POST /ledger/cash-reconciliation/start',
   'GET /wallet/reviews',
   'GET /wallet/reviews/[^/]+',
   'POST /wallet/reviews/[^/]+/ask-again',
@@ -321,7 +323,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it or set a new start of the matching of the bank statements, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -354,6 +356,7 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
       'admin POST /ledger/bank-balance/checkpoints/restart',
       'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
+      'admin POST /ledger/cash-reconciliation/start',
       'operator POST /wallet/reviews/[^/]+/ask-again',
       'operator POST /wallet/reviews/[^/]+/resolve',
       'operator POST /wallet/handover-comparisons',
@@ -391,13 +394,14 @@ describe('the admin console routes of the gateway', () => {
     ])
   })
 
-  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again', () => {
+  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance and on a new start of the matching of the bank statements, whose role money-service checks again', () => {
     expect(routes().filter((route) => route.roles).map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',
       'admin POST /ledger/bank-balance/integrity-findings/events',
       'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
       'admin POST /ledger/bank-balance/checkpoints/restart',
       'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
+      'admin POST /ledger/cash-reconciliation/start',
     ])
   })
 })

@@ -21,10 +21,11 @@ pub enum Incomplete {
     StatementTooLarge,
     StartNotTheLedger,
     LedgerWentBack,
+    StartStillWatched,
 }
 
 impl Incomplete {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::BankingDidNotAnswer,
         Self::ListIsStale,
         Self::StatementNotKept,
@@ -37,6 +38,7 @@ impl Incomplete {
         Self::StatementTooLarge,
         Self::StartNotTheLedger,
         Self::LedgerWentBack,
+        Self::StartStillWatched,
     ];
 
     pub fn name(self) -> &'static str {
@@ -53,6 +55,7 @@ impl Incomplete {
             Self::StatementTooLarge => "STATEMENT_TOO_LARGE",
             Self::StartNotTheLedger => "START_NOT_THE_LEDGER",
             Self::LedgerWentBack => "LEDGER_WENT_BACK",
+            Self::StartStillWatched => "START_STILL_WATCHED",
         }
     }
 
@@ -86,6 +89,7 @@ pub struct Pinned {
 pub struct Kept<'a> {
     pub from: Date,
     pub pins: &'a [Pinned],
+    pub pinned_through: Option<Date>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +151,55 @@ impl Watch {
             .unwrap_or(Date::MIN)
             .max(start)
     }
+}
+
+pub fn a_person_takes_the_correction_of(
+    day: Date,
+    start: Date,
+    pinned_through: Option<Date>,
+    watch: &Watch,
+) -> bool {
+    day == start
+        || pinned_through.is_some_and(|newest| (newest - day).whole_days() > i64::from(watch.days))
+}
+
+pub fn start_among(
+    compared: &[Date],
+    said: Said<'_>,
+    watch: &Watch,
+    now: OffsetDateTime,
+) -> Result<Listed, (Incomplete, Option<Date>)> {
+    let mut listed = BTreeMap::new();
+    for found in said.listed {
+        let day = found.issue.day;
+        if listed.insert(day, found).is_some() {
+            return Err((Incomplete::ChainNotVerified, Some(day)));
+        }
+    }
+    let both = compared.iter().filter_map(|day| listed.get(day));
+    let Some(oldest) = both.clone().min_by_key(|found| found.issue.day) else {
+        return Err((Incomplete::NoAnchor, None));
+    };
+    let Some(newest_said) = listed
+        .keys()
+        .chain(said.disputed)
+        .chain(&said.owed_through)
+        .chain(compared)
+        .max()
+    else {
+        return Err((Incomplete::NoAnchor, None));
+    };
+    let watched_from = watch.from(*newest_said);
+    let stale = listed
+        .range(watched_from..)
+        .find(|(_, found)| now - found.listed_at > watch.fresh_for);
+    if let Some((day, _)) = stale {
+        return Err((Incomplete::ListIsStale, Some(*day)));
+    }
+    both.filter(|found| found.issue.day < watched_from)
+        .max_by_key(|found| found.issue.day)
+        .map(|found| (*found).clone())
+        .ok_or((Incomplete::StartStillWatched, Some(oldest.issue.day)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,7 +271,7 @@ pub fn plan(
             .is_none_or(|(pin, before)| pin.opening == before.closing)
     };
     let settled = pinned.keys().next_back().copied().unwrap_or(start.day);
-    let verify_from = watched_from
+    let mut verify_from = watched_from
         .min(after(settled))
         .max(after(start.day))
         .max(after(read_from));
@@ -235,11 +288,12 @@ pub fn plan(
         if day < verify_from {
             match (found, pin) {
                 (Some(found), Some(pin)) if *pin == found.issue && joins(day) => continue,
-                (Some(found), Some(pin)) if *pin == found.issue => {
-                    return Plan::Incomplete(Incomplete::ChainNotVerified, day);
-                }
-                (Some(_), Some(_)) => {
-                    return Plan::Incomplete(Incomplete::FinalDayCorrected, day);
+                (Some(found), Some(pin)) if found.issue.revision > pin.revision => {
+                    if a_person_takes_the_correction_of(day, start.day, kept.pinned_through, watch)
+                    {
+                        return Plan::Incomplete(Incomplete::FinalDayCorrected, day);
+                    }
+                    verify_from = day;
                 }
                 _ => return Plan::Incomplete(Incomplete::ChainNotVerified, day),
             }

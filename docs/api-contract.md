@@ -1574,6 +1574,49 @@ Response body: `object`
 | `changes[].stateBefore` | `one of OPEN, INVESTIGATING` |
 | `nextBefore` | `int64` |
 
+### GET `/ledger/cash-reconciliation/start`
+
+`GET /ledger/cash-reconciliation/start` answers the starts of the matching of the statements of the bank, see [flow states](flow-states.md#statements-of-the-bank-pinned-for-the-matching): `generation`, the number of the start in force, null before the first; `incomplete`, why the statements are not verified now, null when they are; `starts`, every start, oldest first; and `stopped`, what a person compares before a new start, null unless the reason is `FINAL_DAY_CORRECTED` or `START_NOT_THE_LEDGER`. For `FINAL_DAY_CORRECTED`, `stopped.kept` is the statement kept for the day, `stopped.listed` the one banking-service lists for it now, null when banking-service does not answer or lists none, and `stopped.newStartDay` the day a new start would be of, null while the correction is one the next look takes without a person. For `START_NOT_THE_LEDGER`, `stopped.kept` is `ledger_balance` of the start, `stopped.accepted` what the newest accepted basis of the day counts for the same entries, and `stopped.sameBoundary` whether that basis was counted up to the cut-off and the watermark of the start, without which no new start is taken. The fields `staff` to `stoppedFor` of a start are absent in the first start, which no person set, and `stoppedDocument` is there only for `FINAL_DAY_CORRECTED`. It answers only a staff member that the admin console names in `X-JayPay-Staff`, of any role, and refuses any other call with 403 `STAFF_NOT_NAMED`.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `generation` | `int32` |
+| `incomplete` | `object, null` |
+| `incomplete.day` | `date` |
+| `incomplete.reason` | `one of BANKING_DID_NOT_ANSWER, LIST_IS_STALE, STATEMENT_NOT_KEPT, CHAIN_NOT_VERIFIED, FINAL_DAY_CORRECTED, NO_ANCHOR, STORE_FAILED, BANK_DISAGREES, DAY_NOT_LISTED, STATEMENT_TOO_LARGE, START_NOT_THE_LEDGER, LEDGER_WENT_BACK, START_STILL_WATCHED` |
+| `incomplete.since` | `instant` |
+| `starts[].bankClose` | `int64` |
+| `starts[].createdAt` | `instant` |
+| `starts[].document` | `string` |
+| `starts[].generation` | `int32` |
+| `starts[].ledgerBalance` | `int64` |
+| `starts[].reason` | `string` |
+| `starts[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `starts[].reference` | `string` |
+| `starts[].revision` | `int32` |
+| `starts[].staff` | `string` |
+| `starts[].statementDay` | `date` |
+| `starts[].stoppedDay` | `date` |
+| `starts[].stoppedDocument` | `string` |
+| `starts[].stoppedFor` | `one of FINAL_DAY_CORRECTED, START_NOT_THE_LEDGER` |
+| `stopped` | `object, null` |
+| `stopped.accepted` | `int64` |
+| `stopped.kept` | `object or int64` |
+| `stopped.kept.closingBalance` | `int64` |
+| `stopped.kept.document` | `string` |
+| `stopped.kept.revision` | `int32` |
+| `stopped.listed` | `object, null` |
+| `stopped.listed.closingBalance` | `int64` |
+| `stopped.listed.document` | `string` |
+| `stopped.listed.listedAt` | `instant` |
+| `stopped.listed.revision` | `int32` |
+| `stopped.newStartDay` | `date` |
+| `stopped.sameBoundary` | `boolean` |
+
 ### GET `/ledger/clearing/direct-top-ups`
 
 `GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by the time of the first entry and then by `requestId`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last row. It answers `{"directTopUps":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the whole list that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`. A request that sends none of `size`, `before` and `after` gets the list of at most 200, the answer before paging, until [#628](https://github.com/chrysaor/jaypay-rs/issues/628) removes it. Decision [0113](decisions/archive/0.17.0/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
@@ -2872,6 +2915,42 @@ Response body: `object`
 | `requestId` | `string` |
 | `revision` | `int64` |
 | `target` | `string` |
+
+### POST `/ledger/cash-reconciliation/start`
+
+`POST /ledger/cash-reconciliation/start` sets a new start of the matching of the statements of the bank while the pass is stopped with `FINAL_DAY_CORRECTED` or `START_NOT_THE_LEDGER`, decision [0223](decisions/0223-a-correction-of-a-final-day-is-verified-again-or-taken-by-a-person-who-sets-a-new-start.md). The caller sends what `GET /ledger/cash-reconciliation/start` answered: `generation`, `stoppedFor` and `day` from `incomplete.reason` and `incomplete.day`, and with `FINAL_DAY_CORRECTED` and only with it `listedDocument` from `stopped.listed.document`, with a new UUID as `requestId`, `reasonCode`, `reason` and the evidence in `reference`. It chooses no day: the new start is the statement kept of the day before the corrected one, or the statement the bank lists now when the corrected day is the start, or, for `START_NOT_THE_LEDGER`, the same statement with the balance of the newest accepted basis. It adds one row and changes no pin, no item, no match and not the place of the walk, and the next look of the pass goes on from it. It needs `admin` in `X-JayPay-Staff-Roles` from the admin console, without which it answers 403 `CASH_START_NOT_GRANTED`, and 403 `STAFF_NOT_NAMED` without a staff member. It answers 201 with the new start, and 200 with the same start when the same staff member sends the same request again. It answers 400 `INVALID_REQUEST_ID`, 400 `INVALID_CASH_START` for a field that is not as above, 400 `REVIEW_REASON_REQUIRED`, `REVIEW_REASON_CODE_UNKNOWN` or `REVIEW_REFERENCE_REQUIRED`, 409 `REQUEST_ID_REUSED` for a `requestId` that set another start, 409 `START_CHANGED` when `generation` is not the start in force or the bank lists another document for the day than `listedDocument`, 409 `PASS_NOT_STOPPED_THERE` when the pass is not stopped at that day for that reason or the next look takes the correction without a person, 409 `START_BOUNDARY_MOVED` when the day of the start was counted again up to another cut-off or watermark, and 503 `STATEMENTS_NOT_LISTED` when banking-service did not list the day, which is asked before anything else, also for a request sent again.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `day` | `date` |
+| `generation` | `int32` |
+| `listedDocument` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestId` | `string` |
+| `stoppedFor` | `one of FINAL_DAY_CORRECTED, START_NOT_THE_LEDGER` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankClose` | `int64` |
+| `createdAt` | `instant` |
+| `document` | `string` |
+| `generation` | `int32` |
+| `ledgerBalance` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `revision` | `int32` |
+| `staff` | `string` |
+| `statementDay` | `date` |
+| `stoppedDay` | `date` |
+| `stoppedDocument` | `string` |
+| `stoppedFor` | `one of FINAL_DAY_CORRECTED, START_NOT_THE_LEDGER` |
 
 ### POST `/ledger/clearing/direct-top-ups/{requestId}/settle`
 

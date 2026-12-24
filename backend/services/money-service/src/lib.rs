@@ -106,6 +106,7 @@ use crate::{
         banking::BankingService,
         banking_statements::StatementReads,
         cash_pass::{CashPass, CashPassGauges, CashTiming, MOST_WATCHED_DAYS, WATCHED_DAYS},
+        cash_start::CashStarts,
         facts::LedgerFacts,
         flow::Flow,
         membership::MembershipService,
@@ -332,14 +333,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         BALANCE_TIMING,
     )?);
     start_bank_balance_workers(&workers, &balances, &bank_balance_gauges, &settings);
-    let cash = cash_pass(
+    let cash_timing = CashTiming::watching(watched_days(
+        std::env::var(CASH_STATEMENT_WATCHED_DAYS).ok().as_deref(),
+    )?);
+    let cash = cash_pass(pool.clone(), &settings, metrics.clone(), cash_timing)?;
+    let cash_starts = Arc::new(cash_starts(
         pool.clone(),
         &settings,
         metrics.clone(),
-        CashTiming::watching(watched_days(
-            std::env::var(CASH_STATEMENT_WATCHED_DAYS).ok().as_deref(),
-        )?),
-    )?;
+        cash_timing,
+    )?);
     workers.start("pin-bank-statements", RESTART_AFTER, move || {
         cash.clone().turn_every(LOOK_AT_BANK_STATEMENTS_EVERY)
     });
@@ -399,6 +402,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     Ok(App::with_database(
         router(money, approving, &settings)
             .merge(web::bank_balance_routes(balances))
+            .merge(web::cash_start_routes(cash_starts))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
             .merge(web::reconciliation_routes(reconciliations)),
         metrics,
@@ -467,6 +471,21 @@ pub fn cash_pass(
         StatementReads::new(client, settings.banking.clone()),
         instance(),
         timing,
+    ))
+}
+
+pub fn cash_starts(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: Metrics,
+    timing: CashTiming,
+) -> Result<CashStarts, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
+    Ok(CashStarts::new(
+        pool,
+        StatementReads::new(client, settings.banking.clone()),
+        timing.watch,
+        timing.a_step_takes_at_most,
     ))
 }
 

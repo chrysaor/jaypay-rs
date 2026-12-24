@@ -856,6 +856,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/ledger/bank-balance/coverage-obligations/[0-9]+/end
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/cash-reconciliation/start
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1586,6 +1590,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/ledger/bank-balance/checkpoint/works
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/cash-reconciliation/start
       filters:
         - type: ExtensionRef
           extensionRef:

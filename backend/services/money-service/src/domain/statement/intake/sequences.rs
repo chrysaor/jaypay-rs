@@ -33,6 +33,7 @@ enum Event {
     Agree,
     LeaveOut { back: i64 },
     ListAgain,
+    StartAgain,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,7 @@ fn event() -> impl Strategy<Value = Event> {
         3 => Just(Event::Agree),
         2 => (0i64..=5).prop_map(|back| Event::LeaveOut { back }),
         3 => Just(Event::ListAgain),
+        3 => Just(Event::StartAgain),
     ]
 }
 
@@ -263,6 +265,9 @@ impl Bank {
 struct Money {
     start: Issue,
     pins: BTreeMap<Date, Pinned>,
+    pinned_through: Option<Date>,
+    starts: usize,
+    stopped: Option<Looked>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +285,18 @@ impl Money {
         }
     }
 
+    fn guards(&self, day: Date) -> bool {
+        self.pinned_through
+            .is_some_and(|newest| (newest - day).whole_days() > i64::from(WATCH.days))
+    }
+
     fn looked(&mut self, bank: &Bank) -> Result<Looked, String> {
+        let looked = self.steps(bank)?;
+        self.stopped = Some(looked);
+        Ok(looked)
+    }
+
+    fn steps(&mut self, bank: &Bank) -> Result<Looked, String> {
         for _ in 0..MOST_STEPS_OF_A_LOOK {
             let settled = self.pins.keys().next_back().copied();
             let from = WATCH.kept_from(self.start.day, settled.unwrap_or(self.start.day));
@@ -296,7 +312,11 @@ impl Money {
                 disputed: &disputed,
                 owed_through: Some(bank.newest()),
             };
-            let kept = Kept { from, pins: &pins };
+            let kept = Kept {
+                from,
+                pins: &pins,
+                pinned_through: self.pinned_through,
+            };
             let (anchor, days) = match plan(&self.start, kept, said, &WATCH, bank.now) {
                 Plan::NothingNew => return Ok(Looked::Whole),
                 Plan::Incomplete(reason, day) => return Ok(Looked::Stopped(reason, day)),
@@ -320,7 +340,17 @@ impl Money {
                         bank.disputed
                     ));
                 }
-                self.pins.insert(day, bank.pinned(day));
+                let pinned = bank.pinned(day);
+                if let Some(before) = self.pins.get(&day)
+                    && before.issue.revision > pinned.issue.revision
+                {
+                    return Err(format!(
+                        "{day} was pinned as revision {} over revision {}",
+                        pinned.issue.revision, before.issue.revision
+                    ));
+                }
+                self.pins.insert(day, pinned);
+                self.pinned_through = self.pinned_through.max(Some(day));
             }
         }
         Err(format!(
@@ -328,13 +358,29 @@ impl Money {
         ))
     }
 
-    fn takes_the_correction_as_the_owner_would(&mut self, bank: &Bank, from: Date) {
-        if from == self.start.day {
-            self.start = bank.issue(from);
+    fn a_person_starts_again(&mut self, bank: &Bank) -> Result<bool, String> {
+        let Some(Looked::Stopped(Incomplete::FinalDayCorrected, day)) = self.stopped else {
+            return Ok(false);
+        };
+        let (Some(kept), true) = (self.kept(day), bank.names(day)) else {
+            return Ok(false);
+        };
+        let listed = bank.issue(day);
+        if listed.revision <= kept.revision || !(day == self.start.day || self.guards(day)) {
+            return Ok(false);
         }
-        for (day, pin) in self.pins.range_mut(from..) {
-            *pin = bank.pinned(*day);
-        }
+        self.start = if day == self.start.day {
+            listed
+        } else {
+            day.previous_day()
+                .and_then(|before| self.kept(before))
+                .cloned()
+                .ok_or_else(|| format!("{day} is final and the day before it is not kept"))?
+        };
+        self.pinned_through = None;
+        self.starts += 1;
+        self.stopped = None;
+        Ok(true)
     }
 }
 
@@ -342,10 +388,20 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
     let days = || (0..bank.documents.len()).map(|number| bank.day(number));
     let said = match looked {
         Looked::Whole => {
-            return match days().find(|day| {
+            let kept_as_listed = |day: Date| money.kept(day) == Some(&bank.issue(day));
+            let opens_with_the_kept_close = |day: Date| {
+                let before = day.previous_day().and_then(|before| money.kept(before));
+                money
+                    .pins
+                    .get(&day)
+                    .zip(before)
+                    .is_some_and(|(pin, before)| pin.opening == before.closing)
+            };
+            return match days().filter(|day| *day >= money.start.day).find(|day| {
                 !bank.names(*day)
-                    || !bank.follows(*day)
-                    || money.kept(*day) != Some(&bank.issue(*day))
+                    || !kept_as_listed(*day)
+                    || (*day > money.start.day
+                        && !(bank.follows(*day) && opens_with_the_kept_close(*day)))
             }) {
                 Some(day) => Err(format!("{day} is not verified and no reason says so")),
                 None => Ok(()),
@@ -368,9 +424,12 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
                 })
         }
         Incomplete::FinalDayCorrected => {
-            (day == money.start.day || day < bank.back(i64::from(WATCH.days)))
+            (day == money.start.day
+                || (day < bank.back(i64::from(WATCH.days)) && money.guards(day)))
                 && bank.names(day)
-                && money.kept(day).is_some_and(|kept| *kept != bank.issue(day))
+                && money
+                    .kept(day)
+                    .is_some_and(|kept| kept.revision < bank.issue(day).revision)
         }
         Incomplete::ChainNotVerified => {
             bank.left_out.contains(&day) || bank.left_out.contains(&before) || !bank.follows(day)
@@ -394,6 +453,9 @@ fn played(days: &[Drawn]) -> Result<(), String> {
     let mut money = Money {
         start: bank.issue(bank.first),
         pins: BTreeMap::new(),
+        pinned_through: None,
+        starts: 0,
+        stopped: None,
     };
     for drawn in days {
         bank.now += Duration::days(1);
@@ -403,9 +465,9 @@ fn played(days: &[Drawn]) -> Result<(), String> {
                 Event::Look => {
                     let looked = money.looked(&bank)?;
                     as_it_is(&bank, &money, looked)?;
-                    if let Looked::Stopped(Incomplete::FinalDayCorrected, day) = looked {
-                        money.takes_the_correction_as_the_owner_would(&bank, day);
-                    }
+                }
+                Event::StartAgain => {
+                    money.a_person_starts_again(&bank)?;
                 }
                 Event::Hours(hours) => bank.now += Duration::hours(hours),
                 Event::Correct { back, by } => bank.correct(bank.back(back), by),
@@ -433,7 +495,11 @@ fn played(days: &[Drawn]) -> Result<(), String> {
         match looked {
             Looked::Whole => return Ok(()),
             Looked::Stopped(Incomplete::FinalDayCorrected, day) => {
-                money.takes_the_correction_as_the_owner_would(&bank, day);
+                if !money.a_person_starts_again(&bank)? {
+                    return Err(format!(
+                        "{day} is final and corrected, and a person cannot start again there"
+                    ));
+                }
             }
             Looked::Stopped(reason, day) => {
                 return Err(format!(
@@ -443,7 +509,10 @@ fn played(days: &[Drawn]) -> Result<(), String> {
             }
         }
     }
-    Err("the corrections the owner took do not end".to_owned())
+    Err(format!(
+        "the pass is not whole after {} new starts",
+        money.starts
+    ))
 }
 
 #[test]

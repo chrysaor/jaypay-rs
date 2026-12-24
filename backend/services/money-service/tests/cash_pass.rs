@@ -2,6 +2,8 @@ mod support;
 
 #[path = "cash_pass/pairing.rs"]
 mod pairing;
+#[path = "cash_pass/starting.rs"]
+mod starting;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -163,6 +165,7 @@ struct BankState {
     disagrees_about: BTreeMap<String, &'static str>,
     lists_as_before_disagreements: bool,
     slow: Duration,
+    held_at: Option<(String, Arc<tokio::sync::Semaphore>)>,
     asked: Vec<String>,
 }
 
@@ -241,6 +244,12 @@ impl Bank {
         panic!("banking was not asked for {what}");
     }
 
+    fn holds(&self, what: String) -> Arc<tokio::sync::Semaphore> {
+        let let_go = Arc::new(tokio::sync::Semaphore::new(0));
+        self.state().held_at = Some((what, let_go.clone()));
+        let_go
+    }
+
     fn forget_what_was_asked(&self) {
         self.state().asked.clear();
     }
@@ -262,12 +271,24 @@ impl Bank {
     }
 
     async fn about(&self, what: String, day: Option<&str>) -> Option<Response> {
-        let (slow, silent) = {
+        let (slow, silent, held) = {
             let mut state = self.state();
+            let held = state
+                .held_at
+                .as_ref()
+                .filter(|(at, _)| *at == what)
+                .map(|(_, let_go)| let_go.clone());
             state.asked.push(what);
             let silent = state.silent || day.is_some_and(|day| state.silent_about.contains(day));
-            (state.slow, silent)
+            (state.slow, silent, held)
         };
+        if let Some(let_go) = held {
+            let passed = tokio::time::timeout(Duration::from_secs(60), let_go.acquire()).await;
+            passed
+                .expect("the bank was held longer than a minute")
+                .unwrap()
+                .forget();
+        }
         tokio::time::sleep(slow).await;
         silent.then(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
     }
@@ -516,15 +537,46 @@ impl Books {
         }
     }
 
-    async fn started_on(days: &[&str]) -> Self {
+    async fn listed_on(days: &[&str]) -> Self {
         let books = Self::start().await;
         books.compared(D0).await;
         books.bank.issue(D0, 1, 0, &[OPENING]);
-        let mut opening = OPENING;
-        for day in days {
-            opening = books.bank.issue(day, 1, opening, &[300, -100]);
-        }
+        books.bank.issue_days(days);
         books
+    }
+
+    async fn started_on(days: &[&str]) -> Self {
+        let books = Self::listed_on(&[]).await;
+        books.begun_at(D0, D3).await;
+        books.bank.issue_days(days);
+        books
+    }
+
+    fn names(&self, day: &str) {
+        self.bank
+            .state()
+            .disagrees_about
+            .insert(day.to_owned(), "LIST_IS_OLDER");
+    }
+
+    async fn begun_at(&self, start: &str, no_longer_watched_when_named: &str) {
+        self.names(no_longer_watched_when_named);
+        assert_eq!(
+            self.pass(QUICK).turn().await.unwrap(),
+            Some(incomplete(
+                0,
+                Incomplete::BankDisagrees,
+                Some(no_longer_watched_when_named)
+            ))
+        );
+        assert_eq!(
+            self.text("SELECT statement_day::text FROM cash_genesis")
+                .await
+                .as_deref(),
+            Some(start)
+        );
+        self.bank.state().disagrees_about.clear();
+        self.bank.forget_what_was_asked();
     }
 
     async fn pinned_on(days: &[&str]) -> (Self, CashPass) {
@@ -746,6 +798,7 @@ async fn the_start_holds_the_close_of_the_bank_and_the_ledger_of_the_newest_comp
     books.compared(D1).await;
     books.bank.issue("2026-01-09", 1, 0, &[650]);
     books.bank.issue(D0, 3, 650, &[50]);
+    books.compared(D3).await;
     let pass = books.pass(QUICK);
 
     assert_eq!(
@@ -801,6 +854,7 @@ async fn the_start_divides_the_entries_around_its_close_so_that_none_is_left_out
         .booked("after-the-start", "2026-01-10T14:45:00Z", 7)
         .await;
     books.bank.issue(D0, 1, 0, &[OPENING]);
+    books.begun_at(D0, D3).await;
     let pass = books.pass(QUICK);
 
     assert_eq!(
@@ -874,6 +928,7 @@ async fn the_start_walks_from_its_watermark_when_no_entry_after_its_close_is_old
         .booked("after-the-close", "2026-01-10T16:00:00Z", 5)
         .await;
     books.bank.issue(D0, 1, 0, &[OPENING]);
+    books.names(D3);
 
     books.pass(QUICK).turn().await.unwrap();
 
@@ -904,6 +959,7 @@ async fn an_entry_after_the_close_that_cannot_be_walked_leaves_no_start() {
         )
         .await;
     books.bank.issue(D0, 1, 0, &[OPENING]);
+    books.names(D3);
     let pass = books.pass(QUICK);
 
     assert_eq!(
@@ -916,30 +972,45 @@ async fn an_entry_after_the_close_that_cannot_be_walked_leaves_no_start() {
 
 #[tokio::test]
 async fn a_stale_list_begins_nothing_and_pins_nothing() {
-    let books = Books::started_on(&[D1]).await;
-    books.bank.state().listed_long_ago.insert(D0.to_owned());
+    let books = Books::listed_on(&[D1, D2, D3]).await;
+    books.bank.state().listed_long_ago.insert(D2.to_owned());
     let pass = books.pass(QUICK);
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::ListIsStale, Some(D0)))
+        Some(incomplete(0, Incomplete::ListIsStale, Some(D2)))
     );
     assert_eq!(books.counted("SELECT count(*) FROM cash_genesis").await, 0);
+    books.incomplete_for("LIST_IS_STALE", Some(D2)).await;
 
     books.bank.state().listed_long_ago.clear();
-    books.bank.state().listed_long_ago.insert(D1.to_owned());
+    books.bank.state().listed_long_ago.insert(D0.to_owned());
+    books.bank.state().listed_long_ago.insert(D3.to_owned());
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::ListIsStale, Some(D1)))
+        Some(incomplete(0, Incomplete::ListIsStale, Some(D3)))
     );
-    books.incomplete_for("LIST_IS_STALE", Some(D1)).await;
+    assert_eq!(books.counted("SELECT count(*) FROM cash_genesis").await, 0);
     assert!(books.pins().await.is_empty());
     assert_eq!(books.bank.asked(&format!("head {D1}")), 0);
+
+    books.bank.state().listed_long_ago.remove(D3);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 3 })
+    );
+    assert_eq!(
+        books
+            .text("SELECT statement_day::text FROM cash_genesis")
+            .await
+            .as_deref(),
+        Some(D0)
+    );
 }
 
 #[tokio::test]
 async fn banking_that_does_not_answer_is_named_and_the_days_before_stay_pinned() {
-    let books = Books::started_on(&[D1, D2, D3]).await;
+    let books = Books::listed_on(&[D1, D2, D3]).await;
     let pass = books.pass(QUICK);
     books.bank.state().silent = true;
 
@@ -1371,9 +1442,8 @@ async fn a_correction_of_the_day_of_the_start_is_not_taken_even_while_the_bank_w
 }
 
 #[tokio::test]
-async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_not_taken() {
+async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_verified_again() {
     let (books, pass) = Books::pinned_on(&[D1, D2]).await;
-    let pins = books.pins().await;
     let mut closing = books.bank.issue(D2, 2, OPENING + 200, &[500, -100]);
     for day in [D3, D4, D5] {
         closing = books.bank.issue(day, 1, closing, &[300, -100]);
@@ -1381,10 +1451,17 @@ async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_n
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D2)))
+        Some(Looked::Whole { pinned: 4 })
     );
-    assert_eq!(books.pins().await, pins);
-    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D2)).await;
+    assert_eq!(
+        books.pins().await[..3],
+        [
+            first_pin(D1, 0),
+            first_pin(D2, 1),
+            pin(D2, 2, OPENING + 200, OPENING + 600, 2),
+        ]
+    );
+    assert_eq!(books.state().await, (None, None, false, false));
 }
 
 #[tokio::test]
@@ -1582,26 +1659,32 @@ async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when
     assert_eq!(books.state().await, (None, None, false, false));
 }
 
+fn another_basis(source: &str, proof: &str, total: i64, tail: i64, cut_off: &str) -> String {
+    format!(
+        "SET session_replication_role = replica; \
+         INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, \
+           tail, cut_off, watermark, generation_id, algorithm_version, source, original_basis, \
+           read_xmin, {proof}) \
+         SELECT day, number + 1, original_observation_id, \
+           total[1:3] || (total[4] + {total}) || total[5:7], \
+           tail[1:3] || (tail[4] + {tail}) || tail[5:7], {cut_off}, watermark, generation_id, \
+           algorithm_version, '{source}', original_basis, read_xmin, 1 \
+         FROM bank_balance_accepted_basis WHERE day = '{D0}' ORDER BY number DESC LIMIT 1; \
+         SET session_replication_role = origin"
+    )
+}
+
 #[tokio::test]
 async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named() {
     let (books, pass) = Books::pinned_on(&[D1]).await;
-    let another_basis = |source: &str, proof: &str, total: i64, tail: i64| {
-        format!(
-            "SET session_replication_role = replica; \
-             INSERT INTO bank_balance_accepted_basis (day, number, original_observation_id, total, \
-               tail, cut_off, watermark, generation_id, algorithm_version, source, original_basis, \
-               read_xmin, {proof}) \
-             SELECT day, number + 1, original_observation_id, \
-               total[1:3] || (total[4] + {total}) || total[5:7], \
-               tail[1:3] || (tail[4] + {tail}) || tail[5:7], cut_off, watermark, generation_id, \
-               algorithm_version, '{source}', original_basis, read_xmin, 1 \
-             FROM bank_balance_accepted_basis WHERE day = '{D0}' ORDER BY number DESC LIMIT 1; \
-             SET session_replication_role = origin"
-        )
-    };
-
     books
-        .sql(&another_basis("LATE_ENTRY", "revision_id", 40, 40))
+        .sql(&another_basis(
+            "LATE_ENTRY",
+            "revision_id",
+            40,
+            40,
+            "cut_off",
+        ))
         .await;
     assert_eq!(
         pass.turn().await.unwrap(),
@@ -1609,7 +1692,13 @@ async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named() {
     );
 
     books
-        .sql(&another_basis("RECOUNT", "recount_work_id", 7, 0))
+        .sql(&another_basis(
+            "RECOUNT",
+            "recount_work_id",
+            7,
+            0,
+            "cut_off",
+        ))
         .await;
     books.bank.issue(D2, 1, OPENING + 200, &[300, -100]);
     books.bank.forget_what_was_asked();
@@ -1636,6 +1725,7 @@ async fn an_entry_before_the_close_without_a_transaction_id_is_in_the_ledger_of_
         .await;
     books.compared(D0).await;
     books.bank.issue(D0, 1, 0, &[700]);
+    books.begun_at(D0, D3).await;
 
     assert_eq!(
         books.pass(QUICK).turn().await.unwrap(),
@@ -1667,7 +1757,7 @@ async fn a_store_that_refuses_the_pins_is_named() {
 
 #[tokio::test]
 async fn the_time_since_the_statements_were_last_whole_is_kept_over_reasons_and_shown() {
-    let books = Books::started_on(&[D1]).await;
+    let books = Books::listed_on(&[D1, D2, D3]).await;
     let metrics = Metrics::default();
     let gauges = CashPassGauges::register(&metrics);
     let shown = |name: &str| {
@@ -1765,7 +1855,7 @@ async fn an_instance_waits_while_another_holds_the_lease_and_takes_over_once_it_
 
 #[tokio::test]
 async fn a_look_longer_than_the_lease_keeps_the_lease_by_renewing_it_before_every_question() {
-    let books = Books::started_on(&[D1, D2, D3]).await;
+    let books = Books::listed_on(&[D1, D2, D3]).await;
     books.bank.state().slow = Duration::from_millis(400);
     let timing = CashTiming {
         leased_for: Duration::from_millis(1200),
@@ -1821,7 +1911,7 @@ async fn a_question_to_banking_ends_within_the_time_of_a_step() {
 
 #[tokio::test]
 async fn an_instance_that_lost_its_lease_stops_and_writes_nothing() {
-    let books = Books::started_on(&[D1]).await;
+    let books = Books::listed_on(&[D1, D2, D3]).await;
     books.bank.state().slow = Duration::from_millis(800);
     let pass = books.pass(QUICK);
     let looking = tokio::spawn(async move { pass.turn().await.unwrap() });
@@ -1858,9 +1948,9 @@ async fn an_instance_that_read_an_older_list_gives_way_to_the_newer_pin() {
     books
         .sql(
             "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
-               document, digest, opening_balance, closing_balance, line_count, listed_at) \
+               document, digest, opening_balance, closing_balance, line_count, listed_at, generation) \
              SELECT account, currency, statement_day, 3, source, document || '-newer', digest, \
-               opening_balance, closing_balance, line_count, now() FROM cash_statement_pin",
+               opening_balance, closing_balance, line_count, now(), generation FROM cash_statement_pin",
         )
         .await;
 
@@ -1879,9 +1969,9 @@ async fn days_verified_from_a_pin_that_was_replaced_meanwhile_are_not_pinned() {
     books
         .sql(&format!(
             "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
-               document, digest, opening_balance, closing_balance, line_count, listed_at) \
+               document, digest, opening_balance, closing_balance, line_count, listed_at, generation) \
              SELECT account, currency, statement_day, 2, source, document || '-newer', digest, \
-               opening_balance, closing_balance + 1, line_count, now() FROM cash_statement_pin \
+               opening_balance, closing_balance + 1, line_count, now(), generation FROM cash_statement_pin \
              WHERE statement_day = '{D1}'"
         ))
         .await;
@@ -1904,7 +1994,7 @@ async fn the_pass_writes_to_its_own_tables_only() {
     books.booked("top-up-1", "2026-01-10T10:00:00Z", 1000).await;
     books.compared(D0).await;
     books.bank.issue(D0, 1, 0, &[OPENING]);
-    books.bank.issue_days(&[D1, D2]);
+    books.bank.issue_days(&[D1, D2, D3]);
     books.booked("1100001", "2026-01-11T03:00:00Z", 300).await;
     let counted = || async {
         let mut rows = Vec::new();
@@ -1930,7 +2020,7 @@ async fn the_pass_writes_to_its_own_tables_only() {
 
     assert_eq!(
         books.pass(QUICK).turn().await.unwrap(),
-        Some(Looked::Whole { pinned: 2 })
+        Some(Looked::Whole { pinned: 3 })
     );
 
     assert_eq!(counted().await, before);

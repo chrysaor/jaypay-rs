@@ -173,3 +173,42 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
         ]
     );
 }
+
+#[test]
+fn a_new_start_of_the_matching_only_adds_a_start_and_asks_banking_for_nothing_but_the_list() {
+    let start = source("adapter/cash_start.rs");
+    for other in [
+        "banking::",
+        "BankingService",
+        ".in_force(",
+        ".lines_in_force(",
+    ] {
+        assert!(!start.contains(other), "adapter/cash_start.rs: {other}");
+    }
+    let statements = start
+        .replace('\\', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .replace("for update", "for a change");
+    let mut written = Vec::new();
+    for change in ["insert into ", "update ", "delete from ", "truncate "] {
+        for (at, _) in statements.match_indices(change) {
+            let table = statements[at + change.len()..]
+                .split([' ', '(', '"'])
+                .next()
+                .unwrap_or_default();
+            written.push((change.trim(), table.to_owned()));
+        }
+    }
+    written.sort();
+    written.dedup();
+    assert_eq!(written, [("insert into", "cash_genesis".to_owned())]);
+    for kept_by_the_pass in ["cash_item", "cash_allocation", "walked_to", "lease"] {
+        assert!(
+            !statements.contains(kept_by_the_pass),
+            "adapter/cash_start.rs: {kept_by_the_pass}"
+        );
+    }
+}

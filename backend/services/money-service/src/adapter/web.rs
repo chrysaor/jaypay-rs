@@ -36,8 +36,12 @@ use crate::{
         adjustment_requests::{self, AdjustmentAsked, Answer},
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
         balance_rows,
-        bank_balance::{PgBalances, day_text},
+        bank_balance::{PgBalances, day_named, day_text},
         banking::BankingService,
+        cash_start::{
+            CashStarts, IncompleteFor, NotStarted, StartAsked, StartOf, Started, StartsView,
+            StoppedAt, StoppedFor,
+        },
         cursor::{cursor_of, key_of_cursor},
         facts::PostedLine,
         flow::Flow,
@@ -5729,6 +5733,18 @@ const CHECKPOINT_STEP_NOT_GRANTED: Refusal = Refusal {
 };
 
 fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refused> {
+    let granting: &[&str] = match step.needs() {
+        Grant::Operator => &["operator", "admin"],
+        Grant::Admin => &["admin"],
+    };
+    console_staff(headers, granting, CHECKPOINT_STEP_NOT_GRANTED)
+}
+
+fn console_staff(
+    headers: &HeaderMap,
+    granting: &[&str],
+    not_granted: Refusal,
+) -> Result<String, Refused> {
     use jaypay_common::settlement_staff::{ROLES_HEADER, listed};
     let refused = |refusal: Refusal| {
         Err(Refused::Answered(Box::new(
@@ -5741,15 +5757,11 @@ fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refu
     match requester(headers) {
         Requester::AdminConsole if !headers.contains_key(SERVICE_HEADER) => {}
         Requester::Network => return refused(STAFF_NOT_NAMED),
-        _ => return refused(CHECKPOINT_STEP_NOT_GRANTED),
+        _ => return refused(not_granted),
     }
     let Some(staff) = staff_named(headers).filter(|staff| staff.chars().count() <= LONGEST_STAFF)
     else {
         return refused(STAFF_NOT_NAMED);
-    };
-    let granting: &[&str] = match step.needs() {
-        Grant::Operator => &["operator", "admin"],
-        Grant::Admin => &["admin"],
     };
     if listed(headers, ROLES_HEADER)
         .iter()
@@ -5757,7 +5769,7 @@ fn checkpoint_step_staff(headers: &HeaderMap, step: Step) -> Result<String, Refu
     {
         Ok(staff.to_owned())
     } else {
-        refused(CHECKPOINT_STEP_NOT_GRANTED)
+        refused(not_granted)
     }
 }
 
@@ -6956,5 +6968,308 @@ impl CheckpointStateView {
             findings: findings.into_iter().map(Into::into).collect(),
             next_before,
         }
+    }
+}
+
+pub fn cash_start_routes(starts: Arc<CashStarts>) -> Router {
+    Router::new()
+        .route(
+            "/ledger/cash-reconciliation/start",
+            get(cash_starts).post(start_cash_again),
+        )
+        .with_state(starts)
+}
+
+const CASH_START_NOT_GRANTED: Refusal = Refusal {
+    error: "CASH_START_NOT_GRANTED",
+    message: "Only an admin of the admin console sets a new start of the matching of the bank statements.",
+};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashStartDetail {
+    generation: i32,
+    statement_day: String,
+    revision: i32,
+    document: String,
+    bank_close: i64,
+    ledger_balance: i64,
+    created_at: String,
+    #[serde(flatten)]
+    set_by: Option<CashStartSetBy>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashStartSetBy {
+    staff: String,
+    reason_code: String,
+    reason: String,
+    reference: String,
+    stopped_for: String,
+    stopped_day: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped_document: Option<String>,
+}
+
+impl From<StartOf> for CashStartDetail {
+    fn from(start: StartOf) -> Self {
+        Self {
+            generation: start.generation,
+            statement_day: day_text(start.statement_day),
+            revision: start.revision,
+            document: start.document,
+            bank_close: start.bank_close,
+            ledger_balance: start.ledger_balance,
+            created_at: text(start.created_at),
+            set_by: start.set_by.map(|by| CashStartSetBy {
+                staff: by.staff,
+                reason_code: by.reason_code,
+                reason: by.reason,
+                reference: by.reference,
+                stopped_for: by.stopped_for,
+                stopped_day: day_text(by.stopped_day),
+                stopped_document: by.stopped_document,
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashIncompleteDetail {
+    reason: String,
+    day: Option<String>,
+    since: Option<String>,
+}
+
+impl From<IncompleteFor> for CashIncompleteDetail {
+    fn from(incomplete: IncompleteFor) -> Self {
+        Self {
+            reason: incomplete.reason,
+            day: incomplete.day.map(day_text),
+            since: incomplete.since.map(text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashIssueDetail {
+    revision: i32,
+    document: String,
+    closing_balance: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listed_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum CashStoppedDetail {
+    #[serde(rename_all = "camelCase")]
+    Corrected {
+        kept: Option<CashIssueDetail>,
+        listed: Option<CashIssueDetail>,
+        new_start_day: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Recounted {
+        kept: i64,
+        accepted: i64,
+        same_boundary: bool,
+    },
+}
+
+impl From<StoppedAt> for CashStoppedDetail {
+    fn from(stopped: StoppedAt) -> Self {
+        match stopped {
+            StoppedAt::Corrected {
+                kept,
+                listed,
+                new_start_day,
+            } => Self::Corrected {
+                kept: kept.map(|kept| CashIssueDetail {
+                    revision: kept.revision,
+                    document: kept.document,
+                    closing_balance: kept.closing,
+                    listed_at: None,
+                }),
+                listed: listed.map(|listed| CashIssueDetail {
+                    revision: listed.issue.revision,
+                    document: listed.issue.document,
+                    closing_balance: listed.issue.closing,
+                    listed_at: Some(text(listed.listed_at)),
+                }),
+                new_start_day: new_start_day.map(day_text),
+            },
+            StoppedAt::Recounted {
+                kept,
+                accepted,
+                same_boundary,
+            } => Self::Recounted {
+                kept,
+                accepted,
+                same_boundary,
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CashStartsDetail {
+    generation: Option<i32>,
+    incomplete: Option<CashIncompleteDetail>,
+    stopped: Option<CashStoppedDetail>,
+    starts: Vec<CashStartDetail>,
+}
+
+impl From<StartsView> for CashStartsDetail {
+    fn from(view: StartsView) -> Self {
+        Self {
+            generation: view.generation,
+            incomplete: view.incomplete.map(CashIncompleteDetail::from),
+            stopped: view.stopped.map(CashStoppedDetail::from),
+            starts: view.starts.into_iter().map(CashStartDetail::from).collect(),
+        }
+    }
+}
+
+async fn cash_starts(
+    State(starts): State<Arc<CashStarts>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        checkpoint_reader(&headers)?;
+        let view = starts.view().await.map_err(|error| {
+            tracing::warn!(%error, "The starts of the matching of the bank could not be read");
+            Refused::Failed
+        })?;
+        Ok::<_, Refused>(CashStartsDetail::from(view))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CashStartSent {
+    #[serde(flatten)]
+    reason: ReasonSent,
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    generation: Sent<Whole>,
+    #[serde(default)]
+    stopped_for: Sent<String>,
+    #[serde(default)]
+    day: Sent<String>,
+    #[serde(default)]
+    listed_document: Sent<String>,
+}
+
+fn cash_start_asked(headers: &HeaderMap, body: &Bytes) -> Result<StartAsked, Refused> {
+    let staff = console_staff(headers, &["admin"], CASH_START_NOT_GRANTED)?;
+    let sent: CashStartSent = body::read(headers, body)?;
+    let invalid = || {
+        invalid_step(
+            "INVALID_CASH_START",
+            "Send generation as the number of the start you read, stoppedFor as FINAL_DAY_CORRECTED or START_NOT_THE_LEDGER, day as the YYYY-MM-DD the matching is stopped at, and listedDocument, 1 to 500 characters, with FINAL_DAY_CORRECTED and only with it.",
+        )
+    };
+    let request_id = sent
+        .request_id
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+        .ok_or_else(|| invalid_step("INVALID_REQUEST_ID", "Send a requestId that is a UUID."))?;
+    let generation = sent
+        .generation
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|generation| generation.within(1, i64::from(i32::MAX) - 1))
+        .and_then(|generation| i32::try_from(generation).ok())
+        .ok_or_else(invalid)?;
+    let stopped_for = sent
+        .stopped_for
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|name| StoppedFor::named(&name))
+        .ok_or_else(invalid)?;
+    let day = sent
+        .day
+        .read()
+        .ok()
+        .flatten()
+        .and_then(|day| day_named(&day))
+        .ok_or_else(invalid)?;
+    let listed_document = written_text(sent.listed_document, 500).map_err(|()| invalid())?;
+    if listed_document.is_some() != (stopped_for == StoppedFor::FinalDayCorrected) {
+        return Err(invalid());
+    }
+    let reason = staff_reason(sent.reason, headers).map_err(Refused::Answered)?;
+    let Some(reference) = reason.reference else {
+        return Err(Refused::Answered(Box::new(evidence_required())));
+    };
+    Ok(StartAsked {
+        request_id,
+        generation,
+        stopped_for,
+        day,
+        listed_document,
+        staff,
+        reason_code: reason.code,
+        reason: reason.note,
+        reference,
+    })
+}
+
+impl From<NotStarted> for Refused {
+    fn from(not_started: NotStarted) -> Self {
+        match not_started {
+            NotStarted::RequestReused => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was used for another new start; send a new one.",
+            )),
+            NotStarted::Changed => Self::Conflict(Rejection::new(
+                "START_CHANGED",
+                "The start of the matching of the bank statements, or the statement the bank lists for the day, is another one than you read; read it again.",
+            )),
+            NotStarted::NotStoppedThere => Self::Conflict(Rejection::new(
+                "PASS_NOT_STOPPED_THERE",
+                "The matching of the bank statements is not stopped at this day for this reason, or it goes on without a person; read it again.",
+            )),
+            NotStarted::BoundaryMoved => Self::Conflict(Rejection::new(
+                "START_BOUNDARY_MOVED",
+                "The day of the start was counted again up to another place of the ledger, which a new start does not take over.",
+            )),
+            NotStarted::BankingDidNotAnswer => Self::Unavailable(Rejection::new(
+                "STATEMENTS_NOT_LISTED",
+                "banking-service did not list the statement of the day, so no start was set. Send the same request again.",
+            )),
+            NotStarted::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+async fn start_cash_again(
+    State(starts): State<Arc<CashStarts>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let asked = cash_start_asked(&headers, &body)?;
+        Ok::<_, Refused>(starts.start_again(&asked).await?)
+    };
+    match answer.await {
+        Ok(Started::Made(start)) => {
+            (StatusCode::CREATED, Json(CashStartDetail::from(start))).into_response()
+        }
+        Ok(Started::Again(start)) => Json(CashStartDetail::from(start)).into_response(),
+        Err(refused) => refused.answer(uri.path()),
     }
 }
