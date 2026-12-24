@@ -11,7 +11,7 @@ use tokio::time::sleep;
 use tracing::warn;
 
 use super::{
-    bank_evidence::{MovementEvidence, inspect_in},
+    bank_evidence::{MovementEvidence, hold_delivery, inspect_in},
     payout_attempt::Attempt,
 };
 use crate::{COMPANY_BANK_ACCOUNT_NUMBER, NAME};
@@ -32,18 +32,26 @@ struct Claim {
     currency: String,
     attempt_key: String,
     transaction_number: Option<i64>,
+    held: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EvidenceHold<'a> {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: &'a str,
+    amount: i64,
+    currency: &'a str,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Receipt<'a> {
-    payment_id: String,
-    merchant_id: String,
-    account_id: String,
+    #[serde(flatten)]
+    attempt: EvidenceHold<'a>,
     transaction_number: String,
-    attempt_key: &'a str,
-    amount: i64,
-    currency: &'a str,
     outcome: &'static str,
 }
 
@@ -69,16 +77,14 @@ impl Claim {
         }
     }
 
-    fn receipt(&self, number: i64) -> Receipt<'_> {
-        Receipt {
+    fn hold(&self) -> EvidenceHold<'_> {
+        EvidenceHold {
             payment_id: self.payment_id.to_string(),
             merchant_id: self.merchant_id.to_string(),
             account_id: self.account_id.to_string(),
-            transaction_number: number.to_string(),
             amount: self.amount,
             currency: &self.currency,
             attempt_key: &self.attempt_key,
-            outcome: "LANDED",
         }
     }
 }
@@ -110,9 +116,11 @@ impl Delivery {
             .await?;
         let claim: Option<Claim> = match sqlx::query_as(
             "SELECT a.payment_id, a.merchant_id, a.account_id, a.amount, a.currency,
-                    a.attempt_key, d.transaction_number
+                    a.attempt_key, d.transaction_number, d.state = 'HELD' AS held
              FROM payout_movement_delivery d JOIN payout_attempt a USING (attempt_key)
-             WHERE d.state = 'PENDING' AND d.due_at <= statement_timestamp()
+             WHERE d.due_at <= statement_timestamp()
+               AND (d.state = 'PENDING' OR (d.state = 'HELD' AND d.hold_queued_at IS NOT NULL
+                                            AND d.hold_acknowledged_at IS NULL))
              ORDER BY d.due_at, d.attempt_key LIMIT 1 FOR UPDATE OF d SKIP LOCKED",
         )
         .fetch_optional(&mut *tx)
@@ -129,11 +137,19 @@ impl Delivery {
             tx.rollback().await?;
             return Ok(false);
         };
-        let number = claim.proven_number(&mut tx).await?;
+        let number = if claim.held {
+            None
+        } else if let Some(number) = claim.proven_number(&mut tx).await? {
+            Some(number)
+        } else {
+            hold_delivery(&mut tx, &claim.attempt_key).await?;
+            tx.commit().await?;
+            warn!("The payout movement has no consistent bank evidence for delivery");
+            return Ok(true);
+        };
         let generation: i64 = sqlx::query_scalar(
             "UPDATE payout_movement_delivery SET
                 transaction_number = coalesce(transaction_number, $2),
-                state = CASE WHEN $2 IS NULL THEN 'HELD' ELSE 'PENDING' END,
                 generation = generation + 1, due_at = statement_timestamp() + interval '30 seconds'
              WHERE attempt_key = $1 RETURNING generation",
         )
@@ -143,10 +159,14 @@ impl Delivery {
         .await?;
         tx.commit().await?;
         let Some(number) = number else {
-            warn!("The payout movement has no consistent bank evidence for delivery");
+            self.deliver_hold(&claim, generation).await?;
             return Ok(true);
         };
-        let receipt = claim.receipt(number);
+        let receipt = Receipt {
+            attempt: claim.hold(),
+            transaction_number: number.to_string(),
+            outcome: "LANDED",
+        };
         let reply = self
             .client
             .exchange(
@@ -175,7 +195,9 @@ impl Delivery {
         let changed = sqlx::query(
             "UPDATE payout_movement_delivery SET
                 state = CASE WHEN $4 THEN 'ACKNOWLEDGED' ELSE 'HELD' END,
-                acknowledged_at = CASE WHEN $5 THEN statement_timestamp() END
+                acknowledged_at = CASE WHEN $5 THEN statement_timestamp() END,
+                hold_queued_at = CASE WHEN NOT $4 THEN statement_timestamp() END,
+                due_at = CASE WHEN $4 THEN due_at ELSE statement_timestamp() END
              WHERE attempt_key = $1 AND generation = $2 AND transaction_number = $3
                AND state = 'PENDING'",
         )
@@ -191,5 +213,34 @@ impl Delivery {
             warn!("The payout evidence needs review and will not be delivered again");
         }
         Ok(true)
+    }
+
+    async fn deliver_hold(&self, claim: &Claim, generation: i64) -> Result<(), sqlx::Error> {
+        let reply = self
+            .client
+            .exchange(
+                Method::POST,
+                &self.money,
+                "/ledger/payouts/evidence-holds",
+                &[],
+                |request| request.json(&claim.hold()),
+            )
+            .await;
+        if matches!(reply, Ok(reply) if reply.status == StatusCode::OK && reply.body.is_empty()) {
+            sqlx::query(
+                "UPDATE payout_movement_delivery SET hold_acknowledged_at = statement_timestamp()
+                 WHERE attempt_key = $1 AND generation = $2 AND state = 'HELD'
+                   AND hold_queued_at IS NOT NULL AND hold_acknowledged_at IS NULL",
+            )
+            .bind(&claim.attempt_key)
+            .bind(generation)
+            .execute(self.database.pool())
+            .await?;
+        } else {
+            warn!(
+                "The ledger did not acknowledge the payout evidence hold, the same hold is due again"
+            );
+        }
+        Ok(())
     }
 }

@@ -34,6 +34,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0221](0221-the-matching-starts-at-a-compared-close-and-stops-at-the-first-day-it-cannot-verify.md) | The matching starts at a compared close and stops at the first day it cannot verify | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0222](0222-an-entry-is-matched-only-by-the-request-its-family-names-and-the-rest-stays-open.md) | An entry is matched only by the request its family names, and the rest stays open | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0225](0225-banking-retries-only-the-payout-receipt.md) | Banking retries only the payout receipt | 0.22.0 (unreleased) | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
+| [0226](0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md) | Banking reports conflicting payout evidence to the ledger | 0.22.0 (unreleased) | proposed | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
