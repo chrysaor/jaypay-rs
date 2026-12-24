@@ -201,6 +201,20 @@ step_render() {
     mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 
+kubernetes_schemas() {
+  local out=$1 schemas=$2 kept=${INSTALL_CACHE:-$root/build/install}/kubernetes-schemas-$KUBERNETES_VERSION used schema status=0
+  mkdir -p "$kept" && used=$(mktemp -d "$kept.XXXXXX") && cp -R "$kept/." "$used/" &&
+    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" || return
+  docker run --rm --user "$(id -u):$(id -g)" -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" -v "$used:/kept" "$KUBECONFORM_IMAGE" \
+    -strict -summary -cache /kept -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
+    -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location default /rendered || status=$?
+  for schema in "$used"/*; do
+    [ ! -f "$schema" ] || mv -f "$schema" "$kept/" || return
+  done
+  rm -rf "$used"
+  return "$status"
+}
+
 step_charts() {
   local out=build/charts schemas=build/install/schemas
   rm -rf "$schemas" && step_render &&
@@ -208,10 +222,7 @@ step_charts() {
     python3 scripts/verify/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/kyverno-cluster.json" "$schemas" &&
-    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" &&
-    docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
-      -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
-      -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
+    kubernetes_schemas "$out" "$schemas" &&
     python3 scripts/verify/check-deploy.py . "$out" &&
     python3 scripts/verify/check-collector-logs.py . "$out" &&
     scripts/verify/pull-image.sh "$ARGOCD_IMAGE" &&
