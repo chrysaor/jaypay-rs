@@ -977,3 +977,6 @@ async fn bank_evidence_requires_the_original_attempt_and_no_legacy_transfer() {
             .unwrap();
     assert_eq!(rows, vec![(key, "NEVER_RECEIVED".to_owned())]);
 }
+
+#[path = "payout_attempts/evidence_case.rs"]
+mod evidence_case;
