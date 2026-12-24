@@ -3279,7 +3279,7 @@ Response body: `object`
 
 ### POST `/ledger/payouts/movements`
 
-Only banking-service may submit a verified payout movement directly to money-service. A gateway call, a declared service name or a payment number alone cannot confirm it. This internal route has no public gateway mapping. The sender remains off.
+Only banking-service may submit a verified payout movement directly to money-service. A gateway call, a declared service name or a payment number alone cannot confirm it. This internal route has no public gateway mapping. Receipt delivery is disabled in all environments. A receipt cannot initiate a bank transfer.
 
 Request body: `object`
 

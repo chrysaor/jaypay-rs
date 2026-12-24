@@ -157,3 +157,91 @@ async fn only_the_proven_bank_can_repeat_an_exact_payout_movement() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_sender_delivers_the_same_receipt_after_the_ledger_commits_without_a_reply() {
+    use axum::{
+        extract::Request,
+        middleware::{Next, from_fn},
+        response::IntoResponse,
+    };
+    use banking_service::{COMPANY_BANK_ACCOUNT_NUMBER, adapter::movement_delivery::Delivery};
+    use jaypay_common::service_identity::TOKEN_HEADER;
+
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let db = &money.database;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let (verifier, mut headers) = identity().await;
+    headers.insert(SERVICE_HEADER, "banking-service".parse().unwrap());
+    let seen = control(&money).await;
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let mut transfer = mock_transfer(&bank, &original, "").await;
+    transfer.from_bank_account_number = Some(COMPANY_BANK_ACCOUNT_NUMBER.into());
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    let metrics = Metrics::default();
+    let direct = Guard::proven("money-service", &metrics, verifier);
+    let routes = guard(movement_routes(db.clone()), direct);
+    let mut addresses = Vec::new();
+    for lose in [true, false] {
+        let credential = headers[TOKEN_HEADER].clone();
+        let proxy = from_fn(move |mut request: Request, next: Next| {
+            let credential = credential.clone();
+            async move {
+                request.headers_mut().insert(TOKEN_HEADER, credential);
+                let response = next.run(request).await;
+                if lose && response.status() == StatusCode::OK {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                }
+                response
+            }
+        });
+        addresses.push(serve(routes.clone().layer(proxy)).await);
+    }
+    let delivery = |database, address| {
+        Delivery::new(
+            database,
+            Metrics::default(),
+            format!("http://{address}").parse().unwrap(),
+        )
+        .unwrap()
+    };
+    assert!(
+        delivery(bank.clone(), addresses[0])
+            .deliver_once()
+            .await
+            .unwrap()
+    );
+    let confirmation = format!("confirmed:{}", payout.entry_key);
+    let movement = confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(movement.attempt_key, key);
+    let due = sqlx::query("UPDATE payout_movement_delivery SET due_at = statement_timestamp() WHERE attempt_key = $1 AND state = 'PENDING'")
+        .bind(&key).execute(bank.pool()).await.unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    let peer = money.postgres.banking_database().await;
+    assert!(delivery(peer, addresses[1]).deliver_once().await.unwrap());
+    let acknowledged: i64 = sqlx::query_scalar("SELECT transaction_number FROM payout_movement_delivery WHERE attempt_key = $1 AND state = 'ACKNOWLEDGED'")
+        .bind(&key).fetch_one(bank.pool()).await.unwrap();
+    assert_eq!(acknowledged, movement.transaction_number);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
