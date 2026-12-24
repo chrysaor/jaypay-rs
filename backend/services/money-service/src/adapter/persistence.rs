@@ -2614,7 +2614,9 @@ impl Books for PgConnection {
             .map_err(failed)?;
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM payout_obligation o \
-             JOIN payout_reservation r USING (payment_id) WHERE o.entry_key = $1)",
+             WHERE o.entry_key = $1 AND (
+                 EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = o.payment_id)
+                 OR EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = o.payment_id)))",
         )
         .bind(entry_key)
         .fetch_one(&mut *self)

@@ -1427,3 +1427,6 @@ async fn payout_return_rejects_wrong_amount_removed_booking_and_multiple_receipt
         );
     }
 }
+
+#[path = "recovery_grant/ledger_hold.rs"]
+mod ledger_hold;

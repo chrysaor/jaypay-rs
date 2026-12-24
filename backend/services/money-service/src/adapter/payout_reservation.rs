@@ -119,6 +119,94 @@ async fn lock_budget(database: &Database) -> Result<Transaction<'static, Postgre
 }
 
 #[cfg(feature = "failpoints")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HoldResult {
+    Held,
+    PriorGrant,
+    Refused,
+}
+
+#[cfg(feature = "failpoints")]
+pub async fn apply_evidence_hold(
+    database: &Database,
+    binding: &PayoutObligation,
+    case: &banking_service::adapter::bank_evidence::EvidenceCase<'_>,
+    verifier: &Verifier,
+    headers: &HeaderMap,
+) -> Result<HoldResult, sqlx::Error> {
+    let attempt = case.attempt();
+    if binding.payment_id != attempt.payment_id.to_string()
+        || binding.merchant_id != attempt.merchant_id.to_string()
+        || binding.owed.checked_sub(binding.offset) != Some(attempt.amount)
+        || !verifier
+            .verified_peer(headers, "money-service", "banking-service")
+            .await
+    {
+        return Ok(HoldResult::Refused);
+    }
+    let mut tx = lock_budget(database).await?;
+    super::payout_control::lock_obligation(&mut tx, &binding.entry_key).await?;
+    let prior: Option<bool> = sqlx::query_scalar(
+        "SELECT r.payment_id IS NOT NULL FROM payout_obligation p
+         LEFT JOIN payout_reservation r USING (payment_id)
+         WHERE p.payment_id = $1 AND p.merchant_id = $4 AND p.sent = $5 AND p.currency = $6
+           AND p.debit_request_id = $7 AND p.entry_key = $8 AND p.owed = $9 AND p.offset_kept = $10
+           AND p.provenance = 'LIVE' AND p.control_revision = $11 AND p.control_revision > 0
+           AND NOT EXISTS (SELECT 1 FROM payout_reservation
+                           WHERE attempt_key = $2 AND payment_id <> p.payment_id)
+           AND (r.payment_id IS NULL OR
+                (r.attempt_key = $2 AND r.account_id = $3 AND r.merchant_id = p.merchant_id
+                 AND r.sent = p.sent AND r.currency = p.currency AND r.incarnation = p.control_incarnation
+                 AND r.control_revision >= p.control_revision))",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.account_id)
+    .bind(attempt.merchant_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .bind(&binding.debit_request_id)
+    .bind(&binding.entry_key)
+    .bind(binding.owed)
+    .bind(binding.offset)
+    .bind(binding.control_revision)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(prior) = prior else {
+        return Ok(HoldResult::Refused);
+    };
+    sqlx::query(
+        "INSERT INTO payout_evidence_hold (payment_id, attempt_key, account_id, prior_grant)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.account_id)
+    .bind(prior)
+    .execute(&mut *tx)
+    .await?;
+    let same: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_evidence_hold
+         WHERE payment_id = $1 AND attempt_key = $2 AND account_id = $3 AND prior_grant = $4)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.account_id)
+    .bind(prior)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !same {
+        return Ok(HoldResult::Refused);
+    }
+    tx.commit().await?;
+    Ok(if prior {
+        HoldResult::PriorGrant
+    } else {
+        HoldResult::Held
+    })
+}
+
+#[cfg(feature = "failpoints")]
 pub async fn release_cancelled(
     database: &Database,
     binding: &PayoutObligation,
@@ -330,6 +418,8 @@ async fn resolution(
            AND p.debit_request_id = $8 AND p.entry_key = $9 AND p.owed = $10 AND p.offset_kept = $11
            AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
            AND p.control_revision = $12 AND p.control_revision BETWEEN 1 AND r.control_revision
+           AND NOT EXISTS (SELECT 1 FROM payout_evidence_hold
+                           WHERE payment_id = r.payment_id OR attempt_key = r.attempt_key)
            AND NOT EXISTS (SELECT 1 FROM payout_return
                            WHERE payment_id = r.payment_id OR return_number IN ($1, $13))
            AND NOT EXISTS (SELECT 1 FROM payout_cancellation
@@ -411,6 +501,16 @@ async fn record(
         });
     }
     if inspect_dispatch(tx, seen, binding).await? != DispatchEvidence::Matches {
+        return Ok(Reservation::Refused);
+    }
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = $1 OR attempt_key = $2)",
+    )
+    .bind(payment)
+    .bind(attempt)
+    .fetch_one(&mut **tx)
+    .await?;
+    if held {
         return Ok(Reservation::Refused);
     }
     let Some(round) = within_limits(tx, seen, merchant, &binding.merchant_id, sent).await? else {
