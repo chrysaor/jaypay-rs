@@ -22,6 +22,12 @@ Use read-only requests for this assessment. On 0.22.0 the handover command is go
 
 Before enabling a sender, check that the statement matcher compares the bank transaction number with the [confirmed movement](../testing.md#models) in the same snapshot. Rehearse a correction that replaces transaction 100 with 101 under the same request and amount before the first match. The payout must stay unresolved. The reservation key alone cannot establish that match. Keep dispatch off until this check passes.
 
+Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters. Test the worker only with synthetic evidence and a simulated ledger. It cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
+
+Read `payout_movement_delivery` by attempt. A due `PENDING` receipt can be claimed by another instance after the lease expires. Compare the original transaction and amount with the ledger after an unknown reply. An `ACKNOWLEDGED` receipt records acceptance at that time. A later contradiction can still require review. Leave `HELD` evidence unresolved and reconcile the original confirmation, bank observations, any return and the statement. A conflicting observation during delivery can arrive after the ledger committed. Holding a receipt cannot reverse that entry. Never clear a hold, create another attempt or release a limit to make a retry succeed.
+
+To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Older instances do not process this queue.
+
 During a mixed rollout an earlier money-service instance may reject the [movement receipt](../api-contract.md#post-ledgerpayoutsmovements). An unknown outcome requires inquiry. A later return or hold can cause a conflict even after a successful commit. Preserve the original evidence and never resend the payment on that basis.
 
 Bind observations to the same rehearsal run and recorded identities. Hold on missing evidence, a changed incarnation or digest, or an unexpected effect. Keep payouts closed at the end of the rehearsal.

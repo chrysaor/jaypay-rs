@@ -11,12 +11,14 @@ use super::{
 };
 use crate::{
     domain::{
-        Account, AccountType, CURRENCY, ChangeStatus, ChangeType, Entry, Line,
+        Account, AccountType, CREDIT_PREFIX, CREDIT_SUFFIX, CURRENCY, ChangeStatus, ChangeType,
+        DEBIT_SUFFIX, Entry, Line,
         cash_match::{
             inside::{
-                Asked, Commanded, Kind, Leg, Open, Record, Said, entry_keys_of_a_top_up, held_as,
-                held_top_up, late_hold, refund_of_the_charge, refunded_top_up, released_as,
-                remittance, remittance_of_the_debit, top_up_charged_as,
+                Asked, Commanded, Kind, Leg, Open, Record, Said, credit_of_the_remittance,
+                entry_keys_of_a_top_up, held_as, held_top_up, late_hold, refund_of_the_charge,
+                refunded_top_up, released_as, remittance, remittance_of_the_debit,
+                top_up_charged_as,
             },
             revised::Booked,
         },
@@ -30,9 +32,19 @@ const LEDGER: &str = "LEDGER";
 const BANK: &str = "BANK";
 
 const CANDIDATES: &str = "SELECT side, named FROM ( \
-       SELECT 'LEDGER' AS side, pair_key AS named, max(item_id) AS newest FROM cash_item \
-       WHERE account = $1 AND side = 'LEDGER' AND closed_at IS NULL AND pair_key IS NOT NULL \
-       GROUP BY pair_key HAVING count(*) >= 2 \
+       SELECT 'LEDGER' AS side, named, max(newest) AS newest FROM ( \
+         SELECT pair_key AS named, max(item_id) AS newest FROM cash_item \
+         WHERE account = $1 AND side = 'LEDGER' AND closed_at IS NULL AND pair_key IS NOT NULL \
+         GROUP BY pair_key HAVING count(*) >= 2 \
+         UNION ALL \
+         SELECT debit.pair_key, greatest(debit.item_id, credit.item_id) \
+         FROM cash_item debit JOIN cash_item credit \
+           ON credit.account = debit.account AND credit.side = 'LEDGER' AND credit.closed_at IS NULL \
+             AND credit.pair_key = left(debit.pair_key, length(debit.pair_key) - length($7)) || $8 \
+         WHERE debit.account = $1 AND debit.side = 'LEDGER' AND debit.closed_at IS NULL \
+           AND starts_with(debit.pair_key, $6) AND right(debit.pair_key, length($7)) = $7 \
+           AND length(debit.pair_key) > length($6) + length($7)) entries \
+       GROUP BY named \
        UNION ALL \
        SELECT 'BANK', charge.request_id, max(greatest(charge.item_id, refund.item_id)) \
        FROM cash_item charge JOIN cash_item refund \
@@ -50,12 +62,12 @@ const CANDIDATES: &str = "SELECT side, named FROM ( \
      ORDER BY newest DESC LIMIT $3";
 
 const OPEN_ENTRIES: &str = "SELECT item_id, currency, line_id, entry_key, transaction_number, statement_day, \
-       statement_revision, request_id, amount, occurred_at, first_day \
-     FROM cash_item WHERE account = $1 AND side = 'LEDGER' AND pair_key = $2 AND closed_at IS NULL \
+       statement_revision, request_id, amount, occurred_at, first_day, pair_key \
+     FROM cash_item WHERE account = $1 AND side = 'LEDGER' AND pair_key = ANY($2) AND closed_at IS NULL \
      ORDER BY item_id";
 
 const OPEN_LINES: &str = "SELECT item_id, currency, line_id, entry_key, transaction_number, statement_day, \
-       statement_revision, request_id, amount, occurred_at, first_day \
+       statement_revision, request_id, amount, occurred_at, first_day, pair_key \
      FROM cash_item WHERE account = $1 AND currency = $2 AND side = 'BANK' AND closed_at IS NULL \
        AND ((request_id = $3 AND amount > 0) OR (request_id = $3 || $4 AND amount < 0)) \
        AND (detail IS NULL OR detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
@@ -110,9 +122,18 @@ struct Item {
     amount: i64,
     occurred_at: OffsetDateTime,
     first_day: Date,
+    pair_key: Option<String>,
 }
 
 impl Item {
+    fn found_under(&self, key: &str) -> bool {
+        self.pair_key.as_deref() == Some(key)
+    }
+
+    fn posted_under(&self, key: &str) -> bool {
+        self.entry_key.as_deref() == Some(key)
+    }
+
     fn posted_as(&self, entries: &[Entry; 2]) -> bool {
         entries
             .iter()
@@ -246,9 +267,13 @@ async fn open_entries(
     account: &str,
     key: &str,
 ) -> Result<Vec<Item>, sqlx::Error> {
+    let keys: Vec<String> = [Some(key.to_owned()), credit_of_the_remittance(key)]
+        .into_iter()
+        .flatten()
+        .collect();
     sqlx::query_as(OPEN_ENTRIES)
         .bind(account)
-        .bind(key)
+        .bind(keys)
         .fetch_all(connection)
         .await
 }
@@ -331,17 +356,28 @@ async fn posted(connection: &mut PgConnection, item: &Item) -> Result<Option<Pos
 async fn remittance_proven(
     connection: &mut PgConnection,
     debit_key: &str,
-    remittance_id: &str,
     items: &[Item],
 ) -> Result<Option<Proof>, sqlx::Error> {
-    let [first, second] = items else {
+    let (Some(remittance_id), Some(received_as)) = (
+        remittance_of_the_debit(debit_key),
+        credit_of_the_remittance(debit_key),
+    ) else {
         return Ok(None);
     };
-    let is_the_debit = |item: &Item| item.entry_key.as_deref() == Some(debit_key);
-    let (debit, credit) = match (is_the_debit(first), is_the_debit(second)) {
-        (true, false) => (first, second),
-        (false, true) => (second, first),
-        _ => return Ok(None),
+    let (held_shapes, released_shapes) = (held_as(debit_key, 1), released_as(debit_key, 1));
+    let mut debits = items.iter().filter(|item| item.posted_under(debit_key));
+    let mut others = items.iter().filter(|item| {
+        item.posted_under(&received_as)
+            || (item.found_under(debit_key)
+                && !item.posted_under(debit_key)
+                && !item.posted_as(&held_shapes)
+                && !item.posted_as(&released_shapes))
+    });
+    let ((Some(debit), None), (Some(credit), None)) = (
+        (debits.next(), debits.next()),
+        (others.next(), others.next()),
+    ) else {
+        return Ok(None);
     };
     let Some(credit_key) = credit.entry_key.as_deref() else {
         return Ok(None);
@@ -375,6 +411,10 @@ async fn top_up_proven(
     top_up: &str,
     items: &[Item],
 ) -> Result<Option<Proof>, sqlx::Error> {
+    let items: Vec<&Item> = items
+        .iter()
+        .filter(|item| item.found_under(top_up))
+        .collect();
     let (held_shapes, released_shapes) = (held_as(top_up, 1), released_as(top_up, 1));
     let mut held = items.iter().filter(|item| item.posted_as(&held_shapes));
     let mut released = items.iter().filter(|item| item.posted_as(&released_shapes));
@@ -688,6 +728,9 @@ impl CashPass {
                     .bind(i64::try_from(most).unwrap_or(i64::MAX))
                     .bind(RECHARGE_PREFIX)
                     .bind(REFUND_SUFFIX)
+                    .bind(CREDIT_PREFIX)
+                    .bind(DEBIT_SUFFIX)
+                    .bind(CREDIT_SUFFIX)
                     .fetch_all(&self.pool),
             )
             .await?;
@@ -737,10 +780,8 @@ impl CashPass {
             return Ok(Paired::LeaseLost);
         };
         let items = open_entries(&mut transaction, &start.account, key).await?;
-        let proof = match remittance_of_the_debit(key) {
-            Some(remittance) => {
-                remittance_proven(&mut transaction, key, remittance, &items).await?
-            }
+        let proof = match remittance_proven(&mut transaction, key, &items).await? {
+            Some(proof) => Some(proof),
             None => top_up_proven(&mut transaction, &start.account, key, &items).await?,
         };
         match proof {

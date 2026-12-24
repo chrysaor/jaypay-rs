@@ -21,7 +21,7 @@ pub const LONGEST_NUMBER: usize = 18;
 pub const CURRENCY: &str = "KRW";
 
 pub(crate) const CREDIT_PREFIX: &str = "remittance-";
-const CREDIT_SUFFIX: &str = "-increase";
+pub(crate) const CREDIT_SUFFIX: &str = "-increase";
 pub(crate) const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
