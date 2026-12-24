@@ -59,8 +59,19 @@ pub(super) fn balanced(day: &str, number: i32, agreement: &str) -> Judged {
 
 impl Books {
     pub(super) async fn compared_as(&self, day: &str, topped_up: i64, revision: i32) {
+        self.compared_with(day, topped_up, [0, 0, topped_up], revision)
+            .await;
+    }
+
+    pub(super) async fn compared_with(
+        &self,
+        day: &str,
+        closing: i64,
+        moved: [i64; 3],
+        revision: i32,
+    ) -> String {
         let after = std::mem::replace(&mut *self.last_day.lock().unwrap(), day.to_owned());
-        let mut said = reconciled(day, topped_up, [0, 0, topped_up], [0, 0]);
+        let mut said = reconciled(day, closing, moved, [0, 0]);
         said["revision"] = json!(revision);
         self.bank.state().balances.insert(after, said);
         self.balances.compare_due_days().await.unwrap();
@@ -72,6 +83,11 @@ impl Books {
             1,
             "{day} was not compared"
         );
+        self.text(&format!(
+            "SELECT outcome FROM bank_balance_comparison WHERE day = '{day}'"
+        ))
+        .await
+        .unwrap()
     }
 
     pub(super) async fn results(&self) -> Vec<Judged> {
@@ -85,7 +101,7 @@ impl Books {
         .unwrap()
     }
 
-    async fn shows(&self) -> Shown {
+    pub(super) async fn shows(&self) -> Shown {
         let days = Arc::new(CashDays::new(self.database.pool().clone(), QUICK.watch));
         Shown(format!(
             "http://{}",
@@ -94,10 +110,10 @@ impl Books {
     }
 }
 
-struct Shown(String);
+pub(super) struct Shown(String);
 
 impl Shown {
-    async fn get(&self, path: &str) -> (StatusCode, Value) {
+    pub(super) async fn get(&self, path: &str) -> (StatusCode, Value) {
         let answer = reqwest::get(format!("{}/ledger/cash-reconciliation/{path}", self.0))
             .await
             .unwrap();
@@ -110,7 +126,7 @@ impl Shown {
         body["days"].as_array().unwrap().clone()
     }
 
-    async fn waits(&self, from: &str, to: &str) -> Vec<(String, Value, Value)> {
+    pub(super) async fn waits(&self, from: &str, to: &str) -> Vec<(String, Value, Value)> {
         self.days(from, to)
             .await
             .into_iter()
@@ -125,7 +141,7 @@ impl Shown {
     }
 }
 
-fn waiting(day: &str, reason: &str, since: Option<&str>) -> (String, Value, Value) {
+pub(super) fn waiting(day: &str, reason: &str, since: Option<&str>) -> (String, Value, Value) {
     (
         day.to_owned(),
         Value::Null,
@@ -133,7 +149,7 @@ fn waiting(day: &str, reason: &str, since: Option<&str>) -> (String, Value, Valu
     )
 }
 
-fn shown_as(day: &str, result: &str) -> (String, Value, Value) {
+pub(super) fn shown_as(day: &str, result: &str) -> (String, Value, Value) {
     (day.to_owned(), json!(result), Value::Null)
 }
 
@@ -233,38 +249,6 @@ async fn a_line_without_its_entry_alone_makes_a_day_a_difference() {
             [0, 1, 0, 0],
             "STRICTER"
         )]
-    );
-}
-
-#[tokio::test]
-async fn an_entry_and_a_line_that_cancel_but_are_not_matched_are_a_difference_the_sums_missed() {
-    let (books, pass) = Books::pinned_on(&[]).await;
-    books
-        .bank
-        .issue_lines(D1, 1, OPENING, &[(2, "recharge-z", 70)]);
-    books.top_up("b", 70, NOON_OF_D1).await;
-    books.compared_as(D1, 70, KEPT_AS_THE_FIRST).await;
-
-    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
-
-    assert_eq!(
-        books.results().await,
-        [judged(
-            D1,
-            1,
-            "DIFFERENCE",
-            0,
-            [70, 70],
-            [0, 2, 0, 0],
-            "STRICTER"
-        )]
-    );
-    assert_eq!(
-        books
-            .text("SELECT outcome FROM bank_balance_comparison WHERE day = '2026-01-11'")
-            .await
-            .as_deref(),
-        Some("AGREES")
     );
 }
 
