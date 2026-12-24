@@ -54,6 +54,7 @@ UNKNOWN_EFFECT = {"REQUESTED"}
 
 ANY = None
 PAYOUTS_TO_HANDLE = ("NEEDS_REVIEW", "PAID_DESPITE_REFUSAL", "CLOSED_BUT_PAID")
+PAGE_SIZE = 200
 EXPLAINS = {
     "top_up_bank_refuses": {},
     "top_up_bank_no_answer": {"top_up": OPEN_TOP_UP, "money_review": ANY, "late_deadline": ANY, "late_message": ANY},
@@ -665,16 +666,21 @@ class Traffic:
             return None
         return reply
 
-    def payouts(self, status_name):
-        path, rows = f"/payment/settlement/payouts?status={status_name}&size=200", []
+    def every(self, path, name, cursor):
+        first = f"{path}{'&' if '?' in path else '?'}size={PAGE_SIZE}"
+        rows, asked = [], first
         while True:
-            page = self.listed(path)
+            page = self.listed(asked)
             if not page:
                 return rows
-            rows.extend(page["payouts"])
-            if page["nextBefore"] is None:
+            rows.extend(page[name])
+            following = page[f"next{cursor.capitalize()}"]
+            if following is None:
                 return rows
-            path = f"/payment/settlement/payouts?status={status_name}&size=200&before={page['nextBefore']}"
+            asked = f"{first}&{cursor}={following}"
+
+    def payouts(self, status_name):
+        return self.every(f"/payment/settlement/payouts?status={status_name}", "payouts", "before")
 
     def gather(self):
         statuses, leftovers, payments = {}, [], {}
@@ -682,29 +688,29 @@ class Traffic:
         requests = {op.request_id for op in self.ops}
         customers = {op.member for op in self.ops} | {op.to_member for op in self.ops if op.to_member}
         for member in sorted(customers):
-            for item in self.listed(f"/money/money/top-ups/{member}") or []:
+            for item in self.every(f"/money/money/top-ups/{member}", "topUps", "before"):
                 statuses[item["requestId"]] = item["status"]
                 if item["requestId"] in requests and item["status"] in OPEN_TOP_UP:
                     leftovers.append({"kind": "top_up", "id": item["requestId"], "request_id": item["requestId"], "state": item["status"]})
-            for item in self.listed(f"/remittance/remittance/{member}") or []:
+            for item in self.every(f"/remittance/remittance/{member}", "remittances", "before"):
                 statuses[item["requestId"]] = item["remittanceStatus"]
                 if item["requestId"] in requests and item["remittanceStatus"] in OPEN_REMITTANCE:
                     leftovers.append({"kind": "remittance", "id": item["remittanceId"], "request_id": item["requestId"], "state": item["remittanceStatus"]})
-            for item in self.listed(f"/payment/payment/history/{member}") or []:
+            for item in self.every(f"/payment/payment/history/{member}", "payments", "before"):
                 statuses[item["requestId"]] = item["paymentStatus"]
                 payments[str(item["paymentId"])] = item["requestId"]
                 if item["requestId"] in requests and item["paymentStatus"] == "REQUESTED":
                     leftovers.append({"kind": "payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": "REQUESTED"})
-        for item in self.listed("/money/money/reviews") or []:
+        for item in self.every("/money/money/reviews", "reviews", "after"):
             if item.get("membershipId") in mine:
                 leftovers.append({"kind": "money_review", "id": item.get("deadlineId") or item["requestId"], "request_id": item["requestId"], "state": item["state"]})
-        for item in self.listed("/remittance/remittance/reviews") or []:
+        for item in self.every("/remittance/remittance/reviews", "reviews", "after"):
             if item.get("fromMembershipId") in mine:
                 leftovers.append({"kind": "remittance_review", "id": item["remittanceId"], "request_id": item["requestId"], "state": item.get("reviewReason")})
-        for item in self.listed("/payment/payment/reviews") or []:
+        for item in self.every("/payment/payment/reviews", "reviews", "after"):
             if item.get("requestMembershipId") in mine:
                 leftovers.append({"kind": "payment_review", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["state"]})
-        for item in self.listed("/payment/settlement/unpaid-payments") or []:
+        for item in self.every("/payment/settlement/unpaid-payments", "payments", "after"):
             if item.get("franchiseId") in mine:
                 leftovers.append({"kind": "unpaid_payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["reason"]})
         for status_name in PAYOUTS_TO_HANDLE:
@@ -771,13 +777,13 @@ class Traffic:
 
 
 def operator_reads(traffic):
-    for path in ("/money/money/reviews", "/remittance/remittance/reviews", "/payment/payment/reviews", "/payment/settlement/unpaid-payments", "/payment/settlement/payouts?status=NEEDS_REVIEW", "/money/money/late-work", "/payment/settlement/merchant-reconciliation", "/payment/settlement/payout-stop"):
+    for path in ("/money/money/reviews?size=200", "/remittance/remittance/reviews?size=200", "/payment/payment/reviews?size=200", "/payment/settlement/unpaid-payments?size=200", "/payment/settlement/payouts?status=NEEDS_REVIEW&size=200", "/money/money/late-work", "/payment/settlement/merchant-reconciliation", "/payment/settlement/payout-stop"):
         traffic.listed(path)
 
 
 def operator_closes_stuck_remittance(traffic):
     mine = set(traffic.members)
-    for item in traffic.listed("/remittance/remittance/reviews") or []:
+    for item in traffic.every("/remittance/remittance/reviews", "reviews", "after"):
         if item.get("fromMembershipId") in mine and item.get("reviewReason") == "BANK_STILL_PROCESSING":
             status, reply = traffic.as_staff("POST", f"/remittance/remittance/reviews/{item['remittanceId']}/close-as-not-paid", traffic.reason("closes a transfer the bank keeps processing"))
             if status not in (200, 409):
@@ -799,7 +805,7 @@ def operator_asks_payout_again(traffic):
 def act_on_remittance_reviews(reason, action, what):
     def scenario(traffic):
         mine = set(traffic.members)
-        for item in traffic.listed("/remittance/remittance/reviews") or []:
+        for item in traffic.every("/remittance/remittance/reviews", "reviews", "after"):
             if item.get("fromMembershipId") in mine and item.get("reviewReason") == reason:
                 status, reply = traffic.as_staff("POST", f"/remittance/remittance/reviews/{item['remittanceId']}/{action}", traffic.reason(what))
                 if status not in (200, 409):

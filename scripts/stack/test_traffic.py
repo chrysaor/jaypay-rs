@@ -356,6 +356,18 @@ class StaffDeskTest(unittest.TestCase):
             self.assertEqual(staff_desk(path), "admin", path)
 
 
+class PagesTest(unittest.TestCase):
+    def test_reads_every_page_of_a_queue(self):
+        traffic = Traffic.__new__(Traffic)
+        base = "/remittance/remittance/reviews?size=200"
+        pages = {
+            base: {"reviews": [{"remittanceId": "a"}], "nextAfter": "7.a", "total": 2},
+            f"{base}&after=7.a": {"reviews": [{"remittanceId": "b"}], "nextAfter": None, "total": 2},
+        }
+        traffic.listed = pages.__getitem__
+
+        self.assertEqual([row["remittanceId"] for row in traffic.every("/remittance/remittance/reviews", "reviews", "after")], ["a", "b"])
+
 class PayoutsTest(unittest.TestCase):
     def test_reads_every_page_of_the_payouts_of_a_status(self):
         traffic = Traffic.__new__(Traffic)
