@@ -22,3 +22,7 @@
 - 階層型では短い子を検索して親の文脈を返します。親の重複を除き、展開後のトークン数を測ります。
 
 比較時は両方の検索先に同じ分割済みファイルを1チャンクにつき1つ渡します。Bedrock 側で追加分割を無効にし、返された単位を確認します。[Bedrock の分割機能](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html)は別に評価します。親子関係の追加前に [S3 Vectors のメタデータ制限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-bedrock-kb.html)を確認します。[実験計画](../evaluation/experiments.ja.md)も参照してください。
+
+## オフラインでの境界確認
+
+`make knowledge` で[5状態の検査](../../agents/knowledge/tests/chunking.rs)を実行します。表のセルをピリオドと空白で分ける方法と、見出しと列名を付けて1行ずつ切り出す方法を比較します。各 refundSafety の値を含む1片に、必要な2つの表現が残るかを確認します。初回は短い断片で5件中0件、行単位で5件中5件でした。行の方が長くなります。埋め込み、順位付け、生成を使わず、この表で情報が一緒に残るかを測ります。この分割処理は単純な区切りの4列表を前提とします。

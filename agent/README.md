@@ -1,5 +1,11 @@
 # JayPay agent
 
+## Agents
+
+The [Cargo workspace](Cargo.toml) discovers one package per directory under `agents/`. Each agent owns its source and tests. Keep the workspace lockfile here. The [knowledge agent](agents/knowledge/) is the default offline package for `make knowledge` and `make knowledge-search`. Give the next agent its own directory and command so adding it cannot change which program handles a knowledge query. Keep its approval and withdrawal fixture in the same package so a move cannot leave those checks behind.
+
+## Documents
+
 Choose a document by the task at hand. The English version is the original.
 
 | Task | English | Japanese | Korean |

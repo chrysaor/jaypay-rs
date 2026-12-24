@@ -45,7 +45,7 @@ Use `make knowledge-search` for literal lookup in the local checkout. It reads t
 
 ## Read the score
 
-The [exercise](../../src/main.rs) looks for exact, case-insensitive identifiers in inline code spans. It accepts identifiers with underscores, wallet alert names and UNKNOWN with refundSafety. There is no ranking. No match only means that the literal lookup failed. A match does not authorize an action.
+The [exercise](../../agents/knowledge/src/main.rs) looks for exact, case-insensitive identifiers in inline code spans. It accepts identifiers with underscores, wallet alert names and UNKNOWN with refundSafety. There is no ranking. No match only means that the literal lookup failed. A match does not authorize an action.
 
 The 15 positive cases measure how many questions found **every required section**. Extra results do not reduce this score. Five negative cases must return nothing. The first run found 12 of 15 and missed three paraphrases without identifiers. Keep the question set fixed when comparing semantic retrieval. Report extra sources, missed sources and false matches separately. Use unseen questions for a release decision.
 

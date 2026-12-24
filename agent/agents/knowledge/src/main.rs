@@ -1,7 +1,7 @@
 use std::io::{self, BufRead};
 
-const RUNBOOK: &str = include_str!("../../docs/runbooks/wallet-top-ups.md");
-const FLOW: &str = include_str!("../../docs/flow-states.md");
+const RUNBOOK: &str = include_str!("../../../../docs/runbooks/wallet-top-ups.md");
+const FLOW: &str = include_str!("../../../../docs/flow-states.md");
 const REVIEW: &str = "docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person";
 const CONFLICT: &str =
     "docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict";
@@ -188,9 +188,9 @@ mod evaluation {
 
 #[cfg(test)]
 const GUIDES: [&str; 3] = [
-    include_str!("../docs/guides/wallet-review.en.md"),
-    include_str!("../docs/guides/wallet-review.ja.md"),
-    include_str!("../docs/guides/wallet-review.ko.md"),
+    include_str!("../../../docs/guides/wallet-review.en.md"),
+    include_str!("../../../docs/guides/wallet-review.ja.md"),
+    include_str!("../../../docs/guides/wallet-review.ko.md"),
 ];
 
 #[cfg(test)]

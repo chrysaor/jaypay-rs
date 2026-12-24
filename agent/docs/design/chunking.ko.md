@@ -22,3 +22,7 @@
 - 계층형 검색은 짧은 자식 청크를 검색한 뒤 더 큰 부모 문맥을 반환합니다. 같은 부모를 중복 제거하고 확장 후 토큰 수를 잽니다.
 
 비교 실험에서는 양쪽에 같은 파일을 청크별로 하나씩 넣습니다. Bedrock에서는 추가 분할을 끄고 실제 반환 단위를 확인합니다. [Bedrock 자체 청킹](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html)은 별도로 평가합니다. 부모 링크를 추가하기 전에 [S3 Vectors 메타데이터 제한](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-bedrock-kb.html)을 확인합니다. [실험 계획](../evaluation/experiments.ko.md)도 참고하세요.
+
+## 오프라인 경계 검사
+
+`make knowledge`로 [상태 5개 검사](../../agents/knowledge/tests/chunking.rs)를 실행합니다. 각 셀을 마침표와 공백에서 나누는 방식과 제목과 열 이름을 붙인 행 단위를 비교합니다. 각 refundSafety 값이 들어 있는 조각 하나에 필요한 두 표현이 함께 남는지 확인합니다. 첫 실행에서 짧은 조각은 5건 중 0건, 행 단위는 5건 중 5건이었습니다. 행 단위는 더 깁니다. 임베딩, 순위 계산, 답변 생성 없이 이 표에서 정보가 함께 남는지 측정합니다. 분할기는 구분자가 단순한 이 4열 표를 전제로 합니다.

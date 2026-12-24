@@ -22,3 +22,7 @@ In the [wallet state table](../../../docs/flow-states.md#review-of-a-top-up-of-w
 - Hierarchical retrieval searches short children and returns a larger parent for context. Count the tokens after expansion and deduplicate repeated parents.
 
 For the controlled comparison, supply identical pre-split files to both stores, one per chunk. Select no further chunking for the Bedrock source and verify the returned units. Evaluate native [Bedrock chunking](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-chunking.html) separately. Check [S3 Vectors metadata limits](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-bedrock-kb.html) before adding parent links. See the [experiment plan](../evaluation/experiments.en.md).
+
+## Offline boundary check
+
+Run `make knowledge` for the [five-state check](../../agents/knowledge/tests/chunking.rs). In the wallet table, split each cell at a period followed by a space, then compare with one chunk per row including the heading and column names. Select the single chunk containing each refundSafety marker and check two required phrases. On the first run the short fragments kept both phrases in 0 of 5 cases and the rows in 5 of 5. The rows are longer. This measures what stays together in this table, without embeddings, ranking or generation. The splitter assumes this four-column layout and plain delimiters.
