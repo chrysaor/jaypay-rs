@@ -465,6 +465,38 @@ async fn a_database_with_a_top_up_that_still_runs_is_left_as_it_is_and_not_start
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_old_top_up_is_found_also_when_its_id_reads_as_one_of_a_remittance() {
+    for (left, says) in [
+        (Left::Running, "unsettled 1"),
+        (Left::RefundUnconfirmed, "in_review 1"),
+        (Left::ChargeRefusedButMoved, "in_review 1"),
+    ] {
+        let money = Money::start().await;
+        let member = money.member_with_balance(0).await;
+        let request_id = format!("remittance-{}", new_request_id());
+        old_top_ups::left_as(&money, &request_id, &member, 700, left).await;
+        money.execute("DELETE FROM outlast_saga").await;
+
+        left_as_it_is_and_not_started_on(&money, left.status(), says).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_still_held_for_an_ended_top_up_is_found_also_when_its_id_reads_as_one_of_a_remittance()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let request_id = format!("remittance-{}", new_request_id());
+    old_top_ups::left_as(&money, &request_id, &member, 700, Left::RefundUnconfirmed).await;
+    money.execute("DELETE FROM outlast_saga").await;
+    money
+        .execute("UPDATE wallet_change SET status = 'FAILED', review_needed_at = NULL WHERE status = 'ROLLBACK_UNCONFIRMED'")
+        .await;
+
+    left_as_it_is_and_not_started_on(&money, "held", "held 1").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_database_whose_old_top_ups_a_person_retired_keeps_that_retirement_and_is_started_on() {
     let money = Money::start_after_the_handover().await;
     let member = money.member_with_balance(0).await;
@@ -515,6 +547,26 @@ async fn a_retired_database_is_started_on_beside_the_top_ups_of_wallet_service_a
     let money = Money::start_as_the_database_was_born().await;
     let member = money.member_with_balance(5000).await;
     credited_by_wallet_service(&money, &member).await;
+    for (step, held) in [("hold", Some("REFUSED_CHARGE")), ("void", None)] {
+        let request = money
+            .client()
+            .post(format!(
+                "{}/ledger/top-ups/{}/{step}",
+                money.service,
+                new_request_id()
+            ))
+            .header("x-jaypay-service", "wallet-service")
+            .json(&json!({"membershipId": member, "amount": 700, "held": held}));
+        let (status, body) = money.send(request).await;
+        assert_eq!(status, StatusCode::OK, "{step} {body}");
+    }
+    let remitted = change_body(
+        &format!("remittance-{}-increase", new_request_id()),
+        &member,
+        "300",
+    );
+    let (status, body) = money.post_json("/money/increase", &remitted).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     for used in [
         "INSERT INTO outlast_outbox (message_id, key, kind, payload) \
          VALUES (gen_random_uuid(), 'x', 'a-kind-of-a-later-release', '{}')",

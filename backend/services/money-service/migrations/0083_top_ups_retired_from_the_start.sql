@@ -12,7 +12,17 @@ WITH closed AS (
           SELECT 1 FROM wallet_change change
           WHERE change.change_type = 'INCREASE'
             AND change.refunded_request_id IS NULL
-            AND change.request_id NOT LIKE 'remittance-%'
+            AND (
+                change.request_id NOT LIKE 'remittance-%'
+                OR change.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED')
+                OR change.request_id IN (
+                    SELECT line.account_owner
+                    FROM ledger_line line
+                    WHERE line.account_type = 'RECHARGE_SUSPENSE'
+                    GROUP BY line.account_owner
+                    HAVING sum(line.amount) <> 0
+                )
+            )
             AND NOT EXISTS (
                 SELECT 1 FROM ledger_top_up_opened opened
                 WHERE opened.request_id = change.request_id
@@ -76,6 +86,7 @@ SELECT
         'approvals', 0,
         'setAside', 0,
         'notices', 0,
+        'unknown', 0,
         'startsTopUps', false
     ),
     0,

@@ -715,7 +715,7 @@ async fn the_facts_and_notices_of_today_and_the_top_ups_wallet_service_opened_do
          VALUES ('of-wallet-pending', 1, 'INCREASE', 1000, 'PENDING', now(), NULL), \
                 ('of-wallet-held', 1, 'INCREASE', 1000, 'CHARGE_REFUSED_BUT_MOVED', now(), now()), \
                 ('of-wallet-voided', 1, 'INCREASE', 1000, 'VOIDED', now(), NULL), \
-                ('remittance-1-credit', 1, 'INCREASE', 1000, 'PENDING', now(), NULL), \
+                ('remittance-1-credit', 1, 'INCREASE', 1000, 'SUCCEEDED', now(), NULL), \
                 ('legacy-failed', 1, 'INCREASE', 1000, 'FAILED', now(), NULL)",
         "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ('of-wallet-pending', 'wallet-service'), ('of-wallet-held', 'wallet-service'), ('of-wallet-voided', 'wallet-service')",
         "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('held:of-wallet-held', now()); \
