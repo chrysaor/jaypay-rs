@@ -58,10 +58,6 @@ fn business_offset() -> Option<UtcOffset> {
     UtcOffset::from_hms(9, 0, 0).ok()
 }
 
-pub(super) fn cut_off(day: Date) -> Option<OffsetDateTime> {
-    Some(day.next_day()?.midnight().assume_offset(business_offset()?))
-}
-
 pub fn day_of(at: OffsetDateTime) -> Option<Date> {
     Some(at.checked_to_offset(business_offset()?)?.date())
 }
