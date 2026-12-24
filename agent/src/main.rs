@@ -186,24 +186,34 @@ mod evaluation {
     }
 }
 
+#[cfg(test)]
+const GUIDES: [&str; 3] = [
+    include_str!("../docs/guides/wallet-review.en.md"),
+    include_str!("../docs/guides/wallet-review.ja.md"),
+    include_str!("../docs/guides/wallet-review.ko.md"),
+];
+
+#[cfg(test)]
+fn examples(guide: &str) -> &str {
+    guide
+        .split_once("```text\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0
+}
+
 #[test]
 fn translated_examples_find_the_same_sources() {
-    for guide in [
-        include_str!("../docs/guides/wallet-review.en.md"),
-        include_str!("../docs/guides/wallet-review.ja.md"),
-        include_str!("../docs/guides/wallet-review.ko.md"),
-    ] {
-        let examples = guide
-            .split_once("```text\n")
-            .unwrap()
-            .1
-            .split_once("\n```")
-            .unwrap()
-            .0;
-        let results: Vec<_> = examples.lines().map(search).collect();
+    for guide in GUIDES {
+        let results: Vec<_> = examples(guide).lines().map(search).collect();
         assert_eq!(
             results,
             [vec![REVIEW, STATES], vec![], vec![CONFLICT, STATES]]
         );
     }
 }
+
+#[cfg(test)]
+mod review;
