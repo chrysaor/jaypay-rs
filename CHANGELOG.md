@@ -6,8 +6,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- The isolated payout rehearsal now connects banking's original attempt to the ledger's first dispatch grant. Recovery uses the stored control version and an uncertain reply leads to inquiry. The running services keep the new route off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can check which wallet review sections a question finds offline with `make knowledge-search` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
-
 - Banking can report conflicting payout evidence to the ledger. The ledger keeps the posting and counts the reserved amount as unresolved. Delivery remains off ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Banking can retry a verified payout receipt on another instance without sending money again. Conflicting evidence stays open for review. Delivery is off in every environment ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 
