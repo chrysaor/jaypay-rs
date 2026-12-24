@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, Postgres, Transaction};
 use time::Date;
 
 use super::cash_pass::{lock_day, newest_pin};
-use crate::domain::{cash_match::Allocation, statement::StatementId};
+use crate::domain::cash_match::Allocation;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -23,16 +23,12 @@ pub struct Evidence<'a> {
 }
 
 pub async fn allocate(
-    pool: &PgPool,
+    mut tx: Transaction<'_, Postgres>,
     group: &Allocation<'_>,
     evidence: &Evidence<'_>,
 ) -> Result<Recorded, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await?;
     let mut outcome = record(&mut tx, group, evidence).await?;
-    if outcome == Recorded::Added && !closed(&mut tx, group.id, evidence.items).await? {
+    if outcome == Recorded::Added && !closed(&mut tx, group, evidence.items).await? {
         outcome = Recorded::Superseded;
     }
     if outcome == Recorded::Added {
@@ -54,17 +50,18 @@ fn posting_locks(lines: impl IntoIterator<Item = i64>) -> Vec<i64> {
 
 async fn closed(
     db: &mut PgConnection,
-    id: &StatementId,
+    Allocation { id, request, .. }: &Allocation<'_>,
     items: &[i64],
 ) -> Result<bool, sqlx::Error> {
     let closed = sqlx::query(
         "UPDATE cash_item SET closed_at = now(), judged_at = now(), state = 'UNMATCHED', detail = NULL \
-         WHERE item_id = ANY($1) AND closed_at IS NULL \
+         WHERE item_id = ANY($1) AND closed_at IS NULL AND request_id = $4 \
            AND (side = 'LEDGER' OR (statement_day = $2 AND statement_revision = $3))",
     )
     .bind(items)
     .bind(id.day)
     .bind(id.revision)
+    .bind(request)
     .execute(db)
     .await?
     .rows_affected();

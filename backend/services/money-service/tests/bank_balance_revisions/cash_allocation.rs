@@ -118,7 +118,8 @@ async fn record_lines(
         ledger_day: day,
         items: &[],
     };
-    allocate(pool, &allocation, &evidence).await.unwrap()
+    let transaction = pool.begin().await.unwrap();
+    allocate(transaction, &allocation, &evidence).await.unwrap()
 }
 
 async fn pinned(pool: &PgPool, issued: &Issued) -> [u8; 32] {

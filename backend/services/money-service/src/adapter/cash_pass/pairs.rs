@@ -16,7 +16,7 @@ use crate::{
 const WITHOUT_A_LOOP_OVER_BOTH_SIDES: &str = "SET LOCAL enable_nestloop = off";
 
 const GROUPS: &str = "SELECT request_id, min(bank.statement_day) AS first_day, \
-       array_agg(DISTINCT bank.statement_day) AS days, array_agg(DISTINCT bank.item_id) AS bank_items, \
+       array_agg(DISTINCT bank.statement_day) AS days, array_agg(DISTINCT (bank.item_id, bank.statement_revision)) AS bank_items, \
        array_agg(DISTINCT ledger.item_id) AS ledger_items, min(ledger.entry_key) AS entry_key, \
        min(ledger.line_id) AS line_id, min(ledger.amount) AS amount, min(ledger.occurred_at) AS occurred_at \
      FROM cash_item bank JOIN cash_item ledger USING (request_id) \
@@ -31,8 +31,10 @@ const GROUPS: &str = "SELECT request_id, min(bank.statement_day) AS first_day, \
      ORDER BY first_day, request_id LIMIT $5";
 
 const JUDGE: &str = "UPDATE cash_item SET state = $2, detail = $3, judged_at = now() \
-     WHERE closed_at IS NULL AND item_id IN (SELECT item_id FROM cash_item \
+     WHERE closed_at IS NULL AND request_id = $4 AND item_id IN (SELECT item_id FROM cash_item \
        WHERE item_id = ANY($1) ORDER BY item_id FOR UPDATE) \
+       AND (side = 'LEDGER' OR (item_id, statement_revision) IN \
+         (SELECT * FROM unnest($5::bigint[], $6::integer[]))) \
        AND NOT EXISTS (SELECT 1 FROM cash_statement_pin pin \
          WHERE pin.account = cash_item.account AND pin.currency = cash_item.currency \
            AND pin.statement_day = cash_item.statement_day AND pin.revision > cash_item.statement_revision)";
@@ -42,7 +44,7 @@ struct Group {
     request_id: String,
     first_day: Date,
     days: Vec<Date>,
-    bank_items: Vec<i64>,
+    bank_items: Vec<(i64, i32)>,
     ledger_items: Vec<i64>,
     entry_key: String,
     line_id: i64,
@@ -56,7 +58,8 @@ impl Group {
     }
 
     fn items(&self) -> Vec<i64> {
-        [self.bank_items.as_slice(), &self.ledger_items].concat()
+        let bank = self.bank_items.iter().map(|(item, _)| *item);
+        bank.chain(self.ledger_items.iter().copied()).collect()
     }
 }
 
@@ -95,6 +98,7 @@ enum Paired {
     Matched,
     Judged,
     Overtaken,
+    LeaseLost,
 }
 
 impl CashPass {
@@ -203,14 +207,15 @@ impl CashPass {
                 renewed_at = Instant::now();
             }
             let paired = match (kept, group.is_one_to_one()) {
-                (_, false) => self.judged(start, group, SEVERAL_CANDIDATES).await?,
-                (Some(kept), true) => self.pair(start, group, kept).await?,
+                (_, false) => self.judged(lease, start, group, SEVERAL_CANDIDATES).await?,
+                (Some(kept), true) => self.pair(lease, start, group, kept).await?,
                 (None, true) => continue,
             };
             match paired {
                 Paired::Matched => matched += 1,
                 Paired::Judged => {}
                 Paired::Overtaken => return Ok(Matching::Overtaken),
+                Paired::LeaseLost => return Ok(Matching::LeaseLost),
             }
         }
         if matched > 0 {
@@ -221,6 +226,7 @@ impl CashPass {
 
     async fn pair(
         &self,
+        lease: Lease,
         start: &Start,
         group: &Group,
         (verified, digest): (Verified<'_>, [u8; 32]),
@@ -236,7 +242,7 @@ impl CashPass {
         }];
         let allocation = match match_request(Some(verified), &group.request_id, &expected, None) {
             Ok(allocation) => allocation,
-            Err(problem) => return self.judged(start, group, problem.into()).await,
+            Err(problem) => return self.judged(lease, start, group, problem.into()).await,
         };
         let evidence = Evidence {
             digest,
@@ -244,14 +250,26 @@ impl CashPass {
                 .ok_or_else(|| sqlx::Error::Decode("a time without a day".into()))?,
             items: &group.items(),
         };
-        match self
-            .within(allocate(&self.pool, &allocation, &evidence))
-            .await?
-        {
+        let recorded = self
+            .within(async {
+                match self.held(lease).await? {
+                    Some(transaction) => allocate(transaction, &allocation, &evidence)
+                        .await
+                        .map(Some),
+                    None => Ok(None),
+                }
+            })
+            .await?;
+        let Some(recorded) = recorded else {
+            return Ok(Paired::LeaseLost);
+        };
+        match recorded {
             Recorded::Added => Ok(Paired::Matched),
             Recorded::Superseded => Ok(Paired::Overtaken),
             refused @ (Recorded::Replay | Recorded::Conflict | Recorded::PostingMismatch) => {
-                let judged = self.judged(start, group, ALLOCATION_CONFLICT).await?;
+                let judged = self
+                    .judged(lease, start, group, ALLOCATION_CONFLICT)
+                    .await?;
                 if matches!(judged, Paired::Judged) {
                     warn!(request = %group.request_id, entry = %group.entry_key, ?refused, "An entry of the ledger and a line of the bank name the same request, and their match is refused");
                 }
@@ -262,13 +280,17 @@ impl CashPass {
 
     async fn judged(
         &self,
+        lease: Lease,
         start: &Start,
         group: &Group,
         Judgement { state, detail }: Judgement,
     ) -> Result<Paired, sqlx::Error> {
         let items = group.items();
+        let (bank, revisions): (Vec<i64>, Vec<i32>) = group.bank_items.iter().copied().unzip();
         self.within(async {
-            let mut transaction = self.pool.begin().await?;
+            let Some(mut transaction) = self.held(lease).await? else {
+                return Ok(Paired::LeaseLost);
+            };
             for day in &group.days {
                 lock_day(&mut transaction, &start.account, *day).await?;
             }
@@ -276,6 +298,9 @@ impl CashPass {
                 .bind(&items)
                 .bind(state)
                 .bind(detail)
+                .bind(&group.request_id)
+                .bind(&bank)
+                .bind(&revisions)
                 .execute(&mut *transaction)
                 .await?
                 .rows_affected();

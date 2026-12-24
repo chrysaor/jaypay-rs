@@ -5,7 +5,7 @@ use time::{Date, OffsetDateTime};
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use super::{CashPass, Lease, Walked};
+use super::{CashPass, Lease, Reached, Walked};
 use crate::{
     adapter::new_entries::{self, NotWalked, Place, Walk},
     domain::{
@@ -208,7 +208,7 @@ impl CashPass {
                 continue;
             }
             if read.entries.is_empty() {
-                return Ok(Walked::Read);
+                return Ok(Walked::To(Reached::TheEnd));
             }
             let not_in_the_start: Vec<String> = read
                 .entries
@@ -236,10 +236,13 @@ impl CashPass {
                 );
             }
             if read.next.is_none() {
-                return Ok(Walked::Read);
+                return Ok(Walked::To(Reached::TheEnd));
             }
         }
-        Ok(Walked::Read)
+        info!(
+            "The walk of the matching has entries left, so nothing is matched before a look reads the last of them"
+        );
+        Ok(Walked::To(Reached::TheMostPages))
     }
 
     async fn walks_in(&self, Lease(lease): Lease, incarnation: &str) -> Result<bool, sqlx::Error> {
