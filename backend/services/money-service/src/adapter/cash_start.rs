@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{
     banking_statements::StatementReads,
-    cash_pass::{LEDGER_OF_THE_START, PINNED_THROUGH, issue_of},
+    cash_pass::{KEPT_OF_A_DAY, LEDGER_OF_THE_START, PINNED_THROUGH, issue_of},
 };
 use crate::domain::{
     CURRENCY,
@@ -127,6 +127,7 @@ struct Current {
     generation: i32,
     account: String,
     issue: Issue,
+    first_day: Date,
 }
 
 struct Ledger {
@@ -142,13 +143,11 @@ const STARTS: &str = "SELECT generation, statement_day, revision, document, bank
      FROM cash_genesis";
 
 const CURRENT: &str = "SELECT generation, account, statement_day, revision, document, digest, \
-     bank_close AS closing FROM cash_genesis ORDER BY generation DESC LIMIT 1";
+     bank_close AS closing, \
+     (SELECT statement_day FROM cash_genesis ORDER BY generation LIMIT 1) AS first_day \
+     FROM cash_genesis ORDER BY generation DESC LIMIT 1";
 
 const STOPPED: &str = "SELECT incomplete_reason, incomplete_day, incomplete_since FROM cash_pass";
-
-const KEPT_OF_A_DAY: &str = "SELECT statement_day, revision, document, digest, \
-     closing_balance AS closing FROM cash_statement_pin \
-     WHERE account = $1 AND currency = $2 AND statement_day = $3 ORDER BY revision DESC LIMIT 1";
 
 const START_AT_THE_CORRECTION: &str = "INSERT INTO cash_genesis (generation, account, currency, source, \
      statement_day, revision, document, digest, bank_close, listed_at, basis_id, ledger_cut_off, \
@@ -170,14 +169,18 @@ const START_AT_THE_DAY_BEFORE: &str = "INSERT INTO cash_genesis (generation, acc
      FROM cash_genesis genesis \
      CROSS JOIN LATERAL ( \
        SELECT statement_day, revision, document, digest, bank_close, listed_at FROM ( \
-         SELECT genesis.statement_day, genesis.revision, genesis.document, genesis.digest, \
-           genesis.bank_close, genesis.listed_at \
-         UNION ALL \
-         SELECT pin.statement_day, pin.revision, pin.document, pin.digest, pin.closing_balance, \
-           pin.listed_at FROM cash_statement_pin pin \
+         SELECT pin.statement_day, pin.revision, pin.document, pin.digest, \
+           pin.closing_balance AS bank_close, pin.listed_at, true AS pinned \
+         FROM cash_statement_pin pin \
          WHERE pin.account = genesis.account AND pin.currency = genesis.currency \
-           AND pin.statement_day > genesis.statement_day) kept \
-       WHERE kept.statement_day = $2 ORDER BY kept.revision DESC LIMIT 1) before \
+           AND pin.statement_day = $2 \
+         UNION ALL \
+         SELECT older.statement_day, older.revision, older.document, older.digest, \
+           older.bank_close, older.listed_at, false \
+         FROM cash_genesis older \
+         WHERE older.account = genesis.account AND older.currency = genesis.currency \
+           AND older.statement_day = $2) kept \
+       ORDER BY kept.pinned DESC, kept.revision DESC LIMIT 1) before \
      WHERE genesis.generation = $1";
 
 const START_AT_THE_RECOUNT: &str = "INSERT INTO cash_genesis (generation, account, currency, source, \
@@ -317,7 +320,7 @@ impl CashStarts {
                 Some(StoppedAt::Corrected {
                     kept,
                     listed,
-                    new_start_day: new_start_day(day, current.issue.day).filter(|_| taken),
+                    new_start_day: new_start_day(day, current.first_day).filter(|_| taken),
                 })
             }
             (Some((StoppedFor::StartNotTheLedger, _)), _, Some(ledger)) => {
@@ -440,7 +443,7 @@ impl CashStarts {
                     .bind(asked.day)
                     .bind(listed.issue.document.clone())
             };
-        let made = if asked.day == current.issue.day {
+        let made = if asked.day == current.first_day {
             by(sqlx::query(START_AT_THE_CORRECTION)
                 .bind(asked.generation)
                 .bind(listed.issue.day)
@@ -480,9 +483,9 @@ impl StartAsked {
     }
 }
 
-fn new_start_day(corrected: Date, start: Date) -> Option<Date> {
-    if corrected == start {
-        Some(start)
+fn new_start_day(corrected: Date, first_day: Date) -> Option<Date> {
+    if corrected == first_day {
+        Some(first_day)
     } else {
         corrected.previous_day()
     }
@@ -497,6 +500,7 @@ async fn current(reading: &mut PgConnection) -> Result<Option<Current>, sqlx::Er
                 generation: row.try_get("generation")?,
                 account: row.try_get("account")?,
                 issue: issue_of(&row)?,
+                first_day: row.try_get("first_day")?,
             })
         })
         .transpose()
@@ -507,9 +511,6 @@ async fn kept_of(
     current: &Current,
     day: Date,
 ) -> Result<Option<Issue>, sqlx::Error> {
-    if day == current.issue.day {
-        return Ok(Some(current.issue.clone()));
-    }
     if day < current.issue.day {
         return Ok(None);
     }

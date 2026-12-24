@@ -616,6 +616,23 @@ async fn a_start_is_refused_until_the_pass_itself_named_the_corrected_day() {
 }
 
 #[tokio::test]
+async fn a_start_is_refused_at_a_later_corrected_day_than_the_one_the_pass_named() {
+    let (books, _, desk) = Books::stopped_at_a_corrected(D1).await;
+    books
+        .bank
+        .issue(D2, 2, OPENING + 200, &[OPENING + 50, -150, 300]);
+
+    desk.refuses(
+        &asking(1, CORRECTED, D2, Some(&document(D2, 2))),
+        StatusCode::CONFLICT,
+        "PASS_NOT_STOPPED_THERE",
+    )
+    .await;
+
+    assert_eq!(books.starts().await.len(), 1);
+}
+
+#[tokio::test]
 async fn two_people_starting_at_once_make_one_start() {
     let (books, _, desk) = Books::stopped_at_a_corrected(D2).await;
     let desk = Arc::new(desk);
@@ -1042,6 +1059,90 @@ async fn a_line_of_a_day_before_a_later_start_is_still_paired_with_its_entry() {
     pass.turn().await.unwrap();
 
     assert_eq!(books.counted(matched).await, 1);
+}
+
+#[tokio::test]
+async fn a_correction_of_a_later_start_goes_a_day_back_and_its_lines_are_taken_again() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let mut closing = books.bank.issue(D1, 1, OPENING, &[300]);
+    closing = books.bank.issue_lines(
+        D2,
+        1,
+        closing,
+        &[(1, "recharge-b", 300), (2, "recharge-x", -100)],
+    );
+    for day in [D3, D4, D5, D6] {
+        closing = books.bank.issue(day, 1, closing, &[300, -100]);
+    }
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 6 })
+    );
+    books.bank.issue(D3, 2, OPENING + 500, &[250, -50]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D3)))
+    );
+    let desk = books.desk().await;
+    let (status, made) = desk
+        .asks(&asking(1, CORRECTED, D3, Some(&document(D3, 2))))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["statementDay"], D2);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+
+    books.bank.issue_lines(
+        D2,
+        2,
+        OPENING + 300,
+        &[(1, "recharge-b", 250), (2, "recharge-x", -50)],
+    );
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D2)))
+    );
+    assert_eq!(desk.read().await["stopped"]["newStartDay"], D1);
+    let (status, made) = desk
+        .asks(&asking(2, CORRECTED, D2, Some(&document(D2, 2))))
+        .await;
+
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        (&made["statementDay"], &made["revision"], &made["document"]),
+        (&json!(D1), &json!(1), &json!(document(D1, 1)))
+    );
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+    assert_eq!(books.pinned_under(3).await, [(D2.to_owned(), 2)]);
+    assert_eq!(
+        books
+            .text(
+                "SELECT amount || ' of ' || statement_revision FROM cash_item \
+                 WHERE side = 'BANK' AND request_id = 'recharge-b'"
+            )
+            .await
+            .as_deref(),
+        Some("250 of 2")
+    );
+    books
+        .sql(&super::pairing::posting_of_a_top_up(
+            "b",
+            250,
+            "2026-01-12T03:00:00Z",
+        ))
+        .await;
+    pass.turn().await.unwrap();
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM cash_allocation WHERE request_id = 'recharge-b'")
+            .await,
+        1
+    );
 }
 
 #[tokio::test]

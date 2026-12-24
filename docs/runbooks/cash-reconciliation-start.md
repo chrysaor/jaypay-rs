@@ -17,7 +17,7 @@ The bank issued a day again that money-service took as final: the day of the sta
 
 1. Compare `stopped.kept`, the statement money-service keeps for `incomplete.day`, with `stopped.listed`, the one the bank lists now. `stopped.listed` is null when banking-service did not answer: read again.
 2. Find out from the bank why it corrected the day, and keep where that is recorded. This is the evidence the request names in `reference`.
-3. `stopped.newStartDay` is the day the new start will be of: the day before the corrected one, or the corrected day itself when it is the start. You do not choose it. When it is null, the next look verifies the day again without a person: wait a minute and read again.
+3. `stopped.newStartDay` is the day the new start will be of: the day before the corrected one, or the corrected day itself when it is the first start, which has no day kept before it. You do not choose it. When it is null, the next look verifies the day again without a person: wait a minute and read again.
 4. An `admin` sends `POST <admin>/api/money/ledger/cash-reconciliation/start` with a new UUID as `requestId`, `generation`, `stoppedFor` `FINAL_DAY_CORRECTED`, `day` from `incomplete.day`, `listedDocument` from `stopped.listed.document`, `reasonCode`, `reason` and `reference`.
 5. Read the state again after a minute. The pass verifies the corrected day and the later ones from the new start. The days after the corrected one are `CHAIN_NOT_VERIFIED` until the bank issues them again with the new balances. When it never does, nothing here helps, see [limitations](../limitations.md).
 

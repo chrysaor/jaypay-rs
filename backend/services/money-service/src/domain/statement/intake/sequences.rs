@@ -263,6 +263,7 @@ impl Bank {
 }
 
 struct Money {
+    first: Issue,
     start: Issue,
     pins: BTreeMap<Date, Pinned>,
     pinned_through: Option<Date>,
@@ -278,11 +279,10 @@ enum Looked {
 
 impl Money {
     fn kept(&self, day: Date) -> Option<&Issue> {
-        if day == self.start.day {
-            Some(&self.start)
-        } else {
-            self.pins.get(&day).map(|pin| &pin.issue)
-        }
+        self.pins
+            .get(&day)
+            .map(|pin| &pin.issue)
+            .or_else(|| (day == self.first.day).then_some(&self.first))
     }
 
     fn guards(&self, day: Date) -> bool {
@@ -369,7 +369,8 @@ impl Money {
         if listed.revision <= kept.revision || !(day == self.start.day || self.guards(day)) {
             return Ok(false);
         }
-        self.start = if day == self.start.day {
+        self.start = if day == self.first.day {
+            self.first = listed.clone();
             listed
         } else {
             day.previous_day()
@@ -451,6 +452,7 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
 fn played(days: &[Drawn]) -> Result<(), String> {
     let mut bank = Bank::opened();
     let mut money = Money {
+        first: bank.issue(bank.first),
         start: bank.issue(bank.first),
         pins: BTreeMap::new(),
         pinned_through: None,

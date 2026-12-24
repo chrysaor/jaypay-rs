@@ -274,7 +274,7 @@ const STARTS_UNDER: &str = "SELECT generation FROM cash_genesis ORDER BY generat
 const LOCK_DAY: &str = "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
      hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))";
 
-const KEPT_OF_A_DAY: &str = "SELECT statement_day, revision, document, digest, closing FROM ( \
+pub(super) const KEPT_OF_A_DAY: &str = "SELECT statement_day, revision, document, digest, closing FROM ( \
        SELECT statement_day, revision, document, digest, closing_balance AS closing, true AS pinned \
        FROM cash_statement_pin WHERE account = $1 AND currency = $2 AND statement_day = $3 \
        UNION ALL \
@@ -727,9 +727,6 @@ impl CashPass {
     }
 
     async fn kept_issue(&self, start: &Start, day: Date) -> Result<Option<Issue>, sqlx::Error> {
-        if day == start.issue.day {
-            return Ok(Some(start.issue.clone()));
-        }
         self.within(
             sqlx::query(KEPT_OF_A_DAY)
                 .bind(&start.account)
