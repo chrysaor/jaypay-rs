@@ -12,6 +12,14 @@ money-service keeps a checkpoint of the `BANK` account of the ledger: the sums o
 6. `CANDIDATE_WAITS_FOR_APPROVAL` means two reads agreed on a candidate. A person approves it, below.
 7. `VERIFICATION_OWED`, `HEAD_NOT_VERIFIED` and `VERIFICATION_FAILED` clear with the next verification of `verify-bank-balance-sums`, every look of which tries again.
 
+## What the alert stands for
+
+`BankBalanceCheckpointNotTrusted` is one alert for each of these. It rings once, also when a second cause joins the first, so read them all.
+
+- A day whose `evidence` is `NEW_DIFFERS`: the checkpoint and its tail did not add up to the whole ledger. Compare `new_total`, `tail` and `reference` of its row in `bank_balance_observation`. The alert holds until the day leaves the 35 days.
+- `QUARANTINED`: compare `kept` with `counted` in the newest row of `bank_balance_checkpoint_verification` whose `state` is `SUM_MISMATCH`. The alert holds while the repair runs and while a candidate waits for the approval of a person.
+- `VERIFICATION_OWED` for more than an hour: see [when it does not move](#when-it-does-not-move).
+
 ## How the repair runs
 
 The worker `repair-bank-balance-checkpoint` runs every minute on one instance at a time, while `BANK_BALANCE_COMPARISON` is on.
@@ -23,9 +31,10 @@ The worker `repair-bank-balance-checkpoint` runs every minute on one instance at
 
 ## When it does not move
 
-- `BankBalanceCheckpointRepairStuck`: read `repair.lastFailure`, which names the kind of the failure, and the log of `repair-bank-balance-checkpoint`, which keeps what the database said. A failed attempt or an incomplete read does not count as progress, so the alert holds while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
-- `BankBalanceRecountStuck`: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `recount-bank-balance`. A day waits while a line dated before it is unsettled or unseen, so settle the findings first.
-- `BankBalanceCheckpointVerificationOwed`: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
+- The repair, when `jaypay_bank_balance_checkpoint_repair_without_progress_seconds` grows past an hour in `LOCATING` or `READING`: read `repair.lastFailure`, which names the kind of the failure, and the log of `repair-bank-balance-checkpoint`, which keeps what the database said. A failed attempt or an incomplete read does not count as progress, so the time grows while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
+- `BankBalancePastDaysBehind`, a recount: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `recount-bank-balance`. A day waits while a line dated before it is unsettled or unseen, so settle the findings first.
+- `BankBalancePastDaysBehind`, a revision or a check of late entries: read the log for the failure of the batch `REVISE_DAYS` or `CHECK_LATE_ENTRIES` of `revise-bank-balance` and `jaypay_bank_balance_revision_batches_failed_total`.
+- A verification that stays owed: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
 
 ## Steps of a person
 
