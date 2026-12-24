@@ -356,7 +356,7 @@ tests:
               job: jaypay
               service: money-service
             exp_annotations:
-              summary: The ledger that money-service:9080 reconciled holds 3 accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+              summary: The ledger that money-service:9080 reconciled holds 3 accounts whose balance row differs from the sum of their lines, so a row was changed past the journal
       - eval_time: 38m
         alertname: AccountBalanceRowDiffersFromItsLines
         exp_alerts: []

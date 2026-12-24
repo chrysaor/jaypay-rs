@@ -516,7 +516,7 @@ prod/
 
 `staging/` takes the same files once that environment runs. `make cluster-up` reads it, the local cluster does not.
 
-Each directory is named after the chart in `deploy/charts` that renders its files at `chartRevision`. Until 0.11.0 the chart of the services was `spring-service`. An environment repository that still has `spring-service/` and `spring-service.yaml` keeps running the charts of its `chartRevision`, and renames both to `service` in the pull request that sets `chartRevision` to a commit of 0.11.0 or later. `make deploy-dev` and `make promote-prod` of this repository write only `service.yaml`.
+Each directory is named after the chart in `deploy/charts` that renders its files at `chartRevision`. `make deploy-dev` and `make promote-prod` of this repository write only `service.yaml`.
 
 The version of an environment is `chartRevision` in `charts.yaml` and the `image` map of `service.yaml` and `frontend.yaml`:
 
