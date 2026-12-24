@@ -1,7 +1,15 @@
 use std::collections::HashSet;
+
+use sha2::{Digest, Sha256};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 pub use jaypay_common::bank_ids::{LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX};
+
+mod disagreement;
+pub use disagreement::{
+    Disagreement, DisagreementKind, Held, IssuesInForce, OpenDisagreement, Said, SaidBy,
+    disagreement,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferStatus {
@@ -674,6 +682,8 @@ pub struct AccountChange {
     pub changed_at: OffsetDateTime,
 }
 
+pub const BANK: &str = "pretend-bank";
+pub const CURRENCY: &str = "KRW";
 pub const STATEMENT_SERVICE_REASON_CODE: &str = "BANK_STATEMENT";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -695,9 +705,103 @@ pub struct Statement {
 pub struct StatementControls {
     pub account: String,
     pub day: Date,
+    pub document: String,
+    pub sequence: i32,
     pub line_count: i64,
     pub credits: i128,
     pub debits: i128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementIssue {
+    pub day: Date,
+    pub sequence: i32,
+    pub document: String,
+    pub digest: [u8; 32],
+    pub closing_balance: i64,
+}
+
+fn digest_text(hash: &mut Sha256, value: &str) {
+    hash.update((value.len() as u64).to_be_bytes());
+    hash.update(value.as_bytes());
+}
+
+pub fn statement_digest(
+    source: &str,
+    currency: &str,
+    controls: &StatementControls,
+    statement: &Statement,
+) -> [u8; 32] {
+    let identity = |hash: &mut Sha256| {
+        digest_text(hash, &controls.account);
+        digest_text(hash, currency);
+        hash.update(controls.day.to_julian_day().to_be_bytes());
+        hash.update(controls.sequence.to_be_bytes());
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"jaypay.statement.v1\0");
+    digest_text(&mut hash, source);
+    digest_text(&mut hash, &controls.document);
+    identity(&mut hash);
+    hash.update(controls.line_count.to_be_bytes());
+    hash.update(controls.credits.to_be_bytes());
+    hash.update(controls.debits.to_be_bytes());
+    identity(&mut hash);
+    hash.update(statement.opening_balance.to_be_bytes());
+    hash.update(statement.closing_balance.to_be_bytes());
+    let mut lines: Vec<_> = statement.lines.iter().collect();
+    lines.sort_unstable_by_key(|line| line.transaction_number);
+    for line in lines {
+        identity(&mut hash);
+        hash.update(line.transaction_number.to_be_bytes());
+        digest_text(&mut hash, &line.request_id);
+        hash.update(line.amount.to_be_bytes());
+        hash.update(line.booked_at.unix_timestamp_nanos().to_be_bytes());
+    }
+    hash.finalize().into()
+}
+
+impl StatementIssue {
+    pub fn of(controls: &StatementControls, statement: &Statement) -> Self {
+        Self {
+            day: controls.day,
+            sequence: controls.sequence,
+            document: controls.document.clone(),
+            digest: statement_digest(BANK, CURRENCY, controls, statement),
+            closing_balance: statement.closing_balance,
+        }
+    }
+}
+
+pub fn lists_each_day_once(issues: &[StatementIssue], from: Date, to: Date) -> bool {
+    let mut days = HashSet::new();
+    issues.iter().all(|issue| {
+        (from..=to).contains(&issue.day)
+            && days.insert(issue.day)
+            && issue.sequence > 0
+            && !issue.document.trim().is_empty()
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedIssue {
+    pub issue: StatementIssue,
+    pub listed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementInForce {
+    pub revision: i32,
+    pub controls: StatementControls,
+    pub opening_balance: i64,
+    pub closing_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinesInForce {
+    NoStatement,
+    Replaced,
+    Lines(Vec<StatementLine>),
 }
 
 impl Statement {
@@ -731,6 +835,8 @@ impl Statement {
         };
         controls.account == account
             && controls.day == day
+            && !controls.document.trim().is_empty()
+            && controls.sequence > 0
             && usize::try_from(controls.line_count) == Ok(self.lines.len())
             && self.lines.iter().all(|line| {
                 line.booked_at

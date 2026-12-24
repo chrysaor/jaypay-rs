@@ -238,6 +238,15 @@ fn callee_routes() -> Router {
             "/banking/statement-reconciliation/statements/{day}",
             get(seen),
         )
+        .route("/banking/statement-reconciliation/issues", get(seen))
+        .route(
+            "/banking/statement-reconciliation/statements/{day}/in-force",
+            get(seen),
+        )
+        .route(
+            "/banking/statement-reconciliation/statements/{day}/in-force/lines",
+            get(seen),
+        )
         .route("/banking/account/{membershipId}", get(seen))
 }
 
@@ -462,24 +471,40 @@ async fn a_service_may_call_only_the_routes_listed_for_it() {
 }
 
 #[tokio::test]
-async fn money_service_can_read_the_bank_balance_without_access_to_statement_revisions() {
+async fn only_money_service_reads_the_balance_and_the_issues_of_the_bank_and_not_the_revisions() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
     let money = cluster.token(&signer, &account("money-service"), CALLEE, 600);
     let payment = cluster.token(&signer, &account("payment-service"), CALLEE, 600);
-    let balance = "/banking/statement-reconciliation/balance?after=2026-12-20";
     let revisions = "/banking/statement-reconciliation/statements/2026-12-21";
 
-    for (path, caller) in [(balance, &payment), (revisions, &money)] {
-        let refused = send(&callee, Method::GET, path, &[(TOKEN_HEADER, caller)]).await;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN);
-        assert_eq!(refused.body["error"], "CALLER_NOT_ALLOWED");
+    let refused = async |path: &str, caller: &str| {
+        let answer = send(&callee, Method::GET, path, &[(TOKEN_HEADER, caller)]).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(answer.body["error"], "CALLER_NOT_ALLOWED", "{path}");
+    };
+    refused(revisions, &money).await;
+    for path in [
+        "/banking/statement-reconciliation/balance?after=2026-12-20",
+        "/banking/statement-reconciliation/issues?from=2026-12-20&to=2026-12-21",
+        "/banking/statement-reconciliation/statements/2026-12-21/in-force",
+        "/banking/statement-reconciliation/statements/2026-12-21/in-force/lines?document=a",
+    ] {
+        refused(path, &payment).await;
+        let admitted = send(&callee, Method::GET, path, &[(TOKEN_HEADER, &money)]).await;
+        assert_eq!(admitted.status, StatusCode::OK, "{path}");
+        assert_eq!(admitted.body["service"], "money-service");
+        assert_eq!(admitted.body["proof"], "PROVEN");
+        let unproven = send(
+            &callee,
+            Method::GET,
+            path,
+            &[(SERVICE_HEADER, "money-service")],
+        )
+        .await;
+        assert_eq!(unproven.status, StatusCode::UNAUTHORIZED, "{path}");
     }
-    let admitted = send(&callee, Method::GET, balance, &[(TOKEN_HEADER, &money)]).await;
-    assert_eq!(admitted.status, StatusCode::OK);
-    assert_eq!(admitted.body["service"], "money-service");
-    assert_eq!(admitted.body["proof"], "PROVEN");
 }
 
 #[tokio::test]

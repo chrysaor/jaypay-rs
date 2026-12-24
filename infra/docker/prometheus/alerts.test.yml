@@ -1890,6 +1890,26 @@ tests:
             exp_annotations:
               summary: 1 closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up
 
+  - name: an answer of the bank that still disagrees after it was asked again raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_statement_disagreements_open{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x10 2x200'
+      - series: 'jaypay_bank_statement_disagreements_open{instance="banking-service-2:9080", job="jaypay", service="banking-service", namespace="resolved"}'
+        values: '0x10 1x61 0x140'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: BankStatementDisagreementsOpen
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: BankStatementDisagreementsOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: banking-service
+            exp_annotations:
+              summary: 2 answers of the bank about its statements disagree with what banking-service keeps, at least one has been open at every moment of the last 90 minutes, and the days they name are not listed
+
   - name: an unresolved difference of the bank balance raises the alert at once
     interval: 1m
     input_series:

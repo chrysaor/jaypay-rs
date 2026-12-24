@@ -30,6 +30,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0217](0217-money-service-records-no-payout-while-its-payout-control-is-not-enforced.md) | money-service records no payout while its payout control is not enforced | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0218](0218-the-refunds-are-checked-by-the-pass-over-the-payments-and-a-phase-clears-only-what-it-judged.md) | The refunds are checked by the pass over the payments, and a phase clears only what it judged | 0.22.0 (unreleased) | accepted | [#688](https://github.com/chrysaor/jaypay-rs/issues/688) |
 | [0219](0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md) | A refund is closed only after the ledger made it void | 0.22.0 (unreleased) | accepted | [#913](https://github.com/chrysaor/jaypay-rs/issues/913) |
+| [0220](0220-the-list-of-the-bank-is-kept-apart-and-an-answer-that-contradicts-it-replaces-nothing.md) | The list of the bank is kept apart, and an answer that contradicts it replaces nothing | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

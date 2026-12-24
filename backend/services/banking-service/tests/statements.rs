@@ -1,5 +1,7 @@
 #[path = "statements/controls.rs"]
 mod controls;
+#[path = "statements/issues.rs"]
+mod issues;
 #[path = "statements/order.rs"]
 mod order;
 mod support;
@@ -32,7 +34,7 @@ struct Books {
     service: String,
     metrics: Metrics,
     client: reqwest::Client,
-    _postgres: Postgres,
+    postgres: Postgres,
 }
 
 impl Books {
@@ -62,7 +64,7 @@ impl Books {
             service,
             metrics,
             client: named_client(),
-            _postgres: postgres,
+            postgres,
         }
     }
 
