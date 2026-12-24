@@ -10,7 +10,7 @@ Can an operator distinguish an unknown refund outcome from conflicting bank repl
 
 1. The Rust binary embeds the wallet runbook and the flow state document at build time. The search reads four named sections. A missing, empty or duplicate heading stops the lookup.
 2. Split the question at characters outside ASCII letters, digits and underscores. This keeps a code intact next to a Japanese or Korean particle. Match identifiers against inline code in each section. The field name scopes the ambiguous value UNKNOWN.
-3. Return matching section paths in source order or report no exact match. The order says nothing about confidence. A rebuild picks up document changes. An old binary still contains old content.
+3. Return matching section paths in the order defined by the search code or report no exact match. The order says nothing about confidence. A rebuild picks up document changes. An old binary still contains old content.
 
 ## What the experiment can tell us
 
