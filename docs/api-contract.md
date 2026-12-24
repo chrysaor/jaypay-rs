@@ -124,6 +124,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/payouts/dispatch-grants` |
 | money-service | POST | `/ledger/payouts/evidence-holds` |
 | money-service | POST | `/ledger/payouts/movements` |
 | money-service | POST | `/ledger/refund-decisions` |
@@ -3277,6 +3278,31 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/payouts/dispatch-grants`
+
+The isolated dispatch grant route accepts only a verified direct banking-service request to money-service. The running services leave this route unregistered.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+| `controlIncarnation` | `string` |
+| `controlRevision` | `integer` |
+| `obligationRevision` | `integer` |
+| `callId` | `string` |
+
+Use positive canonical decimal IDs, the original attempt key, the positive net payout in KRW and the original control values stored with the attempt. The control incarnation is a canonical UUID. Both revisions are positive and the obligation revision is at most the control revision. Banking generates a fresh canonical version 4 UUID for each HTTP call.
+
+A 200 JSON reply carries `callId`, `attemptKey` and `decision`. Only the first successful grant commit returns `GRANTED_NOW`. An exact repeat with a recorded reservation returns `INQUIRE_ONLY`. Banking checks both reply identifiers before using the decision. An unanswered or unusable reply permits inquiry only.
+
+A refusal gives 409, malformed input gives 400 and storage failure gives 503. A missing verified direct peer gives 403 at the handler. Authentication can reject the request earlier. See the commit and recovery rules in [0206](decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md).
 
 ### POST `/ledger/payouts/evidence-holds`
 

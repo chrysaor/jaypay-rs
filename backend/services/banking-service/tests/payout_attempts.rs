@@ -83,16 +83,27 @@ async fn upgrading_an_existing_attempt_removes_the_trigger_and_keeps_the_binding
     drop(connection);
     let key = new_request_id();
     let original = payment(&key);
-    assert_eq!(
-        record(&database, &original).await.unwrap(),
-        Outcome::Recorded
-    );
+    let inserted = sqlx::query(PAYOUT)
+        .bind(&key)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
     database.migrate(postgres.migrations()).await.unwrap();
     let after: (bool, bool) = sqlx::query_as(objects)
         .fetch_one(database.pool())
         .await
         .unwrap();
     assert_eq!(after, (false, false));
+    let original_has_no_control: bool = sqlx::query_scalar(
+        "SELECT control_incarnation IS NULL AND control_revision IS NULL AND obligation_revision IS NULL
+         FROM payout_attempt WHERE attempt_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
+    assert!(original_has_no_control);
     let changed = Attempt {
         amount: 4999,
         ..payment(&key)
