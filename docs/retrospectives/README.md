@@ -86,3 +86,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-23 | [A closed refund could already be in the ledger](2026-12-23-a-closed-refund-could-already-be-in-the-ledger.md) | [#913](https://github.com/chrysaor/jaypay-rs/issues/913) |
 | 2026-12-24 | [A payout inquiry could report a contradiction before the bank answered](2026-12-24-payout-inquiry-reported-a-false-contradiction.md) | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | 2026-12-24 | [A payout receipt and a later hold gave different budget answers](2026-12-24-payout-budget-after-a-receipt.md) | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
+| 2026-12-24 | [Two checks failed pull requests that had not caused it](2026-12-24-checks-failed-pull-requests-that-had-not-caused-it.md) | [#956](https://github.com/chrysaor/jaypay-rs/issues/956) |
