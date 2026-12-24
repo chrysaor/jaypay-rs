@@ -1459,5 +1459,61 @@
       "NoRetry"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_safe",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "PASS",
+    "distinct": 14
+  },
+  {
+    "case": "case_order_cached",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Cached"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_local",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Local"
+    },
+    "invariants": [
+      "NoPendingRace"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_late",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoLateDelivery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_stale",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoStaleRead"
+    ],
+    "expected": "WITNESS"
   }
 ]
