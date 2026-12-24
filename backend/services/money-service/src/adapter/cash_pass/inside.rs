@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
+use jaypay_common::bank_ids::{RECHARGE_PREFIX, REFUND_SUFFIX};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use tracing::info;
@@ -28,14 +29,35 @@ use crate::{
 const LEDGER: &str = "LEDGER";
 const BANK: &str = "BANK";
 
-const CANDIDATES: &str = "SELECT side, pair_key FROM cash_item \
-     WHERE account = $1 AND closed_at IS NULL AND pair_key IS NOT NULL \
-       AND (detail IS NULL OR detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
-     GROUP BY side, pair_key HAVING count(*) >= 2 ORDER BY max(item_id) DESC LIMIT $2";
+const CANDIDATES: &str = "SELECT side, named FROM ( \
+       SELECT 'LEDGER' AS side, pair_key AS named, max(item_id) AS newest FROM cash_item \
+       WHERE account = $1 AND side = 'LEDGER' AND closed_at IS NULL AND pair_key IS NOT NULL \
+       GROUP BY pair_key HAVING count(*) >= 2 \
+       UNION ALL \
+       SELECT 'BANK', charge.request_id, max(greatest(charge.item_id, refund.item_id)) \
+       FROM cash_item charge JOIN cash_item refund \
+         ON refund.account = charge.account AND refund.currency = charge.currency \
+           AND refund.side = 'BANK' AND refund.request_id = charge.request_id || $5 \
+           AND refund.closed_at IS NULL AND refund.amount < 0 \
+           AND (refund.detail IS NULL \
+             OR refund.detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
+       WHERE charge.account = $1 AND charge.currency = $2 AND charge.side = 'BANK' \
+         AND charge.closed_at IS NULL AND charge.amount > 0 \
+         AND starts_with(charge.request_id, $4) \
+         AND (charge.detail IS NULL \
+           OR charge.detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
+       GROUP BY charge.request_id) candidate \
+     ORDER BY newest DESC LIMIT $3";
 
-const OPEN_ITEMS: &str = "SELECT item_id, currency, line_id, entry_key, transaction_number, statement_day, \
+const OPEN_ENTRIES: &str = "SELECT item_id, currency, line_id, entry_key, transaction_number, statement_day, \
        statement_revision, request_id, amount, occurred_at, first_day \
-     FROM cash_item WHERE account = $1 AND side = $2 AND pair_key = $3 AND closed_at IS NULL \
+     FROM cash_item WHERE account = $1 AND side = 'LEDGER' AND pair_key = $2 AND closed_at IS NULL \
+     ORDER BY item_id";
+
+const OPEN_LINES: &str = "SELECT item_id, currency, line_id, entry_key, transaction_number, statement_day, \
+       statement_revision, request_id, amount, occurred_at, first_day \
+     FROM cash_item WHERE account = $1 AND currency = $2 AND side = 'BANK' AND closed_at IS NULL \
+       AND ((request_id = $3 AND amount > 0) OR (request_id = $3 || $4 AND amount < 0)) \
        AND (detail IS NULL OR detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
      ORDER BY item_id";
 
@@ -219,16 +241,28 @@ struct Read {
     first_stop: Option<(Incomplete, Date)>,
 }
 
-async fn open_items(
+async fn open_entries(
     connection: &mut PgConnection,
     account: &str,
-    side: &str,
     key: &str,
 ) -> Result<Vec<Item>, sqlx::Error> {
-    sqlx::query_as(OPEN_ITEMS)
+    sqlx::query_as(OPEN_ENTRIES)
         .bind(account)
-        .bind(side)
         .bind(key)
+        .fetch_all(connection)
+        .await
+}
+
+async fn open_lines(
+    connection: &mut PgConnection,
+    account: &str,
+    charge: &str,
+) -> Result<Vec<Item>, sqlx::Error> {
+    sqlx::query_as(OPEN_LINES)
+        .bind(account)
+        .bind(CURRENCY)
+        .bind(charge)
+        .bind(REFUND_SUFFIX)
         .fetch_all(connection)
         .await
 }
@@ -650,7 +684,10 @@ impl CashPass {
             .within(
                 sqlx::query_as(CANDIDATES)
                     .bind(&start.account)
+                    .bind(CURRENCY)
                     .bind(i64::try_from(most).unwrap_or(i64::MAX))
+                    .bind(RECHARGE_PREFIX)
+                    .bind(REFUND_SUFFIX)
                     .fetch_all(&self.pool),
             )
             .await?;
@@ -699,7 +736,7 @@ impl CashPass {
         let Some(mut transaction) = self.held(lease).await? else {
             return Ok(Paired::LeaseLost);
         };
-        let items = open_items(&mut transaction, &start.account, LEDGER, key).await?;
+        let items = open_entries(&mut transaction, &start.account, key).await?;
         let proof = match remittance_of_the_debit(key) {
             Some(remittance) => {
                 remittance_proven(&mut transaction, key, remittance, &items).await?
@@ -725,7 +762,7 @@ impl CashPass {
         }
         let mut connection = self.within(self.pool.acquire()).await?;
         let seen = self
-            .within(open_items(&mut connection, &start.account, BANK, charge))
+            .within(open_lines(&mut connection, &start.account, charge))
             .await?;
         let Some(pair) = charge_and_refund(charge, &seen) else {
             return Ok(Paired::Open);
@@ -790,7 +827,7 @@ impl CashPass {
                     return Ok(Paired::Overtaken);
                 }
             }
-            let items = open_items(&mut transaction, &start.account, BANK, charge).await?;
+            let items = open_lines(&mut transaction, &start.account, charge).await?;
             match refund_proven(&mut transaction, charge, &items, read).await? {
                 Some(proof) => closed_as(transaction, &start.account, proof).await,
                 None => Ok(Paired::Open),

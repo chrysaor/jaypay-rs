@@ -156,7 +156,6 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
             "detail",
             "judged_at",
             "closed_at",
-            "pair_key",
         ],
     ),
 ];

@@ -182,7 +182,7 @@ FROM unnest(ARRAY['recharge-x', 'recharge-x-refund', 'recharge-', 'recharge--ref
 SET session_replication_role = origin";
 
 #[tokio::test]
-async fn the_items_kept_before_they_were_keyed_get_the_key_a_new_item_gets() {
+async fn the_items_kept_before_they_were_keyed_stay_as_they_were() {
     let postgres = Postgres::start_unmigrated().await;
     let mut owner = <sqlx::PgConnection as sqlx::Connection>::connect(&postgres.owner_url)
         .await
@@ -198,35 +198,12 @@ async fn the_items_kept_before_they_were_keyed_get_the_key_a_new_item_gets() {
 
     migrations().run(&mut owner).await.unwrap();
 
-    let keyed: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT coalesce(entry_key, request_id), pair_key FROM cash_item ORDER BY side, 1",
-    )
-    .fetch_all(&mut owner)
-    .await
-    .unwrap();
-    let keyed: Vec<(&str, Option<&str>)> = keyed
-        .iter()
-        .map(|(named, pair_key)| (named.as_str(), pair_key.as_deref()))
-        .collect();
-    assert_eq!(
-        keyed,
-        [
-            ("payout-12", None),
-            ("recharge-", None),
-            ("recharge--refund", Some("recharge--refund")),
-            ("recharge-x", Some("recharge-x")),
-            ("recharge-x-refund", Some("recharge-x")),
-            ("a", Some("a")),
-            ("a-released", Some("a")),
-            ("held:a", Some("a")),
-            ("held:b", None),
-            ("payout:12", None),
-            ("refund-41", Some("remittance-41-decrease")),
-            ("refund-w", None),
-            ("remittance-41-decrease", Some("remittance-41-decrease")),
-            ("remittance-41-increase", Some("remittance-41-decrease")),
-        ]
-    );
+    let keyed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cash_item WHERE pair_key IS NOT NULL")
+            .fetch_one(&mut owner)
+            .await
+            .unwrap();
+    assert_eq!(keyed, 0);
     let unproven: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pg_constraint WHERE NOT convalidated \
          AND conrelid IN ('cash_item'::regclass, 'cash_internal_pair'::regclass)",

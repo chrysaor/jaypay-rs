@@ -1298,6 +1298,80 @@ async fn more_businesses_than_a_look_reads_keep_the_older_ones_waiting_behind_th
 }
 
 #[tokio::test]
+async fn a_top_up_whose_id_ends_like_a_refund_is_paired_by_its_own_two_lines() {
+    for (ended, paired, open) in [
+        (
+            ["FAILED", "FAILED"],
+            vec![("x", "1", "2"), ("x-refund", "3", "4")],
+            vec![],
+        ),
+        (
+            ["PENDING", "FAILED"],
+            vec![("x-refund", "3", "4")],
+            vec!["1", "2"],
+        ),
+        (["FAILED", "PENDING"], vec![("x", "1", "2")], vec!["3", "4"]),
+    ] {
+        let (books, pass) = Books::pinned_on(&[]).await;
+        books.bank.issue_lines(
+            D1,
+            1,
+            OPENING,
+            &[
+                (1, "recharge-x", 300),
+                (2, "recharge-x-refund", -300),
+                (3, "recharge-x-refund", 300),
+                (4, "recharge-x-refund-refund", -300),
+            ],
+        );
+        books
+            .sql(&format!(
+                "{}; {}",
+                given_up("x", 300).ended(ended[0]).sql(),
+                given_up("x-refund", 300).ended(ended[1]).sql()
+            ))
+            .await;
+
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+        let pairs: Vec<(String, String, String)> = books
+            .pairs()
+            .await
+            .into_iter()
+            .map(|pair| (pair.business, pair.first, pair.second))
+            .collect();
+        let mut pairs: Vec<(&str, &str, &str)> = pairs
+            .iter()
+            .map(|(business, first, second)| (business.as_str(), first.as_str(), second.as_str()))
+            .collect();
+        pairs.sort_unstable();
+        assert_eq!(pairs, paired, "{ended:?}");
+        assert_eq!(books.open_named().await, open, "{ended:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_charge_of_one_top_up_and_the_refund_of_another_are_not_paired() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[
+            (1, "recharge-x", 300),
+            (3, "recharge-x-refund", 300),
+            (4, "recharge-x-refund-refund", -300),
+        ],
+    );
+    books.sql(&given_up("x", 300).sql()).await;
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    assert!(books.pairs().await.is_empty());
+    assert_eq!(books.open_named().await, ["1", "3", "4"]);
+}
+
+#[tokio::test]
 async fn a_charge_and_its_refund_of_a_day_the_bank_disagrees_about_are_not_paired_until_it_is_settled()
  {
     let (books, pass) = Books::pinned_on(&[]).await;

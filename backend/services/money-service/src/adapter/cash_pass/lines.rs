@@ -7,10 +7,7 @@ use tracing::info;
 use super::{CashPass, Lease, Matching, ReadAgain, Start, issue_of, lock_day, newest_pin};
 use crate::domain::{
     CURRENCY,
-    cash_match::{
-        inside::key_of_a_line,
-        revised::{Booked, Change, Kept, listed, no_longer_listed},
-    },
+    cash_match::revised::{Booked, Change, Kept, listed, no_longer_listed},
     statement::{
         Statement,
         intake::{Incomplete, Issue},
@@ -59,17 +56,16 @@ const ALLOCATED: &str = "SELECT line.transaction_number, line.request_id, line.a
        AND (second_day = $3 OR second_transaction_number = ANY($4))";
 
 const PUT: &str = "INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, \
-       statement_revision, request_id, amount, occurred_at, first_day, state, detail, pair_key) \
+       statement_revision, request_id, amount, occurred_at, first_day, state, detail) \
      SELECT $1, $2, 'BANK', line.transaction_number, $3, $4, line.request_id, line.amount, line.booked_at, $3, \
-       CASE WHEN line.detail IS NULL THEN 'UNMATCHED' ELSE 'AMBIGUOUS' END, line.detail, line.pair_key \
-     FROM unnest($5::bigint[], $6::text[], $7::bigint[], $8::timestamptz[], $9::text[], $10::text[]) \
-       AS line (transaction_number, request_id, amount, booked_at, detail, pair_key) \
+       CASE WHEN line.detail IS NULL THEN 'UNMATCHED' ELSE 'AMBIGUOUS' END, line.detail \
+     FROM unnest($5::bigint[], $6::text[], $7::bigint[], $8::timestamptz[], $9::text[]) \
+       AS line (transaction_number, request_id, amount, booked_at, detail) \
      ORDER BY line.transaction_number \
      ON CONFLICT (account, currency, transaction_number) DO UPDATE SET \
        statement_day = EXCLUDED.statement_day, statement_revision = EXCLUDED.statement_revision, \
        request_id = EXCLUDED.request_id, amount = EXCLUDED.amount, occurred_at = EXCLUDED.occurred_at, \
        first_day = EXCLUDED.first_day, state = EXCLUDED.state, detail = EXCLUDED.detail, \
-       pair_key = EXCLUDED.pair_key, \
        judged_at = NULL, closed_at = NULL";
 
 const CARRY: &str = "UPDATE cash_item SET statement_revision = $2 WHERE item_id = ANY($1)";
@@ -368,12 +364,6 @@ async fn write(
                     .collect::<Vec<_>>(),
             )
             .bind(lines.iter().map(|(_, detail)| *detail).collect::<Vec<_>>())
-            .bind(
-                lines
-                    .iter()
-                    .map(|(line, _)| key_of_a_line(&line.request_id))
-                    .collect::<Vec<_>>(),
-            )
             .execute(&mut *connection)
             .await?;
     }
