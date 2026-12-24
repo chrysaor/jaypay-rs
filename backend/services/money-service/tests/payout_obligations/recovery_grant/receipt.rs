@@ -1,0 +1,159 @@
+use super::{
+    BUDGET_LOCK, Bank, BankAnswer, Grant, Money, Outcome, PRICE, PretendBank, attempt, bound,
+    confirmed_movement, control, enforcing, grant, identity, limits, mock_transfer, new_member,
+    observe, offset_payout, overlap, prepared, prove_movement, record, register,
+};
+use crate::support::serve;
+use axum::http::{HeaderMap, StatusCode};
+use jaypay_common::{
+    metrics::Metrics,
+    service_identity::{Guard, guard},
+    staff::SERVICE_HEADER,
+};
+use money_service::adapter::payout_reservation::movement_routes;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+
+async fn send(money: &Money, address: SocketAddr, headers: &HeaderMap, body: &Value) -> StatusCode {
+    money
+        .client()
+        .post(format!("http://{address}/ledger/payouts/movements"))
+        .headers(headers.clone())
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_proven_bank_can_repeat_an_exact_payout_movement() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let db = &money.database;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let (verifier, mut headers) = identity().await;
+    headers.insert(SERVICE_HEADER, "banking-service".parse().unwrap());
+    let seen = control(&money).await;
+    assert_eq!(
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let transfer = mock_transfer(&bank, &original, "").await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    let proof = prove_movement(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    let number = proof.transaction_number();
+    let body = json!({
+        "paymentId": payout.payment_id,
+        "merchantId": payout.merchant_id,
+        "accountId": account.to_string(),
+        "transactionNumber": number.to_string(),
+        "attemptKey": key,
+        "amount": original.amount,
+        "currency": original.currency,
+        "outcome": "LANDED"
+    });
+    let metrics = Metrics::default();
+    let declared = serve(guard(
+        movement_routes(db.clone()),
+        Guard::declared("money-service", &metrics),
+    ))
+    .await;
+    assert_eq!(
+        send(&money, declared, &headers, &body).await,
+        StatusCode::FORBIDDEN
+    );
+    let direct = Guard::proven("money-service", &metrics, verifier);
+    let first = serve(guard(movement_routes(db.clone()), direct.clone())).await;
+    let second = serve(guard(
+        movement_routes(money.postgres.database().await),
+        direct,
+    ))
+    .await;
+    for (field, value) in [
+        ("attemptKey", json!(new_member())),
+        ("amount", json!(payout.owed)),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            send(&money, first, &headers, &wrong).await,
+            StatusCode::CONFLICT
+        );
+    }
+    for (field, value) in [
+        ("paymentId", json!(format!("0{}", payout.payment_id))),
+        ("merchantId", json!("0")),
+        ("accountId", json!(account)),
+        ("transactionNumber", json!("-1")),
+        ("extra", json!(true)),
+    ] {
+        let mut malformed = body.clone();
+        malformed[field] = value;
+        assert!(
+            send(&money, first, &headers, &malformed)
+                .await
+                .is_client_error()
+        );
+    }
+    let mut absent = body.clone();
+    absent.as_object_mut().unwrap().remove("attemptKey");
+    assert!(
+        send(&money, first, &headers, &absent)
+            .await
+            .is_client_error()
+    );
+    let confirmation = format!("confirmed:{}", payout.entry_key);
+    assert!(
+        confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (one, two) = overlap(
+        &money,
+        (
+            "LOCK TABLE payout_movement IN SHARE MODE",
+            "INSERT INTO payout_movement",
+        ),
+        BUDGET_LOCK,
+        send(&money, first, &headers, &body),
+        send(&money, second, &headers, &body),
+    )
+    .await;
+    assert_eq!((one, two), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(send(&money, second, &headers, &body).await, StatusCode::OK);
+    let mut different = body.clone();
+    different["transactionNumber"] = json!((number + 1).to_string());
+    assert_eq!(
+        send(&money, first, &headers, &different).await,
+        StatusCode::CONFLICT
+    );
+    let linked = confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(linked.attempt_key, key);
+    assert_eq!(linked.amount, payout.owed - payout.offset);
+    assert_eq!(linked.transaction_number, number);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

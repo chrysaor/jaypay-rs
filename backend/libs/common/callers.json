@@ -29,6 +29,7 @@
     "GET /ledger/legacy-top-ups": ["wallet-service"],
     "POST /ledger/payouts": ["payment-service"],
     "POST /ledger/payouts/confirm": ["payment-service"],
+    "POST /ledger/payouts/movements": ["banking-service"],
     "GET /ledger/payout-control": ["payment-service"],
     "POST /ledger/payout-blocks": ["payment-service"],
     "POST /ledger/payout-blocks/{blockId}/lift": ["payment-service"],

@@ -2,6 +2,9 @@ use axum::http::HeaderMap;
 use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
+mod receipt;
+pub use receipt::movement_routes;
+
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
     CURRENCY, PayoutObligation,
@@ -241,7 +244,7 @@ pub async fn release_cancelled(
     Ok(inserted.rows_affected() == 1)
 }
 
-#[derive(FromRow)]
+#[derive(FromRow, PartialEq, Eq)]
 pub struct ConfirmedMovement {
     pub payment_id: i64,
     pub merchant_id: i64,
@@ -304,14 +307,8 @@ pub async fn confirm_movement(
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
-    use crate::{
-        application::{Books, posting},
-        domain::Entry,
-        ledger::{Command, Scope},
-    };
-
     let attempt = proof.attempt();
-    let Some(mut tx) = resolution(
+    let Some(tx) = resolution(
         database,
         binding,
         attempt,
@@ -324,6 +321,28 @@ pub async fn confirm_movement(
     else {
         return Ok(false);
     };
+    commit_movement(
+        tx,
+        binding,
+        attempt.payment_id,
+        attempt.amount,
+        proof.transaction_number(),
+    )
+    .await
+}
+
+async fn commit_movement(
+    mut tx: Transaction<'_, Postgres>,
+    binding: &PayoutObligation,
+    payment_id: i64,
+    amount: i64,
+    transaction_number: i64,
+) -> Result<bool, sqlx::Error> {
+    use crate::{
+        application::{Books, posting},
+        domain::Entry,
+        ledger::{Command, Scope},
+    };
     let failed = |_| sqlx::Error::Protocol("Could not record the payout confirmation".into());
     let Some(payout) = tx.find_entry(&binding.entry_key).await.map_err(failed)? else {
         return Ok(false);
@@ -333,7 +352,7 @@ pub async fn confirm_movement(
         &binding.merchant_id,
         binding.owed,
         binding.offset,
-    )) || payout.sent_to_the_bank() != attempt.amount
+    )) || payout.sent_to_the_bank() != amount
         || tx
             .command(Scope::PayoutConfirmation, &binding.payment_id)
             .await
@@ -345,15 +364,15 @@ pub async fn confirm_movement(
     let Some(confirmed) = payout.confirmed_by_the_bank() else {
         return Ok(false);
     };
-    if !confirmed.credits_the_bank(attempt.amount) {
+    if !confirmed.credits_the_bank(amount) {
         return Ok(false);
     }
     let inserted = sqlx::query(
         "INSERT INTO payout_movement (payment_id, transaction_number) VALUES ($1, $2)
          ON CONFLICT DO NOTHING",
     )
-    .bind(attempt.payment_id)
-    .bind(proof.transaction_number())
+    .bind(payment_id)
+    .bind(transaction_number)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -466,7 +485,33 @@ async fn resolution(
     }
     let mut tx = lock_budget(database).await?;
     super::payout_control::lock_obligation(&mut tx, &binding.entry_key).await?;
-    let eligible: bool = sqlx::query_scalar(
+    let prepared = Prepared {
+        payment_id: attempt.payment_id,
+        merchant_id: attempt.merchant_id,
+        account_id: attempt.account_id,
+        amount: attempt.amount,
+        currency: attempt.currency,
+        attempt_key: attempt.attempt_key,
+    };
+    let eligible = eligible(
+        &mut tx,
+        binding,
+        &prepared,
+        transaction_number,
+        prior_movement,
+    )
+    .await?;
+    Ok(eligible.then_some(tx))
+}
+
+async fn eligible(
+    db: &mut PgConnection,
+    binding: &PayoutObligation,
+    attempt: &Prepared<'_>,
+    transaction_number: i64,
+    prior_movement: Option<i64>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM payout_reservation r JOIN payout_obligation p USING (payment_id)
          WHERE r.payment_id = $2 AND r.attempt_key = $3 AND r.account_id = $4
            AND r.merchant_id = $5 AND r.sent = $6 AND r.currency = $7
@@ -505,9 +550,8 @@ async fn resolution(
     .bind(binding.offset)
     .bind(binding.control_revision)
     .bind(prior_movement)
-    .fetch_one(&mut *tx)
-    .await?;
-    Ok(eligible.then_some(tx))
+    .fetch_one(db)
+    .await
 }
 
 async fn record(
