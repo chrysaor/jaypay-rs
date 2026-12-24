@@ -3,8 +3,14 @@ use std::collections::BTreeSet;
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::Date;
 
-use super::cash_pass::{lock_day, newest_pin};
-use crate::domain::cash_match::Allocation;
+use super::{
+    cash_pass::{lock_day, newest_pin},
+    payout_reservation::{ConfirmedMovement, confirmed_movement},
+};
+use crate::domain::cash_match::{Allocation, Expected};
+
+const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str =
+    "SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -12,6 +18,7 @@ pub enum Recorded {
     Replay,
     Conflict,
     PostingMismatch,
+    PayoutEvidenceMismatch,
     Superseded,
 }
 
@@ -145,6 +152,9 @@ async fn record(
         if !posted {
             return Ok(Recorded::PostingMismatch);
         }
+        if !agrees_with_the_receipt_of_a_payout(db, group, item).await? {
+            return Ok(Recorded::PayoutEvidenceMismatch);
+        }
         let saved = sqlx::query(
             "INSERT INTO expected_cash_movement \
              (account, currency, request_id, movement, line_id, entry_key, amount) \
@@ -164,6 +174,32 @@ async fn record(
         }
     }
     Ok(Recorded::Added)
+}
+
+async fn agrees_with_the_receipt_of_a_payout(
+    db: &mut PgConnection,
+    group: &Allocation<'_>,
+    item: &Expected,
+) -> Result<bool, sqlx::Error> {
+    if let Some(receipt) = confirmed_movement(db, &item.entry_key).await? {
+        return Ok(names(&receipt, group, item));
+    }
+    let a_reserved_payout_asked_for_it: bool = sqlx::query_scalar(A_RESERVED_PAYOUT_ASKED_FOR_IT)
+        .bind(group.request)
+        .fetch_one(db)
+        .await?;
+    Ok(!a_reserved_payout_asked_for_it)
+}
+
+fn names(receipt: &ConfirmedMovement, group: &Allocation<'_>, item: &Expected) -> bool {
+    receipt.attempt_key == group.request
+        && receipt.currency == group.id.currency
+        && receipt.amount.checked_neg() == Some(item.amount)
+        && matches!(
+            group.bank.as_slice(),
+            [line] if line.transaction_number == receipt.transaction_number
+                && line.amount == item.amount
+        )
 }
 
 async fn same_group(db: &mut PgConnection, group: &Allocation<'_>) -> Result<bool, sqlx::Error> {
@@ -222,7 +258,114 @@ async fn same_group(db: &mut PgConnection, group: &Allocation<'_>) -> Result<boo
 
 #[cfg(test)]
 mod tests {
+    use time::{Date, Month};
+
     use super::*;
+    use crate::domain::statement::{Line, StatementId};
+
+    #[test]
+    fn a_receipt_names_one_line_of_its_number_request_amount_and_currency_and_no_other() {
+        let id = StatementId {
+            account: "settlement".into(),
+            currency: "KRW".into(),
+            day: Date::from_calendar_date(2026, Month::January, 11).unwrap(),
+            revision: 1,
+        };
+        let line = |transaction_number, amount| Line {
+            source: id.clone(),
+            transaction_number,
+            request_id: "settlement-71-2".into(),
+            amount,
+            booked_at: id.day.midnight().assume_utc(),
+        };
+        let entry = |amount| Expected {
+            movement: "confirmed:payout:71".into(),
+            account: id.account.clone(),
+            currency: id.currency.clone(),
+            request_id: "settlement-71-2".into(),
+            line_id: 1,
+            entry_key: "confirmed:payout:71".into(),
+            amount,
+        };
+        let whole = receipt();
+        let named = |receipt: &ConfirmedMovement, request: &str, bank: &[Line], amount| {
+            let item = entry(amount);
+            let group = Allocation {
+                id: &id,
+                request,
+                batch: None,
+                bank: bank.iter().collect(),
+                expected: vec![&item],
+            };
+            names(receipt, &group, &item)
+        };
+
+        assert!(named(&whole, "settlement-71-2", &[line(100, -3000)], -3000));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(101, -3000)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-3",
+            &[line(100, -3000)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -2900)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -2900)],
+            -2900
+        ));
+        assert!(!named(&whole, "settlement-71-2", &[line(100, 3000)], 3000));
+        assert!(!named(&whole, "settlement-71-2", &[], -3000));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -3000), line(101, -3000)],
+            -3000
+        ));
+        let dollars = ConfirmedMovement {
+            currency: "USD".into(),
+            ..receipt()
+        };
+        assert!(!named(
+            &dollars,
+            "settlement-71-2",
+            &[line(100, -3000)],
+            -3000
+        ));
+        let least = ConfirmedMovement {
+            amount: i64::MIN,
+            ..receipt()
+        };
+        assert!(!named(
+            &least,
+            "settlement-71-2",
+            &[line(100, i64::MIN)],
+            i64::MIN
+        ));
+    }
+
+    fn receipt() -> ConfirmedMovement {
+        ConfirmedMovement {
+            payment_id: 71,
+            merchant_id: 5,
+            account_id: 9,
+            attempt_key: "settlement-71-2".into(),
+            amount: 3000,
+            currency: "KRW".into(),
+            transaction_number: 100,
+        }
+    }
 
     #[test]
     fn posting_locks_are_bounded_and_ordered_even_for_a_large_or_reversed_batch() {

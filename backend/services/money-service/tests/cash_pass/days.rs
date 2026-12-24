@@ -11,11 +11,11 @@ use super::{
     *,
 };
 
-const KEPT_AS_THE_FIRST: i32 = 41;
+pub(super) const KEPT_AS_THE_FIRST: i32 = 41;
 const KEPT_AS_ANOTHER: i32 = 2;
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
-struct Judged {
+pub(super) struct Judged {
     day: String,
     number: i32,
     outcome: String,
@@ -29,7 +29,7 @@ struct Judged {
     agreement: String,
 }
 
-fn judged(
+pub(super) fn judged(
     day: &str,
     number: i32,
     outcome: &str,
@@ -53,12 +53,12 @@ fn judged(
     }
 }
 
-fn balanced(day: &str, number: i32, agreement: &str) -> Judged {
+pub(super) fn balanced(day: &str, number: i32, agreement: &str) -> Judged {
     judged(day, number, "BALANCED", 0, [0, 0], [0, 0, 0, 0], agreement)
 }
 
 impl Books {
-    async fn compared_as(&self, day: &str, topped_up: i64, revision: i32) {
+    pub(super) async fn compared_as(&self, day: &str, topped_up: i64, revision: i32) {
         let after = std::mem::replace(&mut *self.last_day.lock().unwrap(), day.to_owned());
         let mut said = reconciled(day, topped_up, [0, 0, topped_up], [0, 0]);
         said["revision"] = json!(revision);
@@ -74,7 +74,7 @@ impl Books {
         );
     }
 
-    async fn results(&self) -> Vec<Judged> {
+    pub(super) async fn results(&self) -> Vec<Judged> {
         sqlx::query_as(
             "SELECT statement_day::text AS day, number, outcome, gap, ledger_only, bank_only, \
                timing_items, exceptions, reviews, payouts, agreement \

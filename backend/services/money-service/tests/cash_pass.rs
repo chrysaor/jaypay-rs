@@ -8,6 +8,8 @@ mod days;
 mod inside;
 #[path = "cash_pass/pairing.rs"]
 mod pairing;
+#[path = "cash_pass/payouts.rs"]
+mod payouts;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
