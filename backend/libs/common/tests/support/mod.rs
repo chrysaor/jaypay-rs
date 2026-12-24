@@ -98,16 +98,6 @@ pub async fn client(broker: &str) -> Client {
         .unwrap()
 }
 
-pub async fn create_topic(broker: &str, topic: &str, partitions: i32) {
-    client(broker)
-        .await
-        .controller_client()
-        .unwrap()
-        .create_topic(topic, partitions, 1, 5_000)
-        .await
-        .unwrap();
-}
-
 pub async fn produce(broker: &str, topic: &str, partition: i32, values: &[&str]) {
     produce_with(broker, topic, partition, values, BTreeMap::new()).await;
 }
@@ -181,3 +171,6 @@ const PORTS: u32 = 12768;
 mod group;
 #[allow(unused_imports)]
 pub use group::{commit, commits, committed, forgets};
+mod topic;
+#[allow(unused_imports)]
+pub use topic::create_topic;

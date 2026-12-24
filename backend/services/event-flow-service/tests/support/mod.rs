@@ -2,6 +2,8 @@
 
 #[path = "../../../../libs/common/tests/support/group.rs"]
 pub mod group;
+#[path = "../../../../libs/common/tests/support/topic.rs"]
+pub mod topic;
 
 use jaypay_common::instant::text;
 use sqlx::migrate::Migrator;
