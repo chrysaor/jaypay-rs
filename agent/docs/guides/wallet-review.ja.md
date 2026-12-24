@@ -1,12 +1,12 @@
 # ウォレットのチャージ審査に関する検索演習
 
-[English](../README.md) · 日本語 · [韓国語](../ko/README.md)
+[English](wallet-review.en.md) · 日本語 · [韓国語](wallet-review.ko.md)
 
 運用手順書の作成者が、モデルを使う前に、エラーコードや状態名でどの節が見つかるかを確認する演習です。コンパイル時に読み込んだ4つの節から、手元のリポジトリ内の参照先を返します。取引の照会、操作の実行、記事の公開、回答の生成は行いません。
 
 ## 質問を試す
 
-[指定された Rust ツールチェーン](../../backend/rust-toolchain.toml)を用意し、リポジトリのルートで実行します。
+[指定された Rust ツールチェーン](../../../backend/rust-toolchain.toml)を用意し、リポジトリのルートで実行します。
 
 ```sh
 make knowledge
@@ -21,7 +21,7 @@ UNKNOWNとは何ですか？
 REFUND_EVIDENCE_CONFLICTSとは何ですか？
 ```
 
-1問目では[審査手順](../../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person)と[状態表](../../docs/flow-states.md#review-of-a-top-up-of-wallet-service)を開き、担当者ができることと API が拒否する操作を照らし合わせます。2問目は項目名がないため該当なしです。3問目では[返金の回答が矛盾した場合の手順](../../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict)と状態表が見つかります。[操作が途中で止まった場合](../../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished)には別の手順があります。
+1問目では[審査手順](../../../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person)と[状態表](../../../docs/flow-states.md#review-of-a-top-up-of-wallet-service)を開き、担当者ができることと API が拒否する操作を照らし合わせます。2問目は項目名がないため該当なしです。3問目では[返金の回答が矛盾した場合の手順](../../../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict)と状態表が見つかります。[操作が途中で止まった場合](../../../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished)には別の手順があります。
 
 ## FAQ をレビューに出す
 
@@ -31,7 +31,7 @@ REFUND_EVIDENCE_CONFLICTSとは何ですか？
 
 ## 結果の読み方
 
-[検索プログラム](../src/main.rs)は文中のコード表記から、下線を含む識別子、ウォレットのアラート名、refundSafety を伴う UNKNOWN を探します。大文字と小文字を区別せず、識別子全体で照合します。順位付けはありません。該当なしでも、表現が違うだけかもしれません。一致しても操作の許可にはなりません。
+[検索プログラム](../../src/main.rs)は文中のコード表記から、下線を含む識別子、ウォレットのアラート名、refundSafety を伴う UNKNOWN を探します。大文字と小文字を区別せず、識別子全体で照合します。順位付けはありません。該当なしでも、表現が違うだけかもしれません。一致しても操作の許可にはなりません。
 
 正解がある15問のうち、**必要な節がすべて見つかった質問**を数えます。余計な節が見つかってもこの得点は下がりません。対象外の5問では結果が空であることを確認します。初回は15問中12問で根拠がそろい、識別子を使わずに言い換えた3問を取りこぼしました。意味検索との比較には同じ質問を使い、余計な出典、見落とし、誤検出を別々に記録します。公開の判断には未使用の質問も用意します。
 

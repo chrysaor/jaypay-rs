@@ -189,9 +189,9 @@ mod evaluation {
 #[test]
 fn translated_examples_find_the_same_sources() {
     for guide in [
-        include_str!("../README.md"),
-        include_str!("../ja/README.md"),
-        include_str!("../ko/README.md"),
+        include_str!("../docs/guides/wallet-review.en.md"),
+        include_str!("../docs/guides/wallet-review.ja.md"),
+        include_str!("../docs/guides/wallet-review.ko.md"),
     ] {
         let examples = guide
             .split_once("```text\n")

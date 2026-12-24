@@ -1,12 +1,12 @@
 # 지갑 충전 검토 절차 검색 실습
 
-[English](../README.md) · [日本語](../ja/README.md) · 한국어
+[English](wallet-review.en.md) · [日本語](wallet-review.ja.md) · 한국어
 
 운영 매뉴얼 작성자가 모델을 연결하기 전에 오류 코드와 상태명으로 어떤 절을 찾을 수 있는지 확인하는 실습입니다. 컴파일할 때 네 개 절을 읽고 현재 저장소의 문서 경로를 반환합니다. 거래 조회, 조치 실행, 문서 게시, 답변 생성 기능은 없습니다.
 
 ## 질문해 보기
 
-[지정된 Rust 도구 모음](../../backend/rust-toolchain.toml)을 설치한 뒤 저장소 최상위 폴더에서 실행합니다.
+[지정된 Rust 도구 모음](../../../backend/rust-toolchain.toml)을 설치한 뒤 저장소 최상위 폴더에서 실행합니다.
 
 ```sh
 make knowledge
@@ -21,7 +21,7 @@ UNKNOWN은 무슨 뜻인가요?
 REFUND_EVIDENCE_CONFLICTS는 무슨 뜻인가요?
 ```
 
-첫 질문에서 [검토 절차](../../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person)와 [상태표](../../docs/flow-states.md#review-of-a-top-up-of-wallet-service)를 열어 운영자가 할 수 있는 일과 API가 거절하는 조치를 비교하세요. 두 번째 질문은 필드명이 없어 결과가 비어 있습니다. 세 번째 질문은 [은행의 환불 답변이 충돌할 때의 절차](../../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict)와 상태표를 찾습니다. [진행 중이던 조치가 중단된 경우](../../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished)에는 별도의 절차가 있습니다.
+첫 질문에서 [검토 절차](../../../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person)와 [상태표](../../../docs/flow-states.md#review-of-a-top-up-of-wallet-service)를 열어 운영자가 할 수 있는 일과 API가 거절하는 조치를 비교하세요. 두 번째 질문은 필드명이 없어 결과가 비어 있습니다. 세 번째 질문은 [은행의 환불 답변이 충돌할 때의 절차](../../../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict)와 상태표를 찾습니다. [진행 중이던 조치가 중단된 경우](../../../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished)에는 별도의 절차가 있습니다.
 
 ## FAQ 검토 요청하기
 
@@ -31,7 +31,7 @@ REFUND_EVIDENCE_CONFLICTS는 무슨 뜻인가요?
 
 ## 점수 읽기
 
-[검색 프로그램](../src/main.rs)은 문서에서 코드로 표시한 식별자와 질문 속 단어를 대소문자 구분 없이 대조합니다. 밑줄이 포함된 식별자, 지갑 알림 이름, refundSafety와 함께 쓰인 UNKNOWN을 찾습니다. 순위는 매기지 않습니다. 결과가 없어도 다른 표현으로 적힌 근거가 있을 수 있습니다. 검색 결과는 조치 권한을 부여하지 않습니다.
+[검색 프로그램](../../src/main.rs)은 문서에서 코드로 표시한 식별자와 질문 속 단어를 대소문자 구분 없이 대조합니다. 밑줄이 포함된 식별자, 지갑 알림 이름, refundSafety와 함께 쓰인 UNKNOWN을 찾습니다. 순위는 매기지 않습니다. 결과가 없어도 다른 표현으로 적힌 근거가 있을 수 있습니다. 검색 결과는 조치 권한을 부여하지 않습니다.
 
 정답이 있는 15문항 중 **필요한 절을 모두 찾은 질문 수**를 셉니다. 불필요한 근거를 더 찾아도 이 점수는 깎이지 않습니다. 대상 밖의 5문항은 결과가 비어야 합니다. 첫 실행에서는 15개 중 12개를 찾았고 식별자 없이 상황만 설명한 3개를 놓쳤습니다. 의미 검색을 비교할 때는 같은 질문을 사용하고, 불필요한 출처와 누락된 출처, 잘못된 검색 결과를 따로 기록합니다. 출시 판단에는 실험에 쓰지 않은 질문도 사용합니다.
 

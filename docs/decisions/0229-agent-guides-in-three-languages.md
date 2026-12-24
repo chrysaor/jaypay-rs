@@ -19,7 +19,7 @@ The owner wants operators to use the agent guides in their own language. The Eng
 
 ## Decision
 
-Write the English guide first, then the Japanese and Korean translations. Allow Hangul in Markdown files directly in `agent/ko/`. The wallet exercise checks that the examples in each guide retrieve the same sections.
+Write the English guide first, then the Japanese and Korean translations. Group files by purpose under `agent/docs/`. Allow Hangul only in the Korean Markdown translations there, named `*.ko.md`. The wallet exercise checks that the examples in each guide retrieve the same sections.
 
 ## What we gave up
 
