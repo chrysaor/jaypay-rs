@@ -2,16 +2,16 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use money_service::{
-    adapter::{
-        cursor::cursor_of,
-        top_up_entries::{Walk, entries_after},
-    },
-    application::{TopUpCommand, TopUpStep, carry_top_up},
+use money_service::adapter::{
+    cursor::cursor_of,
+    top_up_entries::{Walk, entries_after},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, new_member, new_request_id};
+use support::{
+    Money, new_member, new_request_id,
+    old_top_ups::{self, Left},
+};
 
 const CALLER: &str = "wallet-service";
 const AMOUNT: i64 = 3_000;
@@ -52,16 +52,7 @@ async fn credited(money: &Money) -> String {
 }
 
 async fn credited_by_money_service(money: &Money) -> String {
-    let id = new_request_id();
-    let mut transaction = money.database.begin().await.unwrap();
-    carry_top_up(
-        &mut *transaction,
-        &TopUpCommand::new(TopUpStep::Credit, &id, &new_member(), AMOUNT),
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    id
+    old_top_ups::forgotten(money, &new_member(), AMOUNT, Left::Credited).await
 }
 
 async fn records(money: &Money, ids: &[&str]) -> Vec<Value> {

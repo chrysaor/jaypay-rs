@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Money, Process, TEST_TIMEOUT, banking::Banking, change_body, new_member, new_request_id,
+    Money, change_body, new_member, new_request_id,
+    old_top_ups::{self, Left},
 };
 
 const CALLER: &str = "wallet-service";
@@ -111,31 +112,8 @@ async fn credited_by_wallet_service(money: &Money, member: &str, amount: i64) ->
     request_id
 }
 
-async fn recharged_by_the_saga(money: &Money, process: &Process, member: &str) -> String {
-    let request_id = new_request_id();
-    let (status, body) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&request_id, member, "700"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    money.settle(process).await;
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
-            .bind(&request_id)
-            .fetch_one(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(status, "SUCCEEDED");
-    request_id
-}
-
-async fn recharging() -> (Money, Process, Banking) {
-    let banking = Banking::default();
-    let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
-    let process = money.process().await;
-    (money, process, banking)
+async fn recharged_by_the_saga(money: &Money, member: &str) -> String {
+    old_top_ups::left(money, member, 700, Left::Credited).await
 }
 
 async fn sql(money: &Money, statement: &'static str, request_id: &str) {
@@ -235,7 +213,7 @@ fn problems(body: &Value) -> Vec<&str> {
 
 #[tokio::test]
 async fn a_top_up_wallet_service_steps_on_the_ledger_is_its_own_and_one_the_saga_ran_is_legacy() {
-    let (money, process, _banking) = recharging().await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
 
     let credited = credited_by_wallet_service(&money, &member, 3000).await;
@@ -253,7 +231,7 @@ async fn a_top_up_wallet_service_steps_on_the_ledger_is_its_own_and_one_the_saga
     let credited_from_the_hold = new_request_id();
     wallet_step(&money, &credited_from_the_hold, "hold", &refused).await;
     wallet_step(&money, &credited_from_the_hold, "credit", &refused).await;
-    let recharged = recharged_by_the_saga(&money, &process, &member).await;
+    let recharged = recharged_by_the_saga(&money, &member).await;
 
     let callers: Vec<Option<String>> = sqlx::query_scalar(
         "SELECT caller FROM ledger_command WHERE scope = 'CHANGE' AND business_id = ANY($1) ORDER BY business_id",
@@ -424,13 +402,13 @@ async fn an_id_of_another_change_answers_its_operation_alone_and_an_id_nobody_us
 
 #[tokio::test]
 async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_of_it() {
-    let (money, process, _banking) = recharging().await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
 
-    let without_saga = recharged_by_the_saga(&money, &process, &member).await;
+    let without_saga = recharged_by_the_saga(&money, &member).await;
     forget_the_command(&money, &without_saga).await;
     forget_the_saga(&money, &without_saga).await;
-    let with_saga = recharged_by_the_saga(&money, &process, &member).await;
+    let with_saga = recharged_by_the_saga(&money, &member).await;
     forget_the_command(&money, &with_saga).await;
     let before_the_journal = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
     let in_review = kept_before_the_ledger(&money, &member, "ROLLBACK_UNCONFIRMED", true).await;
@@ -505,7 +483,7 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
 
 #[tokio::test]
 async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none() {
-    let (money, process, _banking) = recharging().await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let other = money.member_with_balance(0).await;
 
@@ -532,21 +510,21 @@ async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none()
         &without_change,
     )
     .await;
-    let opened_twice = recharged_by_the_saga(&money, &process, &member).await;
+    let opened_twice = recharged_by_the_saga(&money, &member).await;
     sql(
         &money,
         "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, 'wallet-service')",
         &opened_twice,
     )
     .await;
-    let unknown_version = recharged_by_the_saga(&money, &process, &member).await;
+    let unknown_version = recharged_by_the_saga(&money, &member).await;
     sql(
         &money,
         "UPDATE ledger_command SET fingerprint_version = 2 WHERE scope = 'CHANGE' AND business_id = $1",
         &unknown_version,
     )
     .await;
-    let journal_of_another = recharged_by_the_saga(&money, &process, &member).await;
+    let journal_of_another = recharged_by_the_saga(&money, &member).await;
     forget_the_command(&money, &journal_of_another).await;
     forget_the_saga(&money, &journal_of_another).await;
     sqlx::query("UPDATE wallet_change SET membership_id = $2::bigint WHERE request_id = $1")
@@ -556,7 +534,7 @@ async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none()
         .await
         .unwrap();
     let unknown_status = kept_before_the_ledger(&money, &member, "SOMEWHERE", false).await;
-    let failed_but_credited = recharged_by_the_saga(&money, &process, &member).await;
+    let failed_but_credited = recharged_by_the_saga(&money, &member).await;
     sql(
         &money,
         "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = $1",
@@ -835,23 +813,9 @@ async fn an_id_only_the_journal_knows_is_unknown_and_listed() {
 
 #[tokio::test]
 async fn a_recharge_failed_for_want_of_a_bank_account_is_told_by_its_ledger_command() {
-    let (money, _process, banking) = recharging().await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
-    banking.without_account(&member);
-    let request_id = new_request_id();
-
-    let mut answers = Vec::new();
-    for _ in 0..2 {
-        let (status, body) = money
-            .post_json(
-                "/money/increase-eda",
-                &change_body(&request_id, &member, "700"),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        answers.push(body["moneyChangingResultStatus"].as_u64());
-    }
-    assert_eq!(answers, [Some(2), Some(2)]);
+    let request_id = old_top_ups::left(&money, &member, 700, Left::FailedWithoutAnAccount).await;
 
     let body = used(&money, &request_id).await;
     assert_eq!(
@@ -874,9 +838,9 @@ async fn a_recharge_failed_for_want_of_a_bank_account_is_told_by_its_ledger_comm
 
 #[tokio::test]
 async fn a_succeeded_top_up_without_its_wallet_credit_is_unknown_whatever_record_claims_it() {
-    let (money, process, _banking) = recharging().await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
-    let saga_alone = recharged_by_the_saga(&money, &process, &member).await;
+    let saga_alone = recharged_by_the_saga(&money, &member).await;
     forget_the_command(&money, &saga_alone).await;
     sql(
         &money,
