@@ -25,9 +25,11 @@ Use the existing member registration lock before checking the destination. The g
 
 ## What we gave up
 
-A disagreement between the account records delays a first attempt until the records agree. Tests use a separate attempt table that grants no dispatch permission and creates no pending transfer. The generic transfer writer can still commit the same key after this check because it does not share the lock or the unique constraint. Keep the two paths disconnected. Migration 0012 adds the table. Application rollback retains the record.
+A disagreement between the account records delays a first attempt until the records agree. Tests use a separate attempt table that grants no dispatch permission and creates no pending transfer. At acceptance, a generic transfer could still commit the same key after this check. Keep the two paths disconnected. Migration 0012 adds the table. Application rollback retains the record.
 
 The owner approved a follow-up forward migration under [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) to remove the `payout_attempt_is_kept` trigger and its function. Keep migration 0012 and existing attempt records as history. After that migration a database role with write privileges can change the row directly. The service must preserve the attempt identity and destination.
+
+The #731 follow-up serializes both writers on the request ID before taking the member lock or checking the other table. PostgreSQL releases the advisory lock on commit or rollback. A separate statement at read committed sees the preceding winner. Hash collisions cause waiting only. The full ID decides ownership. An existing overlap blocks both the attempt and ordinary inquiry, which can otherwise cancel a bank request. Older writers bypass this protection. Follow the [stopped cutover](../runbooks/payout-sender-cutover.md) before relying on it.
 
 ## When to decide again
 

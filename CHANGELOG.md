@@ -70,6 +70,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- Banking now blocks an ordinary transfer, inquiry or cancellation that uses the request ID of a merchant payout attempt. Existing conflicts stay unresolved for review ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - A confirmed merchant payout frees unresolved payout capacity in the normal build. A hold recorded in the ledger keeps the payout in that limit across verification rounds ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 
 - Staff can no longer close a refund that the ledger already recorded, which gave the amount back to what is refundable and let the payer be paid twice. The close first makes the refund void in the ledger with `POST /ledger/refunds/void`, and no late attempt records it after that. It answers 409 `REFUND_IN_THE_LEDGER` for a recorded refund, which asking again finishes unless it was sent before the ledger decided refunds, and 503 `REFUND_NOT_VOIDED` while the ledger does not answer. `review_action` keeps who starts a close as `REFUND_CLOSE_STARTED`. Close no refund until the rollout of money-service and payment-service ended ([#913](https://github.com/chrysaor/jaypay-rs/issues/913))
