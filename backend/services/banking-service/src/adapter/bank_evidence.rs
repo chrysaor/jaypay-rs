@@ -15,12 +15,14 @@ pub async fn observe(
         }
         _ => None,
     };
+    let mut tx = database.begin().await?;
+    let answer = answer.map_or("NO_ANSWER", BankLookup::name);
     let inserted = sqlx::query(
         "INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
          SELECT attempt_key, $7, $8 FROM payout_attempt
          WHERE payment_id = $1 AND attempt_key = $2 AND merchant_id = $3
            AND account_id = $4 AND amount = $5 AND currency = $6
-           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)",
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2) FOR UPDATE",
     )
     .bind(attempt.payment_id)
     .bind(attempt.attempt_key)
@@ -28,11 +30,54 @@ pub async fn observe(
     .bind(attempt.account_id)
     .bind(attempt.amount)
     .bind(attempt.currency)
-    .bind(answer.map_or("NO_ANSWER", BankLookup::name))
+    .bind(answer)
     .bind(refusal_code)
-    .execute(database.pool())
+    .execute(&mut *tx)
     .await?;
-    Ok(inserted.rows_affected() == 1)
+    if inserted.rows_affected() != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    if answer == "LANDED" {
+        sqlx::query(
+            "INSERT INTO payout_movement_delivery (attempt_key) VALUES ($1)
+             ON CONFLICT (attempt_key) DO NOTHING",
+        )
+        .bind(attempt.attempt_key)
+        .execute(&mut *tx)
+        .await?;
+        let pinned: Option<i64> = sqlx::query_scalar(
+            "SELECT transaction_number FROM payout_movement_delivery
+             WHERE attempt_key = $1 AND state <> 'HELD' AND transaction_number IS NOT NULL
+             FOR UPDATE",
+        )
+        .bind(attempt.attempt_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(number) = pinned
+            && !matches!(
+                movement_in(&mut tx, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER).await?,
+                Some(proof) if proof.transaction_number() == number
+            )
+        {
+            hold_delivery(&mut tx, attempt.attempt_key).await?;
+        }
+    } else if matches!(answer, "CANCELLED" | "REFUSED" | "REFUSED_BUT_MOVED") {
+        hold_delivery(&mut tx, attempt.attempt_key).await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub(super) async fn hold_delivery(
+    db: &mut sqlx::PgConnection,
+    key: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE payout_movement_delivery SET state = 'HELD' WHERE attempt_key = $1 AND state <> 'HELD'")
+        .bind(key)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub struct Cancellation<'a> {
@@ -227,11 +272,12 @@ async fn open_case_once(
     .bind(review_at)
     .execute(&mut *tx)
     .await?;
+    hold_delivery(&mut tx, attempt.attempt_key).await?;
     tx.commit().await?;
     Ok(inserted.rows_affected() == 1)
 }
 
-async fn inspect_in<'a>(
+pub(super) async fn inspect_in<'a>(
     db: &mut sqlx::PgConnection,
     attempt: &'a Attempt<'a>,
     company_account: &str,

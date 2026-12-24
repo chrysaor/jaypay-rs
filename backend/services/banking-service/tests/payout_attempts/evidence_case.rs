@@ -12,7 +12,7 @@ use banking_service::{
 use jaypay_common::database::Database;
 use time::{Duration, OffsetDateTime};
 
-async fn landed(banking: &Banking, attempt: &Attempt<'_>) {
+pub(super) async fn landed(banking: &Banking, attempt: &Attempt<'_>) {
     let bank = PretendBank::new(banking.database.clone());
     let transfer = BankTransfer {
         request_id: attempt.attempt_key.to_owned(),

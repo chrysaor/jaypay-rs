@@ -327,18 +327,37 @@ macro_rules! signed {
 
 impl PretendBank {
     pub async fn correct_booking(&self, request_id: &str, amount: Option<i64>) {
+        if let Err(failure) = self.record_correction(request_id, amount).await {
+            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        }
+    }
+
+    async fn record_correction(
+        &self,
+        request_id: &str,
+        amount: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.database.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT attempt_key FROM payout_attempt WHERE attempt_key = $1 FOR UPDATE")
+            .bind(request_id)
+            .execute(&mut *tx)
+            .await?;
         let corrected = sqlx::query(
-            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount) \
-             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1 \
+            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount)
+             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1
              ON CONFLICT (transaction_number) DO UPDATE SET amount = EXCLUDED.amount, corrected_at = now()",
         )
         .bind(request_id)
         .bind(amount)
-        .execute(self.database.pool())
-        .await;
-        if let Err(failure) = corrected {
-            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        .execute(&mut *tx)
+        .await?;
+        if corrected.rows_affected() == 1 {
+            super::bank_evidence::hold_delivery(&mut tx, request_id).await?;
         }
+        tx.commit().await
     }
 }
 
