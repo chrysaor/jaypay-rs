@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
     future::Future,
     sync::{Arc, Mutex},
@@ -28,9 +29,9 @@ use super::banking_statements::{Asked, InForce, StatementReads};
 use crate::domain::{
     CURRENCY,
     statement::{
-        self, Anchor, Controls, ExpectedIssue, Issued, Line, PriorClose, Statement, StatementId,
-        intake::{Following, Incomplete, Issue, Kept, Listed, Pinned, Plan, Said, Watch, plan},
-        verify_chain,
+        self, Controls, ExpectedIssue, Issued, Line, Statement, StatementId,
+        intake::{Incomplete, Issue, Kept, Listed, Pinned, Said, Watch, is_the_listed, plan},
+        verify_alone,
     },
 };
 
@@ -108,28 +109,45 @@ enum Reading {
 
 enum Step {
     Pinned(usize),
-    Settled,
-    Stopped {
-        pinned: usize,
+    Seen(Sight),
+    NotSeen {
         reason: Incomplete,
         day: Option<Date>,
-        reading: Reading,
     },
     Overtaken,
     LeaseLost,
 }
 
-fn stopped(reason: Incomplete, day: Option<Date>) -> Step {
-    Step::Stopped {
-        pinned: 0,
-        reason,
-        day,
-        reading: Reading::NotTried,
+fn not_seen(reason: Incomplete, day: Option<Date>) -> Step {
+    Step::NotSeen { reason, day }
+}
+
+struct Sight {
+    stop: Option<(Incomplete, Date)>,
+    not_in_force: BTreeSet<Date>,
+    reading: Reading,
+    start_is_not_the_ledger: Option<Date>,
+}
+
+#[derive(Default)]
+struct Tried {
+    from: Option<Date>,
+    failed: BTreeMap<Date, Incomplete>,
+    banking_did_not_answer: bool,
+}
+
+fn earlier(
+    one: Option<(Incomplete, Date)>,
+    other: Option<(Incomplete, Date)>,
+) -> Option<(Incomplete, Date)> {
+    match (one, other) {
+        (Some(one), Some(other)) if other.1 < one.1 => Some(other),
+        (one, other) => one.or(other),
     }
 }
 
 enum Written {
-    Pinned { days: usize, refused: Option<Date> },
+    Pinned { days: usize, refused: Vec<Date> },
     Overtaken,
     LeaseLost,
 }
@@ -183,20 +201,13 @@ enum Fetched {
 }
 
 struct KeptStatement {
-    anchor: Anchor,
     expected: ExpectedIssue,
     issued: Issued,
 }
 
 impl KeptStatement {
     fn verified(&self) -> Option<statement::Verified<'_>> {
-        verify_chain(
-            STATEMENT_SOURCE,
-            &self.expected.id,
-            Some(&self.anchor),
-            std::slice::from_ref(&self.expected),
-            std::slice::from_ref(&self.issued),
-        )
+        verify_alone(STATEMENT_SOURCE, &self.expected, &self.issued)
     }
 }
 
@@ -231,7 +242,10 @@ fn waited_too_long_for_a_lock(failure: &sqlx::Error) -> bool {
 const HOLD: &str = "SELECT 1 FROM cash_pass WHERE lease_id = $1 FOR UPDATE";
 
 const RECORD: &str = "UPDATE cash_pass SET lease_id = NULL, leased_by = NULL, leased_until = NULL, \
-     looked_at = now(), incomplete_reason = $2, incomplete_day = $3, \
+     looked_at = now(), incomplete_reason = $2, \
+     incomplete_day = CASE WHEN $2::text IS NULL THEN NULL \
+       WHEN incomplete_reason = 'START_NOT_THE_LEDGER' THEN $3 \
+       ELSE coalesce($3, incomplete_day) END, \
      incomplete_since = CASE WHEN $2::text IS NULL THEN NULL ELSE coalesce(incomplete_since, now()) END, \
      stopped_on = CASE WHEN $5 THEN stopped_on ELSE $4 END, \
      stopped_times = CASE WHEN $5 THEN stopped_times WHEN $4::bytea IS NULL THEN 0 \
@@ -471,48 +485,57 @@ impl CashPass {
 
     async fn looked(&self, lease: Lease) -> (Looked, Reading) {
         let mut walked = None;
-        let (looked, reading) = self.statements_looked_at(lease, &mut walked).await;
-        let trusted = match looked {
-            Looked::Whole { .. } => Date::MAX,
-            Looked::Incomplete { day: Some(day), .. } => day,
-            _ => return (looked, reading),
+        let (pinned, sight) = match self.statements_looked_at(lease, &mut walked).await {
+            Ok(seen) => seen,
+            Err(not_seen) => return (not_seen, Reading::NotTried),
         };
-        let stop = match self.matched(lease, trusted, walked).await {
-            Ok(Matching::Done) => return (looked, reading),
+        let Sight {
+            stop,
+            mut not_in_force,
+            reading,
+            start_is_not_the_ledger,
+        } = sight;
+        let matching = match self.matched(lease, &mut not_in_force, walked).await {
+            Ok(Matching::Done) => None,
             Ok(Matching::Overtaken) => return (Looked::Overtaken, reading),
             Ok(Matching::LeaseLost) => return (Looked::LeaseLost, reading),
-            Ok(Matching::Stopped(reason, day)) => (reason, Some(day)),
-            Ok(Matching::LedgerWentBack) => (Incomplete::LedgerWentBack, None),
+            Ok(Matching::Stopped(reason, day)) => Some((reason, Some(day))),
+            Ok(Matching::LedgerWentBack) => Some((Incomplete::LedgerWentBack, None)),
             Err(failure) => {
                 jaypay_common::database::noted(&failure);
                 warn!(error = %failure, "The store of the matching of the bank failed");
-                (Incomplete::StoreFailed, None)
+                Some((Incomplete::StoreFailed, None))
             }
         };
-        match looked {
-            Looked::Whole { pinned } => {
-                let (reason, day) = stop;
-                let looked = Looked::Incomplete {
-                    pinned,
-                    reason,
-                    day,
-                };
-                (looked, reading)
+        let stop = match matching {
+            Some((reason, None)) => Some((reason, None)),
+            Some((reason, Some(day))) => {
+                earlier(stop, Some((reason, day))).map(|(reason, day)| (reason, Some(day)))
             }
-            looked => (looked, reading),
+            None => stop.map(|(reason, day)| (reason, Some(day))),
         }
+        .or(start_is_not_the_ledger.map(|day| (Incomplete::StartNotTheLedger, Some(day))));
+        let looked = match stop {
+            Some((reason, day)) => Looked::Incomplete {
+                pinned,
+                reason,
+                day,
+            },
+            None => Looked::Whole { pinned },
+        };
+        (looked, reading)
     }
 
     async fn matched(
         &self,
         lease: Lease,
-        before: Date,
+        not_in_force: &mut BTreeSet<Date>,
         walked: Option<Reached>,
     ) -> Result<Matching, sqlx::Error> {
         let Some(start) = self.start().await? else {
             return Ok(Matching::Done);
         };
-        let taken = self.lines_taken(lease, &start, before).await?;
+        let taken = self.lines_taken(lease, &start, not_in_force).await?;
         if walked != Some(Reached::TheEnd)
             || matches!(taken, Matching::Overtaken | Matching::LeaseLost)
         {
@@ -524,67 +547,62 @@ impl CashPass {
             Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
             Walked::LeaseLost => return Ok(Matching::LeaseLost),
         }
-        let listed_before = match taken {
-            Matching::Stopped(_, day) => day,
-            _ => before,
+        let stop_of = |matching: &Matching| match matching {
+            Matching::Stopped(reason, day) => Some((*reason, *day)),
+            _ => None,
         };
-        let not_read_again = match self.inside_paired(lease, &start, listed_before).await? {
-            Matching::Done => None,
-            Matching::Stopped(reason, day) => Some((reason, day)),
+        let not_read_again = match self.inside_paired(lease, &start, not_in_force).await? {
+            paired @ (Matching::Done | Matching::Stopped(..)) => stop_of(&paired),
             stopped => return Ok(stopped),
         };
-        let matched = match taken {
-            Matching::Done => self.pairs_matched(lease, &start, before).await?,
-            Matching::Stopped(reason, day) => match self.pairs_matched(lease, &start, day).await? {
-                Matching::Done | Matching::Stopped(..) => Matching::Stopped(reason, day),
-                stopped => stopped,
-            },
-            stopped => stopped,
-        };
-        Ok(match (matched, not_read_again) {
-            (Matching::Done, Some((reason, day))) => Matching::Stopped(reason, day),
-            (matched, _) => matched,
-        })
+        let matched = self.pairs_matched(lease, &start, not_in_force).await?;
+        if !matches!(matched, Matching::Done | Matching::Stopped(..)) {
+            return Ok(matched);
+        }
+        let stop = earlier(earlier(stop_of(&taken), not_read_again), stop_of(&matched));
+        Ok(stop.map_or(Matching::Done, |(reason, day)| {
+            Matching::Stopped(reason, day)
+        }))
     }
 
     async fn statements_looked_at(
         &self,
         lease: Lease,
         walked: &mut Option<Reached>,
-    ) -> (Looked, Reading) {
+    ) -> Result<(usize, Sight), Looked> {
         let mut pinned = 0;
+        let mut tried = Tried::default();
         loop {
-            let step = match self.step(lease, walked).await {
+            let step = match self.step(lease, walked, &mut tried).await {
                 Ok(step) => step,
                 Err(failure) => {
                     jaypay_common::database::noted(&failure);
                     warn!(error = %failure, "The store of the statements of the bank failed");
-                    stopped(Incomplete::StoreFailed, None)
+                    not_seen(Incomplete::StoreFailed, None)
                 }
             };
             match step {
                 Step::Pinned(days) => pinned += days,
-                Step::Settled => return (Looked::Whole { pinned }, Reading::NotTried),
-                Step::Stopped {
-                    pinned: days,
-                    reason,
-                    day,
-                    reading,
-                } => {
-                    let looked = Looked::Incomplete {
-                        pinned: pinned + days,
+                Step::Seen(sight) => return Ok((pinned, sight)),
+                Step::NotSeen { reason, day } => {
+                    return Err(Looked::Incomplete {
+                        pinned,
                         reason,
                         day,
-                    };
-                    return (looked, reading);
+                    });
                 }
-                Step::Overtaken => return (Looked::Overtaken, Reading::NotTried),
-                Step::LeaseLost => return (Looked::LeaseLost, Reading::NotTried),
+                Step::Overtaken => return Err(Looked::Overtaken),
+                Step::LeaseLost => return Err(Looked::LeaseLost),
             }
         }
     }
 
-    async fn step(&self, lease: Lease, walked: &mut Option<Reached>) -> Result<Step, sqlx::Error> {
+    async fn step(
+        &self,
+        lease: Lease,
+        walked: &mut Option<Reached>,
+        tried: &mut Tried,
+    ) -> Result<Step, sqlx::Error> {
         if !self.renewed(lease).await? {
             return Ok(Step::LeaseLost);
         }
@@ -596,17 +614,11 @@ impl CashPass {
         }
         let watch = &self.timing.watch;
         let seen = self.seen(&start.account).await?;
-        if !seen.starts_as_accepted {
-            return Ok(stopped(
-                Incomplete::StartNotTheLedger,
-                Some(start.issue.day),
-            ));
-        }
         if walked.is_none() {
             match self.entries_walked(lease).await? {
                 Walked::To(reached) => *walked = Some(reached),
                 Walked::LedgerWentBack => {
-                    return Ok(stopped(Incomplete::LedgerWentBack, None));
+                    return Ok(not_seen(Incomplete::LedgerWentBack, None));
                 }
                 Walked::LeaseLost => return Ok(Step::LeaseLost),
             }
@@ -614,8 +626,22 @@ impl CashPass {
                 return Ok(Step::LeaseLost);
             }
         }
-        let from = watch.kept_from(start.issue.day, seen.settled.unwrap_or(start.issue.day));
-        let pins = self.newest_pins_from(&start.account, from).await?;
+        let stopped_before = seen
+            .reason
+            .as_deref()
+            .and_then(Incomplete::named)
+            .filter(|reason| *reason != Incomplete::StartNotTheLedger)
+            .zip(seen.day);
+        let from = *tried.from.get_or_insert_with(|| {
+            watch.kept_from(
+                start.issue.day,
+                seen.settled.unwrap_or(start.issue.day),
+                stopped_before.map(|(_, day)| day),
+            )
+        });
+        let pins = self
+            .newest_pins_from(&start.account, from.previous_day().unwrap_or(from))
+            .await?;
         let to = OffsetDateTime::now_utc()
             .date()
             .next_day()
@@ -624,10 +650,10 @@ impl CashPass {
             return Ok(Step::LeaseLost);
         }
         let Asked::Answered(list) = self.asked(self.issues(from, to)).await else {
-            return Ok(stopped(Incomplete::BankingDidNotAnswer, None));
+            return Ok(not_seen(Incomplete::BankingDidNotAnswer, None));
         };
         if list.account != start.account {
-            return Ok(stopped(Incomplete::ChainNotVerified, None));
+            return Ok(not_seen(Incomplete::ChainNotVerified, None));
         }
         let said = Said {
             listed: &list.issues,
@@ -635,46 +661,70 @@ impl CashPass {
             owed_through: seen.owed_through,
         };
         let kept = Kept { from, pins: &pins };
-        let (anchor, days) = match plan(&start.issue, kept, said, watch, OffsetDateTime::now_utc())
-        {
-            Plan::NothingNew => return Ok(Step::Settled),
-            Plan::Incomplete(reason, day) => return Ok(stopped(reason, Some(day))),
-            Plan::Verify { anchor, days } => (anchor, days),
-        };
-        let told = said.told(&anchor);
-        let failed_before = seen.reason.as_deref().and_then(Incomplete::named);
-        if let (true, Some(reason)) = (
-            seen.waits && seen.stopped_on.as_deref() == Some(told.as_slice()),
-            failed_before,
-        ) {
-            return Ok(Step::Stopped {
-                pinned: 0,
-                reason,
-                day: seen.day,
-                reading: Reading::Waited,
-            });
+        let plan = plan(&start.issue, kept, said, watch, OffsetDateTime::now_utc());
+        let told = said.told(&start.issue);
+        let not_read: BTreeSet<Date> = plan.read.iter().map(|listed| listed.issue.day).collect();
+        let first_not_read = not_read.first().copied();
+        let stopped_at_or_before_them = stopped_before.filter(|(reason, day)| {
+            !matches!(reason, Incomplete::StoreFailed | Incomplete::LedgerWentBack)
+                && first_not_read.is_some_and(|first| *day <= first)
+        });
+        let waits = tried.failed.is_empty()
+            && seen.waits
+            && seen.stopped_on.as_deref() == Some(told.as_slice())
+            && stopped_at_or_before_them.is_some();
+        let days = plan.next(
+            &tried.failed.keys().copied().collect(),
+            watch.days_at_once(),
+        );
+        if waits || days.is_empty() || tried.banking_did_not_answer {
+            let failed = if waits {
+                stopped_at_or_before_them
+            } else {
+                tried
+                    .failed
+                    .iter()
+                    .find(|(day, _)| not_read.contains(day))
+                    .map(|(day, why)| (*why, *day))
+            };
+            let reading = match (waits, failed) {
+                (true, _) => Reading::Waited,
+                (false, Some(_)) => Reading::Failed(told),
+                (false, None) => Reading::NotTried,
+            };
+            let mut not_in_force = not_read;
+            not_in_force.extend(plan.held.keys());
+            return Ok(Step::Seen(Sight {
+                stop: earlier(plan.stop(), failed),
+                not_in_force,
+                reading,
+                start_is_not_the_ledger: (!seen.starts_as_accepted).then_some(start.issue.day),
+            }));
         }
-        let mut following = Following::from(STATEMENT_SOURCE, &start.account, &anchor);
         let mut verified = Vec::with_capacity(days.len());
-        let mut reason = None;
         for listed in &days {
+            let day = listed.issue.day;
             let (head, issued) = match self.fetched(lease, &start.account, &listed.issue).await? {
                 Fetched::Statement(statement) => *statement,
                 Fetched::Stopped(why) => {
-                    reason = Some(why);
-                    break;
+                    tried.failed.insert(day, why);
+                    if why == Incomplete::BankingDidNotAnswer {
+                        tried.banking_did_not_answer = true;
+                        break;
+                    }
+                    continue;
                 }
                 Fetched::LeaseLost => return Ok(Step::LeaseLost),
             };
-            let (before, issue) = (following.take(), listed.issue.clone());
-            following = tokio::task::spawn_blocking(move || {
-                before.and_then(|before| before.followed_by(&issue, &issued))
+            let (account, issue) = (start.account.clone(), listed.issue.clone());
+            let is_the_listed = tokio::task::spawn_blocking(move || {
+                is_the_listed(STATEMENT_SOURCE, &account, &issue, &issued)
             })
             .await
-            .unwrap_or(None);
-            if following.is_none() {
-                reason = Some(Incomplete::ChainNotVerified);
-                break;
+            .unwrap_or(false);
+            if !is_the_listed {
+                tried.failed.insert(day, Incomplete::ChainNotVerified);
+                continue;
             }
             verified.push(Verified {
                 listed: listed.clone(),
@@ -683,39 +733,23 @@ impl CashPass {
                 lines: head.line_count,
             });
         }
-        let mut stopped_at = days.get(verified.len()).map(|listed| listed.issue.day);
-        let mut pinned = 0;
-        if !verified.is_empty() {
-            if !self.renewed(lease).await? {
-                return Ok(Step::LeaseLost);
-            }
-            match self
-                .within(self.pin(lease, &start, &anchor, &verified))
-                .await?
-            {
-                Written::Pinned { days, refused } => {
-                    pinned = days;
-                    if let Some(refused) = refused {
-                        reason = Some(Incomplete::ChainNotVerified);
-                        stopped_at = Some(refused);
-                    }
-                }
-                Written::Overtaken => return Ok(Step::Overtaken),
-                Written::LeaseLost => return Ok(Step::LeaseLost),
-            }
+        if verified.is_empty() {
+            return Ok(Step::Pinned(0));
         }
-        Ok(match reason {
-            Some(reason) => Step::Stopped {
-                pinned,
-                reason,
-                day: stopped_at,
-                reading: Reading::Failed(told),
-            },
-            None => {
-                info!(days = pinned, "Verified and pinned statements of the bank");
-                Step::Pinned(pinned)
+        if !self.renewed(lease).await? {
+            return Ok(Step::LeaseLost);
+        }
+        match self.within(self.pin(lease, &start, &verified)).await? {
+            Written::Pinned { days, refused } => {
+                for day in refused {
+                    tried.failed.insert(day, Incomplete::ChainNotVerified);
+                }
+                info!(days, "Verified and pinned statements of the bank");
+                Ok(Step::Pinned(days))
             }
-        })
+            Written::Overtaken => Ok(Step::Overtaken),
+            Written::LeaseLost => Ok(Step::LeaseLost),
+        }
     }
 
     async fn seen(&self, account: &str) -> Result<Known, sqlx::Error> {
@@ -804,29 +838,12 @@ impl CashPass {
         start: &Start,
         issue: &Issue,
     ) -> Result<ReadAgain, sqlx::Error> {
-        let before = match issue.day.previous_day() {
-            Some(day) => self.kept_issue(start, day).await?,
-            None => None,
-        };
-        let Some(before) = before else {
-            return Ok(ReadAgain::Stopped(Incomplete::ChainNotVerified));
-        };
         let issued = match self.fetched(lease, &start.account, issue).await? {
             Fetched::Statement(statement) => statement.1,
             Fetched::Stopped(why) => return Ok(ReadAgain::Stopped(why)),
             Fetched::LeaseLost => return Ok(ReadAgain::LeaseLost),
         };
         let kept = KeptStatement {
-            anchor: Anchor {
-                source: STATEMENT_SOURCE.to_owned(),
-                reference: before.document,
-                close: PriorClose {
-                    account: start.account.clone(),
-                    currency: CURRENCY.to_owned(),
-                    day: before.day,
-                    balance: before.closing,
-                },
-            },
             expected: ExpectedIssue {
                 id: issued.statement.id.clone(),
                 document: issue.document.clone(),
@@ -851,13 +868,13 @@ impl CashPass {
             )
             .await?;
         let (Some(newest), Some(oldest)) = (compared.first(), compared.last()) else {
-            return Ok(stopped(Incomplete::NoAnchor, None));
+            return Ok(not_seen(Incomplete::NoAnchor, None));
         };
         if !self.renewed(lease).await? {
             return Ok(Step::LeaseLost);
         }
         let Asked::Answered(list) = self.asked(self.issues(*oldest, *newest)).await else {
-            return Ok(stopped(Incomplete::BankingDidNotAnswer, None));
+            return Ok(not_seen(Incomplete::BankingDidNotAnswer, None));
         };
         let Some(listed) = list
             .issues
@@ -865,11 +882,11 @@ impl CashPass {
             .filter(|listed| compared.contains(&listed.issue.day))
             .max_by_key(|listed| listed.issue.day)
         else {
-            return Ok(stopped(Incomplete::NoAnchor, None));
+            return Ok(not_seen(Incomplete::NoAnchor, None));
         };
         let day = listed.issue.day;
         if OffsetDateTime::now_utc() - listed.listed_at > self.timing.watch.fresh_for {
-            return Ok(stopped(Incomplete::ListIsStale, Some(day)));
+            return Ok(not_seen(Incomplete::ListIsStale, Some(day)));
         }
         if !self.renewed(lease).await? {
             return Ok(Step::LeaseLost);
@@ -899,7 +916,7 @@ impl CashPass {
             return Ok(Step::LeaseLost);
         }
         if self.start().await?.is_none() {
-            return Ok(stopped(Incomplete::NoAnchor, Some(day)));
+            return Ok(not_seen(Incomplete::NoAnchor, Some(day)));
         }
         info!(%day, "The statements of the bank are matched to the ledger from the close of this day on");
         Ok(Step::Pinned(0))
@@ -994,7 +1011,6 @@ impl CashPass {
         &self,
         lease: Lease,
         start: &Start,
-        anchor: &Issue,
         days: &[Verified],
     ) -> Result<Written, sqlx::Error> {
         let Some(mut transaction) = self.held(lease).await? else {
@@ -1003,14 +1019,8 @@ impl CashPass {
         for verified in days {
             lock_day(&mut transaction, &start.account, verified.listed.issue.day).await?;
         }
-        if anchor.day != start.issue.day {
-            let newest = newest_pin(&mut transaction, &start.account, anchor.day).await?;
-            if newest != Some((anchor.revision, anchor.digest)) {
-                return Ok(Written::Overtaken);
-            }
-        }
         let mut pinned = 0;
-        let mut refused = None;
+        let mut refused = Vec::new();
         for verified in days {
             let issue = &verified.listed.issue;
             match newest_pin(&mut transaction, &start.account, issue.day).await? {
@@ -1034,10 +1044,10 @@ impl CashPass {
                 .await?
                 .rows_affected();
             if added == 0 {
-                refused = Some(issue.day);
-                break;
+                refused.push(issue.day);
+            } else {
+                pinned += 1;
             }
-            pinned += 1;
         }
         transaction.commit().await?;
         Ok(Written::Pinned {

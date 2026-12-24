@@ -3,10 +3,7 @@ use money_service::{
     adapter::cash_allocation::{Evidence, Recorded, allocate},
     domain::{
         cash_match::{Batch, Expected, match_request},
-        statement::{
-            Anchor, Controls, ExpectedIssue, Issued, Line, PriorClose, Statement, StatementId,
-            verify_chain,
-        },
+        statement::{Controls, ExpectedIssue, Issued, Line, Statement, StatementId, verify_alone},
     },
 };
 use sqlx::PgPool;
@@ -69,12 +66,6 @@ async fn record_lines(
         credits: i128::from(amount).max(0),
         debits: (-i128::from(amount)).max(0),
     };
-    let prior = PriorClose {
-        account: id().account,
-        currency: id().currency,
-        day: day.previous_day().unwrap(),
-        balance: 0,
-    };
     let statement = Statement {
         id: id(),
         opening: 0,
@@ -95,11 +86,6 @@ async fn record_lines(
         transactions: lines.iter().map(|&(number, _)| number).collect(),
         movements: expected.iter().map(|item| item.movement.clone()).collect(),
     });
-    let anchor = Anchor {
-        source: "bank".into(),
-        reference: "prior-close".into(),
-        close: prior,
-    };
     let issued = [Issued {
         source: "bank".into(),
         document: format!("statement-{revision}"),
@@ -111,7 +97,7 @@ async fn record_lines(
         document: format!("statement-{revision}"),
         digest: issued[0].digest(),
     };
-    let verified = verify_chain("bank", &id(), Some(&anchor), &[expected_issue], &issued);
+    let verified = verify_alone("bank", &expected_issue, &issued[0]);
     let allocation = match_request(verified, request, expected, batch.as_ref()).unwrap();
     let evidence = Evidence {
         digest: pinned(pool, &issued[0]).await,

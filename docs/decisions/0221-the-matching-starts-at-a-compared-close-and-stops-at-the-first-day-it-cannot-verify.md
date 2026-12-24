@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. [0224](0224-a-day-the-pass-cannot-verify-holds-only-itself.md) replaces what it says of a day that cannot be verified, of a day that does not open with the close before it and of `FINAL_DAY_CORRECTED`. The start is as it says.
 
 ## Context
 
