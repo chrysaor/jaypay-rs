@@ -64,6 +64,7 @@ flowchart LR
 - `failpoints` ビルドの隔離テストで、模擬銀行の検証済みの資金移動を確定します。台帳は証拠と仕訳を同時に記録し、未確定の支払いが使用している枠を一度だけ解放します。元のラウンドの使用量は維持されます。[テスト](../../testing.md#models)を参照してください。
 - `failpoints` ビルドの隔離テストで、模擬銀行からの全額返戻を支払い確定仕訳の逆仕訳として記録します。逆仕訳により元の支払いの決済待ち残高が復活し、元の確定記録とラウンドの使用量は維持されます。[テスト](../../testing.md#models)を参照してください。
 - banking-service のテストでは、照会結果を元の支払い試行に追記します。台帳で資金移動を確定したり未確定分の枠を解放したりするには、別途検証した証拠が必要です。 [0206](../../decisions/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
+- banking-service のテストでは、保留した支払いの最初の理由、担当者、確認期限を保存します。保留の記録は新たな復旧と証拠の取得を止めます。銀行への照会結果は引き続き記録できます。[テスト](../../testing.md#models)を参照してください。
 - projection runner が位置一つ、lease、停止のない再構築でイベントを追い([#219](https://github.com/chrysaor/jaypay-rs/issues/219))、会員は自分のお金を動かしたすべてをその読み取りモデルの一覧で見ます([#218](https://github.com/chrysaor/jaypay-rs/issues/218))。
 - 元帳が発行した id と、各読み手が反映した id を比べる検査を置きます。[#453](https://github.com/chrysaor/jaypay-rs/issues/453)
 - 提案の段階で、決まっていないもの: メッセージを outbox の worker が運ぶか、change data capture が運ぶか。[#417](https://github.com/chrysaor/jaypay-rs/issues/417)
