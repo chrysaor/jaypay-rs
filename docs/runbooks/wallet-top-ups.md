@@ -164,7 +164,7 @@ The retirement does not reconcile every past record of money-query-service. It c
 
 ## Before the upgrade to 0.22.0
 
-money-service 0.22.0 starts only on a database whose old top-ups are retired, decision [0232](../decisions/0232-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md). Its migration step ends well on every database and changes none that holds an old top-up.
+money-service 0.22.0 starts only on a database whose old top-ups are retired, decision [0233](../decisions/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md). Its migration step ends well on every database and changes none that holds an old top-up.
 
 1. Before the upgrade, read what the database `money` holds of old top-ups, with this query, which only reads:
 

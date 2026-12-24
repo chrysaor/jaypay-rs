@@ -1,4 +1,4 @@
-# 0232. A new database starts with the old top-ups retired, and money-service does not start on one that is not
+# 0233. A new database starts with the old top-ups retired, and money-service does not start on one that is not
 
 ## Release
 
