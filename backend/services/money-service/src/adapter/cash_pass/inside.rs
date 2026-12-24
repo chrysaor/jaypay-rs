@@ -13,7 +13,7 @@ use crate::{
         Account, AccountType, CURRENCY, ChangeStatus, ChangeType, Entry, Line,
         cash_match::{
             inside::{
-                Asked, Commanded, Kind, Leg, Record, Said, entry_keys_of_a_top_up, held_as,
+                Asked, Commanded, Kind, Leg, Open, Record, Said, entry_keys_of_a_top_up, held_as,
                 held_top_up, late_hold, refund_of_the_charge, refunded_top_up, released_as,
                 remittance, remittance_of_the_debit, top_up_charged_as,
             },
@@ -41,6 +41,10 @@ const OPEN_ITEMS: &str = "SELECT item_id, currency, line_id, entry_key, transact
 
 const CHANGE: &str = "SELECT request_id, membership_id::text AS membership_id, change_type, status, amount, \
        refunded_request_id \
+     FROM wallet_change WHERE request_id = $1";
+
+const CHANGE_HELD: &str = "SELECT request_id, membership_id::text AS membership_id, change_type, status, amount, \
+       refunded_request_id \
      FROM wallet_change WHERE request_id = $1 FOR UPDATE";
 
 const COMMAND: &str = "SELECT operation, result, entry_keys FROM ledger_command \
@@ -61,14 +65,15 @@ const CLOSE: &str = "UPDATE cash_item SET closed_at = now(), judged_at = now(), 
      WHERE closed_at IS NULL AND item_id IN (SELECT item_id FROM cash_item \
        WHERE item_id = ANY($1) ORDER BY item_id FOR UPDATE)";
 
-const RECORD: &str = "INSERT INTO cash_internal_pair (account, currency, kind, business_id, confirmed_status, \
+const RECORD: &str = "INSERT INTO cash_internal_pair (account, currency, kind, business_id, \
        side, first_item, second_item, first_amount, second_amount, first_day, second_day, \
        first_entry_key, second_entry_key, first_line_id, second_line_id, first_xid, second_xid, \
        first_transaction_number, second_transaction_number, first_request_id, second_request_id, \
        first_revision, second_revision, first_booked_second, first_booked_nanosecond, \
        second_booked_second, second_booked_nanosecond, proven_by_pair) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
-       $17::text::xid8, $18::text::xid8, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)";
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+       $16::text::xid8, $17::text::xid8, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) \
+     ON CONFLICT DO NOTHING";
 
 #[derive(Clone, FromRow)]
 struct Item {
@@ -211,6 +216,7 @@ enum Paired {
 struct Read {
     statements: HashMap<Date, Option<Box<KeptStatement>>>,
     banking_did_not_answer: bool,
+    first_stop: Option<(Incomplete, Date)>,
 }
 
 async fn open_items(
@@ -227,11 +233,12 @@ async fn open_items(
         .await
 }
 
-async fn change_held(
+async fn change_read(
     connection: &mut PgConnection,
     request_id: &str,
+    read: &'static str,
 ) -> Result<Option<ChangeRow>, sqlx::Error> {
-    let Some(mut change) = sqlx::query_as::<_, ChangeRow>(CHANGE)
+    let Some(mut change) = sqlx::query_as::<_, ChangeRow>(read)
         .bind(request_id)
         .fetch_optional(&mut *connection)
         .await?
@@ -305,8 +312,8 @@ async fn remittance_proven(
     let Some(credit_key) = credit.entry_key.as_deref() else {
         return Ok(None);
     };
-    let debited = change_held(connection, debit_key).await?;
-    let credited = change_held(connection, credit_key).await?;
+    let debited = change_read(connection, debit_key, CHANGE).await?;
+    let credited = change_read(connection, credit_key, CHANGE).await?;
     let (Some(debit), Some(credit)) = (
         posted(connection, debit).await?,
         posted(connection, credit).await?,
@@ -353,7 +360,7 @@ async fn top_up_proven(
         (((Some(held), None), (Some(released), None), (None, _)), 2) => (held, released, false),
         _ => return Ok(None),
     };
-    let change = change_held(connection, top_up).await?;
+    let change = change_read(connection, top_up, CHANGE).await?;
     let (Some(first), Some(second)) = (
         posted(connection, first).await?,
         posted(connection, second).await?,
@@ -445,17 +452,14 @@ async fn refund_proven(
     ) else {
         return Ok(None);
     };
-    let change = change_held(connection, top_up).await?;
-    let entries: i64 = sqlx::query_scalar(ENTRIES_AMONG)
-        .bind(entry_keys_of_a_top_up(top_up))
-        .fetch_one(connection)
-        .await?;
-    let judged = refunded_top_up(
+    let judged = refund_judged(
+        connection,
+        top_up,
         &said(charged, &charge_listed),
         &said(refunded, &refund_listed),
-        change.as_ref().map(ChangeRow::record).as_ref(),
-        usize::try_from(entries).unwrap_or(usize::MAX),
-    );
+        CHANGE_HELD,
+    )
+    .await?;
     let side = |item: &Item, listed: Listed| {
         Some(Side {
             item_id: item.item_id,
@@ -482,6 +486,70 @@ async fn refund_proven(
         legs: [first, second],
         proven_by: None,
     }))
+}
+
+async fn refund_judged(
+    connection: &mut PgConnection,
+    top_up: &str,
+    charge: &Said<'_>,
+    refund: &Said<'_>,
+    read: &'static str,
+) -> Result<Result<Kind, Open>, sqlx::Error> {
+    let change = change_read(connection, top_up, read).await?;
+    let entries: i64 = sqlx::query_scalar(ENTRIES_AMONG)
+        .bind(entry_keys_of_a_top_up(top_up))
+        .fetch_one(connection)
+        .await?;
+    Ok(refunded_top_up(
+        charge,
+        refund,
+        change.as_ref().map(ChangeRow::record).as_ref(),
+        usize::try_from(entries).unwrap_or(usize::MAX),
+    ))
+}
+
+async fn can_be_refund_proven(
+    connection: &mut PgConnection,
+    account: &str,
+    pair: [&Item; 2],
+) -> Result<bool, sqlx::Error> {
+    let [charged, refunded] = pair;
+    let (Some(charge), Some(refund)) = (
+        charged.request_id.as_deref(),
+        refunded.request_id.as_deref(),
+    ) else {
+        return Ok(false);
+    };
+    let Some(top_up) = top_up_charged_as(charge) else {
+        return Ok(false);
+    };
+    let paired: Option<i64> = sqlx::query_scalar(PAIR_OF_THE_REFUND)
+        .bind(account)
+        .bind(CURRENCY)
+        .bind(Kind::TopUpRefundedBeforeAnyEntry.name())
+        .bind(top_up)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if paired.is_some() {
+        return Ok(false);
+    }
+    let judged = refund_judged(
+        connection,
+        top_up,
+        &kept_as(charged, charge),
+        &kept_as(refunded, refund),
+        CHANGE,
+    )
+    .await?;
+    Ok(judged.is_ok())
+}
+
+fn kept_as<'a>(item: &'a Item, request_id: &'a str) -> Said<'a> {
+    Said {
+        request_id,
+        amount: item.amount,
+        currency: &item.currency,
+    }
 }
 
 fn said<'a>(item: &'a Item, listed: &'a Listed) -> Said<'a> {
@@ -518,12 +586,11 @@ async fn closed_as(
             )
         })
     };
-    sqlx::query(RECORD)
+    let recorded = sqlx::query(RECORD)
         .bind(account)
         .bind(CURRENCY)
         .bind(proof.kind.name())
         .bind(&proof.business_id)
-        .bind(proof.kind.confirmed().name())
         .bind(proof.side)
         .bind(first.item_id)
         .bind(second.item_id)
@@ -549,7 +616,11 @@ async fn closed_as(
         .bind(booked(second).map(|(_, nanosecond)| nanosecond))
         .bind(proof.proven_by)
         .execute(&mut *transaction)
-        .await?;
+        .await?
+        .rows_affected();
+    if recorded == 0 {
+        return Ok(Paired::Open);
+    }
     let judged_again: BTreeSet<&str> = proof
         .legs
         .iter()
@@ -614,7 +685,9 @@ impl CashPass {
                 "Closed items that the bank has no other side of by the records of their business"
             );
         }
-        Ok(Matching::Done)
+        Ok(read.first_stop.map_or(Matching::Done, |(reason, day)| {
+            Matching::Stopped(reason, day)
+        }))
     }
 
     async fn entries_paired(
@@ -650,18 +723,21 @@ impl CashPass {
         if read.banking_did_not_answer {
             return Ok(Paired::Open);
         }
+        let mut connection = self.within(self.pool.acquire()).await?;
         let seen = self
-            .within(async {
-                let mut connection = self.pool.acquire().await?;
-                open_items(&mut connection, &start.account, BANK, charge).await
-            })
+            .within(open_items(&mut connection, &start.account, BANK, charge))
             .await?;
         let Some(pair) = charge_and_refund(charge, &seen) else {
             return Ok(Paired::Open);
         };
-        if pair[1].request_id.as_deref() != Some(refund_of_the_charge(charge).as_str()) {
+        if pair[1].request_id.as_deref() != Some(refund_of_the_charge(charge).as_str())
+            || !self
+                .within(can_be_refund_proven(&mut connection, &start.account, pair))
+                .await?
+        {
             return Ok(Paired::Open);
         }
+        drop(connection);
         let Some(days) = pair
             .iter()
             .map(|item| {
@@ -681,9 +757,14 @@ impl CashPass {
                     ReadAgain::Kept(kept) => Some(kept),
                     ReadAgain::Stopped(Incomplete::BankingDidNotAnswer) => {
                         read.banking_did_not_answer = true;
+                        read.first_stop
+                            .get_or_insert((Incomplete::BankingDidNotAnswer, *day));
                         return Ok(Paired::Open);
                     }
-                    ReadAgain::Stopped(_) => None,
+                    ReadAgain::Stopped(reason) => {
+                        read.first_stop.get_or_insert((reason, *day));
+                        None
+                    }
                     ReadAgain::LeaseLost => return Ok(Paired::LeaseLost),
                 },
                 None => None,
