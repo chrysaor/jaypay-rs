@@ -13,7 +13,7 @@ use rskafka::client::{
     ClientBuilder,
     partition::{OffsetAt, UnknownTopicHandling},
 };
-use support::kafka;
+use support::{create_topic, kafka};
 use time::OffsetDateTime;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -34,6 +34,7 @@ fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
 #[tokio::test(flavor = "multi_thread")]
 async fn sends_the_steps_of_a_flow_in_order_to_the_partition_the_java_producer_picks() {
     let (_kafka, broker) = kafka().await;
+    create_topic(&broker, TOPIC, 3).await;
     let events = FlowEvents::start(&broker, &Metrics::default());
 
     events.publish(step("r-7", "REMITTANCE_REQUESTED"));
@@ -85,6 +86,7 @@ async fn sends_a_step_with_the_trace_it_was_published_in() {
     .unwrap();
     global::set_text_map_propagator(TraceContextPropagator::new());
     let (_kafka, broker) = kafka().await;
+    create_topic(&broker, TOPIC, 3).await;
     let events = FlowEvents::start(&broker, &Metrics::default());
     let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
     let caller = HashMap::from([(
