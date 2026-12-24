@@ -1071,6 +1071,8 @@ struct Drain {
     drained: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     retirement_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy_top_ups: Option<i64>,
 }
 
 impl From<TopUpDrain> for Drain {
@@ -1091,6 +1093,7 @@ impl From<TopUpDrain> for Drain {
             starts_top_ups: left.starts_top_ups,
             drained: left.drained(),
             retirement_id: None,
+            legacy_top_ups: None,
         }
     }
 }
@@ -1174,7 +1177,9 @@ async fn old_top_ups(
         let drain = retirement.map(|retirement| Drain {
             retirement_id: retirement
                 .record
+                .as_ref()
                 .map(|record| record.retirement_id.to_string()),
+            legacy_top_ups: retirement.record.map(|record| record.legacy_top_ups),
             ..Drain::from(retirement.drain)
         });
         Ok(OldTopUpsPage {

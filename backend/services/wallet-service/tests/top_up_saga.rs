@@ -77,6 +77,8 @@ struct Script {
     money_service_drains_as_the_release_before: bool,
     money_service_did_not_retire: bool,
     money_service_retired_as: Option<String>,
+    money_service_retired_old_top_ups: i64,
+    money_service_counts_no_old_top_ups: bool,
     uses_of_request_ids: HashMap<String, &'static str>,
     request_ids_unanswered: bool,
     request_ids_asked: Vec<String>,
@@ -218,6 +220,9 @@ async fn old_top_ups(
                     .clone()
                     .unwrap_or_else(|| RETIRED_AS.to_owned())
             );
+            if !script.money_service_counts_no_old_top_ups {
+                drain["legacyTopUps"] = json!(script.money_service_retired_old_top_ups);
+            }
         }
         if script.money_service_drains_as_the_release_before {
             drain.as_object_mut().unwrap().remove("version");
@@ -2423,6 +2428,8 @@ fn retired_and_drained(script: &mut Script) {
     script.money_service_drains_as_the_release_before = false;
     script.money_service_did_not_retire = false;
     script.money_service_retired_as = None;
+    script.money_service_retired_old_top_ups = 0;
+    script.money_service_counts_no_old_top_ups = false;
     script.uses_of_request_ids.clear();
     script.request_ids_unanswered = false;
 }
@@ -2548,6 +2555,14 @@ async fn until_money_service_says_that_its_top_ups_are_retired_no_top_up_starts_
             "it names a retirement nobody can read".to_owned(),
             Box::new(|script| script.money_service_retired_as = Some("the-first".to_owned())),
         ),
+        (
+            "it retired an old top-up".to_owned(),
+            Box::new(|script| script.money_service_retired_old_top_ups = 1),
+        ),
+        (
+            "it does not tell how many old top-ups it retired".to_owned(),
+            Box::new(|script| script.money_service_counts_no_old_top_ups = true),
+        ),
     ];
     for counted in COUNTED_AS_LEFT {
         not_said.push((
@@ -2605,7 +2620,7 @@ async fn a_copy_nobody_certified_keeps_the_top_ups_closed_until_the_release_befo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_retirement_is_kept_by_what_money_service_has_left_and_not_by_what_it_lists() {
+async fn the_retirement_is_kept_when_money_service_retired_no_old_top_up_whatever_it_lists() {
     let stack = Stack::start().await;
     stack.world.with(|script| {
         script
@@ -2614,12 +2629,37 @@ async fn the_retirement_is_kept_by_what_money_service_has_left_and_not_by_what_i
         script.old_top_ups.push(old_top_up("old-2", "77", "FAILED"));
     });
 
-    starts_on_both_routes(&stack, "money-service lists settled top-ups").await;
+    starts_on_both_routes(&stack, "money-service lists what came after it retired").await;
 
     assert_eq!(
         stack.kept_of_the_retirement().await["copy"]["retirement_id"],
         RETIRED_AS
     );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retirement_of_old_top_ups_is_not_kept_until_the_release_before_certifies_their_copy() {
+    let stack = Stack::start().await;
+    let before = stack.kept_of_the_retirement().await;
+    stack
+        .world
+        .with(|script| script.money_service_retired_old_top_ups = 2);
+
+    starts_nothing_on_either_route(&stack, "money-service retired two old top-ups").await;
+    starts_nothing_on_either_route(&stack, "it still retired two").await;
+
+    assert_eq!(stack.kept_of_the_retirement().await, before);
+    stack
+        .copied_by_the_release_before("old-1", "77", "SUCCEEDED")
+        .await;
+    stack
+        .copied_by_the_release_before("old-2", "77", "FAILED")
+        .await;
+    stack.certified_by_the_release_before(RETIRED_AS).await;
+    let certified = stack.kept_of_the_retirement().await;
+    starts_on_both_routes(&stack, "the release before certified their copy").await;
+    assert_eq!(stack.kept_of_the_retirement().await, certified);
     stack.stop().await;
 }
 
@@ -2640,43 +2680,66 @@ async fn a_certification_of_the_release_before_is_left_as_it_is_and_opens_the_to
     starts_on_both_routes(&stack, "the release before certified").await;
 
     assert_eq!(stack.kept_of_the_retirement().await, certified);
-    assert_eq!(stack.asked_of_money_service().0, 1);
+    assert_eq!(stack.asked_of_money_service().0, 0);
     stack.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_retirement_other_than_the_one_kept_closes_the_top_ups_and_is_not_written_over() {
-    let stack = Stack::start().await;
-    stack.certified_by_the_release_before(RETIRED_AS).await;
-    let certified = stack.kept_of_the_retirement().await;
-    stack
-        .world
-        .with(|script| script.money_service_retired_as = Some(RETIRED_OTHERWISE_AS.to_owned()));
-
-    starts_nothing_on_either_route(&stack, "money-service names another retirement").await;
-    starts_nothing_on_either_route(&stack, "it names the other one again").await;
-
-    assert_eq!(stack.kept_of_the_retirement().await, certified);
-    stack.world.with(retired_and_drained);
-    starts_on_both_routes(&stack, "money-service names the one kept").await;
-    assert_eq!(stack.kept_of_the_retirement().await, certified);
-
+async fn a_database_that_keeps_a_retirement_starts_top_ups_whatever_money_service_says_of_its_own()
+{
+    let certified = Stack::start().await;
+    certified.certified_by_the_release_before(RETIRED_AS).await;
     let adopted = Stack::start().await;
-    starts_on_both_routes(&adopted, "the retirement was kept").await;
-    let kept = adopted.kept_of_the_retirement().await;
-    adopted
-        .world
-        .with(|script| script.money_service_retired_as = Some(RETIRED_OTHERWISE_AS.to_owned()));
-    let restarted = adopted.another_instance().await;
-    let (status, refused) = asked(
-        &restarted.route,
-        &change_body(&new_request_id(), &new_member()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "OLD_TOP_UP_NOT_CONFIRMED");
-    assert_eq!(adopted.kept_of_the_retirement().await, kept);
-    stack.stop().await;
+    starts_on_both_routes(&adopted, "the retirement is kept").await;
+    let asked_to_keep_it = adopted.asked_of_money_service().0;
+    assert_eq!(asked_to_keep_it, 1);
+    let said_otherwise: [(&str, Scripted); 5] = [
+        (
+            "it does not answer",
+            Box::new(|script| script.old_top_ups_unanswered = true),
+        ),
+        (
+            "it names another retirement",
+            Box::new(|script| {
+                script.money_service_retired_as = Some(RETIRED_OTHERWISE_AS.to_owned())
+            }),
+        ),
+        (
+            "it did not retire them",
+            Box::new(|script| script.money_service_did_not_retire = true),
+        ),
+        (
+            "it has one running",
+            Box::new(|script| script.money_service_has_left.push(("running", 1))),
+        ),
+        (
+            "it retired an old top-up",
+            Box::new(|script| script.money_service_retired_old_top_ups = 1),
+        ),
+    ];
+
+    for (stack, asked_before) in [(&certified, 0), (&adopted, asked_to_keep_it)] {
+        let kept = stack.kept_of_the_retirement().await;
+        for (why, change) in &said_otherwise {
+            stack.world.with(|script| {
+                retired_and_drained(script);
+                change(script);
+            });
+
+            starts_on_both_routes(stack, why).await;
+            let restarted = stack.another_instance().await;
+            let (status, started) = asked(
+                &restarted.route,
+                &change_body(&new_request_id(), &new_member()),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::OK, "{why}: {started}");
+            assert_eq!(stack.kept_of_the_retirement().await, kept, "{why}");
+        }
+        assert_eq!(stack.asked_of_money_service().0, asked_before);
+    }
+    certified.stop().await;
     adopted.stop().await;
 }
 
@@ -2746,10 +2809,10 @@ async fn what_the_release_before_wrote_while_the_retirement_was_read_is_seen_and
         .await;
     let certified = certified_another.kept_of_the_retirement().await;
     send_on.send(()).unwrap();
-    let (status, refused) = asking.await.unwrap();
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    let (status, started) = asking.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{started}");
     assert_eq!(certified_another.kept_of_the_retirement().await, certified);
-    assert_eq!(certified_another.sagas().await, 0);
+    assert_eq!(certified_another.sagas().await, 1);
     certified_another.stop().await;
 
     let copied = Stack::start().await;
@@ -2954,7 +3017,7 @@ async fn the_list_shows_the_copied_top_ups_with_the_new_ones_and_asks_money_serv
         assert_eq!(second["nextBefore"], Value::Null);
     }
 
-    assert_eq!(stack.asked_of_money_service().0, 1);
+    assert_eq!(stack.world.with(|script| script.old_top_ups_asked), 0);
     stack.stop().await;
 }
 

@@ -31,6 +31,8 @@ struct DrainSent {
     left: Drain,
     #[serde(default)]
     retirement_id: Option<String>,
+    #[serde(default)]
+    legacy_top_ups: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -96,7 +98,11 @@ impl Drain {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retired {
-    As { retirement_id: Uuid, left: Drain },
+    As {
+        retirement_id: Uuid,
+        left: Drain,
+        old_top_ups: Option<i64>,
+    },
     No,
 }
 
@@ -105,6 +111,7 @@ struct Read {
     money_service_starts_top_ups: bool,
     money_service_left: Option<Drain>,
     money_service_retired_as: Option<Option<String>>,
+    money_service_retired_old_top_ups: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +174,10 @@ impl MoneyService {
             top_ups,
             money_service_starts_top_ups: page.starts_top_ups,
             money_service_left: page.drain.as_ref().map(|drain| drain.left),
+            money_service_retired_old_top_ups: page
+                .drain
+                .as_ref()
+                .and_then(|drain| drain.legacy_top_ups),
             money_service_retired_as: page.drain.map(|drain| drain.retirement_id),
         })
     }
@@ -230,6 +241,7 @@ impl MoneyService {
         Ok(Retired::As {
             retirement_id,
             left,
+            old_top_ups: read.money_service_retired_old_top_ups,
         })
     }
 }

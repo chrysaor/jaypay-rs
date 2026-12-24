@@ -1,7 +1,4 @@
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-};
+use std::fmt;
 
 use sqlx::PgPool;
 use tracing::warn;
@@ -19,8 +16,9 @@ pub enum NotConfirmed {
     NotRead(sqlx::Error),
     NotAnswered(NotAnswered),
     NotRetired,
+    OldTopUpsNotCounted,
+    OldTopUpsNotCopied { old_top_ups: i64 },
     NotCertified,
-    Differs { kept: Uuid, told: Uuid },
 }
 
 impl fmt::Display for NotConfirmed {
@@ -34,12 +32,15 @@ impl fmt::Display for NotConfirmed {
             Self::NotRetired => f.write_str(
                 "money-service does not say that the top-ups it started are retired and that no work of them is left",
             ),
+            Self::OldTopUpsNotCounted => f.write_str(
+                "money-service names the retirement of the top-ups it started without legacyTopUps, the number of them, which money-service tells from 0.22.0 on",
+            ),
+            Self::OldTopUpsNotCopied { old_top_ups } => write!(
+                f,
+                "money-service retired {old_top_ups} top-ups it started and wallet-service holds no certified copy of them, which only wallet-service 0.21.0 makes"
+            ),
             Self::NotCertified => f.write_str(
                 "wallet-service holds a copy of top-ups money-service started and did not certify it, which only wallet-service 0.21.0 does",
-            ),
-            Self::Differs { kept, told } => write!(
-                f,
-                "wallet-service keeps the retirement {kept} of the top-ups money-service started and money-service names the retirement {told}"
             ),
         }
     }
@@ -47,7 +48,7 @@ impl fmt::Display for NotConfirmed {
 
 impl NotConfirmed {
     pub fn needs_a_person(&self) -> bool {
-        matches!(self, Self::NotCertified | Self::Differs { .. })
+        matches!(self, Self::OldTopUpsNotCopied { .. } | Self::NotCertified)
     }
 }
 
@@ -61,16 +62,11 @@ impl From<sqlx::Error> for NotConfirmed {
 pub struct Retirement {
     pool: PgPool,
     money: MoneyService,
-    agreed: Arc<Mutex<Option<Uuid>>>,
 }
 
 impl Retirement {
     pub fn new(pool: PgPool, money: MoneyService) -> Self {
-        Self {
-            pool,
-            money,
-            agreed: Arc::default(),
-        }
+        Self { pool, money }
     }
 
     pub async fn kept(&self) -> Result<Option<Uuid>, sqlx::Error> {
@@ -82,50 +78,40 @@ impl Retirement {
         .map(Option::flatten)
     }
 
-    fn agreed_on(&self, retirement_id: Uuid) -> bool {
-        *self.agreed.lock().unwrap_or_else(|held| held.into_inner()) == Some(retirement_id)
-    }
-
-    fn agree_on(&self, retirement_id: Uuid) {
-        *self.agreed.lock().unwrap_or_else(|held| held.into_inner()) = Some(retirement_id);
-    }
-
     pub async fn confirmed(&self) -> Result<(), NotConfirmed> {
-        let kept = self.kept().await?;
-        if kept.is_some_and(|kept| self.agreed_on(kept)) {
+        if self.kept().await?.is_some() {
             return Ok(());
         }
-        let (told, left) = match self
+        match self
             .money
             .retired()
             .await
             .map_err(NotConfirmed::NotAnswered)?
         {
+            Retired::No => Err(NotConfirmed::NotRetired),
+            Retired::As {
+                old_top_ups: None, ..
+            } => Err(NotConfirmed::OldTopUpsNotCounted),
             Retired::As {
                 retirement_id,
                 left,
-            } => (retirement_id, left),
-            Retired::No => return Err(NotConfirmed::NotRetired),
-        };
-        let kept = match kept {
-            Some(kept) => kept,
-            None => self.adopted(told, left).await?,
-        };
-        if kept != told {
-            return Err(NotConfirmed::Differs { kept, told });
+                old_top_ups: Some(0),
+            } => self.keep(retirement_id, left).await,
+            Retired::As {
+                old_top_ups: Some(old_top_ups),
+                ..
+            } => Err(NotConfirmed::OldTopUpsNotCopied { old_top_ups }),
         }
-        self.agree_on(kept);
-        Ok(())
     }
 
-    async fn adopted(&self, told: Uuid, left: Drain) -> Result<Uuid, NotConfirmed> {
+    async fn keep(&self, told: Uuid, left: Drain) -> Result<(), NotConfirmed> {
         let mut transaction = self.pool.begin().await?;
         let kept: Option<Uuid> =
             sqlx::query_scalar("SELECT retirement_id FROM old_top_up_copy FOR UPDATE")
                 .fetch_one(&mut *transaction)
                 .await?;
-        if let Some(kept) = kept {
-            return Ok(kept);
+        if kept.is_some() {
+            return Ok(());
         }
         let copied: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM top_up WHERE copied_status IS NOT NULL)",
@@ -157,8 +143,8 @@ impl Retirement {
         warn!(
             retirement_id = %told,
             comparison_id,
-            "money-service retired the top-ups it started and has no work of them left, and wallet-service copied none, so wallet-service keeps that retirement and starts top-ups"
+            "money-service retired no top-up it started and has no work of one left, and wallet-service copied none, so wallet-service keeps that retirement and starts top-ups"
         );
-        Ok(told)
+        Ok(())
     }
 }
