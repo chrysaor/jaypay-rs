@@ -14,6 +14,7 @@ use support::{
     Money, Process, TEST_TIMEOUT, assert_refused,
     banking::{Banking, Charge, Refund, account_of},
     change_body, new_member, new_request_id,
+    old_top_ups::{self, Left},
 };
 use tokio::time::{Instant, sleep, timeout};
 
@@ -1107,8 +1108,10 @@ async fn a_recharge_of_a_member_without_a_registered_account_fails_at_once() {
 
     let status = stack.recharge_status().await;
     stack.settle().await;
+    let repeat = stack.recharge_status().await;
 
     assert_eq!(status, 2);
+    assert_eq!(repeat, 2);
     assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
     assert_eq!(stack.membership_checks(), 0);
     assert_eq!(stack.banking.account_checks(), 0);
@@ -1336,4 +1339,220 @@ async fn the_rows_of_a_recharge_that_ended_within_the_time_they_are_kept_stay() 
 
     assert_eq!(forgotten, 0);
     assert!(stack.saga_ended().await);
+}
+
+const KEPT_APART: [&str; 11] = [
+    "aggregate_identifier",
+    "counted_up_to",
+    "event_id",
+    "fingerprint",
+    "line_id",
+    "member_money_id",
+    "message_id",
+    "position",
+    "posting_xid",
+    "transaction_id",
+    "deadline_id",
+];
+
+fn without_what_differs_by_run(row: Value) -> Value {
+    match row {
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .filter(|(name, value)| {
+                    !KEPT_APART.contains(&name.as_str()) && !(name == "id" && value.is_number())
+                })
+                .map(|(name, value)| {
+                    let value = if name.ends_with("_at") || name.ends_with("At") {
+                        json!(!value.is_null())
+                    } else {
+                        without_what_differs_by_run(value)
+                    };
+                    (name, value)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(without_what_differs_by_run).collect())
+        }
+        other => other,
+    }
+}
+
+async fn rows_left(money: &Money, id: &str, member: &str) -> Vec<String> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    )
+    .fetch_all(money.owner.pool())
+    .await
+    .unwrap();
+    let mut left = Vec::new();
+    for table in tables {
+        let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT to_jsonb(row) FROM {table} row \
+             WHERE to_jsonb(row)::text LIKE '%' || $1 || '%' OR to_jsonb(row)::text LIKE '%' || $2 || '%'"
+        )))
+        .bind(id)
+        .bind(member)
+        .fetch_all(money.owner.pool())
+        .await
+        .unwrap();
+        let mut rows: Vec<String> = rows
+            .into_iter()
+            .map(|row| {
+                let row = without_what_differs_by_run(row).to_string();
+                format!(
+                    "{table} {}",
+                    row.replace(id, "ID").replace(member, "MEMBER")
+                )
+            })
+            .collect();
+        rows.sort();
+        left.extend(rows);
+    }
+    left
+}
+
+async fn read_by_wallet_service(money: &Money, id: &str, member: &str) -> Vec<String> {
+    let mut read = Vec::new();
+    for path in [
+        format!("/ledger/request-ids/{id}"),
+        format!("/money/old-top-ups?requestId={id}"),
+        format!("/ledger/top-ups/{id}"),
+    ] {
+        let request = money
+            .client()
+            .get(format!("{}{path}", money.service))
+            .header("x-jaypay-service", "wallet-service");
+        let (status, body) = money.send(request).await;
+        let body = without_what_differs_by_run(body).to_string();
+        read.push(format!(
+            "{status} {}",
+            body.replace(id, "ID").replace(member, "MEMBER")
+        ));
+    }
+    read
+}
+
+impl Stack {
+    async fn left_by_the_saga(&self, left: Left) {
+        match left {
+            Left::Running | Left::Credited => {}
+            Left::FailedWithoutAnAccount => self.banking.without_account(&self.member),
+            Left::FailedBeforeTheBank => self.money.members.invalid(&self.member),
+            Left::Refused => self.banking.charge(Charge::Refused),
+            Left::RolledBack => {
+                self.banking.charge(Charge::Unconfirmed);
+                self.banking.refunds(&[], Refund::Finished);
+            }
+            Left::RefundUnconfirmed => {
+                self.banking.charge(Charge::Unconfirmed);
+                self.banking.refunds(&[], Refund::Refused);
+            }
+            Left::ChargeRefusedButMoved => self.banking.charge(Charge::RefusedButMoved),
+        }
+        self.recharge().await;
+        if left != Left::Running {
+            self.settle().await;
+            for _ in 0..4 {
+                self.pass_time().await;
+            }
+        }
+        assert_eq!(
+            self.status().await.as_deref(),
+            Some(left.status()),
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_the_tests_write_for_an_old_top_up_are_the_rows_the_saga_leaves_however_it_ended()
+{
+    for left in Left::ENDED {
+        let stack = Stack::start().await;
+        stack.left_by_the_saga(left).await;
+        let written_for = stack.money.member_with_balance(0).await;
+        let written = old_top_ups::left(&stack.money, &written_for, 700, left).await;
+
+        let by_the_saga = rows_left(&stack.money, &stack.id, &stack.member).await;
+        assert!(
+            by_the_saga
+                .iter()
+                .any(|row| row.starts_with("wallet_change ")),
+            "{left:?} {by_the_saga:#?}"
+        );
+        assert_eq!(
+            by_the_saga
+                .iter()
+                .any(|row| row.starts_with("outlast_saga ")),
+            left != Left::FailedWithoutAnAccount,
+            "{left:?} {by_the_saga:#?}"
+        );
+        assert_eq!(
+            rows_left(&stack.money, &written, &written_for).await,
+            by_the_saga,
+            "{left:?}"
+        );
+        assert_eq!(
+            read_by_wallet_service(&stack.money, &written, &written_for).await,
+            read_by_wallet_service(&stack.money, &stack.id, &stack.member).await,
+            "{left:?}"
+        );
+        assert_eq!(stack.review_needed().await, left.in_review(), "{left:?}");
+
+        stack
+            .money
+            .execute("UPDATE outlast_saga SET ended_at = now() - interval '31 days'")
+            .await;
+        forget_ended_recharges(stack.money.database.pool(), KEEP_ENDED_RECHARGES)
+            .await
+            .unwrap();
+        let forgotten_for = stack.money.member_with_balance(0).await;
+        let forgotten = old_top_ups::forgotten(&stack.money, &forgotten_for, 700, left).await;
+        let by_the_saga = rows_left(&stack.money, &stack.id, &stack.member).await;
+        assert!(
+            !by_the_saga
+                .iter()
+                .any(|row| row.starts_with("outlast_saga ")),
+            "{left:?} {by_the_saga:#?}"
+        );
+        assert_eq!(
+            rows_left(&stack.money, &forgotten, &forgotten_for).await,
+            by_the_saga,
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_the_tests_write_for_a_top_up_that_still_runs_are_its_change_and_its_saga() {
+    let stack = Stack::start().await;
+    stack.left_by_the_saga(Left::Running).await;
+    let written_for = stack.money.member_with_balance(0).await;
+    let written = old_top_ups::left(&stack.money, &written_for, 700, Left::Running).await;
+
+    let of_the_change_and_the_saga = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|row| {
+                !row.starts_with("outlast_outbox ") && !row.starts_with("outlast_deadline ")
+            })
+            .collect()
+    };
+    let by_the_saga = rows_left(&stack.money, &stack.id, &stack.member).await;
+    assert!(
+        by_the_saga
+            .iter()
+            .any(|row| row.starts_with("outlast_saga ")),
+        "{by_the_saga:#?}"
+    );
+    assert_eq!(
+        of_the_change_and_the_saga(rows_left(&stack.money, &written, &written_for).await),
+        of_the_change_and_the_saga(by_the_saga)
+    );
+    assert_eq!(
+        read_by_wallet_service(&stack.money, &written, &written_for).await,
+        read_by_wallet_service(&stack.money, &stack.id, &stack.member).await
+    );
 }

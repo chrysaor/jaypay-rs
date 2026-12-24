@@ -91,10 +91,26 @@ impl Stack {
             }),
         )
         .await;
-        self.told_to_money("/money/increase-eda", &change_body(&id, &member, amount))
-            .await;
-        let process = self.money.process().await;
-        self.money.settle(&process).await;
+        let amount: i64 = amount.parse().unwrap();
+        self.asked_of_banking(
+            "/banking/firmbanking/recharge",
+            json!({
+                "rechargeRequestId": id,
+                "fromBankName": "KB bank",
+                "fromBankAccountNumber": format!("1002-{member}"),
+                "moneyAmount": amount,
+            }),
+        )
+        .await;
+        let request = self
+            .money
+            .client()
+            .post(format!("{}/ledger/top-ups/{id}/credit", self.money.service))
+            .header("x-jaypay-service", "wallet-service")
+            .json(&json!({ "membershipId": member, "amount": amount }));
+        let (status, answer) = self.money.send(request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["status"], "SUCCEEDED", "{answer}");
         (id, member)
     }
 
