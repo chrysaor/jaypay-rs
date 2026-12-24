@@ -119,17 +119,15 @@ fn given_up(id: &str, amount: i64) -> Change {
 struct Pair {
     kind: String,
     business: String,
-    status: String,
     first: String,
     second: String,
     amount: i64,
 }
 
-fn pair(kind: &str, business: &str, status: &str, first: &str, second: &str, amount: i64) -> Pair {
+fn pair(kind: &str, business: &str, first: &str, second: &str, amount: i64) -> Pair {
     Pair {
         kind: kind.to_owned(),
         business: business.to_owned(),
-        status: status.to_owned(),
         first: first.to_owned(),
         second: second.to_owned(),
         amount,
@@ -161,7 +159,7 @@ impl Books {
 
     async fn pairs(&self) -> Vec<Pair> {
         sqlx::query_as(
-            "SELECT kind, business_id AS business, confirmed_status AS status, \
+            "SELECT kind, business_id AS business, \
                coalesce(first_entry_key, first_transaction_number::text) AS first, \
                coalesce(second_entry_key, second_transaction_number::text) AS second, \
                first_amount AS amount \
@@ -221,7 +219,6 @@ async fn a_transfer_between_members_leaves_nothing_open() {
         [pair(
             "MEMBER_REMITTANCE_RECEIVED",
             "41",
-            "SUCCEEDED",
             &debit_of("41"),
             &credit_of("41"),
             -500
@@ -260,7 +257,6 @@ async fn a_transfer_between_members_that_was_refunded_leaves_nothing_open() {
         [pair(
             "MEMBER_REMITTANCE_REFUNDED",
             "41",
-            "SUCCEEDED",
             &debit_of("41"),
             "refund-41",
             -500
@@ -370,7 +366,6 @@ async fn a_transfer_with_one_thing_not_as_recorded_stays_open() {
         [pair(
             "MEMBER_REMITTANCE_RECEIVED",
             "ok",
-            "SUCCEEDED",
             &debit_of("ok"),
             &credit_of("ok"),
             -500
@@ -476,14 +471,7 @@ async fn a_held_top_up_that_was_credited_leaves_nothing_open() {
     assert!(books.open_items().await.is_empty());
     assert_eq!(
         books.pairs().await,
-        [pair(
-            "HELD_TOP_UP_CREDITED",
-            "a",
-            "SUCCEEDED",
-            "released:a",
-            "a",
-            -300
-        )]
+        [pair("HELD_TOP_UP_CREDITED", "a", "released:a", "a", -300)]
     );
     assert_eq!(
         books.matched().await,
@@ -617,14 +605,7 @@ async fn a_top_up_refunded_before_any_entry_leaves_nothing_open() {
     assert!(books.open_items().await.is_empty());
     assert_eq!(
         books.pairs().await,
-        [pair(
-            "TOP_UP_REFUNDED_BEFORE_ANY_ENTRY",
-            "x",
-            "FAILED",
-            "1",
-            "2",
-            300
-        )]
+        [pair("TOP_UP_REFUNDED_BEFORE_ANY_ENTRY", "x", "1", "2", 300)]
     );
     let evidence: (String, String, i32, i32, String, String, String) = sqlx::query_as(
         "SELECT side, first_day::text, first_revision, second_revision, second_day::text, \
@@ -788,7 +769,6 @@ async fn a_hold_that_comes_after_the_refund_was_paired_stays_open_until_it_is_re
         pair(
             "HOLD_RELEASED_AFTER_ITS_REFUND",
             "x",
-            "FAILED",
             "held:x",
             "released:x",
             300
@@ -1119,4 +1099,200 @@ async fn a_line_of_a_pair_corrected_or_withdrawn_long_after_its_day_is_reviewed_
     );
     assert_eq!(books.pairs().await, pairs);
     assert_eq!(books.written().await, written);
+}
+
+#[tokio::test]
+async fn a_charge_and_a_refund_the_bank_lists_again_stay_open_and_the_look_goes_on() {
+    let (books, pass) = refunded_before_any_entry("x").await;
+    books.bank.issue_lines(
+        D2,
+        1,
+        OPENING,
+        &[
+            (3, "recharge-x", 300),
+            (4, "recharge-x-refund", -300),
+            (5, "recharge-b", 20),
+        ],
+    );
+    books
+        .posted(&Entry::bank_to_wallet("b", RECEIVER, 20), NOON_OF_D2)
+        .await;
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    assert_eq!(books.pairs().await.len(), 1);
+    assert_eq!(books.open_named().await, ["3", "4"]);
+    assert_eq!(
+        books.matched().await,
+        [("recharge-b".to_owned(), 5, "b".to_owned())]
+    );
+    let asked = books.bank.state().asked.len();
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 1);
+    assert_eq!(books.bank.state().asked[asked..], ["issues".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_second_pair_of_one_business_stays_open_and_the_look_goes_on() {
+    let (books, pass) = refunded_before_any_entry("x").await;
+    books
+        .sql(&format!(
+            "{}; {}; UPDATE ledger_command SET entry_keys = ARRAY['held:x', 'released:x'] \
+             WHERE business_id = 'x'",
+            posting(&Entry::recharge_held("x", 300), NOON_OF_D1, "KRW"),
+            posting(&Entry::recharge_released("x", 300), NOON_OF_D1, "KRW")
+        ))
+        .await;
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 2);
+    let (held_before, released_before) = (
+        Entry::recharge_held_by_the_release_before("x", 300),
+        Entry::recharge_released_by_the_release_before("x", 300),
+    );
+    books
+        .sql(&format!(
+            "{}; {}; UPDATE ledger_command SET entry_keys = entry_keys || ARRAY['{}', '{}'] \
+             WHERE business_id = 'x'",
+            posting(&held_before, NOON_OF_D1, "KRW"),
+            posting(&released_before, NOON_OF_D1, "KRW"),
+            held_before.key(),
+            released_before.key()
+        ))
+        .await;
+    books
+        .posted(
+            &Entry::wallet_to_bank(&debit_of("r"), SENDER, 500),
+            NOON_OF_D1,
+        )
+        .await;
+    books.sql(&debited("r").sql()).await;
+    books
+        .posted(
+            &Entry::bank_to_wallet(&credit_of("r"), RECEIVER, 500),
+            NOON_OF_D1,
+        )
+        .await;
+    books.sql(&credited("r").sql()).await;
+
+    assert_eq!(turned(&pass).await, WHOLE);
+
+    let pairs = books.pairs().await;
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(pairs[2].kind, "MEMBER_REMITTANCE_RECEIVED");
+    let mut open = books.open_named().await;
+    open.sort();
+    let mut left = [
+        held_before.key().to_owned(),
+        released_before.key().to_owned(),
+    ];
+    left.sort();
+    assert_eq!(open, left);
+}
+
+#[tokio::test]
+async fn the_statements_are_read_again_only_for_a_top_up_whose_records_say_it_ended() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -300)],
+    );
+    books.sql(&given_up("x", 300).ended("PENDING").sql()).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    let read_again = |books: &Books| books.bank.asked(&format!("lines {D1}"));
+    let read = read_again(&books);
+
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(read_again(&books), read);
+
+    books
+        .sql(
+            "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = 'x'; \
+             UPDATE ledger_command SET result = 'FAILED' WHERE business_id = 'x'",
+        )
+        .await;
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(read_again(&books), read + 1);
+    assert_eq!(books.pairs().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_day_that_cannot_be_read_again_for_a_pair_is_named_and_the_requests_are_matched() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -300)],
+    );
+    books
+        .bank
+        .issue_lines(D2, 1, closing, &[(3, "recharge-b", 20)]);
+    books.sql(&given_up("x", 300).ended("PENDING").sql()).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    books
+        .sql(
+            "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = 'x'; \
+             UPDATE ledger_command SET result = 'FAILED' WHERE business_id = 'x'",
+        )
+        .await;
+    books
+        .posted(&Entry::bank_to_wallet("b", RECEIVER, 20), NOON_OF_D2)
+        .await;
+    books.bank.state().not_kept.insert(D1.into());
+
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::StatementNotKept, Some(D1)))
+    );
+    assert!(books.pairs().await.is_empty());
+    assert_eq!(
+        books.matched().await,
+        [("recharge-b".to_owned(), 3, "b".to_owned())]
+    );
+
+    books.bank.state().not_kept.clear();
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 1);
+}
+
+#[tokio::test]
+async fn more_businesses_than_a_look_reads_keep_the_older_ones_waiting_behind_the_newer() {
+    let books = Books::started_on(&[]).await;
+    let pass = books.pass(CashTiming {
+        most_pairs_of_a_look: 1,
+        ..QUICK
+    });
+    assert_eq!(turned(&pass).await, WHOLE);
+    books
+        .remitted("older", &debited("older"), &credited("older"), "KRW")
+        .await;
+    books
+        .remitted(
+            "newer",
+            &debited("newer"),
+            &credited("newer").ended("PENDING"),
+            "KRW",
+        )
+        .await;
+
+    for _ in 0..2 {
+        assert_eq!(turned(&pass).await, WHOLE);
+        assert!(books.pairs().await.is_empty());
+    }
+
+    books
+        .sql(&format!(
+            "UPDATE wallet_change SET status = 'SUCCEEDED' WHERE request_id = '{0}'; \
+             UPDATE ledger_command SET result = 'SUCCEEDED' WHERE business_id = '{0}'",
+            credit_of("newer")
+        ))
+        .await;
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 1);
+    assert_eq!(books.pairs().await[0].business, "newer");
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 2);
+    assert!(books.open_items().await.is_empty());
 }

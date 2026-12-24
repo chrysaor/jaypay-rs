@@ -545,17 +545,22 @@ impl CashPass {
             Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
             Walked::LeaseLost => return Ok(Matching::LeaseLost),
         }
-        match self.inside_paired(lease, &start, not_in_force).await? {
-            Matching::Done => {}
+        let stop_of = |matching: &Matching| match matching {
+            Matching::Stopped(reason, day) => Some((*reason, *day)),
+            _ => None,
+        };
+        let not_read_again = match self.inside_paired(lease, &start, not_in_force).await? {
+            paired @ (Matching::Done | Matching::Stopped(..)) => stop_of(&paired),
             stopped => return Ok(stopped),
+        };
+        let matched = self.pairs_matched(lease, &start, not_in_force).await?;
+        if !matches!(matched, Matching::Done | Matching::Stopped(..)) {
+            return Ok(matched);
         }
-        let paired = self.pairs_matched(lease, &start, not_in_force).await?;
-        Ok(match (taken, paired) {
-            (Matching::Stopped(reason, day), Matching::Done | Matching::Stopped(..)) => {
-                Matching::Stopped(reason, day)
-            }
-            (_, paired) => paired,
-        })
+        let stop = earlier(earlier(stop_of(&taken), not_read_again), stop_of(&matched));
+        Ok(stop.map_or(Matching::Done, |(reason, day)| {
+            Matching::Stopped(reason, day)
+        }))
     }
 
     async fn statements_looked_at(

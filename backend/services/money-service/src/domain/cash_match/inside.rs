@@ -25,17 +25,6 @@ impl Kind {
             Self::HoldReleasedAfterItsRefund => "HOLD_RELEASED_AFTER_ITS_REFUND",
         }
     }
-
-    pub fn confirmed(self) -> ChangeStatus {
-        match self {
-            Self::MemberRemittanceReceived
-            | Self::MemberRemittanceRefunded
-            | Self::HeldTopUpCredited => ChangeStatus::Succeeded,
-            Self::TopUpRefundedBeforeAnyEntry | Self::HoldReleasedAfterItsRefund => {
-                ChangeStatus::Failed
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

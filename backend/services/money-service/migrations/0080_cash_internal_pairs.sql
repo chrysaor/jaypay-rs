@@ -8,20 +8,23 @@ UPDATE cash_item SET pair_key = CASE
     END
 WHERE side = 'BANK' AND left(request_id, 9) = 'recharge-' AND length(request_id) > 9;
 
-UPDATE cash_item SET pair_key = CASE
-        WHEN held.top_up IS NOT NULL THEN held.top_up
-        WHEN change.refunded_request_id IS NOT NULL THEN
-            CASE WHEN change.refunded_request_id ~ '^remittance-.+-decrease$'
-                THEN change.refunded_request_id END
-        WHEN item.entry_key ~ '^remittance-.+-increase$'
-            THEN left(item.entry_key, -9) || '-decrease'
-        WHEN item.entry_key ~ '^[A-Za-z0-9_-]{1,64}$' THEN item.entry_key
-    END
-FROM cash_item item
-LEFT JOIN LATERAL (SELECT min(line.account_owner) AS top_up FROM ledger_line line
-    WHERE line.entry_key = item.entry_key AND line.account_type = 'RECHARGE_SUSPENSE') held ON true
-LEFT JOIN wallet_change change ON change.request_id = item.entry_key
-WHERE item.item_id = cash_item.item_id AND cash_item.side = 'LEDGER';
+UPDATE cash_item SET pair_key = keyed.pair_key
+FROM (SELECT item.item_id, CASE
+            WHEN held.top_up IS NOT NULL THEN held.top_up
+            WHEN change.refunded_request_id IS NOT NULL THEN
+                CASE WHEN change.refunded_request_id ~ '^remittance-.+-decrease$'
+                    THEN change.refunded_request_id END
+            WHEN item.entry_key ~ '^remittance-.+-increase$'
+                THEN left(item.entry_key, -9) || '-decrease'
+            WHEN item.entry_key ~ '^[A-Za-z0-9_-]{1,64}$' THEN item.entry_key
+        END AS pair_key
+    FROM cash_item item
+    LEFT JOIN LATERAL (SELECT min(line.account_owner) AS top_up FROM ledger_line line
+        WHERE line.entry_key = item.entry_key AND line.account_type = 'RECHARGE_SUSPENSE'
+          AND btrim(line.account_owner) <> '') held ON true
+    LEFT JOIN wallet_change change ON change.request_id = item.entry_key
+    WHERE item.side = 'LEDGER') keyed
+WHERE keyed.item_id = cash_item.item_id AND keyed.pair_key IS NOT NULL;
 
 CREATE INDEX cash_item_open_of_pair_key ON cash_item (account, side, pair_key)
     WHERE closed_at IS NULL AND pair_key IS NOT NULL;
@@ -37,7 +40,6 @@ CREATE TABLE cash_internal_pair (
         'TOP_UP_REFUNDED_BEFORE_ANY_ENTRY', 'HOLD_RELEASED_AFTER_ITS_REFUND'
     )),
     business_id text NOT NULL CHECK (btrim(business_id) <> ''),
-    confirmed_status text NOT NULL CHECK (confirmed_status IN ('SUCCEEDED', 'FAILED')),
     side text NOT NULL CHECK (side IN ('LEDGER', 'BANK')),
     first_item bigint NOT NULL UNIQUE REFERENCES cash_item,
     second_item bigint NOT NULL UNIQUE REFERENCES cash_item,
@@ -67,8 +69,6 @@ CREATE TABLE cash_internal_pair (
     CONSTRAINT cash_internal_pair_moves_nothing CHECK (first_amount + second_amount = 0),
     CONSTRAINT cash_internal_pair_side_is_of_its_kind
         CHECK ((side = 'BANK') = (kind = 'TOP_UP_REFUNDED_BEFORE_ANY_ENTRY')),
-    CONSTRAINT cash_internal_pair_status_is_of_its_kind CHECK ((confirmed_status = 'FAILED')
-        = (kind IN ('TOP_UP_REFUNDED_BEFORE_ANY_ENTRY', 'HOLD_RELEASED_AFTER_ITS_REFUND'))),
     CONSTRAINT cash_internal_pair_names_the_legs_of_its_side CHECK (
         (side = 'LEDGER'
             AND num_nulls(first_entry_key, second_entry_key, first_line_id, second_line_id,
