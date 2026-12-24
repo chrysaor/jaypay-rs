@@ -22,4 +22,6 @@ Use read-only requests for this assessment. On 0.22.0 the handover command is go
 
 Bind observations to the same rehearsal run and recorded identities. Hold on missing evidence, a changed incarnation or digest, or an unexpected effect. Keep payouts closed at the end of the rehearsal.
 
+The [isolated database test](../testing.md#isolated-payout-writer-cutover) exercises the database role and session checks in Move rights. Include inherited role memberships when removing write access and confirm that the targeted sessions have ended. See [PostgreSQL 18 role grants](https://www.postgresql.org/docs/18/sql-grant.html) and [session termination](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADMIN-SIGNAL).
+
 [#733](https://github.com/chrysaor/jaypay-rs/issues/733) remains open for operational evidence. The current Dev services share database identities across releases, and the bank runs as an in-process stand-in. The finite model cannot demonstrate actual old-image refusal or real bank credential revocation.

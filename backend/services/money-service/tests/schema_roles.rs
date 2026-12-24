@@ -1,3 +1,5 @@
+#[path = "schema_roles/payout_cutover.rs"]
+mod payout_cutover;
 mod support;
 
 use std::{collections::HashMap, time::Duration};
