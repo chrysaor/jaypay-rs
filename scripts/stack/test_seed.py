@@ -223,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
                             stack.balances[member] = stack.balances.get(member, 0) + change["amount"]
                 status = "PENDING" if request_id in stack.asked_of_the_bank else "FAILED" if request_id in stack.refused else "SUCCEEDED"
                 listed.append({"requestId": request_id, "amount": change["amount"], "status": status, "requestedAt": "2026-12-03T00:00:00Z"})
-            return 200, listed
+            if url.query != "size=200":
+                return 200, listed
+            return 200, {"topUps": listed, "nextBefore": None}
         if method == "POST" and url.path == "/api/remittance/remittance/request":
             if body["fromMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
