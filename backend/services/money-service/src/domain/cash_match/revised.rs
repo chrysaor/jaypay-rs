@@ -9,7 +9,7 @@ pub struct Booked {
 }
 
 impl Booked {
-    fn same_to_the_microsecond(&self, other: &Self) -> bool {
+    pub fn same_to_the_microsecond(&self, other: &Self) -> bool {
         let microseconds = |booked: &Self| booked.booked_at.unix_timestamp_nanos().div_euclid(1000);
         self.transaction_number == other.transaction_number
             && self.request_id == other.request_id

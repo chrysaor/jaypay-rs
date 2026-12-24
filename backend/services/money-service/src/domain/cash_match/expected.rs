@@ -27,7 +27,7 @@ impl Unnamed {
 pub struct Posted<'a> {
     pub entry: &'a Entry,
     pub reserved_as: Option<&'a str>,
-    pub refunds_another: bool,
+    pub refunds: Option<&'a str>,
 }
 
 pub fn payout_confirmed_by(entry_key: &str) -> Option<&str> {
@@ -102,7 +102,7 @@ fn of_a_top_up(posted: &Posted<'_>, amount: i64) -> Option<String> {
     let id = entry.key();
     let member = owner_of(AccountType::Wallet)?;
     (well_formed_request_id(id)
-        && !posted.refunds_another
+        && posted.refunds.is_none()
         && debit_of_the_remittance(id).is_none()
         && entry.same_as(&Entry::bank_to_wallet(id, member, amount)))
     .then(|| format!("{RECHARGE_PREFIX}{id}"))
@@ -138,7 +138,7 @@ mod tests {
         request_of(&Posted {
             entry,
             reserved_as: None,
-            refunds_another: false,
+            refunds: None,
         })
     }
 
@@ -191,7 +191,7 @@ mod tests {
         let reserved = Posted {
             entry: &entry,
             reserved_as: Some("settlement-71-2"),
-            refunds_another: false,
+            refunds: None,
         };
         assert_eq!(request_of(&reserved), Ok("settlement-71-2".to_owned()));
         let other = Entry::recovered("settlement-71", 3000);
@@ -248,7 +248,7 @@ mod tests {
             request_of(&Posted {
                 entry: &refund,
                 reserved_as: None,
-                refunds_another: true,
+                refunds: Some("withdrawal"),
             }),
             Err(Unnamed::FamilyNamesNoRequest)
         );

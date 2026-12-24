@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 mod entries;
+mod inside;
 mod lines;
 mod pairs;
 
@@ -522,6 +523,14 @@ impl CashPass {
             Walked::To(Reached::TheMostPages) => return Ok(taken),
             Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
             Walked::LeaseLost => return Ok(Matching::LeaseLost),
+        }
+        let listed_before = match taken {
+            Matching::Stopped(_, day) => day,
+            _ => before,
+        };
+        match self.inside_paired(lease, &start, listed_before).await? {
+            Matching::Done => {}
+            stopped => return Ok(stopped),
         }
         match taken {
             Matching::Done => self.pairs_matched(lease, &start, before).await,

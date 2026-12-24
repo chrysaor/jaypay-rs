@@ -7,7 +7,10 @@ use tracing::info;
 use super::{CashPass, Lease, Matching, ReadAgain, Start, issue_of, lock_day, newest_pin};
 use crate::domain::{
     CURRENCY,
-    cash_match::revised::{Booked, Change, Kept, listed, no_longer_listed},
+    cash_match::{
+        inside::key_of_a_line,
+        revised::{Booked, Change, Kept, listed, no_longer_listed},
+    },
     statement::{Statement, intake::Issue},
 };
 
@@ -39,19 +42,30 @@ const ALLOCATED: &str = "SELECT line.transaction_number, line.request_id, line.a
      SELECT line.transaction_number, line.request_id, line.amount, line.booked_second, \
        line.booked_nanosecond, allocation.statement_day \
      FROM cash_allocation_bank line JOIN cash_allocation allocation USING (account, currency, request_id) \
-     WHERE account = $1 AND currency = $2 AND line.transaction_number = ANY($4)";
+     WHERE account = $1 AND currency = $2 AND line.transaction_number = ANY($4) \
+     UNION \
+     SELECT first_transaction_number, first_request_id, first_amount, first_booked_second, \
+       first_booked_nanosecond, first_day \
+     FROM cash_internal_pair WHERE account = $1 AND currency = $2 AND side = 'BANK' \
+       AND (first_day = $3 OR first_transaction_number = ANY($4)) \
+     UNION \
+     SELECT second_transaction_number, second_request_id, second_amount, second_booked_second, \
+       second_booked_nanosecond, second_day \
+     FROM cash_internal_pair WHERE account = $1 AND currency = $2 AND side = 'BANK' \
+       AND (second_day = $3 OR second_transaction_number = ANY($4))";
 
 const PUT: &str = "INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, \
-       statement_revision, request_id, amount, occurred_at, first_day, state, detail) \
+       statement_revision, request_id, amount, occurred_at, first_day, state, detail, pair_key) \
      SELECT $1, $2, 'BANK', line.transaction_number, $3, $4, line.request_id, line.amount, line.booked_at, $3, \
-       CASE WHEN line.detail IS NULL THEN 'UNMATCHED' ELSE 'AMBIGUOUS' END, line.detail \
-     FROM unnest($5::bigint[], $6::text[], $7::bigint[], $8::timestamptz[], $9::text[]) \
-       AS line (transaction_number, request_id, amount, booked_at, detail) \
+       CASE WHEN line.detail IS NULL THEN 'UNMATCHED' ELSE 'AMBIGUOUS' END, line.detail, line.pair_key \
+     FROM unnest($5::bigint[], $6::text[], $7::bigint[], $8::timestamptz[], $9::text[], $10::text[]) \
+       AS line (transaction_number, request_id, amount, booked_at, detail, pair_key) \
      ORDER BY line.transaction_number \
      ON CONFLICT (account, currency, transaction_number) DO UPDATE SET \
        statement_day = EXCLUDED.statement_day, statement_revision = EXCLUDED.statement_revision, \
        request_id = EXCLUDED.request_id, amount = EXCLUDED.amount, occurred_at = EXCLUDED.occurred_at, \
        first_day = EXCLUDED.first_day, state = EXCLUDED.state, detail = EXCLUDED.detail, \
+       pair_key = EXCLUDED.pair_key, \
        judged_at = NULL, closed_at = NULL";
 
 const CARRY: &str = "UPDATE cash_item SET statement_revision = $2 WHERE item_id = ANY($1)";
@@ -59,7 +73,7 @@ const CARRY: &str = "UPDATE cash_item SET statement_revision = $2 WHERE item_id 
 const WITHDRAW: &str = "UPDATE cash_item SET statement_revision = $2, state = 'UNMATCHED', \
        detail = 'LINE_WITHDRAWN', closed_at = now() WHERE item_id = ANY($1)";
 
-const JUDGE_AGAIN: &str = "UPDATE cash_item SET state = 'UNMATCHED', detail = NULL, judged_at = NULL \
+pub(super) const JUDGE_AGAIN: &str = "UPDATE cash_item SET state = 'UNMATCHED', detail = NULL, judged_at = NULL \
      WHERE item_id IN (SELECT item_id FROM cash_item \
        WHERE account = $1 AND currency = $2 AND request_id = ANY($3) AND closed_at IS NULL \
          AND judged_at IS NOT NULL ORDER BY item_id FOR UPDATE)";
@@ -340,6 +354,12 @@ async fn write(
                     .collect::<Vec<_>>(),
             )
             .bind(lines.iter().map(|(_, detail)| *detail).collect::<Vec<_>>())
+            .bind(
+                lines
+                    .iter()
+                    .map(|(line, _)| key_of_a_line(&line.request_id))
+                    .collect::<Vec<_>>(),
+            )
             .execute(&mut *connection)
             .await?;
     }

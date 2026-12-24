@@ -181,6 +181,22 @@ impl Stack {
         named_by_the_ledger(&self.money.database).await
     }
 
+    async fn recorded(&self, id: &str) -> Recorded {
+        let mut recorded: Recorded = sqlx::query_as(
+            "SELECT change.change_type, change.status, change.amount, change.refunded_request_id, \
+               command.operation, command.result, command.entry_keys \
+             FROM wallet_change change JOIN ledger_command command \
+               ON command.scope = 'CHANGE' AND command.business_id = change.request_id \
+             WHERE change.request_id = $1",
+        )
+        .bind(id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap();
+        recorded.6.sort();
+        recorded
+    }
+
     async fn requests_named(&self) -> Vec<(String, i64)> {
         let mut requests: Vec<_> = self
             .named()
@@ -191,6 +207,35 @@ impl Stack {
         requests.sort();
         requests
     }
+}
+
+type Recorded = (
+    String,
+    String,
+    i64,
+    Option<String>,
+    String,
+    String,
+    Vec<String>,
+);
+
+fn recorded(
+    kind: &str,
+    status: &str,
+    amount: i64,
+    asked: &str,
+    mut entries: Vec<String>,
+) -> Recorded {
+    entries.sort();
+    (
+        kind.to_owned(),
+        status.to_owned(),
+        amount,
+        None,
+        asked.to_owned(),
+        status.to_owned(),
+        entries,
+    )
 }
 
 fn requested(attempt: i32) -> String {
@@ -263,6 +308,16 @@ async fn a_held_top_up_that_is_released_names_its_charge_and_the_refund_of_the_c
         booked_by_the_bank(&stack.of_banking).await,
         [(charge, 700), (refund, -700)]
     );
+    assert_eq!(
+        stack.recorded(&id).await,
+        recorded(
+            "INCREASE",
+            "FAILED",
+            700,
+            "TOP_UP",
+            vec![format!("held:{id}"), format!("released:{id}")]
+        )
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -286,6 +341,27 @@ async fn a_held_top_up_that_is_credited_after_all_posts_three_entries_for_one_li
     expected.sort_by(|one, other| one.0.cmp(&other.0));
     assert_eq!(stack.named().await, expected);
     assert_eq!(booked_by_the_bank(&stack.of_banking).await, [(charge, 700)]);
+    assert_eq!(
+        stack.recorded(&id).await,
+        recorded(
+            "INCREASE",
+            "SUCCEEDED",
+            700,
+            "TOP_UP",
+            vec![format!("held:{id}"), format!("released:{id}"), id.clone()]
+        )
+    );
+    let posted_together: bool = sqlx::query_scalar(
+        "SELECT released.posting_xid = credited.posting_xid AND held.posting_xid < released.posting_xid \
+         FROM ledger_entry held, ledger_entry released, ledger_entry credited \
+         WHERE held.entry_key = 'held:' || $1 AND released.entry_key = 'released:' || $1 \
+           AND credited.entry_key = $1",
+    )
+    .bind(&id)
+    .fetch_one(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert!(posted_together);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -316,6 +392,16 @@ async fn a_remittance_between_members_names_no_request_and_the_bank_booked_none(
         booked_by_the_bank(&stack.of_banking).await,
         [(format!("recharge-{top_up}"), 700)]
     );
+    for (end, kind, asked) in [
+        ("decrease", "DECREASE", "DEBIT_TO_BANK"),
+        ("increase", "INCREASE", "CREDIT"),
+    ] {
+        let id = format!("remittance-{remittance}-{end}");
+        assert_eq!(
+            stack.recorded(&id).await,
+            recorded(kind, "SUCCEEDED", 500, asked, vec![id.clone()])
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

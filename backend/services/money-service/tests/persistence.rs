@@ -100,6 +100,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "cash_allocation",
             "cash_allocation_bank",
             "cash_genesis",
+            "cash_internal_pair",
             "cash_item",
             "cash_pass",
             "cash_statement_pin",
@@ -150,4 +151,86 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "wallet_reserved_recount",
         ]
     );
+}
+
+const BEFORE_THE_ITEMS_WERE_KEYED: i64 = 79;
+const ITEMS_OF_BEFORE: &str = "\
+SET session_replication_role = replica; \
+INSERT INTO wallet_change (request_id, membership_id, change_type, status, amount, refunded_request_id, \
+  requested_at) \
+VALUES ('refund-41', 7, 'INCREASE', 'SUCCEEDED', 500, 'remittance-41-decrease', now()), \
+  ('refund-w', 7, 'INCREASE', 'SUCCEEDED', 500, 'withdrawal-w', now()); \
+INSERT INTO ledger_entry (entry_key, recorded_at) \
+SELECT entry_key, now() FROM unnest(ARRAY['held:a', 'a-released', 'a', 'remittance-41-decrease', \
+  'remittance-41-increase', 'refund-41', 'refund-w', 'payout:12']) AS entry_key; \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+SELECT entry_key, 'BANK', '', 500, 'KRW' FROM ledger_entry \
+  WHERE entry_key NOT LIKE 'opening:%'; \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+VALUES ('held:a', 'RECHARGE_SUSPENSE', 'a', -500, 'KRW'), \
+  ('a-released', 'RECHARGE_SUSPENSE', 'a', -500, 'KRW'); \
+INSERT INTO cash_item (account, currency, side, line_id, entry_key, request_id, amount, occurred_at, \
+  first_day, state) \
+SELECT 'settlement', 'KRW', 'LEDGER', line_id, entry_key, 'asked', amount, now(), '2026-01-11', 'UNMATCHED' \
+FROM ledger_line WHERE account_type = 'BANK' AND entry_key NOT LIKE 'opening:%'; \
+INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, statement_revision, \
+  request_id, amount, occurred_at, first_day, state) \
+SELECT 'settlement', 'KRW', 'BANK', number, '2026-01-11', 1, request_id, 500, now(), '2026-01-11', 'UNMATCHED' \
+FROM unnest(ARRAY['recharge-x', 'recharge-x-refund', 'recharge-', 'recharge--refund', 'payout-12']) \
+  WITH ORDINALITY AS line (request_id, number); \
+SET session_replication_role = origin";
+
+#[tokio::test]
+async fn the_items_kept_before_they_were_keyed_get_the_key_a_new_item_gets() {
+    let postgres = Postgres::start_unmigrated().await;
+    let mut owner = <sqlx::PgConnection as sqlx::Connection>::connect(&postgres.owner_url)
+        .await
+        .unwrap();
+    migrations()
+        .run_to(BEFORE_THE_ITEMS_WERE_KEYED, &mut owner)
+        .await
+        .unwrap();
+    sqlx::raw_sql(ITEMS_OF_BEFORE)
+        .execute(&mut owner)
+        .await
+        .unwrap();
+
+    migrations().run(&mut owner).await.unwrap();
+
+    let keyed: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT coalesce(entry_key, request_id), pair_key FROM cash_item ORDER BY side, 1",
+    )
+    .fetch_all(&mut owner)
+    .await
+    .unwrap();
+    let keyed: Vec<(&str, Option<&str>)> = keyed
+        .iter()
+        .map(|(named, pair_key)| (named.as_str(), pair_key.as_deref()))
+        .collect();
+    assert_eq!(
+        keyed,
+        [
+            ("payout-12", None),
+            ("recharge-", None),
+            ("recharge--refund", Some("recharge--refund")),
+            ("recharge-x", Some("recharge-x")),
+            ("recharge-x-refund", Some("recharge-x")),
+            ("a", Some("a")),
+            ("a-released", Some("a")),
+            ("held:a", Some("a")),
+            ("payout:12", None),
+            ("refund-41", Some("remittance-41-decrease")),
+            ("refund-w", None),
+            ("remittance-41-decrease", Some("remittance-41-decrease")),
+            ("remittance-41-increase", Some("remittance-41-decrease")),
+        ]
+    );
+    let unproven: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE NOT convalidated \
+         AND conrelid IN ('cash_item'::regclass, 'cash_internal_pair'::regclass)",
+    )
+    .fetch_one(&mut owner)
+    .await
+    .unwrap();
+    assert_eq!(unproven, 0);
 }
