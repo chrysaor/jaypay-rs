@@ -43,6 +43,59 @@ pub async fn grant(
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<Grant, sqlx::Error> {
+    if !verifier
+        .verified_peer(headers, "money-service", "banking-service")
+        .await
+    {
+        return Ok(Grant::Refused);
+    }
+    grant_verified(database, seen, binding, prepared).await
+}
+
+pub(super) async fn request_dispatch(
+    database: &Database,
+    seen: Control,
+    obligation_revision: i64,
+    prepared: &Prepared<'_>,
+) -> Result<Grant, sqlx::Error> {
+    let payment_id = prepared.payment_id.to_string();
+    let entry_key = crate::domain::Entry::payout_key(&payment_id);
+    let Some((debit_request_id, owed, offset)) = sqlx::query_as::<_, (String, i64, i64)>(
+        "SELECT debit_request_id, owed, offset_kept FROM payout_obligation
+         WHERE payment_id = $1 AND entry_key = $2 AND merchant_id = $3
+           AND control_incarnation = $4 AND control_revision = $5 AND provenance = 'LIVE'
+           AND currency = $6 AND sent = $7",
+    )
+    .bind(prepared.payment_id)
+    .bind(&entry_key)
+    .bind(prepared.merchant_id)
+    .bind(seen.incarnation)
+    .bind(obligation_revision)
+    .bind(prepared.currency)
+    .bind(prepared.amount)
+    .fetch_optional(database.pool())
+    .await?
+    else {
+        return Ok(Grant::Refused);
+    };
+    let binding = PayoutObligation {
+        payment_id,
+        entry_key,
+        debit_request_id,
+        owed,
+        offset,
+        merchant_id: prepared.merchant_id.to_string(),
+        control_revision: Some(obligation_revision),
+    };
+    grant_verified(database, seen, &binding, prepared).await
+}
+
+async fn grant_verified(
+    database: &Database,
+    seen: Control,
+    binding: &PayoutObligation,
+    prepared: &Prepared<'_>,
+) -> Result<Grant, sqlx::Error> {
     if prepared.payment_id <= 0
         || prepared.merchant_id <= 0
         || prepared.account_id <= 0
@@ -54,9 +107,6 @@ pub async fn grant(
         || binding.payment_id != prepared.payment_id.to_string()
         || binding.merchant_id != prepared.merchant_id.to_string()
         || binding.owed.checked_sub(binding.offset) != Some(prepared.amount)
-        || !verifier
-            .verified_peer(headers, "money-service", "banking-service")
-            .await
     {
         return Ok(Grant::Refused);
     }

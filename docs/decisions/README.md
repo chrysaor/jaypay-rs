@@ -38,6 +38,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0225](0225-banking-retries-only-the-payout-receipt.md) | Banking retries only the payout receipt | 0.22.0 (unreleased) | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | [0226](0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md) | Banking reports conflicting payout evidence to the ledger | 0.22.0 (unreleased) | proposed | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | [0227](0227-each-day-of-the-matching-has-a-result-that-is-added-to-and-never-changed.md) | Each day of the matching has a result that is added to and never changed | 0.22.0 (unreleased) | accepted | [#687](https://github.com/chrysaor/jaypay-rs/issues/687) |
+| [0228](0228-bankings-first-dispatch-grant-keeps-the-original-control-version.md) | Banking's first dispatch grant keeps the original control version | 0.22.0 (unreleased) | proposed | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

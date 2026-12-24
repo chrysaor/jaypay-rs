@@ -1,3 +1,7 @@
+use crate::adapter::{
+    payout_control::Control,
+    payout_reservation::{Grant, request_dispatch},
+};
 use axum::{
     Router,
     body::to_bytes,
@@ -7,6 +11,7 @@ use axum::{
 };
 use jaypay_common::{body, database::Database, service_identity::DirectPeer};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use crate::{
     adapter::payout_reservation::{
@@ -63,7 +68,7 @@ impl Receipt {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Hold {
+struct Terms {
     payment_id: String,
     merchant_id: String,
     account_id: String,
@@ -72,7 +77,7 @@ struct Hold {
     currency: String,
 }
 
-impl Hold {
+impl Terms {
     fn attempt(&self) -> Option<Prepared<'_>> {
         if self.currency != CURRENCY
             || self.amount <= 0
@@ -121,7 +126,7 @@ async fn hold(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let hold = read::<Hold>(request).await?;
+    let hold = read::<Terms>(request).await?;
     let attempt = hold.attempt().ok_or(StatusCode::BAD_REQUEST)?;
     Ok(response(record_evidence_hold(&database, &attempt).await))
 }
@@ -132,4 +137,70 @@ fn response(result: Result<bool, sqlx::Error>) -> StatusCode {
         Ok(false) => StatusCode::CONFLICT,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
+}
+
+pub fn dispatch_routes(database: Database) -> Router {
+    Router::new()
+        .route("/ledger/payouts/dispatch-grants", post(dispatch))
+        .with_state(database)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Dispatch {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+    control_incarnation: String,
+    control_revision: i64,
+    obligation_revision: i64,
+    call_id: String,
+}
+
+fn canonical_uuid(value: &str) -> Result<Uuid, StatusCode> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == value)
+        .ok_or(StatusCode::BAD_REQUEST)
+}
+
+async fn dispatch(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<axum::Json<serde_json::Value>, StatusCode> {
+    let body = read::<Dispatch>(request).await?;
+    let call = canonical_uuid(&body.call_id)?;
+    if call.get_version_num() != 4
+        || call.get_variant() != uuid::Variant::RFC4122
+        || body.obligation_revision <= 0
+        || body.control_revision < body.obligation_revision
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let seen = Control {
+        incarnation: canonical_uuid(&body.control_incarnation)?,
+        revision: body.control_revision,
+    };
+    let terms = Terms {
+        payment_id: body.payment_id,
+        merchant_id: body.merchant_id,
+        account_id: body.account_id,
+        attempt_key: body.attempt_key,
+        amount: body.amount,
+        currency: body.currency,
+    };
+    let prepared = terms.attempt().ok_or(StatusCode::BAD_REQUEST)?;
+    let decision =
+        match request_dispatch(&database, seen, body.obligation_revision, &prepared).await {
+            Ok(Grant::GrantedNow) => "GRANTED_NOW",
+            Ok(Grant::InquireOnly) => "INQUIRE_ONLY",
+            Ok(Grant::Refused) => return Err(StatusCode::CONFLICT),
+            Err(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        };
+    Ok(axum::Json(serde_json::json!({
+        "callId": body.call_id, "attemptKey": terms.attempt_key, "decision": decision
+    })))
 }

@@ -2143,7 +2143,7 @@ fn payout_control_not_read() -> Rejection {
 }
 
 mod payout_receipt;
-pub use payout_receipt::movement_routes;
+pub use payout_receipt::{dispatch_routes, movement_routes};
 
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
