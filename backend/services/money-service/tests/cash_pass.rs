@@ -1746,6 +1746,13 @@ async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named_and_the_st
         pass.turn().await.unwrap(),
         Some(incomplete(0, Incomplete::StartNotTheLedger, Some(D0)))
     );
+
+    books.bank.state().silent = true;
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankingDidNotAnswer, None))
+    );
+    books.incomplete_for("BANKING_DID_NOT_ANSWER", None).await;
 }
 
 #[tokio::test]
@@ -1860,6 +1867,20 @@ async fn the_time_since_the_statements_were_last_whole_is_kept_over_reasons_and_
             Some(0.0)
         );
     }
+}
+
+#[tokio::test]
+async fn the_store_takes_the_reasons_the_pass_names_and_not_the_one_it_no_longer_names() {
+    let books = Books::start().await;
+    let named = |reason: &'static str| {
+        sqlx::query("UPDATE cash_pass SET incomplete_reason = $1, incomplete_since = now()")
+            .bind(reason)
+            .execute(books.database.pool())
+    };
+    for reason in Incomplete::ALL {
+        named(reason.name()).await.unwrap();
+    }
+    assert!(named("FINAL_DAY_CORRECTED").await.is_err());
 }
 
 #[tokio::test]

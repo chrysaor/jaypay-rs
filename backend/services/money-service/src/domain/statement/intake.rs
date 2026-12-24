@@ -198,14 +198,13 @@ pub fn plan(
             listed_twice.insert(day);
         }
     }
-    let pinned: BTreeMap<Date, &Pinned> = kept
-        .pins
-        .iter()
-        .filter(|pin| pin.issue.day >= read_from)
-        .map(|pin| (pin.issue.day, pin))
+    let given: BTreeMap<Date, &Pinned> = kept.pins.iter().map(|pin| (pin.issue.day, pin)).collect();
+    let pinned: BTreeMap<Date, &Pinned> = given
+        .range(read_from..)
+        .map(|(day, pin)| (*day, *pin))
         .collect();
     let kept_of = |day: Date| {
-        let pin = pinned.get(&day).map(|pin| &pin.issue);
+        let pin = given.get(&day).map(|pin| &pin.issue);
         pin.or_else(|| (day == start.day).then_some(start))
     };
     let newest_said = listed
@@ -251,7 +250,6 @@ pub fn plan(
         .iter()
         .find(|(day, pin)| {
             day.previous_day()
-                .filter(|before| *before >= read_from)
                 .and_then(kept_of)
                 .is_some_and(|before| before.closing != pin.opening)
         })

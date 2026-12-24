@@ -93,7 +93,6 @@ fn every_reason_has_its_own_name_and_is_found_by_it() {
     for reason in Incomplete::ALL {
         assert_eq!(Incomplete::named(reason.name()), Some(reason));
     }
-    assert_eq!(Incomplete::named("FINAL_DAY_CORRECTED"), None);
 }
 
 #[test]
@@ -298,7 +297,7 @@ fn the_first_pin_that_does_not_open_with_the_close_before_it_is_named_and_nothin
 }
 
 #[test]
-fn a_pin_is_joined_to_the_day_before_the_days_read_only_when_that_day_is_read_too() {
+fn the_first_day_read_is_joined_to_the_pin_of_the_day_before_it_when_that_pin_is_given() {
     let issues = first_issues(1..=8);
     let mut pins = joined(&issues[0], &issues[1..]);
     pins[3].opening += 50;
@@ -309,7 +308,22 @@ fn a_pin_is_joined_to_the_day_before_the_days_read_only_when_that_day_is_read_to
     let said = list(&issues);
     let found = |of| super::plan(&issues[0], from(of), listing(&said), &WATCH, now());
     assert_eq!(found(4).unjoined, Some(day(5)));
-    assert_eq!(found(5).unjoined, None);
+    assert_eq!(found(5).unjoined, Some(day(5)));
+    assert_eq!(found(6).unjoined, None);
+    let without_the_day_before = Kept {
+        from: day(5),
+        pins: &pins[3..],
+    };
+    let found = super::plan(
+        &issues[0],
+        without_the_day_before,
+        listing(&said),
+        &WATCH,
+        now(),
+    );
+    assert_eq!(found.unjoined, None);
+    assert!(found.held.is_empty());
+    assert!(found.read.is_empty());
 }
 
 #[test]

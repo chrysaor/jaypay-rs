@@ -243,7 +243,9 @@ const HOLD: &str = "SELECT 1 FROM cash_pass WHERE lease_id = $1 FOR UPDATE";
 
 const RECORD: &str = "UPDATE cash_pass SET lease_id = NULL, leased_by = NULL, leased_until = NULL, \
      looked_at = now(), incomplete_reason = $2, \
-     incomplete_day = CASE WHEN $2::text IS NULL THEN NULL ELSE coalesce($3, incomplete_day) END, \
+     incomplete_day = CASE WHEN $2::text IS NULL THEN NULL \
+       WHEN incomplete_reason = 'START_NOT_THE_LEDGER' THEN $3 \
+       ELSE coalesce($3, incomplete_day) END, \
      incomplete_since = CASE WHEN $2::text IS NULL THEN NULL ELSE coalesce(incomplete_since, now()) END, \
      stopped_on = CASE WHEN $5 THEN stopped_on ELSE $4 END, \
      stopped_times = CASE WHEN $5 THEN stopped_times WHEN $4::bytea IS NULL THEN 0 \
@@ -505,12 +507,12 @@ impl CashPass {
                 Some((Incomplete::StoreFailed, None))
             }
         };
-        let stop = match (stop, matching) {
-            (stop, Some((reason, Some(day)))) => {
+        let stop = match matching {
+            Some((reason, None)) => Some((reason, None)),
+            Some((reason, Some(day))) => {
                 earlier(stop, Some((reason, day))).map(|(reason, day)| (reason, Some(day)))
             }
-            (Some((reason, day)), _) => Some((reason, Some(day))),
-            (None, matching) => matching,
+            None => stop.map(|(reason, day)| (reason, Some(day))),
         }
         .or(start_is_not_the_ledger.map(|day| (Incomplete::StartNotTheLedger, Some(day))));
         let looked = match stop {
@@ -637,7 +639,9 @@ impl CashPass {
                 stopped_before.map(|(_, day)| day),
             )
         });
-        let pins = self.newest_pins_from(&start.account, from).await?;
+        let pins = self
+            .newest_pins_from(&start.account, from.previous_day().unwrap_or(from))
+            .await?;
         let to = OffsetDateTime::now_utc()
             .date()
             .next_day()
@@ -661,20 +665,21 @@ impl CashPass {
         let told = said.told(&start.issue);
         let not_read: BTreeSet<Date> = plan.read.iter().map(|listed| listed.issue.day).collect();
         let first_not_read = not_read.first().copied();
-        let failed_before = stopped_before.filter(|(_, day)| Some(*day) == first_not_read);
+        let stopped_at_or_before_them = stopped_before.filter(|(reason, day)| {
+            !matches!(reason, Incomplete::StoreFailed | Incomplete::LedgerWentBack)
+                && first_not_read.is_some_and(|first| *day <= first)
+        });
         let waits = tried.failed.is_empty()
             && seen.waits
             && seen.stopped_on.as_deref() == Some(told.as_slice())
-            && first_not_read.is_some_and(|first| {
-                failed_before.is_some() || plan.stop().is_some_and(|(_, day)| day < first)
-            });
+            && stopped_at_or_before_them.is_some();
         let days = plan.next(
             &tried.failed.keys().copied().collect(),
             watch.days_at_once(),
         );
         if waits || days.is_empty() || tried.banking_did_not_answer {
             let failed = if waits {
-                failed_before
+                stopped_at_or_before_them
             } else {
                 tried
                     .failed

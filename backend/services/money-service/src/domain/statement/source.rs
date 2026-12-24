@@ -1,15 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
-
 use sha2::{Digest, Sha256};
 
-use super::{Controls, PriorClose, Statement, StatementId, adds_up, complete};
-
-#[derive(Clone)]
-pub struct Anchor {
-    pub source: String,
-    pub reference: String,
-    pub close: PriorClose,
-}
+use super::{Controls, Statement, StatementId, adds_up};
 
 #[derive(Clone)]
 pub struct ExpectedIssue {
@@ -90,77 +81,4 @@ pub fn verify_alone<'a>(
         && is_the_issue(source, issue, issued)
         && adds_up(&issued.controls, &issued.statement))
     .then_some(Verified(&issued.statement))
-}
-
-struct Chain {
-    prior: PriorClose,
-    numbers: HashSet<i64>,
-}
-
-impl Chain {
-    fn from(source: &str, anchor: Option<&Anchor>) -> Option<Self> {
-        let anchor = anchor?;
-        if source.trim().is_empty() || source != anchor.source || anchor.reference.trim().is_empty()
-        {
-            return None;
-        }
-        Some(Self {
-            prior: anchor.close.clone(),
-            numbers: HashSet::new(),
-        })
-    }
-
-    fn closed_by(mut self, issued: &Issued) -> Option<Self> {
-        let statement = &issued.statement;
-        if !complete(&issued.controls, Some(&self.prior), Some(statement))
-            || statement
-                .lines
-                .iter()
-                .any(|line| !self.numbers.insert(line.transaction_number))
-        {
-            return None;
-        }
-        self.prior.day = statement.id.day;
-        self.prior.balance = statement.closing;
-        Some(self)
-    }
-}
-
-pub fn verify_chain<'a>(
-    source: &str,
-    target: &StatementId,
-    anchor: Option<&Anchor>,
-    expected: &[ExpectedIssue],
-    received: &'a [Issued],
-) -> Option<Verified<'a>> {
-    let mut chain = Chain::from(source, anchor)?;
-    let mut documents = HashSet::new();
-    let mut inventory = BTreeMap::new();
-    for issue in expected {
-        if issue.document.trim().is_empty()
-            || !documents.insert(&issue.document)
-            || inventory.insert(issue.id.day, issue).is_some()
-        {
-            return None;
-        }
-    }
-    let mut statements = BTreeMap::new();
-    for issued in received {
-        let statement = &issued.statement;
-        let issue = inventory.get(&statement.id.day)?;
-        if !is_the_issue(source, issue, issued) {
-            return None;
-        }
-        statements.insert(statement.id.day, issued);
-    }
-    if statements.len() != inventory.len() {
-        return None;
-    }
-    let mut last = None;
-    for issued in statements.into_values() {
-        chain = chain.closed_by(issued)?;
-        last = Some(&issued.statement);
-    }
-    let last = last?;
-    (&last.id == target).then_some(Verified(last))
 }

@@ -288,7 +288,7 @@ impl Money {
         for _ in 0..MOST_STEPS_OF_A_LOOK {
             let pins: Vec<Pinned> = self
                 .pins
-                .range(from..)
+                .range(from.previous_day().unwrap_or(from)..)
                 .map(|(_, pin)| pin.clone())
                 .collect();
             let listed = bank.list(from);

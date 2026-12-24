@@ -33,7 +33,7 @@ Option 2.
 
 The owner was told of the last two points and of the reading they follow from, and did not answer them one by one.
 
-No table, column, state, alert, gauge, endpoint or migration is added. The check constraint of `cash_pass.incomplete_reason` still allows `FINAL_DAY_CORRECTED`, which nothing writes.
+No table, column, state, alert, gauge or endpoint is added. Money migration `0081` takes `FINAL_DAY_CORRECTED` out of the check constraint of `cash_pass.incomplete_reason` and names a row that has it `CHAIN_NOT_VERIFIED`, which the next look replaces.
 
 ## What we gave up
 

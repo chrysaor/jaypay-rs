@@ -5,7 +5,7 @@ use super::CURRENCY;
 
 pub mod intake;
 mod source;
-pub use source::{Anchor, ExpectedIssue, Issued, Verified, verify_alone, verify_chain};
+pub use source::{ExpectedIssue, Issued, Verified, verify_alone};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct StatementId {
@@ -24,14 +24,6 @@ pub struct Controls {
 }
 
 #[derive(Clone)]
-pub struct PriorClose {
-    pub account: String,
-    pub currency: String,
-    pub day: Date,
-    pub balance: i64,
-}
-
-#[derive(Clone)]
 pub struct Statement {
     pub id: StatementId,
     pub opening: i64,
@@ -46,22 +38,6 @@ pub struct Line {
     pub request_id: String,
     pub amount: i64,
     pub booked_at: OffsetDateTime,
-}
-
-pub fn complete(
-    controls: &Controls,
-    prior: Option<&PriorClose>,
-    statement: Option<&Statement>,
-) -> bool {
-    let (Some(prior), Some(statement)) = (prior, statement) else {
-        return false;
-    };
-    let id = &statement.id;
-    prior.account == id.account
-        && prior.currency == id.currency
-        && id.day.previous_day() == Some(prior.day)
-        && prior.balance == statement.opening
-        && adds_up(controls, statement)
 }
 
 pub fn adds_up(controls: &Controls, statement: &Statement) -> bool {

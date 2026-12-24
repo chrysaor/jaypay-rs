@@ -1,5 +1,5 @@
 use super::{
-    pairing::{NOON_OF_D1, item, turned},
+    pairing::{NOON_OF_D1, NOON_OF_D2, item, turned},
     *,
 };
 
@@ -298,4 +298,139 @@ async fn a_day_that_does_not_follow_is_still_named_long_after_it_was_pinned() {
 
     books.bank.issue(D2, 2, OPENING + 200, &[300, -99]);
     assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+}
+
+#[tokio::test]
+async fn a_matching_the_store_refuses_is_named_before_a_day_that_does_not_follow_and_the_day_is_kept()
+ {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books
+        .bank
+        .issue_lines(D2, 1, closing + 1, &[(2, "recharge-b", 20)]);
+    let does_not_follow = Some(incomplete(0, Incomplete::ChainNotVerified, Some(D2)));
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(2, Incomplete::ChainNotVerified, Some(D2)))
+    );
+    books.top_up("b", 20, NOON_OF_D2).await;
+    books
+        .sql("REVOKE INSERT ON cash_allocation FROM money_service")
+        .await;
+
+    for _ in 0..2 {
+        assert_eq!(
+            turned(&pass).await,
+            Some(incomplete(0, Incomplete::StoreFailed, None))
+        );
+        books.incomplete_for("STORE_FAILED", Some(D2)).await;
+        assert!(books.matched().await.is_empty());
+    }
+
+    books
+        .sql("GRANT INSERT ON cash_allocation TO money_service")
+        .await;
+    assert_eq!(turned(&pass).await, does_not_follow);
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D2)).await;
+    assert_eq!(
+        books.matched().await,
+        [("recharge-b".to_owned(), 2, "b".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_day_that_cannot_be_read_waits_also_behind_an_earlier_day_whose_lines_cannot_be_read_again()
+ {
+    let books = Books::started_on(&[D1, D2, D3]).await;
+    let pass = books.pass(QUICK);
+    books.bank.state().not_kept.insert(D3.into());
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(2, Incomplete::StatementNotKept, Some(D3)))
+    );
+    books
+        .sql(&format!(
+            "DELETE FROM cash_item WHERE statement_day = '{D1}'; \
+             DELETE FROM cash_statement_taken WHERE statement_day = '{D1}'"
+        ))
+        .await;
+    books.bank.state().not_kept.insert(D1.into());
+    books.the_wait_is_over().await;
+    let earlier = Some(incomplete(0, Incomplete::StatementNotKept, Some(D1)));
+    assert_eq!(turned(&pass).await, earlier);
+    assert_eq!(books.bank.asked(&format!("head {D3}")), 2);
+
+    for _ in 0..2 {
+        assert_eq!(turned(&pass).await, earlier);
+        books.incomplete_for("STATEMENT_NOT_KEPT", Some(D1)).await;
+        assert_eq!(books.bank.asked(&format!("head {D3}")), 2);
+    }
+
+    books.bank.state().not_kept.clear();
+    books.the_wait_is_over().await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+}
+
+#[tokio::test]
+async fn the_first_day_read_that_no_longer_follows_the_day_before_it_is_named() {
+    let days = days_after_the_start(45);
+    let days: Vec<&str> = days.iter().map(String::as_str).collect();
+    let (books, pass) = Books::pinned_on(&days).await;
+    let first_read = days[10];
+    let opened_with = OPENING + 200 * 10;
+
+    books
+        .bank
+        .issue(first_read, 2, opened_with + 1, &[300, -101]);
+    for pinned in [1, 0] {
+        assert_eq!(
+            turned(&pass).await,
+            Some(incomplete(
+                pinned,
+                Incomplete::ChainNotVerified,
+                Some(first_read)
+            ))
+        );
+        books
+            .incomplete_for("CHAIN_NOT_VERIFIED", Some(first_read))
+            .await;
+    }
+
+    books.bank.issue(first_read, 3, opened_with, &[300, -100]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+}
+
+#[tokio::test]
+async fn a_day_that_waits_to_be_read_again_is_read_at_once_after_a_matching_the_store_refused() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books.bank.issue(D2, 1, closing, &[300, -100]);
+    books.bank.state().not_kept.insert(D2.into());
+    let not_kept = Some(incomplete(0, Incomplete::StatementNotKept, Some(D2)));
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(1, Incomplete::StatementNotKept, Some(D2)))
+    );
+    assert_eq!(turned(&pass).await, not_kept);
+    assert_eq!(books.bank.asked(&format!("head {D2}")), 1);
+
+    books.top_up("a", 10, NOON_OF_D1).await;
+    books
+        .sql("REVOKE INSERT ON cash_allocation FROM money_service")
+        .await;
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::StoreFailed, None))
+    );
+    books.incomplete_for("STORE_FAILED", Some(D2)).await;
+
+    books
+        .sql("GRANT INSERT ON cash_allocation TO money_service")
+        .await;
+    assert_eq!(turned(&pass).await, not_kept);
+    books.incomplete_for("STATEMENT_NOT_KEPT", Some(D2)).await;
 }
