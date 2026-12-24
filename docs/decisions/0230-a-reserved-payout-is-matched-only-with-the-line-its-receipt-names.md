@@ -14,7 +14,7 @@ The matching of the lines of the bank with the ledger, [0222](0222-an-entry-is-m
 
 So three orders of events closed a wrong pair. The bank corrects the statement before the first match and lists the same request and amount under number 101 where the receipt says 100. A hold of the evidence, [0226](0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md), is committed before the match. A payout is returned before its first line is matched. The [runbook of the sender](../runbooks/payout-sender-cutover.md) asks for the comparison of the number before a sender is enabled, and no test matched a reserved payout at all.
 
-The owner set the rules before the design, on 2026-12-24: a payout is closed only when the number of the business, the amount, the currency, the kind of the transaction and its final state all agree, and stays open when one of them is not known. The spelling of a request id says nothing about its business. A payout confirmed the old way, without a reservation and a receipt, has no evidence and stays open, and nothing restores the past to mend it. No table, column, state, migration, alert or setting is added. No payout is enabled by this step.
+The owner set the rule for every ordinary flow on 2026-12-24: it is closed only when the number of the business, the amount, the currency, the kind of the transaction and its final state all agree, and stays open when one of them is not known. Nothing restores the past to mend it, and no payout is enabled by this step. The design added the rest, and the owner accepted it with the three answers below: the spelling of a request id says nothing about its business. A payout confirmed the old way, without a reservation and a receipt, has no evidence and stays open. No table, column, state, migration, alert or setting is added.
 
 Three questions were left to the owner, who answered them on the same day:
 
@@ -34,7 +34,7 @@ The design the owner approved gave these reasons for the first answer: the deliv
 
 Option 2. Option 1 closes the three orders above. Option 3 reads before a hold that comes between the walk and the match.
 
-The rest was chosen in the PR, within the rules of the owner:
+The rest was chosen in the PR, within those rules:
 
 - The transaction that records a match calls `confirmed_movement`, the read of [the payout evidence](../testing.md#models), for each entry of the pair. When it answers, the match is recorded only if the pair has one line, the line carries the transaction number of the receipt, its request is the `attempt_key`, the amounts are those of the reservation and the currency is the same. The read itself answers only for a live obligation with its reservation, the confirmation of banking-service and both lines of the posting, and not after a hold, a return or a cancellation.
 - When it does not answer and the request is the `attempt_key` of a reservation, the match is refused. That holds a held, returned or cancelled payout open, and an entry of another kind that carries the request of a reserved payout. Whether a pair is of a payout is read from these rows and never from the spelling of the request.
