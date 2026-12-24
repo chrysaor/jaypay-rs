@@ -4,6 +4,7 @@ pub mod bank_statement;
 pub mod banking;
 pub mod kafka;
 pub mod ledger;
+pub mod request_ids;
 pub mod toxiproxy;
 
 use sqlx::migrate::Migrator;

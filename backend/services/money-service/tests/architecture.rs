@@ -126,16 +126,26 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
         let allowed = usize::from(method == "Method::");
         assert_eq!(found, allowed, "adapter/banking_statements.rs: {method}");
     }
-    let pass = source("adapter/cash_pass.rs");
+    let pass = [
+        "adapter/cash_pass.rs",
+        "adapter/cash_pass/entries.rs",
+        "adapter/cash_pass/lines.rs",
+        "adapter/cash_pass/pairs.rs",
+        "adapter/cash_allocation.rs",
+    ]
+    .map(source)
+    .concat();
     for adapter in ["banking::", "BankingService"] {
-        assert!(!pass.contains(adapter), "adapter/cash_pass.rs: {adapter}");
+        assert!(!pass.contains(adapter), "adapter/cash_pass: {adapter}");
     }
     let statements = pass
         .replace('\\', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase();
+        .to_lowercase()
+        .replace("for update", "for a change")
+        .replace("do update set", "do change");
     let mut written = Vec::new();
     for change in ["insert into ", "update ", "delete from ", "truncate "] {
         for (at, _) in statements.match_indices(change) {
@@ -151,8 +161,14 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
     assert_eq!(
         written,
         [
+            ("insert into", "cash_allocation".to_owned()),
+            ("insert into", "cash_allocation_bank".to_owned()),
             ("insert into", "cash_genesis".to_owned()),
+            ("insert into", "cash_item".to_owned()),
             ("insert into", "cash_statement_pin".to_owned()),
+            ("insert into", "cash_statement_taken".to_owned()),
+            ("insert into", "expected_cash_movement".to_owned()),
+            ("update", "cash_item".to_owned()),
             ("update", "cash_pass".to_owned()),
         ]
     );

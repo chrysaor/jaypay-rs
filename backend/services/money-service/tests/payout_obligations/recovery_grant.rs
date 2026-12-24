@@ -6,6 +6,7 @@ use super::{
     grant_identity::identity,
     new_member, offset_payout, posted, recorded_usage, stop_every_payout,
 };
+use crate::support::request_ids::{booked_on, named_by_the_ledger};
 use axum::http::HeaderMap;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover_with};
 use banking_service::{
@@ -27,6 +28,7 @@ use money_service::adapter::payout_reservation::{Grant, Prepared, grant};
 use money_service::adapter::payout_reservation::{
     confirm_movement, confirmed_movement, record_return, release_cancelled,
 };
+use money_service::domain::cash_match::expected::Unnamed;
 
 async fn bound(money: &Money, mut payout: PayoutObligation) -> PayoutObligation {
     payout.control_revision =
@@ -1433,6 +1435,29 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
             .unwrap(),
         Grant::Refused
     );
+    let mut named = named_by_the_ledger(db).await;
+    named.retain(|(key, ..)| key.starts_with("confirmed:") || *key == returned);
+    assert_eq!(
+        named,
+        [
+            (
+                format!("confirmed:{}", payout.entry_key),
+                Ok(key.clone()),
+                -original.amount
+            ),
+            (
+                returned,
+                Err(Unnamed::FamilyNamesNoRequest),
+                original.amount
+            ),
+        ]
+    );
+    let booked = booked_on(&bank, company).await;
+    assert!(
+        booked.contains(&(key.clone(), -original.amount)),
+        "{booked:?}"
+    );
+    assert!(booked.contains(&(receipt, original.amount)), "{booked:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
