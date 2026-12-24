@@ -1,7 +1,5 @@
 use super::*;
-use crate::domain::statement::{
-    Anchor, Controls, ExpectedIssue, Issued, PriorClose, Statement, verify_chain,
-};
+use crate::domain::statement::{Controls, ExpectedIssue, Issued, Statement, verify_alone};
 use time::{Date, Month};
 
 fn id() -> StatementId {
@@ -44,7 +42,6 @@ fn batch(transactions: &[i64], movements: &[i64]) -> Batch {
 }
 
 struct Book {
-    anchor: Anchor,
     expected: ExpectedIssue,
     issued: Issued,
 }
@@ -68,16 +65,6 @@ impl Book {
             },
         };
         Self {
-            anchor: Anchor {
-                source: "bank".into(),
-                reference: "prior-close".into(),
-                close: PriorClose {
-                    account: id().account,
-                    currency: id().currency,
-                    day: id().day.previous_day().unwrap(),
-                    balance: 500,
-                },
-            },
             expected: ExpectedIssue {
                 id: id(),
                 document: "statement-2".into(),
@@ -88,13 +75,7 @@ impl Book {
     }
 
     fn verified(&self) -> Option<Verified<'_>> {
-        verify_chain(
-            "bank",
-            &id(),
-            Some(&self.anchor),
-            std::slice::from_ref(&self.expected),
-            std::slice::from_ref(&self.issued),
-        )
+        verify_alone("bank", &self.expected, &self.issued)
     }
 
     fn problem(&self, candidates: &[Expected], batch: Option<&Batch>) -> Option<Problem> {

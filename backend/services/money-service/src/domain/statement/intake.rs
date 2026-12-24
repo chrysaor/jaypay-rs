@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 use time::{Date, Duration, OffsetDateTime};
 
-use super::{super::CURRENCY, Anchor, Chain, ExpectedIssue, Issued, PriorClose, StatementId};
+use super::{super::CURRENCY, ExpectedIssue, Issued, StatementId, verify_alone};
 
 pub const FINAL_DAYS_ASKED_AGAIN: u32 = 31;
 
@@ -13,7 +13,6 @@ pub enum Incomplete {
     ListIsStale,
     StatementNotKept,
     ChainNotVerified,
-    FinalDayCorrected,
     NoAnchor,
     StoreFailed,
     BankDisagrees,
@@ -24,12 +23,11 @@ pub enum Incomplete {
 }
 
 impl Incomplete {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::BankingDidNotAnswer,
         Self::ListIsStale,
         Self::StatementNotKept,
         Self::ChainNotVerified,
-        Self::FinalDayCorrected,
         Self::NoAnchor,
         Self::StoreFailed,
         Self::BankDisagrees,
@@ -45,7 +43,6 @@ impl Incomplete {
             Self::ListIsStale => "LIST_IS_STALE",
             Self::StatementNotKept => "STATEMENT_NOT_KEPT",
             Self::ChainNotVerified => "CHAIN_NOT_VERIFIED",
-            Self::FinalDayCorrected => "FINAL_DAY_CORRECTED",
             Self::NoAnchor => "NO_ANCHOR",
             Self::StoreFailed => "STORE_FAILED",
             Self::BankDisagrees => "BANK_DISAGREES",
@@ -96,7 +93,7 @@ pub struct Said<'a> {
 }
 
 impl Said<'_> {
-    pub fn told(&self, anchor: &Issue) -> [u8; 32] {
+    pub fn told(&self, start: &Issue) -> [u8; 32] {
         let mut hash = Sha256::new();
         let issue = |hash: &mut Sha256, issue: &Issue| {
             hash.update(issue.day.to_julian_day().to_be_bytes());
@@ -107,7 +104,7 @@ impl Said<'_> {
             hash.update(issue.closing.to_be_bytes());
         };
         hash.update(b"jaypay.statements-said.v1\0");
-        issue(&mut hash, anchor);
+        issue(&mut hash, start);
         let mut listed: Vec<&Issue> = self.listed.iter().map(|listed| &listed.issue).collect();
         listed.sort_unstable_by_key(|issue| (issue.day, issue.revision));
         hash.update((listed.len() as u64).to_be_bytes());
@@ -140,20 +137,43 @@ impl Watch {
             .unwrap_or(Date::MIN)
     }
 
-    pub fn kept_from(&self, start: Date, settled: Date) -> Date {
+    pub fn kept_from(&self, start: Date, settled: Date, stopped: Option<Date>) -> Date {
         let back = i64::from(self.days) + 1 + i64::from(FINAL_DAYS_ASKED_AGAIN);
-        settled
+        let watched = settled
             .checked_sub(Duration::days(back))
-            .unwrap_or(Date::MIN)
+            .unwrap_or(Date::MIN);
+        stopped
+            .and_then(Date::previous_day)
+            .map_or(watched, |before| before.min(watched))
             .max(start)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Plan {
-    NothingNew,
-    Verify { anchor: Issue, days: Vec<Listed> },
-    Incomplete(Incomplete, Date),
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    pub read: Vec<Listed>,
+    pub held: BTreeMap<Date, Incomplete>,
+    pub unjoined: Option<Date>,
+}
+
+impl Plan {
+    pub fn stop(&self) -> Option<(Incomplete, Date)> {
+        let held = self.held.iter().next().map(|(day, why)| (*why, *day));
+        let unjoined = self.unjoined.map(|day| (Incomplete::ChainNotVerified, day));
+        match (held, unjoined) {
+            (Some(held), Some(unjoined)) if unjoined.1 < held.1 => Some(unjoined),
+            (held, unjoined) => held.or(unjoined),
+        }
+    }
+
+    pub fn next(&self, failed: &BTreeSet<Date>, most: usize) -> Vec<Listed> {
+        self.read
+            .iter()
+            .filter(|listed| !failed.contains(&listed.issue.day))
+            .take(most)
+            .cloned()
+            .collect()
+    }
 }
 
 pub fn plan(
@@ -163,157 +183,92 @@ pub fn plan(
     watch: &Watch,
     now: OffsetDateTime,
 ) -> Plan {
-    let after = |day: Date| day.next_day().unwrap_or(day);
     let read_from = kept.from.max(start.day);
-    let disputed = || {
-        said.disputed
-            .iter()
-            .copied()
-            .filter(|day| *day >= read_from)
-    };
+    let disputed: BTreeSet<Date> = said
+        .disputed
+        .iter()
+        .copied()
+        .filter(|day| *day >= read_from)
+        .collect();
     let mut listed = BTreeMap::new();
+    let mut listed_twice = BTreeSet::new();
     for found in said.listed {
         let day = found.issue.day;
         if day >= read_from && listed.insert(day, found).is_some() {
-            return Plan::Incomplete(Incomplete::ChainNotVerified, day);
+            listed_twice.insert(day);
         }
     }
-    let newest_listed = listed.keys().next_back().copied();
-    let owed_through = said.owed_through.filter(|owed| *owed >= read_from);
-    let not_listed_from = newest_listed.map_or(after(read_from), after);
-    let stop = disputed()
-        .min()
-        .map(|day| (Incomplete::BankDisagrees, day))
-        .or_else(|| {
-            owed_through
-                .filter(|owed| *owed >= not_listed_from)
-                .map(|_| (Incomplete::DayNotListed, not_listed_from))
-        });
-    let until = stop.map_or(Date::MAX, |(_, day)| day);
-    let newest_said = newest_listed
+    let given: BTreeMap<Date, &Pinned> = kept.pins.iter().map(|pin| (pin.issue.day, pin)).collect();
+    let pinned: BTreeMap<Date, &Pinned> = given
+        .range(read_from..)
+        .map(|(day, pin)| (*day, *pin))
+        .collect();
+    let kept_of = |day: Date| {
+        let pin = given.get(&day).map(|pin| &pin.issue);
+        pin.or_else(|| (day == start.day).then_some(start))
+    };
+    let newest_said = listed
+        .keys()
+        .next_back()
         .into_iter()
-        .chain(disputed())
-        .chain(owed_through)
+        .chain(disputed.iter().next_back())
+        .chain(pinned.keys().next_back())
+        .copied()
+        .chain(said.owed_through.filter(|owed| *owed >= read_from))
         .max()
         .unwrap_or(read_from);
     let watched_from = watch.from(newest_said);
-    let pinned: BTreeMap<Date, &Pinned> = kept
-        .pins
+    let mut plan = Plan::default();
+    let mut day = read_from;
+    while day <= newest_said {
+        let found = listed.get(&day);
+        let held = match (found, kept_of(day)) {
+            _ if disputed.contains(&day) => Some(Incomplete::BankDisagrees),
+            _ if listed_twice.contains(&day) => Some(Incomplete::ChainNotVerified),
+            (None, _) => Some(Incomplete::DayNotListed),
+            (Some(found), _) if day >= watched_from && now - found.listed_at > watch.fresh_for => {
+                Some(Incomplete::ListIsStale)
+            }
+            (Some(found), Some(pin)) if *pin == found.issue => None,
+            (Some(found), Some(pin)) if pin.revision >= found.issue.revision => {
+                Some(Incomplete::ChainNotVerified)
+            }
+            (Some(found), _) => {
+                plan.read.push((*found).clone());
+                None
+            }
+        };
+        if let Some(why) = held {
+            plan.held.insert(day, why);
+        }
+        let Some(next) = day.next_day() else {
+            break;
+        };
+        day = next;
+    }
+    plan.unjoined = pinned
         .iter()
-        .filter(|pin| pin.issue.day >= read_from && pin.issue.day != start.day)
-        .map(|pin| (pin.issue.day, pin))
-        .collect();
-    let kept_of = |day: Date| {
-        if day == start.day {
-            Some(start)
-        } else {
-            pinned.get(&day).map(|pin| &pin.issue)
-        }
-    };
-    let joins = |day: Date| {
-        let before = day.previous_day().and_then(kept_of);
-        pinned
-            .get(&day)
-            .zip(before)
-            .is_none_or(|(pin, before)| pin.opening == before.closing)
-    };
-    let settled = pinned.keys().next_back().copied().unwrap_or(start.day);
-    let verify_from = watched_from
-        .min(after(settled))
-        .max(after(start.day))
-        .max(after(read_from));
-    let days: BTreeSet<Date> = listed
-        .keys()
-        .chain(pinned.keys())
-        .copied()
-        .chain((start.day >= read_from).then_some(start.day))
-        .collect();
-    let mut changed = false;
-    let mut chain = Vec::new();
-    for day in days.range(..until).copied() {
-        let (found, pin) = (listed.get(&day), kept_of(day));
-        if day < verify_from {
-            match (found, pin) {
-                (Some(found), Some(pin)) if *pin == found.issue && joins(day) => continue,
-                (Some(found), Some(pin)) if *pin == found.issue => {
-                    return Plan::Incomplete(Incomplete::ChainNotVerified, day);
-                }
-                (Some(_), Some(_)) => {
-                    return Plan::Incomplete(Incomplete::FinalDayCorrected, day);
-                }
-                _ => return Plan::Incomplete(Incomplete::ChainNotVerified, day),
-            }
-        }
-        let Some(found) = found else {
-            return Plan::Incomplete(Incomplete::ChainNotVerified, day);
-        };
-        if day >= watched_from && now - found.listed_at > watch.fresh_for {
-            return Plan::Incomplete(Incomplete::ListIsStale, day);
-        }
-        match pin {
-            Some(pin) if *pin == found.issue => changed |= !joins(day),
-            Some(pin) if pin.revision >= found.issue.revision => {
-                return Plan::Incomplete(Incomplete::ChainNotVerified, day);
-            }
-            _ => changed = true,
-        }
-        chain.push((*found).clone());
-    }
-    if !changed {
-        return stop.map_or(Plan::NothingNew, |(why, day)| Plan::Incomplete(why, day));
-    }
-    let Some(anchor) = verify_from.previous_day().and_then(kept_of) else {
-        return Plan::Incomplete(Incomplete::ChainNotVerified, verify_from);
-    };
-    chain.truncate(watch.days_at_once());
-    Plan::Verify {
-        anchor: anchor.clone(),
-        days: chain,
-    }
+        .find(|(day, pin)| {
+            day.previous_day()
+                .and_then(kept_of)
+                .is_some_and(|before| before.closing != pin.opening)
+        })
+        .map(|(day, _)| *day);
+    plan
 }
 
-pub struct Following {
-    chain: Chain,
-    account: String,
-}
-
-impl Following {
-    pub fn from(source: &str, account: &str, anchor: &Issue) -> Option<Self> {
-        let anchor = Anchor {
-            source: source.to_owned(),
-            reference: anchor.document.clone(),
-            close: PriorClose {
-                account: account.to_owned(),
-                currency: CURRENCY.to_owned(),
-                day: anchor.day,
-                balance: anchor.closing,
-            },
-        };
-        Some(Self {
-            chain: Chain::from(source, Some(&anchor))?,
+pub fn is_the_listed(source: &str, account: &str, listed: &Issue, issued: &Issued) -> bool {
+    let expected = ExpectedIssue {
+        id: StatementId {
             account: account.to_owned(),
-        })
-    }
-
-    pub fn followed_by(self, listed: &Issue, issued: &Issued) -> Option<Self> {
-        if listed.closing != issued.statement.closing {
-            return None;
-        }
-        let expected = ExpectedIssue {
-            id: StatementId {
-                account: self.account.clone(),
-                currency: CURRENCY.to_owned(),
-                day: listed.day,
-                revision: listed.revision,
-            },
-            document: listed.document.clone(),
-            digest: listed.digest,
-        };
-        Some(Self {
-            chain: self.chain.followed_by(&expected, issued)?,
-            account: self.account,
-        })
-    }
+            currency: CURRENCY.to_owned(),
+            day: listed.day,
+            revision: listed.revision,
+        },
+        document: listed.document.clone(),
+        digest: listed.digest,
+    };
+    listed.closing == issued.statement.closing && verify_alone(source, &expected, issued).is_some()
 }
 
 #[cfg(test)]

@@ -1044,6 +1044,64 @@ async fn a_line_kept_otherwise_than_its_verified_statement_says_is_not_paired() 
 }
 
 #[tokio::test]
+async fn a_line_of_a_pair_corrected_or_withdrawn_long_after_its_day_is_reviewed_and_the_pair_stays()
+{
+    let (books, pass) = refunded_before_any_entry("x").await;
+    let pairs = books.pairs().await;
+    for day in [D2, D3, D4, D5] {
+        books.bank.issue_lines(day, 1, OPENING, &[]);
+    }
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 4 }));
+    books.counts_every_line_of_the_bank_once().await;
+
+    books.bank.issue_lines(
+        D1,
+        2,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -250)],
+    );
+    let named_from_d2 = Some(incomplete(1, Incomplete::ChainNotVerified, Some(D2)));
+    assert_eq!(turned(&pass).await, named_from_d2);
+    assert_eq!(
+        books.open_items().await,
+        [item(
+            "2",
+            Some("recharge-x-refund"),
+            -250,
+            "AMBIGUOUS",
+            Some("ALLOCATED_LINE_CHANGED")
+        )]
+    );
+    assert_eq!(books.pairs().await, pairs);
+    books.counts_every_line_of_the_bank_once().await;
+
+    books
+        .bank
+        .issue_lines(D1, 3, OPENING, &[(2, "recharge-x-refund", -250)]);
+    assert_eq!(turned(&pass).await, named_from_d2);
+    let open = books.open_items().await;
+    assert_eq!(
+        open.iter()
+            .map(|item| (item.named.as_str(), item.detail.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("1", Some("ALLOCATED_LINE_WITHDRAWN")),
+            ("2", Some("ALLOCATED_LINE_CHANGED"))
+        ]
+    );
+    assert_eq!(books.pairs().await, pairs);
+    books.counts_every_line_of_the_bank_once().await;
+
+    let written = books.written().await;
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D2)))
+    );
+    assert_eq!(books.pairs().await, pairs);
+    assert_eq!(books.written().await, written);
+}
+
+#[tokio::test]
 async fn a_charge_and_a_refund_the_bank_lists_again_stay_open_and_the_look_goes_on() {
     let (books, pass) = refunded_before_any_entry("x").await;
     books.bank.issue_lines(
@@ -1311,6 +1369,41 @@ async fn a_charge_of_one_top_up_and_the_refund_of_another_are_not_paired() {
 
     assert!(books.pairs().await.is_empty());
     assert_eq!(books.open_named().await, ["1", "3", "4"]);
+}
+
+#[tokio::test]
+async fn a_charge_and_its_refund_of_a_day_the_bank_disagrees_about_are_not_paired_until_it_is_settled()
+ {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -300)],
+    );
+    books.sql(&given_up("x", 300).ended("PENDING").sql()).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    books
+        .sql(
+            "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = 'x'; \
+             UPDATE ledger_command SET result = 'FAILED' WHERE business_id = 'x'",
+        )
+        .await;
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D1.into(), "LIST_IS_OLDER");
+
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D1)))
+    );
+    assert!(books.pairs().await.is_empty());
+
+    books.bank.state().disagrees_about.clear();
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 1);
 }
 
 const TOP_UPS_NAMED_LIKE_OTHER_KEYS: [&str; 7] = [

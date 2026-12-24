@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use sqlx::FromRow;
 use time::{Date, OffsetDateTime};
 use tokio::time::Instant;
@@ -27,7 +29,7 @@ const GROUPS: &str = "SELECT request_id, min(bank.statement_day) AS first_day, \
        AND (bank.detail IS NULL OR bank.detail NOT IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN')) \
      GROUP BY request_id \
      HAVING (bool_or(bank.judged_at IS NULL) OR bool_or(ledger.judged_at IS NULL)) \
-       AND min(bank.statement_day) >= $3 AND max(bank.statement_day) < $4 \
+       AND min(bank.statement_day) >= $3 AND NOT bool_or(bank.statement_day = ANY($4)) \
      ORDER BY first_day, request_id LIMIT $5";
 
 const JUDGE: &str = "UPDATE cash_item SET state = $2, detail = $3, judged_at = now() \
@@ -106,8 +108,9 @@ impl CashPass {
         &self,
         lease: Lease,
         start: &Start,
-        before: Date,
+        not_in_force: &BTreeSet<Date>,
     ) -> Result<Matching, sqlx::Error> {
+        let not_in_force: Vec<Date> = not_in_force.iter().copied().collect();
         let mut from = Date::MIN;
         let mut left = self.timing.most_pairs_of_a_look;
         let mut first_stop: Option<(Incomplete, Date)> = None;
@@ -115,7 +118,7 @@ impl CashPass {
             if !self.renewed(lease).await? {
                 return Ok(Matching::LeaseLost);
             }
-            let mut groups = self.groups(start, from, before, left).await?;
+            let mut groups = self.groups(start, from, &not_in_force, left).await?;
             let Some(day) = groups.first().map(|group| group.first_day) else {
                 break;
             };
@@ -146,7 +149,7 @@ impl CashPass {
         &self,
         start: &Start,
         from: Date,
-        before: Date,
+        not_in_force: &[Date],
         most: usize,
     ) -> Result<Vec<Group>, sqlx::Error> {
         let from = from.max(start.issue.day);
@@ -159,7 +162,7 @@ impl CashPass {
                 .bind(&start.account)
                 .bind(CURRENCY)
                 .bind(from)
-                .bind(before)
+                .bind(not_in_force)
                 .bind(i64::try_from(most).unwrap_or(i64::MAX))
                 .fetch_all(&mut *transaction)
                 .await

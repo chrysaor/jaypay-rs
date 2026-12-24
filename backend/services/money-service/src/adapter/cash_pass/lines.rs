@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use sqlx::{FromRow, PgConnection};
 use time::{Date, OffsetDateTime};
@@ -8,14 +8,18 @@ use super::{CashPass, Lease, Matching, ReadAgain, Start, issue_of, lock_day, new
 use crate::domain::{
     CURRENCY,
     cash_match::revised::{Booked, Change, Kept, listed, no_longer_listed},
-    statement::{Statement, intake::Issue},
+    statement::{
+        Statement,
+        intake::{Incomplete, Issue},
+    },
 };
 
 const LINES_AT_ONCE: usize = 1000;
 
 const NOT_TAKEN: &str = "SELECT pin.* FROM ( \
        SELECT DISTINCT ON (statement_day) statement_day, revision, document, digest, closing_balance AS closing \
-       FROM cash_statement_pin WHERE account = $1 AND currency = $2 AND statement_day < $3 \
+       FROM cash_statement_pin WHERE account = $1 AND currency = $2 AND statement_day > $3 \
+         AND statement_day <> ALL($4) \
        ORDER BY statement_day, revision DESC) pin \
      WHERE NOT EXISTS (SELECT 1 FROM cash_statement_taken taken \
        WHERE taken.account = $1 AND taken.currency = $2 AND taken.statement_day = pin.statement_day \
@@ -157,8 +161,9 @@ impl CashPass {
         &self,
         lease: Lease,
         start: &Start,
-        before: Date,
+        not_in_force: &mut BTreeSet<Date>,
     ) -> Result<Matching, sqlx::Error> {
+        let mut first_stop = None;
         loop {
             if !self.renewed(lease).await? {
                 return Ok(Matching::LeaseLost);
@@ -168,17 +173,25 @@ impl CashPass {
                     sqlx::query(NOT_TAKEN)
                         .bind(&start.account)
                         .bind(CURRENCY)
-                        .bind(before)
+                        .bind(start.issue.day)
+                        .bind(not_in_force.iter().copied().collect::<Vec<_>>())
                         .fetch_optional(&self.pool),
                 )
                 .await?
             else {
-                return Ok(Matching::Done);
+                break;
             };
             let issue = issue_of(&row)?;
             let kept = match self.read_again(lease, start, &issue).await? {
                 ReadAgain::Kept(kept) => kept,
-                ReadAgain::Stopped(why) => return Ok(Matching::Stopped(why, issue.day)),
+                ReadAgain::Stopped(why) => {
+                    not_in_force.insert(issue.day);
+                    first_stop.get_or_insert((why, issue.day));
+                    if why == Incomplete::BankingDidNotAnswer {
+                        break;
+                    }
+                    continue;
+                }
                 ReadAgain::LeaseLost => return Ok(Matching::LeaseLost),
             };
             if !self.renewed(lease).await? {
@@ -196,6 +209,7 @@ impl CashPass {
                 Taken::LeaseLost => return Ok(Matching::LeaseLost),
             }
         }
+        Ok(first_stop.map_or(Matching::Done, |(why, day)| Matching::Stopped(why, day)))
     }
 
     async fn take(
