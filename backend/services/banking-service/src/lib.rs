@@ -45,6 +45,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 
 use time::Time;
@@ -55,6 +56,7 @@ use crate::{
     adapter::{
         bank::PretendBank,
         membership::MembershipService,
+        movement_delivery::Delivery,
         persistence::{PgBanking, migrations},
         statements::{PgStatements, StatementGauges},
         web,
@@ -214,6 +216,8 @@ async fn time_zone_known(database: &Database, zone: &str) -> Result<(), String> 
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
@@ -246,6 +250,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
+    if deliver_evidence {
+        let delivery = Delivery::new(database.clone(), metrics.clone(), money)?;
+        Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
+            delivery.clone().run()
+        });
+    }
     Ok(App::with_database(
         router(Arc::new(banking)).merge(web::statement_routes(statements)),
         metrics,

@@ -980,3 +980,6 @@ async fn bank_evidence_requires_the_original_attempt_and_no_legacy_transfer() {
 
 #[path = "payout_attempts/evidence_case.rs"]
 mod evidence_case;
+
+#[path = "payout_attempts/delivery.rs"]
+mod delivery;

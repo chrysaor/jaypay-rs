@@ -84,9 +84,31 @@ impl HttpClient {
         metrics: Metrics,
         request_timeout: Duration,
     ) -> Result<Self, reqwest::Error> {
+        Self::build(service, metrics, request_timeout, Client::builder())
+    }
+
+    pub fn direct(
+        service: &'static str,
+        metrics: Metrics,
+        request_timeout: Duration,
+    ) -> Result<Self, reqwest::Error> {
+        Self::build(
+            service,
+            metrics,
+            request_timeout,
+            Client::builder().redirect(reqwest::redirect::Policy::none()),
+        )
+    }
+
+    fn build(
+        service: &'static str,
+        metrics: Metrics,
+        request_timeout: Duration,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
         let mut caller = HeaderMap::new();
         caller.insert(SERVICE_HEADER, HeaderValue::from_static(service));
-        let client = Client::builder()
+        let client = builder
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(request_timeout)
             .default_headers(caller)
