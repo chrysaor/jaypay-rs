@@ -111,8 +111,6 @@ adminConsole:
     - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/resolve" }
-    - { role: viewer, service: wallet, method: GET, path: /wallet/handover-comparisons }
-    - { role: operator, service: wallet, method: POST, path: /wallet/handover-comparisons }
     - { role: viewer, service: wallet, method: GET, path: /wallet/ledger-findings }
     - { role: viewer, service: wallet, method: GET, path: "/wallet/ledger-findings/[0-9]+/actions" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/ledger-findings/[0-9]+/accept" }

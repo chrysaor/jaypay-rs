@@ -25,7 +25,6 @@ use serde_json::json;
 use tracing::{Instrument, error, info};
 
 use super::{
-    comparison::Handover,
     ledger_findings::{self, Finding, LedgerFindings, Shown, Sides},
     reviews::{self, Refused, ReviewCarry, Reviews},
 };
@@ -38,7 +37,6 @@ pub struct Staff {
     pub approvals: Arc<ReviewApprovals>,
     pub tiers: Tiers,
     pub alone: HttpAloneBook,
-    pub handover: Handover,
 }
 
 #[derive(Serialize)]
@@ -280,42 +278,6 @@ pub async fn ask_again(
         Ok(acted) => Json(acted).into_response(),
         Err(refusal) => refused(refusal, uri.path()),
     }
-}
-
-pub async fn comparisons(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
-    let read = async {
-        Ok::<_, sqlx::Error>((
-            staff.handover.shown(None).await?,
-            staff.handover.certification().await?,
-        ))
-    };
-    match read.await {
-        Ok((shown, certification)) => {
-            Json(json!({"comparisons": shown, "certification": certification})).into_response()
-        }
-        Err(failure) => unavailable(failure, uri.path()),
-    }
-}
-
-pub async fn compare(State(staff): State<Arc<Staff>>, uri: Uri, headers: HeaderMap) -> Response {
-    let Some(asked_by) = staff::staff_named(&headers) else {
-        return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
-    };
-    let comparison_id = match staff.handover.begin(Some(asked_by)).await {
-        Ok(comparison_id) => comparison_id,
-        Err(failure) => return unavailable(failure, uri.path()),
-    };
-    let comparing = async move {
-        if let Err(failure) = staff.handover.finish(comparison_id).await {
-            error!(comparison_id, error = %failure, "Could not record how a comparison of the handover ended, so the next one records it as failed");
-        }
-    };
-    tokio::spawn(comparing.in_current_span());
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({"comparisonId": comparison_id})),
-    )
-        .into_response()
 }
 
 const INVALID_STATE: Refusal = Refusal {

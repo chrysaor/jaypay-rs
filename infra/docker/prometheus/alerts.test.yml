@@ -1219,27 +1219,6 @@ tests:
         alertname: WalletTopUpsNotCheckedForAnOwner
         exp_alerts: []
 
-  - name: a comparison of the handover that found a difference raises the alert until a comparison finds none
-    interval: 1m
-    input_series:
-      - series: 'jaypay_wallet_handover_differences{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
-        values: '0x5 2x10 0x5'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: HandoverTopUpsDiffer
-        exp_alerts: []
-      - eval_time: 8m
-        alertname: HandoverTopUpsDiffer
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              service: wallet-service
-            exp_annotations:
-              summary: The newest comparison of the handover found 2 top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
-      - eval_time: 18m
-        alertname: HandoverTopUpsDiffer
-        exp_alerts: []
-
   - name: a top-up the ledger refused raises the alert for an hour and not for the ones known before
     interval: 1m
     input_series:
@@ -1283,27 +1262,6 @@ tests:
               summary: 1 actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them
       - eval_time: 38m
         alertname: WalletTopUpReviewActionNotFinished
-        exp_alerts: []
-
-  - name: a handover nobody compared for two hours raises the alert until a comparison finishes
-    interval: 1m
-    input_series:
-      - series: 'jaypay_wallet_handover_comparison_age_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
-        values: '0+60x130 0x10'
-    alert_rule_test:
-      - eval_time: 119m
-        alertname: HandoverNotCompared
-        exp_alerts: []
-      - eval_time: 125m
-        alertname: HandoverNotCompared
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: wallet-service
-            exp_annotations:
-              summary: No comparison of the handover of the top-ups has finished for 2h 5m 0s, so nobody knows whether wallet-service and money-service still agree
-      - eval_time: 135m
-        alertname: HandoverNotCompared
         exp_alerts: []
 
   - name: a direct top-up that stays open in its clearing account for more than an hour raises the alert
