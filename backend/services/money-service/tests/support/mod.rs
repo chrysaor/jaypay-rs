@@ -4,6 +4,7 @@ pub mod bank_statement;
 pub mod banking;
 pub mod kafka;
 pub mod ledger;
+pub mod old_top_ups;
 pub mod request_ids;
 pub mod toxiproxy;
 

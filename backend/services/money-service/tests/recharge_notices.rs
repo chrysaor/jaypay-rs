@@ -14,9 +14,7 @@ use outlast::{
 };
 use serde_json::{Value, json};
 use support::{
-    Money, Process, TEST_TIMEOUT,
-    banking::Banking,
-    change_body,
+    Money,
     kafka::{kafka, one_partition_topic, records},
     new_request_id,
 };
@@ -31,27 +29,27 @@ const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 struct Recharging {
     money: Money,
-    process: Process,
 }
 
 impl Recharging {
     async fn start() -> Self {
-        let money = Money::start_recharging(&Banking::default(), TEST_TIMEOUT).await;
-        let process = money.process().await;
-        Self { money, process }
+        Self {
+            money: Money::start().await,
+        }
     }
 
     async fn credit(&self, member: &str, amount: i64) -> String {
         let id = new_request_id();
-        let (status, body) = self
+        let request = self
             .money
-            .post_json(
-                "/money/increase-eda",
-                &change_body(&id, member, &amount.to_string()),
-            )
-            .await;
+            .client()
+            .post(format!("{}/ledger/top-ups/{id}/credit", self.money.service))
+            .header("x-jaypay-service", "wallet-service")
+            .header("content-type", "application/json")
+            .body(json!({"membershipId": member, "amount": amount}).to_string());
+        let (status, body) = self.money.send(request).await;
         assert_eq!(status, reqwest::StatusCode::OK, "{body}");
-        self.money.settle(&self.process).await;
+        assert_eq!(body["status"], "SUCCEEDED", "{body}");
         id
     }
 

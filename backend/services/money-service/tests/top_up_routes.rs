@@ -4,7 +4,10 @@ use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, banking::Banking, change_body, new_member, new_request_id};
+use support::{
+    Money, change_body, new_member, new_request_id,
+    old_top_ups::{self, Left},
+};
 
 const CALLER: &str = "wallet-service";
 
@@ -243,17 +246,9 @@ async fn the_steps_answer_that_they_are_not_open_until_the_switch_opens_them() {
 
 #[tokio::test]
 async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
-    let banking = Banking::default();
-    let money = Money::start_recharging(&banking, support::TEST_TIMEOUT).await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
-    let request_id = new_request_id();
-    let (status, started) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&request_id, &member, "700"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{started}");
+    let request_id = old_top_ups::left(&money, &member, 700, Left::Running).await;
 
     let (status, voided) = step(&money, &request_id, "void", &top_up(&member, 700)).await;
 
@@ -277,6 +272,79 @@ async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
             .await
             .unwrap();
     assert_eq!(status, "PENDING");
+}
+
+#[tokio::test]
+async fn an_old_top_up_is_closed_to_every_step_however_it_ended_and_after_its_saga_was_forgotten() {
+    let money = Money::start().await;
+    for left in Left::ENDED {
+        let member = money.member_with_balance(0).await;
+        let request_id = old_top_ups::left(&money, &member, 700, left).await;
+        let balance = money.balance_of(&member).await;
+        let lines = money
+            .count(
+                "SELECT count(*) FROM ledger_line WHERE entry_key LIKE '%' || $1",
+                &request_id,
+            )
+            .await;
+
+        for forgotten in [false, true] {
+            if forgotten {
+                sqlx::query("DELETE FROM outlast_saga WHERE id = $1")
+                    .bind(&request_id)
+                    .execute(money.owner.pool())
+                    .await
+                    .unwrap();
+            }
+            for (name, body) in [
+                ("credit", top_up(&member, 700)),
+                ("credit", top_up(&member, 800)),
+                ("void", top_up(&member, 700)),
+                ("hold", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("hold", held(&member, 700, "REFUSED_CHARGE")),
+                ("credit", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("credit", held(&member, 700, "REFUSED_CHARGE")),
+                ("release", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("release", held(&member, 700, "REFUSED_CHARGE")),
+            ] {
+                let (status, refused) = step(&money, &request_id, name, &body).await;
+                assert_eq!(
+                    status,
+                    StatusCode::CONFLICT,
+                    "{left:?} {forgotten} {name} {refused}"
+                );
+                assert_eq!(
+                    refused["error"], "TOP_UP_OPENED_ELSEWHERE",
+                    "{left:?} {forgotten} {name} {body}"
+                );
+            }
+            let (status, found) = asked(&money, CALLER, &request_id).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{left:?} {forgotten} {found}"
+            );
+        }
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
+                .bind(&request_id)
+                .fetch_one(money.database.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, left.status(), "{left:?}");
+        assert_eq!(money.balance_of(&member).await, balance, "{left:?}");
+        assert_eq!(
+            money
+                .count(
+                    "SELECT count(*) FROM ledger_line WHERE entry_key LIKE '%' || $1",
+                    &request_id,
+                )
+                .await,
+            lines,
+            "{left:?}"
+        );
+    }
 }
 
 #[tokio::test]
