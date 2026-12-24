@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "cash_pass/both.rs"]
+mod both;
 #[path = "cash_pass/corrections.rs"]
 mod corrections;
 #[path = "cash_pass/days.rs"]
@@ -625,6 +627,28 @@ impl Books {
         .fetch_one(self.database.pool())
         .await
         .unwrap()
+    }
+
+    async fn kept_outside_the_pass(&self) -> Vec<(String, (i64, Option<String>))> {
+        let owner = self.postgres.owner().await;
+        let mut rows = Vec::new();
+        for table in sqlx::query_scalar::<_, String>(
+            "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' \
+             AND tablename NOT LIKE 'cash\\_%' AND tablename <> 'expected_cash_movement' ORDER BY 1",
+        )
+        .fetch_all(owner.pool())
+        .await
+        .unwrap()
+        {
+            let rows_of: (i64, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*), md5(string_agg(t::text, ',' ORDER BY t::text)) FROM {table} t"
+            )))
+            .fetch_one(owner.pool())
+            .await
+            .unwrap();
+            rows.push((table, rows_of));
+        }
+        rows
     }
 
     async fn incomplete_for(&self, reason: &str, day: Option<&str>) {
@@ -2028,34 +2052,14 @@ async fn the_pass_writes_to_its_own_tables_only() {
     books.bank.issue(D0, 1, 0, &[OPENING]);
     books.bank.issue_days(&[D1, D2]);
     books.booked("1100001", "2026-01-11T03:00:00Z", 300).await;
-    let counted = || async {
-        let mut rows = Vec::new();
-        for table in sqlx::query_scalar::<_, String>(
-            "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' \
-             AND tablename NOT LIKE 'cash\\_%' AND tablename <> 'expected_cash_movement' ORDER BY 1",
-        )
-        .fetch_all(books.postgres.owner().await.pool())
-        .await
-        .unwrap()
-        {
-            let rows_of: (i64, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT count(*), md5(string_agg(t::text, ',' ORDER BY t::text)) FROM {table} t"
-            )))
-            .fetch_one(books.postgres.owner().await.pool())
-            .await
-            .unwrap();
-            rows.push((table, rows_of));
-        }
-        rows
-    };
-    let before = counted().await;
+    let before = books.kept_outside_the_pass().await;
 
     assert_eq!(
         books.pass(QUICK).turn().await.unwrap(),
         Some(Looked::Whole { pinned: 2 })
     );
 
-    assert_eq!(counted().await, before);
+    assert_eq!(books.kept_outside_the_pass().await, before);
     assert_eq!(
         books
             .counted("SELECT count(*) FROM expected_cash_movement")
