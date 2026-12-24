@@ -162,6 +162,7 @@ async fn two_instances_asking_for_the_same_day_at_once_get_one_sequence() {
     let books = Books::start().await;
     let day = books.day(3).await;
     let paid = books.paid_on(day, 300).await;
+    let waits = books.postgres.database_that_waits_for_locks().await;
     let mut held = books.database.begin().await.unwrap();
     sqlx::query("LOCK TABLE pretend_bank_statement_issue IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *held)
@@ -170,7 +171,7 @@ async fn two_instances_asking_for_the_same_day_at_once_get_one_sequence() {
 
     let asked: Vec<_> = (0..4)
         .map(|_| {
-            let bank = bank(&books);
+            let bank = PretendBank::new(waits.clone());
             tokio::spawn(async move { bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await })
         })
         .collect();
@@ -192,7 +193,7 @@ async fn two_instances_asking_for_the_same_day_at_once_get_one_sequence() {
         .execute(&mut *held)
         .await
         .unwrap();
-    let waiting = bank(&books);
+    let waiting = PretendBank::new(waits);
     let late =
         tokio::spawn(async move { waiting.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await });
     waits_for_a_lock(&books, 1).await;
@@ -358,12 +359,28 @@ struct Scripted {
     lists_asked: Arc<Mutex<Vec<(Date, Date)>>>,
     statements_asked: Arc<Mutex<Vec<Date>>>,
     pause: Option<Arc<Pause>>,
+    recheck_days: u32,
+    silent: bool,
 }
 
 #[derive(Default)]
 struct Pause {
     read: Notify,
     resume: Notify,
+}
+
+impl Pause {
+    async fn read(&self) {
+        tokio::time::timeout(Duration::from_secs(30), self.read.notified())
+            .await
+            .expect("the bank is asked");
+    }
+
+    async fn resumed(&self) {
+        tokio::time::timeout(Duration::from_secs(60), self.resume.notified())
+            .await
+            .expect("the answer of the bank goes on");
+    }
 }
 
 impl Scripted {
@@ -375,12 +392,28 @@ impl Scripted {
             lists_asked: Arc::default(),
             statements_asked: Arc::default(),
             pause: None,
+            recheck_days: banking_service::STATEMENT_RECHECK_DAYS_UNSET,
+            silent: false,
         }
     }
 
     fn paused(&self, pause: &Arc<Pause>) -> Self {
         Self {
             pause: Some(pause.clone()),
+            ..self.clone()
+        }
+    }
+
+    fn without_rechecks(self) -> Self {
+        Self {
+            recheck_days: 0,
+            ..self
+        }
+    }
+
+    fn silent(&self) -> Self {
+        Self {
+            silent: true,
             ..self.clone()
         }
     }
@@ -406,7 +439,7 @@ impl Scripted {
             self.clone(),
             BUSINESS_DAY_ZONE,
             Time::MIDNIGHT,
-            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
+            self.recheck_days,
             &books.metrics,
         )
     }
@@ -421,7 +454,7 @@ impl Scripted {
     async fn wait(&self) {
         if let Some(pause) = &self.pause {
             pause.read.notify_one();
-            pause.resume.notified().await;
+            pause.resumed().await;
         }
     }
 }
@@ -442,6 +475,10 @@ impl Statements for Scripted {
 
     async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
         self.lists_asked.lock().unwrap().push((from, to));
+        if self.silent {
+            self.wait().await;
+            return None;
+        }
         let scripted = self.list.lock().unwrap().clone();
         let answer = match scripted {
             Some(issues) => Some(issues),
@@ -665,8 +702,8 @@ async fn a_statement_older_than_the_list_spends_no_check_and_is_asked_for_again_
     let (first, second) = (scripted.paused(&one), scripted.paused(&other));
     tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(first.passes(&books), second.passes(&books), async {
-            one.read.notified().await;
-            other.read.notified().await;
+            one.read().await;
+            other.read().await;
             one.resume.notify_one();
             other.resume.notify_one();
         })
@@ -822,7 +859,7 @@ async fn an_answer_read_before_another_instance_stored_a_newer_one_is_no_disagre
     let pause = Arc::new(Pause::default());
     let late = scripted.paused(&pause);
     tokio::join!(late.passes(&books), async {
-        pause.read.notified().await;
+        pause.read().await;
         bank(&books).correct_booking(&paid, Some(310)).await;
         scripted.passes(&books).await;
         assert_eq!(read_issues(&books, day, day).await[0]["sequence"], 2);
@@ -837,7 +874,7 @@ async fn an_answer_read_before_another_instance_stored_a_newer_one_is_no_disagre
     let pause = Arc::new(Pause::default());
     let late = scripted.paused(&pause);
     tokio::join!(late.passes(&books), async {
-        pause.read.notified().await;
+        pause.read().await;
         bank(&books).correct_booking(&paid, Some(320)).await;
         let other = Scripted::on(&books);
         other.lists(Some(listed(&books, day, day).await));
@@ -858,7 +895,7 @@ async fn the_time_of_a_list_is_when_the_bank_was_asked() {
     books.reconcile(day).await;
     let slow = scripted.paused(&pause);
     let (_, answered_at) = tokio::join!(slow.passes(&books), async {
-        pause.read.notified().await;
+        pause.read().await;
         let at: String = sqlx::query_scalar(
             "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')",
         )
@@ -1064,7 +1101,7 @@ async fn a_list_read_before_another_instance_received_a_newer_statement_is_no_di
     let pause = Arc::new(Pause::default());
     let late = scripted.paused(&pause);
     tokio::join!(late.passes(&books), async {
-        pause.read.notified().await;
+        pause.read().await;
         bank(&books).correct_booking(&paid, Some(310)).await;
         books.reconciled_a_day_ago(day).await;
         let other = Scripted::on(&books);
@@ -1118,7 +1155,7 @@ async fn a_person_whose_answer_came_late_gets_the_run_of_the_kept_statement() {
     let pause = Arc::new(Pause::default());
     let late = Scripted::on(&books).paused(&pause).reconciliation(&books);
     let (run, ()) = tokio::join!(late.reconcile(day), async {
-        pause.read.notified().await;
+        pause.read().await;
         bank(&books).correct_booking(&paid, Some(310)).await;
         books.reconcile(day).await;
         pause.resume.notify_one();
@@ -1216,6 +1253,13 @@ async fn a_document_of_an_earlier_revision_is_not_taken_for_a_later_issue() {
 async fn tries_were(books: &Books, minutes: i64) {
     books
         .sql(&format!(
+            "UPDATE bank_statement_list_unanswered SET \
+               tried_at = tried_at - interval '{minutes} minutes', \
+               unanswered_since = unanswered_since - interval '{minutes} minutes'"
+        ))
+        .await;
+    books
+        .sql(&format!(
             "UPDATE bank_statement_run SET last_tried_at = last_tried_at - interval '{minutes} minutes'"
         ))
         .await;
@@ -1307,7 +1351,7 @@ async fn a_right_answer_asked_for_before_a_disagreement_is_asked_for_again_and_t
     let pause = Arc::new(Pause::default());
     let late = scripted.paused(&pause);
     tokio::join!(late.passes(&books), async {
-        pause.read.notified().await;
+        pause.read().await;
         let other = Scripted::on(&books);
         other.answers(Some(wrong));
         other.passes(&books).await;
@@ -1365,7 +1409,7 @@ async fn a_first_statement_asked_for_before_a_newer_list_is_kept_without_a_disag
     let pause = Arc::new(Pause::default());
     let late = scripted.paused(&pause).reconciliation(&books);
     let (run, ()) = tokio::join!(late.reconcile(day), async {
-        pause.read.notified().await;
+        pause.read().await;
         bank(&books).correct_booking(&paid, Some(310)).await;
         let other = Scripted::on(&books);
         other.lists(Some(listed(&books, day, day).await));
@@ -1508,4 +1552,261 @@ async fn pages_of_two_contents_under_one_document_are_never_put_together() {
     let (status, replaced) = books.get(&page(&after)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{replaced}");
     assert_eq!(replaced["error"], "STATEMENT_REPLACED");
+}
+
+#[tokio::test]
+async fn a_first_statement_that_differs_from_a_list_stored_while_it_was_asked_for_is_not_left_alone()
+ {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    books.paid_on(day, 300).await;
+    let scripted = Scripted::on(&books).without_rechecks();
+    let right = listed(&books, day, day).await;
+    let mut wrong = issued(&books, day).await;
+    wrong.0.lines[0].request_id.push('x');
+    scripted.answers(Some(wrong));
+    let pause = Arc::new(Pause::default());
+    let late = scripted.paused(&pause);
+    tokio::join!(late.passes(&books), async {
+        pause.read().await;
+        hold(&books, day).await;
+        let other = Scripted::on(&books).without_rechecks();
+        other.lists(Some(right));
+        other.passes(&books).await;
+        books.sql("DELETE FROM pretend_bank_statement_hold").await;
+        pause.resume.notify_one();
+    });
+    assert_eq!(books.get(&in_force(day)).await.1["sequence"], 1);
+    assert!(books.disagreements().await.is_empty());
+
+    minutes_pass(&books, 2).await;
+    let before = scripted.asked().1;
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+    }
+    assert_eq!(scripted.asked().1, before + 1);
+    assert_eq!(
+        books.told(day).await,
+        told("STATEMENT", "ONE_ISSUE_TWO_CONTENTS")
+    );
+
+    scripted.answers(None);
+    minutes_pass(&books, 2).await;
+    for _ in 0..3 {
+        scripted.passes(&books).await;
+        minutes_pass(&books, 60).await;
+    }
+    assert_eq!(scripted.asked().1, before + 2);
+    assert!(books.told(day).await.is_empty());
+    assert_eq!(books.run_of(day).await["revision"], 2);
+}
+
+#[tokio::test]
+async fn only_a_listed_issue_that_is_not_the_one_in_force_is_asked_for_again() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let paid = books.paid_on(day, 300).await;
+    let first = listed(&books, day, day).await;
+    bank(&books).correct_booking(&paid, Some(310)).await;
+    let scripted = Scripted::on(&books).without_rechecks();
+    scripted.passes(&books).await;
+    minutes_pass(&books, 2).await;
+    books
+        .sql(&format!(
+            "INSERT INTO bank_statement_issue (account, day, sequence, document, digest, closing_balance) \
+             VALUES ('{COMPANY_BANK_ACCOUNT_NUMBER}', '{day}', 1, '{}', sha256('of the first'), 1)",
+            first[0].document
+        ))
+        .await;
+    let before = scripted.asked().1;
+    scripted.passes(&books).await;
+    assert_eq!(scripted.asked().1, before);
+
+    for (column, other) in [
+        ("document", "document || 'x'"),
+        ("digest", "sha256(digest)"),
+        ("closing_balance", "closing_balance + 1"),
+    ] {
+        books
+            .sql(&format!(
+                "CREATE TABLE before_{column} AS SELECT * FROM bank_statement_issue"
+            ))
+            .await;
+        books
+            .sql(&format!(
+                "UPDATE bank_statement_issue SET {column} = {other} WHERE sequence = 2"
+            ))
+            .await;
+        tries_were(&books, 60).await;
+        let before = scripted.asked().1;
+        scripted.passes(&books).await;
+        assert_eq!(scripted.asked().1, before + 1, "{column}");
+        books
+            .sql(&format!(
+                "UPDATE bank_statement_issue issue SET {column} = kept.{column} \
+                 FROM before_{column} kept WHERE kept.sequence = issue.sequence"
+            ))
+            .await;
+        books.sql("DELETE FROM bank_statement_disagreement").await;
+    }
+}
+
+#[tokio::test]
+async fn a_statement_kept_without_a_document_is_asked_for_once_when_the_list_names_it() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    books.paid_on(day, 300).await;
+    books.reconcile(day).await;
+    books.kept_again_by_the_release_before(day).await;
+    let scripted = Scripted::on(&books).without_rechecks();
+    for _ in 0..4 {
+        scripted.passes(&books).await;
+        minutes_pass(&books, 60).await;
+    }
+    assert_eq!(scripted.asked().1, 1);
+    assert_eq!(books.get(&in_force(day)).await.1["revision"], 3);
+}
+
+#[tokio::test]
+async fn a_list_the_bank_does_not_give_is_asked_for_ever_less_often() {
+    let books = Books::start().await;
+    let day = books.day(1).await;
+    let scripted = Scripted::on(&books);
+    let twice = [
+        listed(&books, day, day).await,
+        listed(&books, day, day).await,
+    ]
+    .concat();
+    let silent = scripted.silent();
+    silent.passes(&books).await;
+    for (unanswered_for, wait) in [(0, 1), (10, 11), (59, 60), (600, 60)] {
+        for unreadable in [false, true] {
+            for (waited, asked) in [(wait * 60 - 30, 0), (wait * 60 + 1, 1)] {
+                books
+                    .sql(&format!(
+                        "UPDATE bank_statement_list_unanswered SET \
+                           tried_at = now() - interval '{waited} seconds', \
+                           unanswered_since = now() - interval '{waited} seconds' - interval '{unanswered_for} minutes'"
+                    ))
+                    .await;
+                let before = scripted.asked().0;
+                scripted.lists(unreadable.then(|| twice.clone()));
+                let bank = if unreadable { &scripted } else { &silent };
+                bank.passes(&books).await;
+                assert_eq!(
+                    scripted.asked().0,
+                    before + asked,
+                    "{unanswered_for} {waited} {unreadable}"
+                );
+            }
+        }
+    }
+
+    scripted.lists(None);
+    tries_were(&books, 60).await;
+    scripted.passes(&books).await;
+    assert_eq!(read_issues(&books, day, day).await.len(), 1);
+    assert_eq!(
+        count(
+            &books,
+            "SELECT count(*) FROM bank_statement_list_unanswered"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_disagreement_of_the_list_the_bank_stops_listing_is_asked_for_ever_less_often() {
+    let books = Books::start().await;
+    let day = books.day(20).await;
+    books.paid_on(day, 300).await;
+    books.reconcile(day).await;
+    let scripted = Scripted::on(&books);
+    scripted.lists(Some(
+        listed(&books, books.day(1).await, books.day(1).await).await,
+    ));
+    scripted.passes(&books).await;
+    scripted.lists(Some(vec![]));
+    tries_were(&books, 2).await;
+    scripted.passes(&books).await;
+    assert_eq!(books.told(day).await.len(), 1);
+
+    minutes_pass(&books, 10).await;
+    let before = scripted.asked().0;
+    for _ in 0..3 {
+        scripted.silent().passes(&books).await;
+    }
+    assert_eq!(scripted.asked().0, before + 1);
+    minutes_pass(&books, 9).await;
+    scripted.silent().passes(&books).await;
+    assert_eq!(scripted.asked().0, before + 1);
+    minutes_pass(&books, 3).await;
+    scripted.lists(None);
+    scripted.passes(&books).await;
+    assert!(books.told(day).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_list_that_was_not_answered_does_not_hide_one_another_instance_read_meanwhile() {
+    let books = Books::start().await;
+    let scripted = Scripted::on(&books);
+    scripted.silent().passes(&books).await;
+    minutes_pass(&books, 2).await;
+    let pause = Arc::new(Pause::default());
+    let mut late = scripted.paused(&pause);
+    late.silent = true;
+    tokio::join!(late.passes(&books), async {
+        pause.read().await;
+        scripted.passes(&books).await;
+        pause.resume.notify_one();
+    });
+    assert_eq!(
+        count(
+            &books,
+            "SELECT count(*) FROM bank_statement_list_unanswered"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_wait_for_a_list_counts_from_the_first_try_the_bank_did_not_answer() {
+    let books = Books::start().await;
+    let scripted = Scripted::on(&books);
+    let silent = scripted.silent();
+    silent.passes(&books).await;
+    tries_were(&books, 10).await;
+    silent.passes(&books).await;
+    assert_eq!(scripted.asked().0, 2);
+    tries_were(&books, 5).await;
+    silent.passes(&books).await;
+    assert_eq!(scripted.asked().0, 2);
+    tries_were(&books, 7).await;
+    silent.passes(&books).await;
+    assert_eq!(scripted.asked().0, 3);
+}
+
+#[tokio::test]
+async fn watched_days_whose_statements_came_after_the_list_are_listed_with_one_question() {
+    let books = Books::start().await;
+    let (day, next) = (books.day(2).await, books.day(1).await);
+    books
+        .sql(&format!(
+            "INSERT INTO bank_statement_schedule (first_day) VALUES ('{day}')"
+        ))
+        .await;
+    let scripted = Scripted::on(&books);
+    hold(&books, day).await;
+    hold(&books, next).await;
+    scripted.passes(&books).await;
+    books.sql("DELETE FROM pretend_bank_statement_hold").await;
+    scripted.passes(&books).await;
+
+    assert_eq!(
+        *scripted.lists_asked.lock().unwrap(),
+        [(day, next), (day, next)]
+    );
+    assert_eq!(read_issues(&books, day, next).await.len(), 2);
 }

@@ -1402,5 +1402,118 @@
       "NoRetry"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "evidence_case_safe",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Assigned",
+      "Deadline"
+    ],
+    "expected": "PASS",
+    "distinct": 10
+  },
+  {
+    "case": "evidence_case_split",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_replace",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Replace"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_delay",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Delay"
+    },
+    "invariants": [
+      "Deadline"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_retry",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_safe",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "PASS",
+    "distinct": 14
+  },
+  {
+    "case": "case_order_cached",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Cached"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_local",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Local"
+    },
+    "invariants": [
+      "NoPendingRace"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_late",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoLateDelivery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_stale",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoStaleRead"
+    ],
+    "expected": "WITNESS"
   }
 ]

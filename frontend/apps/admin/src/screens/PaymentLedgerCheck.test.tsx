@@ -20,6 +20,7 @@ const debitOf = (paymentId: number | string) => `payment-${String(paymentId)}-de
 const finding = {
   findingId: 7,
   paymentId: 41 as number | null,
+  refundId: null as number | null,
   entryKey: null as string | null,
   postingXid: null as string | null,
   kind: 'DEBIT_DIFFERS',
@@ -76,6 +77,7 @@ const pass = {
   ledgerWentBack: false,
   entriesRead: 70,
   paymentEntries: 33,
+  refundEntries: 4,
   entriesNotAsked: 0,
   entriesWithoutATransactionId: false,
   compareFrom: 100,
@@ -86,6 +88,14 @@ const pass = {
   stillOpen: 5,
   differing: 1,
   notCompared: 0,
+  refundCompareFrom: 20,
+  refundComparedTo: 28,
+  refundCompareUntil: 28,
+  refundsRead: 11,
+  refundsMatched: 6,
+  refundsOpen: 3,
+  refundsDiffering: 2,
+  refundsNotCompared: 0,
   findings: 1 as number | null,
 }
 
@@ -141,9 +151,9 @@ describe('the check of the payments against the ledger', () => {
     })
     renderApp(page)
 
-    const notCompared = within(await (await region('Payments not compared')).findByRole('row', { name: /Payment 46/ }))
+    const notCompared = within(await (await region('Not compared')).findByRole('row', { name: /Payment 46/ }))
     expect(notCompared.getByText('Not compared')).toBeInTheDocument()
-    const stillOpen = within(await (await region('Payments that have not ended')).findByRole('row', { name: /Payment 45/ }))
+    const stillOpen = within(await (await region('Not ended')).findByRole('row', { name: /Payment 45/ }))
     expect(stillOpen.getByText('The payment has not ended')).toBeInTheDocument()
     expect(stillOpen.getByText('NOTHING')).toBeInTheDocument()
     expect((await open()).queryByRole('row')).not.toBeInTheDocument()
@@ -216,7 +226,80 @@ describe('the check of the payments against the ledger', () => {
     expect(advice).toHaveTextContent('Then give the id of its request as the evidence')
     expect(urgent.getByRole('link', { name: 'Ledger page' })).toHaveAttribute('href', '/ledger')
     expect((await rowOf(/Payment 49/)).queryByText(/gives the payer no money back/)).not.toBeInTheDocument()
-    expect((await open()).getByText(/Older pages hold more differences, and a failed payment that was debited can be among them/)).toBeInTheDocument()
+    expect((await open()).getByText(/Older pages hold more differences, and an urgent one can be among them/)).toBeInTheDocument()
+  })
+
+  test.each([
+    ['ENTRY_OF_A_REFUND_NOT_MADE', /^Urgent: the ledger gave the money back, and payment-service says that the refund did not happen\. Do not refund the payment again and do not close the refund$/],
+    ['REFUND_ENTRY_WITHOUT_A_REFUND', /^Urgent: the ledger gave money back for a refund that payment-service does not have\. Do not refund the payment again$/],
+    ['REFUNDS_OVER_THE_PAYMENT', /^Urgent: the ledger gave back more than the payment\. Do not refund the payment again$/],
+  ])('puts %s above the others and says that nobody refunds again', async (kind, warning) => {
+    const refundId = kind === 'REFUNDS_OVER_THE_PAYMENT' ? null : 3
+    fakeRoutes({ ...routesOf(), [openRoute]: findings({ ...finding, findingId: 9, paymentId: 49 }, { ...finding, kind, refundId }) })
+    renderApp(page)
+
+    const urgent = await rowOf(/ayment 41/)
+    expect((await open()).getAllByRole('row')[1]).toHaveTextContent('ayment 41')
+    expect(urgent.getByText(warning)).toBeInTheDocument()
+    expect(urgent.queryByText(/gives the payer no money back/)).not.toBeInTheDocument()
+    expect((await rowOf(/Payment 49/)).queryByText(/^Urgent/)).not.toBeInTheDocument()
+  })
+
+  test('names a refund by its number and its payment, with the entry it is about', async () => {
+    const refund = { ...finding, refundId: 3, entryKey: 'refund:41:3', kind: 'REFUND_ENTRY_WITHOUT_A_REFUND' }
+    fakeRoutes({
+      ...routesOf(),
+      [openRoute]: findings(refund),
+      [acceptRoute]: { body: { ...refund, state: 'ACCEPTED', lastAction: acceptance } },
+      [notComparedRoute]: findings({ ...finding, findingId: 6, refundId: 4, kind: 'REFUND_NOT_COMPARED', state: 'NOT_COMPARED' }),
+      [stillOpenRoute]: findings({ ...finding, findingId: 5, refundId: 5, kind: 'REFUND_STILL_OPEN', state: 'STILL_OPEN' }),
+    })
+    const user = renderApp(page)
+
+    const row = await rowOf(/Refund 3 of payment 41/)
+    expect(row.getByText('Money given back without a refund')).toBeInTheDocument()
+    expect(row.getByText('Entry refund:41:3')).toBeInTheDocument()
+    const notCompared = within(await (await region('Not compared')).findByRole('row', { name: /Refund 4 of payment 41/ }))
+    expect(notCompared.getByText('The refund was not compared')).toBeInTheDocument()
+    const stillOpen = within(await (await region('Not ended')).findByRole('row', { name: /Refund 5 of payment 41/ }))
+    expect(stillOpen.getByText('The refund has not ended')).toBeInTheDocument()
+    await accepts(user)
+    expect(await screen.findByRole('status')).toHaveTextContent('Finding 7 of refund 3 of payment 41 is accepted as it was shown.')
+  })
+
+  test('does not show a refund id that a browser cannot keep exactly', async () => {
+    fakeRoutes({
+      ...routesOf(),
+      [openRoute]: { text: JSON.stringify(findings({ ...finding, refundId: 3 }).body).replace('"refundId":3', '"refundId":9223372036854775807') },
+    })
+    renderApp(page)
+
+    expect(await rowOf(/A refund whose id is too large to be shown exactly, of payment 41/)).toBeDefined()
+    expect(screen.queryByText(/92233720368547/)).not.toBeInTheDocument()
+  })
+
+  test('says what a pass read and counted of the refunds', async () => {
+    fakeRoutes({
+      ...routesOf(),
+      [passesRoute]: passes({ ...running, phase: 'COMPARING_REFUNDS', refundComparedTo: 25 }, pass, {
+        ...whole,
+        passId: 11,
+        refundCompareFrom: 20,
+        refundComparedTo: 20,
+        refundCompareUntil: 20,
+      }),
+    })
+    renderApp(page)
+
+    const runs = await passRow(/^13 /)
+    expect(runs.getByText('Running: compares the new refunds')).toBeInTheDocument()
+    expect(runs.getByText('Refunds: after 20 up to 25, of those up to 28')).toBeInTheDocument()
+    const ended = await passRow(/^12 /)
+    expect(ended.getByText('Refunds: after 20 up to 28')).toBeInTheDocument()
+    for (const counted of ['Read: 11', 'Matched: 6', 'Not ended: 3', 'Differing: 2', 'Not compared: 0', 'Entries: 4']) {
+      expect(ended.getByText(counted)).toBeInTheDocument()
+    }
+    expect((await passRow(/^11 /)).getByText('Refunds: no new one')).toBeInTheDocument()
   })
 
   test('does not ask for an adjustment again where the acceptance is withdrawn', async () => {
@@ -267,16 +350,18 @@ describe('the check of the payments against the ledger', () => {
   const gaveUp = /so the pass gave up/
   const didNotReach = /did not reach its end/
   const notComparedFact = /^Payments that could not be compared: 4$/
-  const facts = [wentBack, stopped, heldBack, notAsked, noTransactionId, gaveUp, didNotReach, notComparedFact]
+  const refundsNotComparedFact = /^Refunds that could not be compared: 5$/
+  const facts = [refundsNotComparedFact, wentBack, stopped, heldBack, notAsked, noTransactionId, gaveUp, didNotReach, notComparedFact]
 
   test.each([
     ['the ledger went back', { ...incomplete, ledgerWentBack: true }, [wentBack]],
     ['the walk stopped', { ...incomplete, walked: false, walkStoppedBy: 'the ledger answered 503' }, [stopped, /the ledger answered 503/]],
     ['the walk was held back', { ...incomplete, walkUntil: '900' }, [heldBack]],
-    ['entries were not asked for', { ...incomplete, entriesNotAsked: 2 }, [notAsked, /: 2$/]],
+    ['entries were not asked for', { ...incomplete, entriesNotAsked: 2 }, [notAsked, /could not be asked for again.*: 2$/]],
     ['entries have no transaction id', { ...whole, entriesWithoutATransactionId: true }, [noTransactionId]],
     ['the pass gave up in the walk', { ...incomplete, gaveUp: true, walked: false, walkUntil: null }, [gaveUp, didNotReach]],
     ['payments were not compared', { ...incomplete, notCompared: 4 }, [notComparedFact]],
+    ['refunds were not compared', { ...incomplete, refundsNotCompared: 5 }, [refundsNotComparedFact]],
     ['nothing is wrong', whole, []],
     ['the walk never began', { ...incomplete, walked: false, walkFrom: null, walkUntil: null }, [didNotReach]],
     ['a pass that runs knows it already', { ...running, ledgerWentBack: true, asksFailed: 8 }, [wentBack, /The ledger did not answer the last 8 requests/]],
@@ -297,8 +382,8 @@ describe('the check of the payments against the ledger', () => {
       passes(running, whole),
       [
         /Pass 12, which ended .*, found no difference in what it read/,
-        /Payments: after 100 up to 240\. Entries of the journal: from transaction 900 up to transaction 950\./,
-        /what earlier passes left open, and at no other payment/,
+        /Payments: after 100 up to 240\. Refunds: after 20 up to 28\. Entries of the journal: from transaction 900 up to transaction 950\./,
+        /what earlier passes left open, and at no other payment or refund/,
       ],
     ],
     ['old entries were not seen', passes({ ...whole, entriesWithoutATransactionId: true }), [/entries of before 0\.21\.0 that no walk sees/]],
@@ -487,8 +572,8 @@ describe('the check of the payments against the ledger', () => {
 
     await user.click(within(await screen.findByRole('navigation', { name: 'Pages of the passes' })).getByRole('button', { name: 'Older' }))
     expect(await passRow(/^11 /)).toBeDefined()
-    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the payments that have not ended' })).getByRole('button', { name: 'Older' }))
-    expect(await (await region('Payments that have not ended')).findByRole('row', { name: /Payment 42/ })).toBeInTheDocument()
+    await user.click(within(screen.getByRole('navigation', { name: 'Pages of the ones that have not ended' })).getByRole('button', { name: 'Older' }))
+    expect(await (await region('Not ended')).findByRole('row', { name: /Payment 42/ })).toBeInTheDocument()
     expect(await rowOf(/Payment 41/)).toBeDefined()
     expect(screen.queryByText(/did not see it/)).not.toBeInTheDocument()
   })
