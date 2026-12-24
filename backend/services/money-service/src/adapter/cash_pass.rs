@@ -13,7 +13,7 @@ use prometheus_client::{
 };
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use time::{Date, OffsetDateTime};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -148,6 +148,7 @@ enum Walked {
 enum Matching {
     Done,
     Stopped(Incomplete, Date),
+    LedgerWentBack,
     Overtaken,
     LeaseLost,
 }
@@ -215,6 +216,16 @@ const RELEASE: &str = "UPDATE cash_pass SET lease_id = NULL, leased_by = NULL, l
      WHERE lease_id = $1";
 
 const HELD_IN_READ_COMMITTED: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+const LOCK_NOT_GIVEN: &str = "55P03";
+
+fn waited_too_long_for_a_lock(failure: &sqlx::Error) -> bool {
+    failure
+        .as_database_error()
+        .and_then(|refused| refused.code())
+        .as_deref()
+        == Some(LOCK_NOT_GIVEN)
+}
 
 const HOLD: &str = "SELECT 1 FROM cash_pass WHERE lease_id = $1 FOR UPDATE";
 
@@ -345,8 +356,12 @@ impl CashPass {
                     .bind(self.timing.leased_for.as_secs_f64())
                     .fetch_optional(&self.pool),
             )
-            .await?;
-        Ok(taken.map(|_| Lease(lease)))
+            .await;
+        match taken {
+            Ok(taken) => Ok(taken.map(|_| Lease(lease))),
+            Err(failure) if waited_too_long_for_a_lock(&failure) => Ok(None),
+            Err(failure) => Err(failure),
+        }
     }
 
     async fn renewed(&self, Lease(lease): Lease) -> Result<bool, sqlx::Error> {
@@ -383,9 +398,11 @@ impl CashPass {
             Looked::Whole { .. } => (None, None),
             Looked::Incomplete { reason, day, .. } => (Some(reason.name()), *day),
             Looked::Overtaken => {
-                self.within(sqlx::query(RELEASE).bind(lease).execute(&self.pool))
-                    .await?;
-                return Ok(());
+                return self
+                    .written_past_a_write_that_was_cut_off(|| {
+                        sqlx::query(RELEASE).bind(lease).execute(&self.pool)
+                    })
+                    .await;
             }
             Looked::LeaseLost => return Ok(()),
         };
@@ -394,7 +411,7 @@ impl CashPass {
             Reading::Waited if reason.is_some() => (None, true),
             _ => (None, false),
         };
-        self.within(
+        self.written_past_a_write_that_was_cut_off(|| {
             sqlx::query(RECORD)
                 .bind(lease)
                 .bind(reason)
@@ -403,10 +420,26 @@ impl CashPass {
                 .bind(waited)
                 .bind(self.timing.reads_again_after.as_secs_f64())
                 .bind(self.timing.reads_again_at_most_after.as_secs_f64())
-                .execute(&self.pool),
-        )
-        .await?;
-        Ok(())
+                .execute(&self.pool)
+        })
+        .await
+    }
+
+    async fn written_past_a_write_that_was_cut_off<W, T>(
+        &self,
+        write: impl Fn() -> W,
+    ) -> Result<(), sqlx::Error>
+    where
+        W: Future<Output = Result<T, sqlx::Error>>,
+    {
+        let gives_up_at = Instant::now() + self.timing.a_step_takes_at_most;
+        loop {
+            match self.within(write()).await {
+                Err(failure)
+                    if waited_too_long_for_a_lock(&failure) && Instant::now() < gives_up_at => {}
+                written => return written.map(|_| ()),
+            }
+        }
     }
 
     pub async fn turn(&self) -> Result<Option<Looked>, sqlx::Error> {
@@ -448,6 +481,7 @@ impl CashPass {
             Ok(Matching::Overtaken) => return (Looked::Overtaken, reading),
             Ok(Matching::LeaseLost) => return (Looked::LeaseLost, reading),
             Ok(Matching::Stopped(reason, day)) => (reason, Some(day)),
+            Ok(Matching::LedgerWentBack) => (Incomplete::LedgerWentBack, None),
             Err(failure) => {
                 jaypay_common::database::noted(&failure);
                 warn!(error = %failure, "The store of the matching of the bank failed");
@@ -478,8 +512,16 @@ impl CashPass {
             return Ok(Matching::Done);
         };
         let taken = self.lines_taken(lease, &start, before).await?;
-        if walked != Some(Reached::TheEnd) {
+        if walked != Some(Reached::TheEnd)
+            || matches!(taken, Matching::Overtaken | Matching::LeaseLost)
+        {
             return Ok(taken);
+        }
+        match self.entries_walked(lease).await? {
+            Walked::To(Reached::TheEnd) => {}
+            Walked::To(Reached::TheMostPages) => return Ok(taken),
+            Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
+            Walked::LeaseLost => return Ok(Matching::LeaseLost),
         }
         match taken {
             Matching::Done => self.pairs_matched(lease, &start, before).await,

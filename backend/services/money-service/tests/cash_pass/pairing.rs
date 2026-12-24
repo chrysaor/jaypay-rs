@@ -1194,17 +1194,7 @@ async fn a_lease_that_ran_out_during_a_write_is_taken_only_after_that_write() {
     })
     .await;
 
-    let refused = tokio::time::timeout(Duration::from_secs(30), pass.turn())
-        .await
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(
-        refused
-            .as_database_error()
-            .and_then(|refused| refused.code())
-            .as_deref(),
-        Some("55P03")
-    );
+    assert_eq!(turned(&pass).await, None);
     barrier.commit().await.unwrap();
 
     assert_eq!(old_looks.await.unwrap(), Some(Looked::Whole { pinned: 1 }));
@@ -1278,4 +1268,64 @@ async fn nothing_is_matched_while_the_walk_reads_again_from_the_first_entry() {
         assert_eq!(turned(&pass).await, WHOLE);
     }
     assert_eq!(books.matched().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_entry_posted_while_the_statements_were_read_is_seen_before_its_request_is_matched() {
+    let (books, _) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books.top_up("a", 10, NOON_OF_D1).await;
+    let slow = books.paused_after_its_last_renewal("issues", 1).await;
+    let looking = slow.looking().await;
+    books
+        .posted(&Entry::recharge_held("a", 10), NOON_OF_D1)
+        .await;
+    slow.go_on();
+
+    assert_eq!(looking.await.unwrap(), Some(Looked::Whole { pinned: 1 }));
+    assert!(books.matched().await.is_empty());
+    let open = books.open_items().await;
+    assert_eq!(open.len(), 3);
+    assert!(
+        open.iter()
+            .all(|item| item.detail.as_deref() == Some("SEVERAL_CANDIDATES")),
+        "{open:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_look_whose_write_was_cut_off_is_recorded_and_gives_its_lease_back() {
+    let (books, _) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    books
+        .sql(
+            "CREATE FUNCTION lasts() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_sleep(4.5); RETURN NULL; END $$; \
+             CREATE TRIGGER lasts BEFORE INSERT ON cash_item FOR EACH STATEMENT EXECUTE FUNCTION lasts()",
+        )
+        .await;
+    let pass = books.pass(CashTiming {
+        a_step_takes_at_most: Duration::from_secs(3),
+        ..QUICK
+    });
+
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(60), pass.turn())
+            .await
+            .unwrap()
+            .unwrap(),
+        Some(incomplete(1, Incomplete::StoreFailed, None))
+    );
+    books.incomplete_for("STORE_FAILED", None).await;
+    assert_eq!(
+        books
+            .counted("SELECT count(*) FROM cash_pass WHERE lease_id IS NULL")
+            .await,
+        1
+    );
+    assert!(books.items().await.is_empty());
 }

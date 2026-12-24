@@ -23,7 +23,7 @@ Option 1. A match by amount can hide two different movements behind equal number
 
 - The key and all lines of an entry have to be those of its family. A payout names a request only through its reservation.
 - One open line and one open entry of a request with the same amount are matched. Several of either, or another amount, are kept open and nothing is chosen.
-- Nothing is matched before the walk has read every entry there was, because a request is one to one only among all of them.
+- Nothing is matched before the walk has read every entry there was, because a request is one to one only among all of them. The walk runs again right before the matching. It cannot see an entry of a transaction that is still open, or one behind a transaction that stays open, so one to one holds among the entries that were readable then, and a later entry of that request stays open.
 - Every write holds the row of the lease, so an instance that lost it writes nothing it computed before.
 - A corrected statement never changes a match. The changed or withdrawn line is opened for a review.
 - The matching writes no entry and decides nothing about a balance.
