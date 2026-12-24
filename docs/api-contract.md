@@ -124,6 +124,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/payouts/evidence-holds` |
 | money-service | POST | `/ledger/payouts/movements` |
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
@@ -3406,6 +3407,25 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/payouts/evidence-holds`
+
+Only a verified direct request from banking-service can report conflicting evidence for an existing payout reservation. This route has no gateway mapping.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+
+Use the three positive canonical decimal IDs, original attempt key, positive net amount and KRW currency of the reservation. Send no transaction number or outcome. A hold can precede proof of movement. The ledger checks the destination and live obligation under the same locks as confirmation. The hold blocks later confirmation and preserves any existing posting.
+
+An empty 200 acknowledges the hold or an exact repeat. A missing or mismatched reservation or conflicting identity gives 409. A malformed request gives 400. The handler returns 403 without a verified peer. Authentication can reject the request earlier. Storage failure gives 503. Retry only the hold after a lost response. Acknowledgement leaves the conflict open. See [0226](decisions/0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md) for the effect on capacity.
 
 ### POST `/ledger/payouts/movements`
 

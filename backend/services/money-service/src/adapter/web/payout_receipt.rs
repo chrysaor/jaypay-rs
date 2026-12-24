@@ -9,13 +9,16 @@ use jaypay_common::{body, database::Database, service_identity::DirectPeer};
 use serde::Deserialize;
 
 use crate::{
-    adapter::payout_reservation::{ConfirmedMovement, record_movement},
+    adapter::payout_reservation::{
+        ConfirmedMovement, Prepared, record_evidence_hold, record_movement,
+    },
     domain::{CURRENCY, well_formed_request_id},
 };
 
 pub fn movement_routes(database: Database) -> Router {
     Router::new()
         .route("/ledger/payouts/movements", post(receive))
+        .route("/ledger/payouts/evidence-holds", post(hold))
         .with_state(database)
 }
 
@@ -58,25 +61,73 @@ impl Receipt {
     }
 }
 
-async fn receive(State(database): State<Database>, request: Request) -> StatusCode {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Hold {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+}
+
+impl Hold {
+    fn attempt(&self) -> Option<Prepared<'_>> {
+        if self.currency != CURRENCY
+            || self.amount <= 0
+            || !well_formed_request_id(&self.attempt_key)
+        {
+            return None;
+        }
+        Some(Prepared {
+            payment_id: positive(&self.payment_id)?,
+            merchant_id: positive(&self.merchant_id)?,
+            account_id: positive(&self.account_id)?,
+            amount: self.amount,
+            currency: &self.currency,
+            attempt_key: &self.attempt_key,
+        })
+    }
+}
+
+async fn read<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, StatusCode> {
     if !request
         .extensions()
         .get::<DirectPeer>()
         .is_some_and(|peer| peer.matches("money-service", "banking-service"))
     {
-        return StatusCode::FORBIDDEN;
+        return Err(StatusCode::FORBIDDEN);
     }
     let (parts, body) = request.into_parts();
-    let Ok(bytes) = to_bytes(body, 4096).await else {
-        return StatusCode::BAD_REQUEST;
-    };
-    let Ok(receipt) = body::read::<Receipt>(&parts.headers, &bytes) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    let Some(movement) = receipt.movement() else {
-        return StatusCode::BAD_REQUEST;
-    };
-    match record_movement(&database, &movement).await {
+    let bytes = to_bytes(body, 4096)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    body::read(&parts.headers, &bytes).map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn receive(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<StatusCode, StatusCode> {
+    let movement = read::<Receipt>(request)
+        .await?
+        .movement()
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(response(record_movement(&database, &movement).await))
+}
+
+async fn hold(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<StatusCode, StatusCode> {
+    let hold = read::<Hold>(request).await?;
+    let attempt = hold.attempt().ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(response(record_evidence_hold(&database, &attempt).await))
+}
+
+fn response(result: Result<bool, sqlx::Error>) -> StatusCode {
+    match result {
         Ok(true) => StatusCode::OK,
         Ok(false) => StatusCode::CONFLICT,
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,

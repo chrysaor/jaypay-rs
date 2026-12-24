@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- Banking can report conflicting payout evidence to the ledger. The ledger keeps the posting and counts the reserved amount as unresolved. Delivery remains off ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Banking can retry a verified payout receipt on another instance without sending money again. Conflicting evidence stays open for review. Delivery is off in every environment ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 
 - The ledger accepts a confirmed merchant payout from a verified banking-service caller and records its bank transaction against the original reserved attempt. A repeat must match the same evidence. The sender remains off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
@@ -68,6 +69,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The backend uses outlast 0.7.2 in place of 0.6.0. Each dispatcher of the outbox that finds nothing to send asks the database about 10 times a second in place of about 40. The tables, the stored messages and the settings do not change ([#925](https://github.com/chrysaor/jaypay-rs/issues/925))
 
 ### Fixed
+
+- A confirmed merchant payout frees unresolved payout capacity in the normal build. A hold recorded in the ledger keeps the payout in that limit across verification rounds ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 
 - Staff can no longer close a refund that the ledger already recorded, which gave the amount back to what is refundable and let the payer be paid twice. The close first makes the refund void in the ledger with `POST /ledger/refunds/void`, and no late attempt records it after that. It answers 409 `REFUND_IN_THE_LEDGER` for a recorded refund, which asking again finishes unless it was sent before the ledger decided refunds, and 503 `REFUND_NOT_VOIDED` while the ledger does not answer. `review_action` keeps who starts a close as `REFUND_CLOSE_STARTED`. Close no refund until the rollout of money-service and payment-service ended ([#913](https://github.com/chrysaor/jaypay-rs/issues/913))
 - The settlement site shows the newest stopped merchants first, 50 at a time, after the handover of the payout stops too. `GET /settlement/payout-stop/merchants` ignored `size` and `before` there and answered every stop, the oldest first ([#884](https://github.com/chrysaor/jaypay-rs/issues/884))

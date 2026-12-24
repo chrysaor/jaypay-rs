@@ -88,13 +88,15 @@ async fn only_the_same_proof_reaches_the_ledger_after_an_unavailable_reply() {
     assert_eq!(counts, (1, 0));
 }
 
-async fn delayed() -> (
+async fn delayed(
+    route: &'static str,
+) -> (
     Url,
     mpsc::UnboundedReceiver<(Value, tokio::sync::oneshot::Sender<StatusCode>)>,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
     let server = Router::new().route(
-        "/ledger/payouts/movements",
+        route,
         post(move |Json(body): Json<Value>| async move {
             let (reply, answer) = tokio::sync::oneshot::channel();
             tx.send((body, reply)).unwrap();
@@ -109,7 +111,7 @@ async fn a_crash_after_submit_leaves_the_same_proof_for_another_instance() {
     let (banking, _, receipt) = ready().await;
     let db = &banking.database;
     let peer = banking.postgres.database().await;
-    let (base, mut incoming) = delayed().await;
+    let (base, mut incoming) = delayed("/ledger/payouts/movements").await;
     let first = worker(db, base);
     let sending = tokio::spawn(async move { first.deliver_once().await });
     let (payload, unanswered) = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
@@ -128,6 +130,8 @@ async fn a_crash_after_submit_leaves_the_same_proof_for_another_instance() {
     assert_eq!(requests.try_recv().unwrap(), receipt);
     assert_eq!(status(db).await, "HELD");
     expire(db).await;
+    assert!(next.deliver_once().await.unwrap());
+    assert!(requests.try_recv().is_err());
     assert!(!next.deliver_once().await.unwrap());
 }
 
@@ -135,7 +139,7 @@ async fn a_crash_after_submit_leaves_the_same_proof_for_another_instance() {
 async fn disagreement_arriving_during_a_post_outlives_the_successful_response() {
     let (banking, key, _) = ready().await;
     let db = &banking.database;
-    let (base, mut incoming) = delayed().await;
+    let (base, mut incoming) = delayed("/ledger/payouts/movements").await;
     let first = worker(db, base);
     let sending = tokio::spawn(async move { first.deliver_once().await });
     let (_, reply) = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
@@ -172,6 +176,25 @@ async fn a_late_contradiction_survives_an_earlier_acknowledgement() {
             .await
             .unwrap();
     assert!(acknowledged);
+    let (base, mut holds) = delayed("/ledger/payouts/evidence-holds").await;
+    let peer = worker(db, base);
+    let send = tokio::spawn(async move { peer.deliver_once().await });
+    let (sent, reply) = tokio::time::timeout(Duration::from_secs(5), holds.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent["attemptKey"], key);
+    reply.send(StatusCode::OK).unwrap();
+    assert!(send.await.unwrap().unwrap());
+    let acks:(bool,bool) = sqlx::query_as("SELECT acknowledged_at IS NOT NULL,hold_acknowledged_at IS NOT NULL FROM payout_movement_delivery").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(acks, (true, true));
+    assert_eq!(status(db).await, "HELD");
+    assert!(
+        observe(db, &payment(&key), Some(&super::BankLookup::Cancelled))
+            .await
+            .unwrap()
+    );
+    expire(db).await;
     assert!(!delivery.deliver_once().await.unwrap());
 }
 
@@ -186,7 +209,7 @@ async fn a_conflicting_bank_answer_prevents_the_first_submission() {
     );
     let (base, mut incoming) = ledger(StatusCode::OK).await;
     let delivery = worker(db, base);
-    assert!(!delivery.deliver_once().await.unwrap());
+    assert!(delivery.deliver_once().await.unwrap());
     assert_eq!(status(db).await, "HELD");
     assert!(incoming.try_recv().is_err());
 }
@@ -212,7 +235,7 @@ async fn a_late_success_cannot_finish_the_next_instances_lease() {
     let (banking, _, receipt) = ready().await;
     let db = &banking.database;
     let peer = banking.postgres.database().await;
-    let (base, mut incoming) = delayed().await;
+    let (base, mut incoming) = delayed("/ledger/payouts/movements").await;
     let first = worker(db, base);
     let sending = tokio::spawn(async move { first.deliver_once().await });
     let (payload, reply) = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
@@ -292,6 +315,8 @@ async fn a_booking_correction_holds_acknowledged_evidence_even_if_the_bank_still
     assert_eq!(answer.name(), "LANDED");
     assert!(observe(db, &payment(&key), Some(&answer)).await.unwrap());
     assert_eq!(status(db).await, "HELD");
+    assert!(delivery.deliver_once().await.unwrap());
+    assert!(incoming.try_recv().is_err());
     assert!(!delivery.deliver_once().await.unwrap());
 }
 
@@ -315,6 +340,8 @@ async fn a_repeat_observation_checks_the_previously_acknowledged_proof() {
     .unwrap();
     assert!(observe(db, &payment(&key), Some(&answer)).await.unwrap());
     assert_eq!(status(db).await, "HELD");
+    assert!(delivery.deliver_once().await.unwrap());
+    assert!(incoming.try_recv().is_err());
     assert!(!delivery.deliver_once().await.unwrap());
 }
 
@@ -382,4 +409,172 @@ async fn a_blocked_correction_cannot_miss_a_concurrent_first_observation() {
     }
     assert_eq!(status(db).await, "HELD");
     assert!(incoming.try_recv().is_err());
+}
+
+async fn held() -> (Banking, Value) {
+    let (banking, key, _) = ready().await;
+    assert!(
+        observe(
+            &banking.database,
+            &payment(&key),
+            Some(&super::BankLookup::Cancelled)
+        )
+        .await
+        .unwrap()
+    );
+    let hold = json!({"paymentId":"10","merchantId":"1","accountId":"1","attemptKey":key,"amount":5000,"currency":"KRW"});
+    (banking, hold)
+}
+
+#[tokio::test]
+async fn only_an_empty_ok_acknowledges_a_hold_without_resending_money() {
+    let (banking, expected) = held().await;
+    let db = &banking.database;
+    for (status_code, body) in [
+        (StatusCode::NOT_FOUND, ""),
+        (StatusCode::CONFLICT, ""),
+        (StatusCode::OK, "unexpected"),
+        (StatusCode::OK, ""),
+    ] {
+        let (tx, mut incoming) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/ledger/payouts/evidence-holds",
+            post(
+                move |headers: axum::http::HeaderMap, Json(payload): Json<Value>| async move {
+                    assert_eq!(headers["x-jaypay-service"], banking_service::NAME);
+                    tx.send(payload).unwrap();
+                    (status_code, body)
+                },
+            ),
+        );
+        let delivery = worker(db, support::url(support::serve(server).await));
+        assert!(delivery.deliver_once().await.unwrap());
+        assert_eq!(incoming.try_recv().unwrap(), expected);
+        assert_eq!(status(db).await, "HELD");
+        assert!(!delivery.deliver_once().await.unwrap());
+        expire(db).await;
+    }
+    let (base, mut requests) = ledger(StatusCode::OK).await;
+    assert!(!worker(db, base).deliver_once().await.unwrap());
+    assert!(requests.try_recv().is_err());
+    let counts:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM pretend_bank_received_transfer),(SELECT count(*) FROM bank_transfer)").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(counts, (1, 0));
+}
+
+#[tokio::test]
+async fn another_instance_replays_the_hold_after_a_crash_and_fences_a_stale_success() {
+    let (banking, hold) = held().await;
+    let db = &banking.database;
+    let peer = banking.postgres.database().await;
+    let (base, mut requests) = delayed("/ledger/payouts/evidence-holds").await;
+    let first = worker(db, base.clone());
+    let next = worker(&peer, base);
+    let sending = tokio::spawn(async move { first.deliver_once().await });
+    let (body, lost) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body, hold);
+    sending.abort();
+    assert!(sending.await.unwrap_err().is_cancelled());
+    drop(lost);
+    assert!(!next.deliver_once().await.unwrap());
+    expire(db).await;
+    let second = next.clone();
+    let sending = tokio::spawn(async move { second.deliver_once().await });
+    let (body, stale) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body, hold);
+    expire(db).await;
+    let third = next.clone();
+    let latest = tokio::spawn(async move { third.deliver_once().await });
+    let (body, reply) = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(body, hold);
+    stale.send(StatusCode::OK).unwrap();
+    assert!(sending.await.unwrap().unwrap());
+    reply.send(StatusCode::CONFLICT).unwrap();
+    assert!(latest.await.unwrap().unwrap());
+    let acks:(bool,bool) = sqlx::query_as("SELECT acknowledged_at IS NOT NULL,hold_acknowledged_at IS NOT NULL FROM payout_movement_delivery").fetch_one(db.pool()).await.unwrap();
+    assert_eq!(acks, (false, false));
+    assert_eq!(status(db).await, "HELD");
+    assert!(!next.deliver_once().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_hold_redirect_does_not_forward_the_attempt_or_acknowledge_the_hold() {
+    let (banking, _) = held().await;
+    let db = &banking.database;
+    let (other, mut incoming) = ledger(StatusCode::OK).await;
+    let url = other.join("/ledger/payouts/movements").unwrap();
+    let server = Router::new().route(
+        "/ledger/payouts/evidence-holds",
+        post(move || async move { axum::response::Redirect::temporary(url.as_str()) }),
+    );
+    let delivery = worker(db, support::url(support::serve(server).await));
+    assert!(delivery.deliver_once().await.unwrap());
+    assert!(incoming.try_recv().is_err());
+    expire(db).await;
+    assert!(delivery.deliver_once().await.unwrap());
+}
+
+#[tokio::test]
+async fn old_held_rows_are_not_queued_by_the_upgrade_or_a_repeat() {
+    let postgres = super::Postgres::start().await;
+    let db = postgres.database().await;
+    let mut connection = db.pool().acquire().await.unwrap();
+    postgres
+        .migrations()
+        .run_to(18, &mut *connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid)
+         VALUES (1,'1','KB bank','100-1',true);
+         INSERT INTO bank_account_change (membership_id,account_before,account_after,changed_by)
+         VALUES ('1',NULL,1,'MEMBER')",
+    ).execute(&mut *connection).await.unwrap();
+    drop(connection);
+    let key = new_request_id();
+    let attempt = payment(&key);
+    assert_eq!(record(&db, &attempt).await.unwrap(), Outcome::Recorded);
+    sqlx::query("INSERT INTO payout_movement_delivery (attempt_key,state) VALUES ($1,'HELD')")
+        .bind(&key)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    db.migrate(postgres.migrations()).await.unwrap();
+    assert!(
+        observe(&db, &attempt, Some(&super::BankLookup::Cancelled))
+            .await
+            .unwrap()
+    );
+    let (base, mut incoming) = ledger(StatusCode::OK).await;
+    assert!(!worker(&db, base).deliver_once().await.unwrap());
+    assert!(incoming.try_recv().is_err());
+    assert_eq!(status(&db).await, "HELD");
+}
+
+#[tokio::test]
+async fn a_hold_waiting_for_a_receiver_does_not_block_another_movement() {
+    let (banking, _) = held().await;
+    let db = &banking.database;
+    let key = new_request_id();
+    let mut attempt = payment(&key);
+    attempt.payment_id += 1;
+    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    landed(&banking, &attempt).await;
+    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
+    let (base, mut incoming) = ledger(StatusCode::OK).await;
+    let delivery = worker(db, base);
+    assert!(delivery.deliver_once().await.unwrap());
+    assert!(incoming.try_recv().is_err());
+    assert!(delivery.deliver_once().await.unwrap());
+    assert_eq!(incoming.try_recv().unwrap()["attemptKey"], key);
+    assert!(!delivery.deliver_once().await.unwrap());
 }

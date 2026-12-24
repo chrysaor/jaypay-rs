@@ -70,3 +70,42 @@ pub(in crate::adapter) async fn record_movement(
     )
     .await
 }
+
+pub(in crate::adapter) async fn record_evidence_hold(
+    database: &Database,
+    attempt: &Prepared<'_>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = lock_budget(database).await?;
+    let entry_key = Entry::payout_key(&attempt.payment_id.to_string());
+    lock_obligation(&mut tx, &entry_key).await?;
+    let reserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM payout_obligation p JOIN payout_reservation r USING (payment_id)
+            WHERE r.payment_id = $1 AND r.attempt_key = $2 AND r.merchant_id = $3
+              AND r.account_id = $4 AND r.sent = $5 AND r.currency = $6
+              AND p.entry_key = $7 AND p.provenance = 'LIVE'
+              AND p.merchant_id = r.merchant_id AND p.sent = r.sent AND p.currency = r.currency
+              AND p.control_incarnation = r.incarnation
+              AND p.control_revision BETWEEN 1 AND r.control_revision)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .bind(entry_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !reserved {
+        return Ok(false);
+    }
+    super::keep_hold(
+        tx,
+        attempt.payment_id,
+        attempt.attempt_key,
+        attempt.account_id,
+        true,
+    )
+    .await
+}

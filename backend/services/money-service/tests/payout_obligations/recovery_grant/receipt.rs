@@ -27,6 +27,151 @@ async fn send(money: &Money, address: SocketAddr, headers: &HeaderMap, body: &Va
         .status()
 }
 
+async fn hold(money: &Money, address: SocketAddr, headers: &HeaderMap, body: &Value) -> StatusCode {
+    let response = money
+        .client()
+        .post(format!("http://{address}/ledger/payouts/evidence-holds"))
+        .headers(headers.clone())
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    if status == StatusCode::OK {
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+    status
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_proven_bank_can_hold_an_exact_reservation_before_a_receipt() {
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let db = &money.database;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    let (verifier, mut headers) = identity().await;
+    headers.insert(SERVICE_HEADER, "banking-service".parse().unwrap());
+    let metrics = Metrics::default();
+    let direct = Guard::proven("money-service", &metrics, verifier.clone());
+    let first = serve(guard(movement_routes(db.clone()), direct.clone())).await;
+    let peer = money.postgres.database().await;
+    let second = serve(guard(movement_routes(peer.clone()), direct)).await;
+    let body = json!({
+        "paymentId": payout.payment_id, "merchantId": payout.merchant_id,
+        "accountId": account.to_string(), "attemptKey": key, "amount": original.amount,
+        "currency": original.currency
+    });
+    assert_eq!(
+        hold(&money, first, &headers, &body).await,
+        StatusCode::CONFLICT
+    );
+    let seen = control(&money).await;
+    let request = prepared(&original);
+    assert_eq!(
+        grant(db, seen, &payout, &request, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let declared = serve(guard(
+        movement_routes(db.clone()),
+        Guard::declared("money-service", &metrics),
+    ))
+    .await;
+    assert_eq!(
+        hold(&money, declared, &headers, &body).await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(matches!(
+        hold(&money, first, &HeaderMap::new(), &body).await,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+    ));
+    for (field, value) in [
+        ("paymentId", json!(format!("0{}", payout.payment_id))),
+        ("merchantId", json!("0")),
+        ("accountId", json!(account)),
+        ("amount", json!(original.amount.to_string())),
+        ("currency", json!("USD")),
+        ("attemptKey", json!("")),
+        ("transactionNumber", json!("1")),
+        ("outcome", json!("LANDED")),
+    ] {
+        let mut malformed = body.clone();
+        malformed[field] = value;
+        assert_eq!(
+            hold(&money, first, &headers, &malformed).await,
+            StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    for (field, value) in [
+        ("paymentId", json!(new_member())),
+        ("merchantId", json!(new_member())),
+        ("accountId", json!((account + 1).to_string())),
+        ("attemptKey", json!(new_member())),
+        ("amount", json!(payout.owed)),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            hold(&money, first, &headers, &wrong).await,
+            StatusCode::CONFLICT,
+            "{field}"
+        );
+    }
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_evidence_hold")
+            .fetch_one(db.pool())
+    };
+    assert_eq!(count().await.unwrap(), 0);
+    let transfer = mock_transfer(&bank, &original, "").await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    let proof = prove_movement(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stale = body.clone();
+    stale["transactionNumber"] = json!(proof.transaction_number().to_string());
+    stale["outcome"] = json!("LANDED");
+    let (held, refused) = overlap(
+        &money,
+        (
+            "LOCK TABLE payout_evidence_hold IN SHARE MODE",
+            "INSERT INTO payout_evidence_hold",
+        ),
+        BUDGET_LOCK,
+        hold(&money, first, &headers, &body),
+        send(&money, second, &headers, &stale),
+    )
+    .await;
+    assert_eq!((held, refused), (StatusCode::OK, StatusCode::CONFLICT));
+    assert_eq!(hold(&money, second, &headers, &body).await, StatusCode::OK);
+    assert_eq!(count().await.unwrap(), 1);
+    assert_eq!(
+        grant(&peer, seen, &payout, &request, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::InquireOnly
+    );
+    let effects: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM payout_movement), (SELECT count(*) FROM ledger_line WHERE entry_key = $1)")
+        .bind(format!("confirmed:{}", payout.entry_key)).fetch_one(db.pool()).await.unwrap();
+    assert_eq!(effects, (0, 0));
+    assert_eq!(
+        super::recorded_usage(&money).await,
+        (1, payout.owed - payout.offset)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_proven_bank_can_repeat_an_exact_payout_movement() {
     let money = enforcing().await;
@@ -239,9 +384,201 @@ async fn another_sender_delivers_the_same_receipt_after_the_ledger_commits_witho
     let acknowledged: i64 = sqlx::query_scalar("SELECT transaction_number FROM payout_movement_delivery WHERE attempt_key = $1 AND state = 'ACKNOWLEDGED'")
         .bind(&key).fetch_one(bank.pool()).await.unwrap();
     assert_eq!(acknowledged, movement.transaction_number);
+    mock.correct_booking(&key, Some(original.amount + 1)).await;
+    assert!(
+        delivery(bank.clone(), addresses[0])
+            .deliver_once()
+            .await
+            .unwrap()
+    );
+    assert!(
+        confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let due = sqlx::query(
+        "UPDATE payout_movement_delivery SET due_at = statement_timestamp()
+        WHERE attempt_key = $1 AND state = 'HELD' AND acknowledged_at IS NOT NULL
+          AND hold_acknowledged_at IS NULL",
+    )
+    .bind(&key)
+    .execute(bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    let replacement = delivery(money.postgres.banking_database().await, addresses[1]);
+    assert!(replacement.deliver_once().await.unwrap());
+    let holds: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM payout_evidence_hold WHERE attempt_key = $1 AND prior_grant",
+    )
+    .bind(&key)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(holds, 1);
+    let held: i64 = sqlx::query_scalar(
+        "SELECT transaction_number FROM payout_movement_delivery
+        WHERE attempt_key = $1 AND state = 'HELD' AND acknowledged_at IS NOT NULL
+          AND hold_acknowledged_at IS NOT NULL",
+    )
+    .bind(&key)
+    .fetch_one(bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(held, acknowledged);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_movement")
         .fetch_one(db.pool())
         .await
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_releases_only_unresolved_capacity_for_the_next_round() {
+    receipt_budget_after_restart(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_evidence_hold_keeps_the_charge_after_a_receipt_and_a_round_change() {
+    receipt_budget_after_restart(true).await;
+}
+
+async fn receipt_budget_after_restart(held: bool) {
+    use banking_service::adapter::bank_evidence::{evidence_case, open_evidence_case};
+    use money_service::adapter::payout_reservation::{HoldResult, apply_evidence_hold};
+    use time::{Duration, OffsetDateTime};
+
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = bound(&money, super::posted(&money, &new_member()).await).await;
+    let next = bound(&money, super::posted(&money, &payout.merchant_id).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = new_member();
+    let original = attempt(&payout, account, &key);
+    let next_key = new_member();
+    let another = attempt(&next, account, &next_key);
+    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(&bank, &another).await.unwrap(), Outcome::Recorded);
+    let (verifier, mut headers) = identity().await;
+    headers.insert(SERVICE_HEADER, "banking-service".parse().unwrap());
+    let seen = control(&money).await;
+    let first = prepared(&original);
+    assert_eq!(
+        grant(&money.database, seen, &payout, &first, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::GrantedNow
+    );
+    let transfer = mock_transfer(&bank, &original, "").await;
+    let company = transfer.from_bank_account_number.as_deref().unwrap();
+    let mock = PretendBank::new(bank.clone());
+    assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
+    let lookup = mock.inquire(&key).await.unwrap();
+    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
+    let proof = prove_movement(&bank, &original, company)
+        .await
+        .unwrap()
+        .unwrap();
+    let body = json!({
+        "paymentId": payout.payment_id, "merchantId": payout.merchant_id,
+        "accountId": account.to_string(), "transactionNumber": proof.transaction_number().to_string(),
+        "attemptKey": key, "amount": original.amount, "currency": original.currency, "outcome": "LANDED"
+    });
+    let peer = money.postgres.database().await;
+    let address = serve(guard(
+        movement_routes(peer.clone()),
+        Guard::proven("money-service", &Metrics::default(), verifier.clone()),
+    ))
+    .await;
+    assert_eq!(send(&money, address, &headers, &body).await, StatusCode::OK);
+    let second = prepared(&another);
+    let request = || grant(&peer, seen, &next, &second, &verifier, &headers);
+    assert_eq!(request().await.unwrap(), Grant::Refused);
+    if held {
+        assert!(
+            observe(&bank, &original, Some(&super::BankLookup::Cancelled))
+                .await
+                .unwrap()
+        );
+        let due = OffsetDateTime::now_utc() + Duration::hours(1);
+        assert!(
+            open_evidence_case(&bank, &original, company, &new_member(), due)
+                .await
+                .unwrap()
+        );
+        let mut dispute = body.clone();
+        dispute.as_object_mut().unwrap().remove("outcome");
+        dispute.as_object_mut().unwrap().remove("transactionNumber");
+        assert_eq!(
+            hold(&money, address, &headers, &dispute).await,
+            StatusCode::OK
+        );
+        let case = evidence_case(&bank, &original).await.unwrap().unwrap();
+        assert_eq!(
+            apply_evidence_hold(&peer, &payout, &case, &verifier, &headers)
+                .await
+                .unwrap(),
+            HoldResult::PriorGrant
+        );
+        assert_eq!(
+            send(&money, address, &headers, &body).await,
+            StatusCode::CONFLICT
+        );
+    }
+    let lines: Vec<i64> =
+        sqlx::query_scalar("SELECT amount FROM ledger_line WHERE entry_key = $1 ORDER BY amount")
+            .bind(format!("confirmed:{}", payout.entry_key))
+            .fetch_all(peer.pool())
+            .await
+            .unwrap();
+    assert_eq!(lines, [-PRICE, PRICE]);
+    let number: i64 = sqlx::query_scalar("SELECT transaction_number FROM payout_movement")
+        .fetch_one(peer.pool())
+        .await
+        .unwrap();
+    assert_eq!(number, proof.transaction_number());
+    sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        grant(&peer, seen, &payout, &first, &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::InquireOnly
+    );
+    assert_eq!(super::recorded_usage(&money).await, (1, PRICE));
+    assert_eq!(
+        request().await.unwrap(),
+        if held {
+            Grant::Refused
+        } else {
+            Grant::GrantedNow
+        }
+    );
+    if !held {
+        let mut dispute = body.clone();
+        dispute.as_object_mut().unwrap().remove("outcome");
+        dispute.as_object_mut().unwrap().remove("transactionNumber");
+        assert_eq!(
+            hold(&money, address, &headers, &dispute).await,
+            StatusCode::OK
+        );
+        assert_eq!(request().await.unwrap(), Grant::InquireOnly);
+        assert_eq!(super::recorded_usage(&money).await, (2, 2 * PRICE));
+        let third = bound(&money, super::posted(&money, &payout.merchant_id).await).await;
+        let third_key = new_member();
+        let last = attempt(&third, account, &third_key);
+        assert_eq!(record(&bank, &last).await.unwrap(), Outcome::Recorded);
+        sqlx::query("UPDATE payout_budget_limit SET round_id = 3, unresolved_count = 2, unresolved_amount = $1")
+            .bind(2 * PRICE).execute(money.owner.pool()).await.unwrap();
+        assert_eq!(
+            grant(&peer, seen, &third, &prepared(&last), &verifier, &headers)
+                .await
+                .unwrap(),
+            Grant::Refused
+        );
+    }
 }

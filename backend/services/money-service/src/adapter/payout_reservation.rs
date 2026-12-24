@@ -3,7 +3,7 @@ use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 mod receipt;
-pub(super) use receipt::record_movement;
+pub(super) use receipt::{record_evidence_hold, record_movement};
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
@@ -179,13 +179,38 @@ pub async fn apply_evidence_hold(
     let Some(prior) = prior else {
         return Ok(HoldResult::Refused);
     };
+    if !keep_hold(
+        tx,
+        attempt.payment_id,
+        attempt.attempt_key,
+        attempt.account_id,
+        prior,
+    )
+    .await?
+    {
+        return Ok(HoldResult::Refused);
+    }
+    Ok(if prior {
+        HoldResult::PriorGrant
+    } else {
+        HoldResult::Held
+    })
+}
+
+async fn keep_hold(
+    mut tx: Transaction<'_, Postgres>,
+    payment_id: i64,
+    attempt_key: &str,
+    account_id: i64,
+    prior: bool,
+) -> Result<bool, sqlx::Error> {
     sqlx::query(
         "INSERT INTO payout_evidence_hold (payment_id, attempt_key, account_id, prior_grant)
          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
     )
-    .bind(attempt.payment_id)
-    .bind(attempt.attempt_key)
-    .bind(attempt.account_id)
+    .bind(payment_id)
+    .bind(attempt_key)
+    .bind(account_id)
     .bind(prior)
     .execute(&mut *tx)
     .await?;
@@ -193,21 +218,16 @@ pub async fn apply_evidence_hold(
         "SELECT EXISTS (SELECT 1 FROM payout_evidence_hold
          WHERE payment_id = $1 AND attempt_key = $2 AND account_id = $3 AND prior_grant = $4)",
     )
-    .bind(attempt.payment_id)
-    .bind(attempt.attempt_key)
-    .bind(attempt.account_id)
+    .bind(payment_id)
+    .bind(attempt_key)
+    .bind(account_id)
     .bind(prior)
     .fetch_one(&mut *tx)
     .await?;
-    if !same {
-        return Ok(HoldResult::Refused);
+    if same {
+        tx.commit().await?;
     }
-    tx.commit().await?;
-    Ok(if prior {
-        HoldResult::PriorGrant
-    } else {
-        HoldResult::Held
-    })
+    Ok(same)
 }
 
 #[cfg(feature = "failpoints")]
@@ -695,9 +715,10 @@ async fn within_limits(
                     count(*) FILTER (WHERE held) AS held_count, \
                     coalesce(sum(sent) FILTER (WHERE held), 0)::bigint AS held_amount \
              FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round, \
-                          c.payment_id IS NULL AND m.payment_id IS NULL AS held \
+                          h.payment_id IS NOT NULL OR (c.payment_id IS NULL AND m.payment_id IS NULL) AS held \
                    FROM payout_reservation r LEFT JOIN payout_cancellation c ON $4 AND c.payment_id = r.payment_id \
-                   LEFT JOIN payout_movement m ON $4 AND m.payment_id = r.payment_id \
+                   LEFT JOIN payout_movement m ON m.payment_id = r.payment_id \
+                   LEFT JOIN payout_evidence_hold h ON h.payment_id = r.payment_id \
                    WHERE currency = b.currency \
                    AND (b.merchant_id IS NULL OR merchant_id = b.merchant_id)) reservations \
          ) usage \
